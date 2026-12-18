@@ -16,6 +16,9 @@ pub struct HotelImage {
 pub struct RoomContent {
     pub type_id: String,
     pub description: String,
+    pub beds: String,
+    pub size_sqm: Option<i64>,
+    pub amenities: String,
     pub images: Vec<HotelImage>,
 }
 
@@ -324,6 +327,7 @@ pub struct ManagedBooking {
     pub id: String,
     pub number: String,
     pub state: String,
+    pub version: i64,
     pub hotel_id: String,
     pub hotel_name: String,
     pub hotel_address: String,
@@ -430,6 +434,7 @@ pub enum BookingError {
     NotFound,
     Unavailable(String),
     Invalid(String),
+    Conflict(String),
 }
 
 impl fmt::Display for BookingError {
@@ -439,6 +444,7 @@ impl fmt::Display for BookingError {
             BookingError::NotFound => write!(f, "not found"),
             BookingError::Unavailable(message) => write!(f, "unavailable: {message}"),
             BookingError::Invalid(message) => write!(f, "invalid request: {message}"),
+            BookingError::Conflict(message) => write!(f, "conflict: {message}"),
         }
     }
 }
@@ -508,9 +514,11 @@ fn leap(year: i64) -> bool {
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let shifted = if month <= 2 { year - 1 } else { year };
     let era = if shifted >= 0 { shifted } else { shifted - 399 } / 400;
+    let year_of_era = shifted - era * 400;
     let mp = (month + 9) % 12;
     let doy = (153 * mp + 2) / 5 + day - 1;
-    era * 146097 + doy - 719468
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + doy;
+    era * 146097 + day_of_era - 719468
 }
 
 fn date_days(text: &str) -> Option<i64> {
@@ -549,6 +557,32 @@ fn date_days(text: &str) -> Option<i64> {
         return None;
     }
     Some(days_from_civil(year, month, day))
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719468;
+    let era = if shifted >= 0 { shifted } else { shifted - 146096 } / 146097;
+    let day_of_era = shifted - era * 146097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+pub fn plus_days(text: &str, offset: i64) -> Option<String> {
+    let (year, month, day) = civil_from_days(date_days(text)?.checked_add(offset)?);
+    if !(0..=9999).contains(&year) {
+        return None;
+    }
+    Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
 pub fn validate_search(search: &SearchInput) -> Result<(), BookingError> {
@@ -771,6 +805,39 @@ fn opt_text_of(value: &Value, key: &str) -> Result<Option<String>, BookingError>
     }
 }
 
+fn refund_ok(state: &str) -> bool {
+    matches!(
+        state,
+        "requested" | "approved" | "processing" | "requires_action" | "succeeded" | "failed"
+    )
+}
+
+fn refund_state_of(value: &Value, key: &str) -> Result<Option<String>, BookingError> {
+    match opt_text_of(value, key)? {
+        None => Ok(None),
+        Some(state) if refund_ok(&state) => Ok(Some(state)),
+        Some(_) => Err(bad()),
+    }
+}
+
+fn booking_state_ok(state: &str) -> bool {
+    matches!(
+        state,
+        "confirmed" | "payment_pending" | "expired" | "refund_review" | "cancelled"
+    )
+}
+
+fn payment_state_ok(state: &str) -> bool {
+    matches!(state, "received" | "pay_at_hotel")
+}
+
+fn room_state_ok(state: &str) -> bool {
+    matches!(
+        state,
+        "reserved" | "in_house" | "checked_out" | "cancelled" | "no_show"
+    )
+}
+
 fn flag_of(value: &Value, key: &str) -> Result<bool, BookingError> {
     value.get(key).and_then(Value::as_bool).ok_or_else(bad)
 }
@@ -797,9 +864,26 @@ pub fn hotel_of(value: &Value) -> Option<Hotel> {
     }
     let mut rooms = Vec::new();
     for room in value.get("roomContent")?.as_array()? {
+        let beds = match room.get("beds") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(text)) => text.clone(),
+            Some(_) => return None,
+        };
+        let amenities = match room.get("amenities") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(text)) => text.clone(),
+            Some(_) => return None,
+        };
+        let size_sqm = match room.get("sizeSqm") {
+            None | Some(Value::Null) => None,
+            Some(raw) => Some(raw.as_i64().filter(|size| (1..=10_000).contains(size))?),
+        };
         rooms.push(RoomContent {
             type_id: text_of(room, "typeId")?.to_owned(),
             description: text_of(room, "description")?.to_owned(),
+            beds,
+            size_sqm,
+            amenities,
             images: images_of(room.get("images")?)?,
         });
     }
@@ -941,17 +1025,30 @@ fn payment_of(
     {
         return Err(bad());
     }
+    let number = text_of(data, "number")
+        .filter(|text| !text.is_empty())
+        .ok_or_else(bad)?;
+    let state = text_of(data, "state").ok_or_else(bad)?;
+    if !booking_state_ok(state) {
+        return Err(bad());
+    }
+    let payment_state = text_of(data, "paymentState").ok_or_else(bad)?;
+    if !payment_state_ok(payment_state) {
+        return Err(bad());
+    }
     Ok(Some(PaymentStatus {
-        number: text_of(data, "number").ok_or_else(bad)?.to_owned(),
-        state: text_of(data, "state").ok_or_else(bad)?.to_owned(),
-        payment_state: text_of(data, "paymentState").ok_or_else(bad)?.to_owned(),
+        number: number.to_owned(),
+        state: state.to_owned(),
+        payment_state: payment_state.to_owned(),
         hotel_id: hotel_id.to_owned(),
         hotel_name: text_of(hotel, "name").ok_or_else(bad)?.to_owned(),
         checkout_url,
         management_token: opt_text_of(data, "managementToken")?,
-        refund_state: opt_text_of(data, "refundState")?,
+        refund_state: refund_state_of(data, "refundState")?,
         attempt_token: attempt_token.to_owned(),
-        expires_at: amount_of(data, "expiresAt").ok_or_else(bad)?,
+        expires_at: amount_of(data, "expiresAt")
+            .filter(|value| *value > 0)
+            .ok_or_else(bad)?,
     }))
 }
 
@@ -973,7 +1070,11 @@ fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
             .as_array()
             .ok_or_else(bad)?
         {
-            child_ages.push(age.as_i64().ok_or_else(bad)?);
+            child_ages.push(
+                age.as_i64()
+                    .filter(|seen| *seen >= 0)
+                    .ok_or_else(bad)?,
+            );
         }
         let mut nights = Vec::new();
         for night in room
@@ -984,6 +1085,10 @@ fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
         {
             nights.push(night_of(night).ok_or_else(bad)?);
         }
+        let room_state = text_of(room, "state").ok_or_else(bad)?;
+        if !room_state_ok(room_state) {
+            return Err(bad());
+        }
         rooms.push(ManagedRoom {
             id: text_of(room, "id").ok_or_else(bad)?.to_owned(),
             type_id: text_of(room, "typeId").ok_or_else(bad)?.to_owned(),
@@ -991,9 +1096,9 @@ fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
             room_name: text_of(room, "roomName").ok_or_else(bad)?.to_owned(),
             arrival: text_of(room, "arrival").ok_or_else(bad)?.to_owned(),
             departure: text_of(room, "departure").ok_or_else(bad)?.to_owned(),
-            adults: amount_of(room, "adults").ok_or_else(bad)?,
+            adults: nonneg_of(room, "adults").ok_or_else(bad)?,
             child_ages,
-            state: text_of(room, "state").ok_or_else(bad)?.to_owned(),
+            state: room_state.to_owned(),
             nights,
             policy_text: policy_text_of(room)?,
         });
@@ -1019,10 +1124,17 @@ fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
         .as_array()
         .ok_or_else(bad)?
     {
+        let refund_state_row = text_of(refund, "state").ok_or_else(bad)?;
+        if !refund_ok(refund_state_row) {
+            return Err(bad());
+        }
         refunds.push(RefundRow {
-            id: text_of(refund, "id").ok_or_else(bad)?.to_owned(),
-            amount_minor: amount_of(refund, "amount_minor").ok_or_else(bad)?,
-            state: text_of(refund, "state").ok_or_else(bad)?.to_owned(),
+            id: text_of(refund, "id")
+                .filter(|text| !text.is_empty())
+                .ok_or_else(bad)?
+                .to_owned(),
+            amount_minor: nonneg_of(refund, "amount_minor").ok_or_else(bad)?,
+            state: refund_state_row.to_owned(),
             reason: text_of(refund, "reason").ok_or_else(bad)?.to_owned(),
         });
     }
@@ -1042,8 +1154,13 @@ fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
     let pending_change = match data.get("pendingChange") {
         None | Some(Value::Null) => None,
         Some(change) => Some(PendingChange {
-            attempt_token: text_of(change, "attemptToken").ok_or_else(bad)?.to_owned(),
-            expires_at: amount_of(change, "expiresAt").ok_or_else(bad)?,
+            attempt_token: text_of(change, "attemptToken")
+                .filter(|text| !text.is_empty())
+                .ok_or_else(bad)?
+                .to_owned(),
+            expires_at: amount_of(change, "expiresAt")
+                .filter(|value| *value > 0)
+                .ok_or_else(bad)?,
         }),
     };
     let mut history = Vec::new();
@@ -1061,13 +1178,28 @@ fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
                 .to_owned(),
         });
     }
+    let number = text_of(data, "number")
+        .filter(|text| !text.is_empty())
+        .ok_or_else(bad)?;
+    let state = text_of(data, "state").ok_or_else(bad)?;
+    if !booking_state_ok(state) {
+        return Err(bad());
+    }
+    let version = amount_of(data, "version")
+        .filter(|value| *value >= 1)
+        .ok_or_else(bad)?;
+    let payment_state = text_of(data, "paymentState").ok_or_else(bad)?;
+    if !payment_state_ok(payment_state) {
+        return Err(bad());
+    }
     Ok(ManagedBooking {
         id: text_of(data, "id")
             .filter(|text| !text.is_empty())
             .ok_or_else(bad)?
             .to_owned(),
-        number: text_of(data, "number").ok_or_else(bad)?.to_owned(),
-        state: text_of(data, "state").ok_or_else(bad)?.to_owned(),
+        number: number.to_owned(),
+        state: state.to_owned(),
+        version,
         hotel_id: text_of(hotel, "id").ok_or_else(bad)?.to_owned(),
         hotel_name: text_of(hotel, "name").ok_or_else(bad)?.to_owned(),
         hotel_address: text_of(hotel, "address").ok_or_else(bad)?.to_owned(),
@@ -1077,8 +1209,8 @@ fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
         guest_name: text_of(guest, "name").ok_or_else(bad)?.to_owned(),
         guest_email: text_of(guest, "email").ok_or_else(bad)?.to_owned(),
         currency: text_of(data, "currency").ok_or_else(bad)?.to_owned(),
-        total: amount_of(data, "total").ok_or_else(bad)?,
-        payment_state: text_of(data, "paymentState").ok_or_else(bad)?.to_owned(),
+        total: nonneg_of(data, "total").ok_or_else(bad)?,
+        payment_state: payment_state.to_owned(),
         rooms,
         purchases: Purchases {
             new_work: flag_of(purchases, "newWork")?,
@@ -1086,10 +1218,10 @@ fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
             history: flag_of(purchases, "history")?,
         },
         editable_rates,
-        refund_state: opt_text_of(data, "refundState")?,
+        refund_state: refund_state_of(data, "refundState")?,
         refunds,
         documents,
-        due_at_hotel: amount_of(data, "dueAtHotel").ok_or_else(bad)?,
+        due_at_hotel: nonneg_of(data, "dueAtHotel").ok_or_else(bad)?,
         pending_change,
     })
 }
@@ -1164,10 +1296,7 @@ fn receipt_of(
         .ok_or_else(bad)?;
     let version = amount_of(data, "version").filter(|value| *value >= 1).ok_or_else(bad)?;
     let state = text_of(data, "state").ok_or_else(bad)?;
-    if !matches!(
-        state,
-        "confirmed" | "payment_pending" | "expired" | "refund_review" | "cancelled"
-    ) {
+    if !booking_state_ok(state) {
         return Err(bad());
     }
     let currency = text_of(data, "currency").ok_or_else(bad)?;
@@ -1176,7 +1305,7 @@ fn receipt_of(
     }
     let total = amount_of(data, "total").filter(|value| *value >= 0).ok_or_else(bad)?;
     let payment_state = text_of(data, "paymentState").ok_or_else(bad)?;
-    if !matches!(payment_state, "received" | "pay_at_hotel") {
+    if !payment_state_ok(payment_state) {
         return Err(bad());
     }
     let management_token = text_of(data, "managementToken")
@@ -1218,7 +1347,7 @@ fn receipt_of(
         attempt_token,
         checkout_url,
         expires_at,
-        refund_state: opt_text_of(data, "refundState")?,
+        refund_state: refund_state_of(data, "refundState")?,
     })
 }
 
@@ -1243,9 +1372,9 @@ fn change_quote_of(
     let expires_at = amount_of(proposal, "expiresAt")
         .filter(|value| *value > 0)
         .ok_or_else(bad)?;
-    let due_now = amount_of(proposal, "dueNow").ok_or_else(bad)?;
-    let refund = amount_of(proposal, "refund").ok_or_else(bad)?;
-    let fee = amount_of(proposal, "fee").ok_or_else(bad)?;
+    let due_now = nonneg_of(proposal, "dueNow").ok_or_else(bad)?;
+    let refund = nonneg_of(proposal, "refund").ok_or_else(bad)?;
+    let fee = nonneg_of(proposal, "fee").ok_or_else(bad)?;
     let rows = proposal
         .get("items")
         .ok_or_else(bad)?
@@ -1274,12 +1403,12 @@ fn change_quote_of(
         };
         let item = ChangeItem {
             stay_id,
-            old_total: amount_of(row, "oldTotal").ok_or_else(bad)?,
-            new_total: amount_of(row, "newTotal").ok_or_else(bad)?,
-            fee: amount_of(row, "fee").ok_or_else(bad)?,
-            due_at_hotel: amount_of(row, "dueAtHotel").ok_or_else(bad)?,
-            due_now: amount_of(row, "dueNow").ok_or_else(bad)?,
-            refund: amount_of(row, "refund").ok_or_else(bad)?,
+            old_total: nonneg_of(row, "oldTotal").ok_or_else(bad)?,
+            new_total: nonneg_of(row, "newTotal").ok_or_else(bad)?,
+            fee: nonneg_of(row, "fee").ok_or_else(bad)?,
+            due_at_hotel: nonneg_of(row, "dueAtHotel").ok_or_else(bad)?,
+            due_now: nonneg_of(row, "dueNow").ok_or_else(bad)?,
+            refund: nonneg_of(row, "refund").ok_or_else(bad)?,
             quote,
         };
         sum_now = sum_now.checked_add(item.due_now).ok_or_else(bad)?;
@@ -1314,7 +1443,7 @@ fn change_receipt_of(
         return Err(bad());
     }
     let state = text_of(data, "state")
-        .filter(|text| !text.is_empty())
+        .filter(|text| !text.is_empty() && booking_state_ok(text))
         .ok_or_else(bad)?.to_owned();
     let checkout_url = opt_text_of(data, "checkoutUrl")?;
     if checkout_url
@@ -1329,9 +1458,19 @@ fn change_receipt_of(
     };
     let expires_at = match data.get("expiresAt") {
         None | Some(Value::Null) => None,
-        Some(Value::Number(_)) => Some(amount_of(data, "expiresAt").ok_or_else(bad)?),
+        Some(Value::Number(_)) => Some(
+            amount_of(data, "expiresAt")
+                .filter(|value| *value > 0)
+                .ok_or_else(bad)?,
+        ),
         Some(_) => return Err(bad()),
     };
+    if attempt_token.is_some() != expires_at.is_some() {
+        return Err(bad());
+    }
+    if state == "payment_pending" && (attempt_token.is_none() || checkout_url.is_none()) {
+        return Err(bad());
+    }
     Ok(ChangeReceipt {
         id: booking_id.to_owned(),
         number: booking_number.to_owned(),
@@ -1378,7 +1517,16 @@ pub trait BookingPort: Send + Sync {
         token: &'a str,
         kind: ChangeKind,
         proposal_token: &'a str,
+        version: i64,
         key: &'a str,
+        booking_id: &'a str,
+        booking_number: &'a str,
+    ) -> Fut<'a, ChangeReceipt>;
+    fn cancel_booking<'a>(
+        &'a self,
+        token: &'a str,
+        key: &'a str,
+        version: i64,
         booking_id: &'a str,
         booking_number: &'a str,
     ) -> Fut<'a, ChangeReceipt>;
@@ -1404,7 +1552,12 @@ fn map_status(status: u16, body: &str) -> BookingError {
     match status {
         401 | 403 => BookingError::Unauthorized,
         404 => BookingError::NotFound,
-        400 | 409 | 422 => BookingError::Invalid(if text.is_empty() {
+        409 => BookingError::Conflict(if text.is_empty() {
+            code.unwrap_or_else(|| format!("http {status}"))
+        } else {
+            text
+        }),
+        400 | 422 => BookingError::Invalid(if text.is_empty() {
             code.unwrap_or_else(|| format!("http {status}"))
         } else {
             text
@@ -1786,6 +1939,7 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
         token: &'a str,
         kind: ChangeKind,
         proposal_token: &'a str,
+        version: i64,
         key: &'a str,
         booking_id: &'a str,
         booking_number: &'a str,
@@ -1799,6 +1953,7 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
                 || proposal_token
                     .chars()
                     .any(|ch| ch.is_whitespace() || ch.is_control())
+                || version < 1
             {
                 return Err(invalid("Review a new proposal."));
             }
@@ -1813,13 +1968,48 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
             if booking_id.is_empty() || booking_number.is_empty() {
                 return Err(invalid("booking reference is required"));
             }
-            let body = serde_json::json!({ "proposalToken": proposal_token });
+            let body = serde_json::json!({
+                "proposalToken": proposal_token,
+                "version": version
+            });
             let action = match kind {
                 ChangeKind::Change => "change-confirm",
                 ChangeKind::Cancel => "cancel-confirm",
             };
             let reply = self
                 .post(action, &body.to_string(), Some(token), Some(key), None)?
+                .ok_or_else(bad)?;
+            change_receipt_of(&data_of(&reply.body)?, booking_id, booking_number)
+        })
+    }
+
+    fn cancel_booking<'a>(
+        &'a self,
+        token: &'a str,
+        key: &'a str,
+        version: i64,
+        booking_id: &'a str,
+        booking_number: &'a str,
+    ) -> Fut<'a, ChangeReceipt> {
+        Box::pin(async move {
+            if !valid_link(token) {
+                return Err(invalid("Enter the private booking link token."));
+            }
+            if key.is_empty()
+                || key.len() > 200
+                || key.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                return Err(invalid("a valid cancellation key is required"));
+            }
+            if version < 1 {
+                return Err(invalid("Review the booking, then try again."));
+            }
+            if booking_id.is_empty() || booking_number.is_empty() {
+                return Err(invalid("booking reference is required"));
+            }
+            let body = serde_json::json!({ "version": version });
+            let reply = self
+                .post("cancel", &body.to_string(), Some(token), Some(key), None)?
                 .ok_or_else(bad)?;
             change_receipt_of(&data_of(&reply.body)?, booking_id, booking_number)
         })

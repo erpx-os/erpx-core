@@ -8,10 +8,10 @@ use erpx_client::new_intent_nonce;
 
 use crate::port::{
     BookingError, BookingPort, ChangeKind, ChangeQuote, ChangeReceipt, DocumentEntry, DocumentRow,
-    EditRoom, Guest, GuestDocument, HistoryRow, Hotel, HotelRecord, ManageRate, ManagedBooking,
-    ManagedRoom,
-    PaymentStatus, Purchases, Quote, QuoteGrant, QuoteLine, Receipt, ReserveIn, RoomChoice,
-    SearchInput, check_room, uuid_key, validate_guest, validate_recover, validate_search,
+    EditRoom, Guest, GuestDocument, HistoryRow, Hotel, HotelImage, HotelRecord, ManageRate,
+    ManagedBooking, ManagedRoom, PaymentStatus, Purchases, Quote, QuoteGrant, QuoteLine, Receipt,
+    ReserveIn, RoomChoice, RoomContent, SearchInput, check_room, plus_days, uuid_key,
+    validate_guest, validate_recover, validate_search,
 };
 
 const CSS: &str = include_str!("booking.css");
@@ -69,6 +69,7 @@ pub fn error_line(error: &BookingError) -> String {
         BookingError::NotFound => "That booking record was not found.".to_owned(),
         BookingError::Unavailable(message) => message.clone(),
         BookingError::Invalid(message) => message.clone(),
+        BookingError::Conflict(message) => message.clone(),
     }
 }
 
@@ -181,6 +182,36 @@ pub fn pick_hotel(hotels: &[Hotel], id: &str) -> Pick {
     }
 }
 
+pub fn media_href(slug: &str, publication_id: &str) -> Option<String> {
+    let link_ok = |value: &str| {
+        !value.is_empty()
+            && value.encode_utf16().count() <= 200
+            && !value
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+    };
+    if !link_ok(slug) || !link_ok(publication_id) {
+        return None;
+    }
+    Some(format!(
+        "/api/public/holdings/{}/media-publications/{}/content",
+        escape(slug),
+        escape(publication_id)
+    ))
+}
+
+pub fn room_content_of<'a>(hotel: &'a Hotel, type_id: &str) -> Option<&'a RoomContent> {
+    hotel.rooms.iter().find(|room| room.type_id == type_id)
+}
+
+pub fn content_line(room: &RoomContent) -> String {
+    let size = room
+        .size_sqm
+        .map(|value| format!("{value} m²"))
+        .unwrap_or_default();
+    join_bits(&[&room.beds, &size, &room.amenities])
+}
+
 pub fn nights_total(room: &ManagedRoom) -> i64 {
     room.nights
         .iter()
@@ -205,6 +236,58 @@ pub fn history_row(row: &HistoryRow) -> Row {
 
 pub fn show_history(booking: &ManagedBooking) -> bool {
     booking.purchases.history && !booking.history.is_empty()
+}
+
+pub fn can_cancel_all(booking: &ManagedBooking) -> bool {
+    booking.purchases.settle_existing
+        && booking
+            .rooms
+            .iter()
+            .any(|room| room.state == "reserved")
+}
+
+pub fn polls(status: &PaymentStatus) -> bool {
+    let pending_payment = matches!(status.state.as_str(), "payment_pending" | "expired");
+    let pending_refund = (status.state == "refund_review" || status.refund_state.is_some())
+        && status.refund_state.as_deref() != Some("succeeded");
+    pending_payment || pending_refund
+}
+
+pub fn pin_ok(first: &PaymentStatus, next: &PaymentStatus) -> bool {
+    first.number == next.number
+        && first.hotel_id == next.hotel_id
+        && first.attempt_token == next.attempt_token
+}
+
+pub fn auto_poll(error: &BookingError) -> bool {
+    *error != BookingError::Unauthorized
+}
+
+pub fn pay_title(status: &PaymentStatus) -> &'static str {
+    match status.state.as_str() {
+        "payment_pending" => "Waiting for payment",
+        "expired" => "Payment period expired",
+        "refund_review" => "Payment needs review",
+        "confirmed" => "Booking confirmed",
+        "cancelled" => "Booking cancelled",
+        _ => "Checking booking status",
+    }
+}
+
+pub fn pay_note(status: &PaymentStatus) -> &'static str {
+    match status.state.as_str() {
+        "payment_pending" => {
+            "Your room is held for 30 minutes. Complete payment in Stripe Checkout."
+        }
+        "confirmed" if status.payment_state == "received" => {
+            "Payment confirmed. A confirmation email and private management link are on the way."
+        }
+        "confirmed" => "Your room is reserved. Pay the balance at the hotel.",
+        "refund_review" => {
+            "The hold expired before payment confirmation. Finance will review a refund."
+        }
+        _ => "The reservation is no longer held.",
+    }
 }
 
 pub fn pending_attempt(booking: &ManagedBooking) -> Option<&str> {
@@ -343,6 +426,138 @@ pub fn edit_of(
     })
 }
 
+pub fn check_edit_bounds(
+    room: &ManagedRoom,
+    edit: &EditRoom,
+    new_work: bool,
+) -> Result<(), BookingError> {
+    if new_work {
+        return Ok(());
+    }
+    let Some(choice) = &edit.room else {
+        return Ok(());
+    };
+    if choice.arrival < room.arrival || choice.departure > room.departure {
+        return Err(BookingError::Invalid(
+            "Existing bookings can only be shortened or cancelled. Contact the hotel for other changes."
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn refund_label(state: &str) -> &'static str {
+    match state {
+        "requested" => "Awaiting independent approval",
+        "approved" => "Refund approved",
+        "requires_action" => "Waiting for bank details",
+        "processing" => "Refund in progress",
+        "succeeded" => "Refund completed",
+        "failed" => "Refund failed; hotel review required",
+        _ => "Refund status unknown; hotel review required",
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn now_ms() -> i64 {
+    0
+}
+
+pub fn proposal_expired(expires_at: i64, now: i64) -> bool {
+    now > 0 && expires_at <= now
+}
+
+pub fn doc_date(created_at: i64) -> String {
+    if created_at <= 0 {
+        return String::new();
+    }
+    plus_days("1970-01-01", created_at.div_euclid(86_400_000)).unwrap_or_default()
+}
+
+pub fn entry_line(entry: &DocumentEntry, currency: &str) -> String {
+    format!(
+        "Net {} · Service {} · Tax {}",
+        money(entry.net, currency),
+        money(entry.service, currency),
+        money(entry.tax, currency)
+    )
+}
+
+fn esc_html(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub fn doc_filename(document: &GuestDocument) -> String {
+    let stem: String = document
+        .number
+        .chars()
+        .map(|ch| {
+            if ch == '/' || ch == '\\' || ch.is_control() {
+                '-'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let stem = stem.trim().trim_matches('.');
+    if stem.is_empty() {
+        "document.html".to_owned()
+    } else {
+        format!("{stem}.html")
+    }
+}
+
+pub fn doc_html(document: &GuestDocument) -> String {
+    let mut rows = String::new();
+    for entry in &document.entries {
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc_html(&entry.date),
+            esc_html(&entry.description),
+            esc_html(&money(entry.net, &document.currency)),
+            esc_html(&money(entry.service, &document.currency)),
+            esc_html(&money(entry.tax, &document.currency)),
+            esc_html(&money(entry.total, &document.currency)),
+        ));
+    }
+    format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{}</title><style>body{{font:16px system-ui;max-width:900px;margin:40px auto;padding:20px;color:#203631}}table{{width:100%;border-collapse:collapse}}th,td{{text-align:left;padding:12px;border-bottom:1px solid #ddd}}td:last-child{{text-align:right}}@media print{{body{{margin:0}}}}</style><h1>{}</h1><h2>{} · {}</h2><p>{} · {} · {}</p><table><thead><tr><th>Date</th><th>Description</th><th>Net</th><th>Service</th><th>Tax</th><th>Total</th></tr></thead><tbody>{}</tbody></table><h2>Total {}</h2><p>Balance due at issue {}</p><p>Use your browser's Print command to print or save as PDF.</p></html>",
+        esc_html(&document.number),
+        esc_html(&document.hotel),
+        esc_html(&document.kind),
+        esc_html(&document.number),
+        esc_html(&document.date),
+        esc_html(&document.guest),
+        esc_html(&document.guest_account),
+        rows,
+        esc_html(&money(document.amount, &document.currency)),
+        esc_html(&money(document.due_at_issue, &document.currency)),
+    )
+}
+
+pub fn doc_href(document: &GuestDocument) -> String {
+    format!("data:text/html;charset=utf-8,{}", escape(&doc_html(document)))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sel {
     pub room: RoomChoice,
@@ -433,11 +648,42 @@ fn not_found(title: &str) -> Element {
     }
 }
 
-fn hotel_view(record: &HotelRecord) -> Element {
+#[component]
+fn Gallery(slug: String, images: Vec<HotelImage>, compact: bool) -> Element {
+    let mut shown = use_signal(|| 0usize);
+    let valid: Vec<(String, HotelImage)> = images
+        .iter()
+        .filter_map(|image| media_href(&slug, &image.publication_id).map(|href| (href, image.clone())))
+        .collect();
+    let index = shown.read().min(valid.len().saturating_sub(1));
+    rsx! {
+        if let Some((href, image)) = valid.get(index) {
+            figure { class: if compact { "bk-gallery bk-gallery-compact" } else { "bk-gallery" },
+                img { src: "{href}", alt: "{image.alt}", loading: "lazy" }
+                if valid.len() > 1 {
+                    figcaption { class: "bk-gallery-thumbs",
+                        for (seen, (_, thumb)) in valid.iter().enumerate() {
+                            button {
+                                class: "bk-gallery-thumb",
+                                aria_label: "{thumb.alt}",
+                                aria_pressed: if seen == index { "true" } else { "false" },
+                                onclick: move |_| shown.set(seen),
+                                "{seen + 1}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn hotel_view(record: &HotelRecord, slug: &str) -> Element {
     let hotel = &record.hotel;
     let check = join_bits(&[&hotel.check_in, &hotel.check_out, &hotel.timezone]);
     rsx! {
         div {
+            Gallery { slug: slug.to_owned(), images: hotel.images.clone(), compact: false }
             h2 { class: "bk-h2", "{hotel.name}" }
             p { class: "bk-muted", "{hotel.description}" }
             dl { class: "bk-fields",
@@ -450,8 +696,12 @@ fn hotel_view(record: &HotelRecord) -> Element {
                 for room in &hotel.rooms {
                     div { class: "bk-row-static",
                         div {
+                            Gallery { slug: slug.to_owned(), images: room.images.clone(), compact: true }
                             div { class: "bk-row-title", "{room.type_id}" }
                             div { class: "bk-row-sub", "{room.description}" }
+                            if !content_line(room).is_empty() {
+                                div { class: "bk-row-sub", "{content_line(room)}" }
+                            }
                         }
                     }
                 }
@@ -549,6 +799,8 @@ fn receipt_view(receipt: &Receipt, slug: &str) -> Element {
 
 fn payment_view(status: &PaymentStatus, slug: &str) -> Element {
     rsx! {
+        h3 { class: "bk-h3", "{pay_title(status)} · {status.number}" }
+        p { class: "bk-muted", "{pay_note(status)}" }
         dl { class: "bk-fields",
             div { class: "bk-field", dt { "Booking" } dd { "{status.number}" } }
             div { class: "bk-field", dt { "Hotel" } dd { "{status.hotel_name}" } }
@@ -581,10 +833,19 @@ struct EditDraft {
 struct ConfirmCall {
     kind: ChangeKind,
     proposal_token: String,
+    version: i64,
     key: String,
     booking_id: String,
     booking_number: String,
     refund: i64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct CancelCall {
+    key: String,
+    version: i64,
+    booking_id: String,
+    booking_number: String,
 }
 
 fn drafts_for(booking: &ManagedBooking, selected: &[String]) -> Vec<EditDraft> {
@@ -593,19 +854,19 @@ fn drafts_for(booking: &ManagedBooking, selected: &[String]) -> Vec<EditDraft> {
         if !selected.contains(&room.id) {
             continue;
         }
-        let rate = booking
+        let Some(rate) = booking
             .editable_rates
             .iter()
             .find(|seen| seen.id == room.rate_id)
-            .or_else(|| booking.editable_rates.first());
+        else {
+            continue;
+        };
         drafts.push(EditDraft {
             stay_id: room.id.clone(),
             arrival: room.arrival.clone(),
             departure: room.departure.clone(),
-            rate_id: rate.map(|seen| seen.id.clone()).unwrap_or_else(|| room.rate_id.clone()),
-            type_id: rate
-                .map(|seen| seen.type_id.clone())
-                .unwrap_or_else(|| room.type_id.clone()),
+            rate_id: rate.id.clone(),
+            type_id: rate.type_id.clone(),
         });
     }
     drafts
@@ -670,6 +931,7 @@ fn ManageDetail(
                         &confirm_token,
                         call.kind,
                         &call.proposal_token,
+                        call.version,
                         &call.key,
                         &call.booking_id,
                         &call.booking_number,
@@ -689,6 +951,30 @@ fn ManageDetail(
         async move {
             match pending_intent.read().clone() {
                 Some(attempt) => Some(p.payment_status(&attempt, Some(&pending_hotel)).await),
+                None => None,
+            }
+        }
+    });
+    let mut cancel_intent = use_signal(|| None::<CancelCall>);
+    let mut cancel_pending = use_signal(|| None::<CancelCall>);
+    let mut cancel_armed = use_signal(|| false);
+    let cancel_port = port.clone();
+    let cancel_token = token.clone();
+    let cancel_res = use_resource(move || {
+        let p = cancel_port.clone();
+        let cancel_token = cancel_token.clone();
+        async move {
+            match cancel_intent.read().clone() {
+                Some(call) => Some(
+                    p.cancel_booking(
+                        &cancel_token,
+                        &call.key,
+                        call.version,
+                        &call.booking_id,
+                        &call.booking_number,
+                    )
+                    .await,
+                ),
                 None => None,
             }
         }
@@ -729,7 +1015,24 @@ fn ManageDetail(
     let pending_waiting = pending_intent.read().is_some() && pending_state.is_none();
     let quote_waiting = quote_intent.read().is_some() && quote_state.is_none();
     let confirm_waiting = confirm_intent.read().is_some() && confirm_state.is_none();
-    let busy = quote_waiting || confirm_waiting || pending_waiting;
+    let cancel_got = cancel_res.read();
+    let cancel_state: Option<Option<Result<ChangeReceipt, BookingError>>> = (*cancel_got).clone();
+    let cancel_receipt: Option<ChangeReceipt> = match &cancel_state {
+        Some(Some(Ok(done))) => Some(done.clone()),
+        _ => None,
+    };
+    let cancel_error: Option<BookingError> = match &cancel_state {
+        Some(Some(Err(error))) => Some(error.clone()),
+        _ => None,
+    };
+    let cancel_waiting = cancel_intent.read().is_some() && cancel_state.is_none();
+    let cancel_armed_now = cancel_armed.read().clone();
+    let busy = quote_waiting || confirm_waiting || pending_waiting || cancel_waiting;
+    let confirm_conflict = matches!(confirm_error, Some(BookingError::Conflict(_)));
+    let cancel_conflict = matches!(cancel_error, Some(BookingError::Conflict(_)));
+    let proposal_is_expired = proposal
+        .as_ref()
+        .is_some_and(|quoted| proposal_expired(quoted.expires_at, now_ms()));
     let editor_now = editor.read().clone();
     let toggle = Callback::new(move |id: String| {
         let mut next = selected.read().clone();
@@ -780,7 +1083,19 @@ fn ManageDetail(
                 return;
             };
             match edit_of(room, rate, &draft.arrival, &draft.departure) {
-                Ok(edit) => items.push(edit),
+                Ok(edit) => {
+                    match check_edit_bounds(
+                        room,
+                        &edit,
+                        booking_for_review.purchases.new_work,
+                    ) {
+                        Ok(()) => items.push(edit),
+                        Err(error) => {
+                            local_error.set(Some(error_line(&error)));
+                            return;
+                        }
+                    }
+                }
                 Err(error) => {
                     local_error.set(Some(error_line(&error)));
                     return;
@@ -803,10 +1118,17 @@ fn ManageDetail(
             local_error.set(Some("Review a new proposal.".to_owned()));
             return;
         };
+        if proposal_expired(quoted.expires_at, now_ms()) {
+            local_error.set(Some(
+                "This proposal has expired. Go back and review a new proposal.".to_owned(),
+            ));
+            return;
+        }
         let call = match confirm_pending.read().clone() {
             Some(existing) => {
                 if existing.kind != quoted.kind
                     || existing.proposal_token != quoted.token
+                    || existing.version != quoted.version
                     || existing.booking_id != booking_for_confirm.id
                     || existing.booking_number != booking_for_confirm.number
                 {
@@ -822,6 +1144,7 @@ fn ManageDetail(
                 Some(key) => ConfirmCall {
                     kind: quoted.kind,
                     proposal_token: quoted.token.clone(),
+                    version: quoted.version,
                     key,
                     booking_id: booking_for_confirm.id.clone(),
                     booking_number: booking_for_confirm.number.clone(),
@@ -876,6 +1199,9 @@ fn ManageDetail(
         confirm_intent.set(None);
         quote_intent.set(None);
         pending_intent.set(None);
+        cancel_pending.set(None);
+        cancel_intent.set(None);
+        cancel_armed.set(false);
         editor.set(None);
         drafts.set(Vec::new());
         selected.set(Vec::new());
@@ -886,6 +1212,8 @@ fn ManageDetail(
         b.restart();
         let mut c = pending_res;
         c.restart();
+        let mut d = cancel_res;
+        d.restart();
         refresh.call(());
     });
     let booking_for_pending = booking.clone();
@@ -897,13 +1225,100 @@ fn ManageDetail(
             r.restart();
         }
     });
+    let on_arm_cancel_all = Callback::new(move |_: ()| {
+        local_error.set(None);
+        cancel_armed.set(true);
+    });
+    let on_disarm_cancel_all = Callback::new(move |_: ()| {
+        cancel_armed.set(false);
+    });
+    let booking_for_cancel_all = booking.clone();
+    let on_cancel_all = Callback::new(move |_: ()| {
+        let call = match cancel_pending.read().clone() {
+            Some(existing) => {
+                if existing.booking_id != booking_for_cancel_all.id
+                    || existing.booking_number != booking_for_cancel_all.number
+                    || existing.version != booking_for_cancel_all.version
+                {
+                    local_error.set(Some(
+                        "Recover the original cancellation before cancelling again."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+                existing
+            }
+            None => match new_intent_nonce().and_then(|nonce| uuid_key(&nonce)) {
+                Some(key) => CancelCall {
+                    key,
+                    version: booking_for_cancel_all.version,
+                    booking_id: booking_for_cancel_all.id.clone(),
+                    booking_number: booking_for_cancel_all.number.clone(),
+                },
+                None => {
+                    local_error.set(Some(
+                        "Secure request key is unavailable. Reload the page, then try again."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+            },
+        };
+        local_error.set(None);
+        cancel_armed.set(false);
+        cancel_pending.set(Some(call.clone()));
+        cancel_intent.set(Some(call));
+        let mut r = cancel_res;
+        r.restart();
+    });
+    let on_recover_cancel = Callback::new(move |_: ()| {
+        let Some(call) = cancel_pending.read().clone() else {
+            return;
+        };
+        local_error.set(None);
+        cancel_intent.set(Some(call));
+        let mut r = cancel_res;
+        r.restart();
+    });
+    let on_discard_cancel = Callback::new(move |_: ()| {
+        cancel_pending.set(None);
+        cancel_intent.set(None);
+        local_error.set(None);
+        let mut r = cancel_res;
+        r.restart();
+    });
     let selected_now = selected.read().clone();
     let drafts_now = drafts.read().clone();
     let error_now = local_error.read().clone();
     let can_change = !booking.editable_rates.is_empty()
         && (booking.purchases.new_work || booking.purchases.settle_existing);
     let can_cancel = booking.purchases.settle_existing;
-    let blocked = busy || pending_call.is_some() || booking.pending_change.is_some();
+    let cancel_all_now = can_cancel_all(&booking);
+    let cancel_pending_now = cancel_pending.read().clone();
+    let blocked =
+        busy || pending_call.is_some() || booking.pending_change.is_some() || cancel_pending_now.is_some();
+    let draft_bounds: Vec<(String, String, String, String)> = drafts_now
+        .iter()
+        .map(|draft| {
+            let room = booking.rooms.iter().find(|seen| seen.id == draft.stay_id);
+            let arrival_min = if booking.purchases.new_work {
+                String::new()
+            } else {
+                room.map(|seen| seen.arrival.clone()).unwrap_or_default()
+            };
+            let departure_max = if booking.purchases.new_work {
+                String::new()
+            } else {
+                room.map(|seen| seen.departure.clone()).unwrap_or_default()
+            };
+            (
+                arrival_min,
+                plus_days(&draft.departure, -1).unwrap_or_default(),
+                plus_days(&draft.arrival, 1).unwrap_or_default(),
+                departure_max,
+            )
+        })
+        .collect();
     rsx! {
         div {
             h2 { class: "bk-h2", "{booking.number} · {booking.hotel_name}" }
@@ -973,12 +1388,70 @@ fn ManageDetail(
             }
             if pending_call.is_some() && receipt.is_none() {
                 div { class: "bk-notice", role: "alert",
-                    p { "The result of your original confirmation is uncertain. Recover it before making other changes." }
+                    if confirm_conflict {
+                        p { "The booking changed since this proposal. Refresh the booking and review a new proposal before confirming again." }
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            onclick: move |_| on_refresh_close.call(()),
+                            "Refresh booking"
+                        }
+                    } else {
+                        p { "The result of your original confirmation is uncertain. Recover it before making other changes." }
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            disabled: confirm_waiting,
+                            onclick: move |_| on_recover_confirm.call(()),
+                            "Recover original confirmation"
+                        }
+                    }
+                }
+            }
+            if let Some(_done) = &cancel_receipt {
+                div { class: "bk-notice", role: "status",
+                    p { "Your booking has been cancelled." }
                     button {
                         class: "bk-btn bk-btn-ghost",
-                        disabled: confirm_waiting,
-                        onclick: move |_| on_recover_confirm.call(()),
-                        "Recover original confirmation"
+                        onclick: move |_| on_refresh_close.call(()),
+                        "Refresh booking"
+                    }
+                }
+            }
+            if cancel_pending_now.is_some() && cancel_receipt.is_none() {
+                div { class: "bk-notice", role: "alert",
+                    if cancel_conflict {
+                        p { "The booking changed since this cancellation. Refresh the booking before cancelling again." }
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            onclick: move |_| on_refresh_close.call(()),
+                            "Refresh booking"
+                        }
+                    } else {
+                        p { "The result of your original cancellation is uncertain. Recover it before making other changes." }
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            disabled: cancel_waiting,
+                            onclick: move |_| on_recover_cancel.call(()),
+                            "Recover original cancellation"
+                        }
+                    }
+                }
+            }
+            if let Some(error) = &cancel_error {
+                div {
+                    p { class: "bk-error", role: "alert", "{error_line(error)}" }
+                    if matches!(error, BookingError::Invalid(_)) {
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            onclick: move |_| on_discard_cancel.call(()),
+                            "Discard and start over"
+                        }
+                    }
+                    if cancel_conflict {
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            onclick: move |_| on_refresh_close.call(()),
+                            "Refresh booking"
+                        }
                     }
                 }
             }
@@ -993,6 +1466,13 @@ fn ManageDetail(
                             class: "bk-btn bk-btn-ghost",
                             onclick: move |_| on_discard_confirm.call(()),
                             "Discard and start over"
+                        }
+                    }
+                    if confirm_conflict {
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            onclick: move |_| on_refresh_close.call(()),
+                            "Refresh booking"
                         }
                     }
                 }
@@ -1023,7 +1503,29 @@ fn ManageDetail(
                     }
                 }
             }
-            if editor_now.is_none() && receipt.is_none() {
+            if cancel_armed_now && editor_now.is_none() && receipt.is_none() && cancel_receipt.is_none() {
+                div { class: "bk-notice", role: "alert",
+                    p { "Cancel the entire booking? Reserved rooms will be cancelled according to their accepted cancellation terms." }
+                    div { class: "bk-actions",
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            onclick: move |_| on_disarm_cancel_all.call(()),
+                            "Keep booking"
+                        }
+                        button {
+                            class: "bk-btn",
+                            disabled: cancel_waiting,
+                            onclick: move |_| on_cancel_all.call(()),
+                            if cancel_waiting {
+                                "Cancelling…"
+                            } else {
+                                "Cancel entire booking"
+                            }
+                        }
+                    }
+                }
+            }
+            if editor_now.is_none() && receipt.is_none() && cancel_receipt.is_none() && !cancel_armed_now {
                 div { class: "bk-actions",
                     button {
                         class: "bk-btn",
@@ -1036,6 +1538,12 @@ fn ManageDetail(
                         disabled: blocked || selected_now.is_empty() || !can_cancel,
                         onclick: move |_| on_open_cancel.call(()),
                         "Cancel selected rooms"
+                    }
+                    button {
+                        class: "bk-btn bk-btn-ghost",
+                        disabled: blocked || !cancel_all_now,
+                        onclick: move |_| on_arm_cancel_all.call(()),
+                        "Cancel entire booking"
                     }
                     button {
                         class: "bk-btn bk-btn-ghost",
@@ -1065,6 +1573,9 @@ fn ManageDetail(
                         div { class: "bk-field", dt { "Refund to request" } dd { "{money(quoted.refund, &booking.currency)}" } }
                     }
                     p { class: "bk-muted", "Refunds need independent approval. Cancelled rooms are released immediately." }
+                    if proposal_is_expired {
+                        p { class: "bk-error", role: "alert", "This proposal has expired. Go back and review a new proposal." }
+                    }
                     if let Some(error) = &quote_error {
                         p { class: "bk-error", role: "alert", "{error_line(error)}" }
                     }
@@ -1077,7 +1588,7 @@ fn ManageDetail(
                         }
                         button {
                             class: "bk-btn",
-                            disabled: confirm_waiting || pending_call.is_some(),
+                            disabled: confirm_waiting || pending_call.is_some() || proposal_is_expired,
                             onclick: move |_| on_confirm.call(()),
                             if confirm_waiting {
                                 "Confirming…"
@@ -1105,6 +1616,8 @@ fn ManageDetail(
                                             class: "bk-input",
                                             r#type: "date",
                                             required: true,
+                                            min: "{draft_bounds[index].0}",
+                                            max: "{draft_bounds[index].1}",
                                             disabled: busy || pending_call.is_some(),
                                             value: "{draft.arrival}",
                                             oninput: move |event| {
@@ -1124,6 +1637,8 @@ fn ManageDetail(
                                             class: "bk-input",
                                             r#type: "date",
                                             required: true,
+                                            min: "{draft_bounds[index].2}",
+                                            max: "{draft_bounds[index].3}",
                                             disabled: busy || pending_call.is_some(),
                                             value: "{draft.departure}",
                                             oninput: move |event| {
@@ -1206,7 +1721,7 @@ fn ManageDetail(
                         div { class: "bk-row-static",
                             div {
                                 div { class: "bk-row-title", "{money(refund.amount_minor, &booking.currency)}" }
-                                div { class: "bk-row-sub", "{refund.state} · {refund.reason}" }
+                                div { class: "bk-row-sub", "{join_bits(&[refund_label(&refund.state), refund.reason.as_str()])}" }
                             }
                         }
                     }
@@ -1253,7 +1768,7 @@ fn document_row_view(document: &DocumentRow, open_doc: Callback<String>) -> Elem
             onclick: move |_| open_doc.call(id.clone()),
             div {
                 div { class: "bk-row-title", "{document.kind}" }
-                div { class: "bk-row-sub", "{document.id}" }
+                div { class: "bk-row-sub", "{doc_date(document.created_at)}" }
             }
         }
     }
@@ -1266,14 +1781,20 @@ fn document_view(document: &GuestDocument) -> Element {
             dl { class: "bk-fields",
                 div { class: "bk-field", dt { "Hotel" } dd { "{document.hotel}" } }
                 div { class: "bk-field", dt { "Guest" } dd { "{document.guest}" } }
+                if !document.guest_account.is_empty() {
+                    div { class: "bk-field", dt { "Guest account" } dd { "{document.guest_account}" } }
+                }
                 div { class: "bk-field", dt { "Date" } dd { "{document.date}" } }
                 div { class: "bk-field", dt { "Amount" } dd { "{money(document.amount, &document.currency)}" } }
                 div { class: "bk-field", dt { "Due at issue" } dd { "{money(document.due_at_issue, &document.currency)}" } }
             }
             div { class: "bk-rows",
                 for entry in &document.entries {
-                    {entry_row_view(entry)}
+                    {entry_row_view(entry, &document.currency)}
                 }
+            }
+            div { class: "bk-actions",
+                a { class: "bk-btn", href: "{doc_href(document)}", download: "{doc_filename(document)}", "Download document" }
             }
         }
     }
@@ -1291,13 +1812,14 @@ fn history_row_view(row: &HistoryRow) -> Element {
     }
 }
 
-fn entry_row_view(entry: &DocumentEntry) -> Element {
+fn entry_row_view(entry: &DocumentEntry, currency: &str) -> Element {
     let row = entry_row(entry);
     rsx! {
         div { class: "bk-row-static",
             div {
                 div { class: "bk-row-title", "{row.title}" }
                 div { class: "bk-row-sub", "{row.sub}" }
+                div { class: "bk-row-sub", "{entry_line(entry, currency)}" }
             }
             div { class: "bk-row-amount", "{row.amount}" }
         }
@@ -1602,6 +2124,17 @@ fn SelForm(
         let mut r = quote_res;
         r.restart();
     });
+    let on_refresh_quote = Callback::new(move |_: ()| {
+        reserve_pending.set(None);
+        reserve_intent.set(None);
+        quote_intent.set(None);
+        agreed.set(false);
+        local_error.set(None);
+        let mut a = reserve_res;
+        a.restart();
+        let mut b = quote_res;
+        b.restart();
+    });
     let on_new = Callback::new(move |_: ()| {
         reserve_pending.set(None);
         reserve_intent.set(None);
@@ -1668,12 +2201,21 @@ fn SelForm(
                 }
                 if pending.is_some() {
                     div { class: "bk-notice", role: "alert",
-                        p { "The result of your original reservation is uncertain. Recover it before starting another request. Your newer details are retained." }
-                        button {
-                            class: "bk-btn bk-btn-ghost",
-                            disabled: reserve_waiting,
-                            onclick: move |_| on_recover.call(()),
-                            "Recover original reservation"
+                        if matches!(&reserve_error, Some(BookingError::Conflict(_))) {
+                            p { "The price changed since this quote. Refresh the quote and review the new price before continuing." }
+                            button {
+                                class: "bk-btn bk-btn-ghost",
+                                onclick: move |_| on_refresh_quote.call(()),
+                                "Refresh quote"
+                            }
+                        } else {
+                            p { "The result of your original reservation is uncertain. Recover it before starting another request. Your newer details are retained." }
+                            button {
+                                class: "bk-btn bk-btn-ghost",
+                                disabled: reserve_waiting,
+                                onclick: move |_| on_recover.call(()),
+                                "Recover original reservation"
+                            }
                         }
                     }
                 }
@@ -1688,6 +2230,13 @@ fn SelForm(
                                 class: "bk-btn bk-btn-ghost",
                                 onclick: move |_| on_discard.call(()),
                                 "Discard and start over"
+                            }
+                        }
+                        if matches!(error, BookingError::Conflict(_)) {
+                            button {
+                                class: "bk-btn bk-btn-ghost",
+                                onclick: move |_| on_refresh_quote.call(()),
+                                "Refresh quote"
                             }
                         }
                     }
@@ -1825,9 +2374,10 @@ fn OfferPanel(
     slug: String,
     property_id: String,
     offer: Quote,
+    content: Option<RoomContent>,
     cart: Signal<Vec<Sel>>,
 ) -> Element {
-    OfferForm(port.0, slug, property_id, offer, cart)
+    OfferForm(port.0, slug, property_id, offer, content, cart)
 }
 
 #[allow(non_snake_case)]
@@ -1836,6 +2386,7 @@ fn OfferForm(
     slug: String,
     property_id: String,
     offer: Quote,
+    content: Option<RoomContent>,
     mut cart: Signal<Vec<Sel>>,
 ) -> Element {
     let line = offer.lines.first().cloned();
@@ -1993,6 +2544,17 @@ fn OfferForm(
         let mut r = quote_res;
         r.restart();
     });
+    let on_refresh_quote = Callback::new(move |_: ()| {
+        reserve_pending.set(None);
+        reserve_intent.set(None);
+        quote_intent.set(None);
+        agreed.set(false);
+        local_error.set(None);
+        let mut a = reserve_res;
+        a.restart();
+        let mut b = quote_res;
+        b.restart();
+    });
     let on_new = Callback::new(move |_: ()| {
         reserve_pending.set(None);
         reserve_intent.set(None);
@@ -2056,6 +2618,15 @@ fn OfferForm(
     rsx! {
         div {
             {offer_row_view(&offer)}
+            if let Some(room_content) = &content {
+                Gallery { slug: slug.clone(), images: room_content.images.clone(), compact: true }
+                if !room_content.description.is_empty() {
+                    p { class: "bk-muted", "{room_content.description}" }
+                }
+                if !content_line(room_content).is_empty() {
+                    p { class: "bk-muted", "{content_line(room_content)}" }
+                }
+            }
             if let Some(receipt_now) = &receipt {
                 {receipt_view(receipt_now, &slug)}
                 div { class: "bk-actions",
@@ -2068,12 +2639,21 @@ fn OfferForm(
             } else {
                 if pending.is_some() {
                     div { class: "bk-notice", role: "alert",
-                        p { "The result of your original reservation is uncertain. Recover it before starting another request. Your newer details are retained." }
-                        button {
-                            class: "bk-btn bk-btn-ghost",
-                            disabled: reserve_waiting,
-                            onclick: move |_| on_recover.call(()),
-                            "Recover original reservation"
+                        if matches!(&reserve_error, Some(BookingError::Conflict(_))) {
+                            p { "The price changed since this quote. Refresh the quote and review the new price before continuing." }
+                            button {
+                                class: "bk-btn bk-btn-ghost",
+                                onclick: move |_| on_refresh_quote.call(()),
+                                "Refresh quote"
+                            }
+                        } else {
+                            p { "The result of your original reservation is uncertain. Recover it before starting another request. Your newer details are retained." }
+                            button {
+                                class: "bk-btn bk-btn-ghost",
+                                disabled: reserve_waiting,
+                                onclick: move |_| on_recover.call(()),
+                                "Recover original reservation"
+                            }
                         }
                     }
                 }
@@ -2088,6 +2668,13 @@ fn OfferForm(
                                 class: "bk-btn bk-btn-ghost",
                                 onclick: move |_| on_discard.call(()),
                                 "Discard and start over"
+                            }
+                        }
+                        if matches!(error, BookingError::Conflict(_)) {
+                            button {
+                                class: "bk-btn bk-btn-ghost",
+                                onclick: move |_| on_refresh_quote.call(()),
+                                "Refresh quote"
                             }
                         }
                     }
@@ -2350,13 +2937,13 @@ pub fn HotelRecord(
                     View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(record)) => rsx! {
-                        {hotel_view(record)}
+                        {hotel_view(record, &holding_slug)}
                         h3 { class: "bk-h3", "Offers" }
                         if record.offers.is_empty() {
                             p { class: "bk-muted", "No offers for these dates." }
                         } else {
                             for quote in record.offers.iter() {
-                                OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), offer: quote.clone(), cart: cart }
+                                OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), offer: quote.clone(), content: quote.lines.first().and_then(|line| room_content_of(&record.hotel, &line.type_id).cloned()), cart: cart }
                             }
                         }
                         SelPanel { port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), cart: cart }
@@ -2403,10 +2990,10 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
         }
     });
     let got = catalog.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(hotels) => (hotel_rows(hotels), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, hotels_now, list_error) = match view((*got).as_ref()) {
+        View::Ready(hotels) => (hotel_rows(hotels), hotels.clone(), None),
+        View::Fail(error) => (Vec::new(), Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), Vec::new(), None),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
@@ -2582,6 +3169,9 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                                     picked.set(Some(next_id));
                                 },
                                 div {
+                                    if let Some(hotel) = find_hotel(&hotels_now, &row.id) {
+                                        Gallery { slug: holding_slug.clone(), images: hotel.images.clone(), compact: true }
+                                    }
                                     div { class: "bk-row-title", "{row.title}" }
                                     div { class: "bk-row-sub", "{row.sub}" }
                                 }
@@ -2596,13 +3186,13 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                         View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(record)) => rsx! {
-                            {hotel_view(record)}
+                            {hotel_view(record, &holding_slug)}
                             h3 { class: "bk-h3", "Offers" }
                             if record.offers.is_empty() {
                                 p { class: "bk-muted", "No offers for these dates." }
                             } else {
                                 for quote in record.offers.iter() {
-                                    OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), offer: quote.clone(), cart: cart }
+                                    OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), offer: quote.clone(), content: quote.lines.first().and_then(|line| room_content_of(&record.hotel, &line.type_id).cloned()), cart: cart }
                                 }
                             }
                             SelPanel { port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), cart: cart }
@@ -2612,6 +3202,39 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                 }
             }
         }
+    }
+}
+
+async fn wait_ms(ms: u64) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = document::eval(&format!("await new Promise(r => setTimeout(r, {ms}))"))
+            .join::<serde_json::Value>()
+            .await;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let flag = Arc::new((
+            std::sync::Mutex::new(false),
+            std::sync::Mutex::new(None::<std::task::Waker>),
+        ));
+        let wake_done = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            *wake_done.0.lock().expect("wait flag") = true;
+            if let Some(waker) = wake_done.1.lock().expect("wait waker").as_ref() {
+                waker.wake_by_ref();
+            }
+        });
+        std::future::poll_fn(move |cx| {
+            *flag.1.lock().expect("wait waker") = Some(cx.waker().clone());
+            if *flag.0.lock().expect("wait flag") {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await;
     }
 }
 
@@ -2631,11 +3254,100 @@ pub fn PaymentRecord(
         let prop = prop.clone();
         async move { p.payment_status(&want, prop.as_deref()).await }
     });
+    let mut shown = use_signal(|| None::<PaymentStatus>);
+    let mut poll_err = use_signal(|| None::<BookingError>);
+    let mut step = use_signal(|| 0u64);
+    let mut done = use_signal(|| 0u64);
+    let poll_port = port.clone();
+    let poll_attempt = attempt.clone();
+    let poll_prop = property_id.clone();
+    let poll = use_resource(move || {
+        let p = poll_port.clone();
+        let poll_attempt = poll_attempt.clone();
+        let poll_prop = poll_prop.clone();
+        async move {
+            if step.read().clone() == 0 {
+                None
+            } else {
+                wait_ms(5000).await;
+                Some(p.payment_status(&poll_attempt, poll_prop.as_deref()).await)
+            }
+        }
+    });
+    use_effect(move || {
+        let got_record = record.read();
+        if shown.read().is_none() {
+            if let Some(Ok(Some(found))) = (*got_record).as_ref() {
+                shown.set(Some(found.clone()));
+            }
+        }
+        let Some(cur) = shown.read().clone() else {
+            return;
+        };
+        let now = step.read().clone();
+        let got_poll = poll.read();
+        match (*got_poll).as_ref() {
+            Some(Some(Ok(Some(next)))) if now != 0 && done.read().clone() != now => {
+                done.set(now);
+                if pin_ok(&cur, next) {
+                    shown.set(Some(next.clone()));
+                    poll_err.set(None);
+                } else {
+                    poll_err.set(Some(BookingError::Unavailable(
+                        "Payment status unavailable".to_owned(),
+                    )));
+                }
+                let latest = shown.read().clone().unwrap_or(cur);
+                if polls(&latest) {
+                    step.set(now + 1);
+                    let mut r = poll;
+                    r.restart();
+                }
+            }
+            Some(Some(Ok(None))) if now != 0 && done.read().clone() != now => {
+                done.set(now);
+                let error =
+                    BookingError::Unavailable("Payment status unavailable".to_owned());
+                poll_err.set(Some(error.clone()));
+                if polls(&cur) && auto_poll(&error) {
+                    step.set(now + 1);
+                    let mut r = poll;
+                    r.restart();
+                }
+            }
+            Some(Some(Err(error))) if now != 0 && done.read().clone() != now => {
+                done.set(now);
+                let error = error.clone();
+                poll_err.set(Some(error.clone()));
+                if polls(&cur) && auto_poll(&error) {
+                    step.set(now + 1);
+                    let mut r = poll;
+                    r.restart();
+                }
+            }
+            _ => {
+                if now == 0 && polls(&cur) {
+                    step.set(1);
+                    let mut r = poll;
+                    r.restart();
+                }
+            }
+        }
+    });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
+    let retry_poll = Callback::new(move |_: ()| {
+        poll_err.set(None);
+        let now = step.read().clone();
+        step.set(now + 1);
+        let mut r = poll;
+        r.restart();
+    });
+    let shown_now = shown.read().clone();
+    let poll_err_now = poll_err.read().clone();
     rsx! {
         div { class: "bk-root",
             style { "{CSS}" }
@@ -2644,7 +3356,26 @@ pub fn PaymentRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(status)) => payment_view(status, &holding_slug),
+                    View::Ready(Some(_)) => rsx! {
+                        if let Some(status) = &shown_now {
+                            {payment_view(status, &holding_slug)}
+                            if polls(status) && !matches!(poll_err_now, Some(BookingError::Unauthorized)) {
+                                p { class: "bk-muted", role: "status", "Checking again automatically…" }
+                            }
+                        } else {
+                            p { class: "bk-muted", role: "status", "Loading…" }
+                        }
+                        if let Some(error) = &poll_err_now {
+                            p { class: "bk-error", role: "alert", "{error_line(error)}" }
+                            if matches!(error, BookingError::Unauthorized) {
+                                button {
+                                    class: "bk-btn bk-btn-ghost",
+                                    onclick: move |_| retry_poll.call(()),
+                                    "Try again"
+                                }
+                            }
+                        }
+                    },
                     View::Ready(None) => not_found("Booking payment not found"),
                 }
             }
@@ -2770,5 +3501,149 @@ pub fn RecoverRecord(port: Arc<dyn BookingPort>, holding_slug: String) -> Elemen
                 RecoverPanel { port: BookPort(port) }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc() -> GuestDocument {
+        GuestDocument {
+            number: "../PMS#1\\x".to_owned(),
+            kind: "invoice".to_owned(),
+            issued_at: 1793200000,
+            date: "2026-11-01".to_owned(),
+            hotel: "<script>alert(1)</script>".to_owned(),
+            currency: "THB".to_owned(),
+            guest: "A & B \"Co\" 'x'".to_owned(),
+            guest_account: "<Ada>".to_owned(),
+            amount: 300000,
+            due_at_issue: 0,
+            entries: vec![DocumentEntry {
+                date: "2026-11-01".to_owned(),
+                description: "<b>Room</b> & spa".to_owned(),
+                net: 250000,
+                service: 15000,
+                tax: 35000,
+                total: 300000,
+            }],
+        }
+    }
+
+    #[test]
+    fn doc_html_escapes_hostile_fields_and_breaks_down_totals() {
+        let html = doc_html(&doc());
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("A &amp; B &quot;Co&quot; &#39;x&#39;"));
+        assert!(html.contains("&lt;Ada&gt;"));
+        assert!(html.contains("&lt;b&gt;Room&lt;/b&gt; &amp; spa"));
+        assert!(html.contains("<th>Net</th><th>Service</th><th>Tax</th><th>Total</th>"));
+        assert!(html.contains("2,500.00 THB"));
+        assert!(html.contains("Total 3,000.00 THB"));
+        assert!(html.contains("Balance due at issue 0.00 THB"));
+        assert!(html.contains("Print command"));
+    }
+
+    #[test]
+    fn doc_filename_sanitizes_separators() {
+        assert_eq!(doc_filename(&doc()), "-PMS#1-x.html");
+        let mut blank = doc();
+        blank.number = "...".to_owned();
+        assert_eq!(doc_filename(&blank), "document.html");
+        let mut plain = doc();
+        plain.number = "PMS-doc-1".to_owned();
+        assert_eq!(doc_filename(&plain), "PMS-doc-1.html");
+    }
+
+    #[test]
+    fn doc_href_percent_encodes_markup() {
+        let href = doc_href(&doc());
+        assert!(href.starts_with("data:text/html;charset=utf-8,"));
+        assert!(!href.contains('<'));
+        assert!(!href.contains('#'));
+        assert!(href.contains("%3C"));
+        assert!(href.contains("PMS%231"));
+    }
+
+    #[test]
+    fn drafts_for_omits_room_without_editable_rate() {
+        let room = |id: &str, rate_id: &str| ManagedRoom {
+            id: id.to_owned(),
+            type_id: "deluxe".to_owned(),
+            rate_id: rate_id.to_owned(),
+            room_name: "Deluxe".to_owned(),
+            arrival: "2026-11-01".to_owned(),
+            departure: "2026-11-03".to_owned(),
+            adults: 2,
+            child_ages: Vec::new(),
+            state: "reserved".to_owned(),
+            nights: Vec::new(),
+            policy_text: None,
+        };
+        let booking = ManagedBooking {
+            id: "res-1".to_owned(),
+            number: "BKG-1".to_owned(),
+            state: "confirmed".to_owned(),
+            version: 2,
+            hotel_id: "hotel-1".to_owned(),
+            hotel_name: "Hotel".to_owned(),
+            hotel_address: String::new(),
+            hotel_email: String::new(),
+            hotel_phone: String::new(),
+            guest_name: "Ada".to_owned(),
+            guest_email: "ada@example.com".to_owned(),
+            currency: "THB".to_owned(),
+            total: 0,
+            payment_state: "received".to_owned(),
+            history: Vec::new(),
+            rooms: vec![room("room-1", "flex"), room("room-2", "gone")],
+            purchases: Purchases {
+                new_work: true,
+                settle_existing: true,
+                history: true,
+            },
+            editable_rates: vec![ManageRate {
+                id: "flex".to_owned(),
+                type_id: "deluxe".to_owned(),
+                name: "Flexible".to_owned(),
+                room_name: "Deluxe".to_owned(),
+            }],
+            refund_state: None,
+            refunds: Vec::new(),
+            documents: Vec::new(),
+            due_at_hotel: 0,
+            pending_change: None,
+        };
+        let drafts = drafts_for(
+            &booking,
+            &["room-1".to_owned(), "room-2".to_owned()],
+        );
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].stay_id, "room-1");
+        assert_eq!(drafts[0].rate_id, "flex");
+        assert_eq!(drafts[0].type_id, "deluxe");
+        let bare = ManagedBooking {
+            editable_rates: Vec::new(),
+            ..booking
+        };
+        assert!(drafts_for(&bare, &["room-1".to_owned()]).is_empty());
+    }
+
+    #[test]
+    fn entry_line_shows_currency_breakdown() {
+        let entry = DocumentEntry {
+            date: "2026-11-01".to_owned(),
+            description: "Room".to_owned(),
+            net: 250000,
+            service: 15000,
+            tax: 35000,
+            total: 300000,
+        };
+        assert_eq!(
+            entry_line(&entry, "THB"),
+            "Net 2,500.00 THB · Service 150.00 THB · Tax 350.00 THB"
+        );
     }
 }

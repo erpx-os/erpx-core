@@ -6,7 +6,8 @@ use erpx_booking_product_ui::port::{
     BookingError, BookingPort, ChangeItem, ChangeKind, ChangeQuote, ChangeReceipt, DocumentEntry,
     DocumentRow, EditRoom, Fut, GuestDocument, HistoryRow, Hotel, HotelImage,
     HotelRecord as HotelRecordData, ManageRate, ManagedBooking, ManagedRoom, Night, PaymentStatus,
-    Purchases, Quote, QuoteGrant, QuoteLine, Receipt, RefundRow, ReserveIn, RoomChoice,
+    PendingChange, Purchases, Quote, QuoteGrant, QuoteLine, Receipt, RefundRow, ReserveIn,
+    RoomChoice,
     RoomContent, SearchInput, RECOVERY_MESSAGE,
 };
 use erpx_booking_product_ui::screens::{
@@ -160,7 +161,13 @@ fn sample_hotel(id: &str) -> Hotel {
         rooms: vec![RoomContent {
             type_id: "deluxe".to_owned(),
             description: "Sea view".to_owned(),
-            images: Vec::new(),
+            beds: "King bed".to_owned(),
+            size_sqm: Some(32),
+            amenities: "Sea-view balcony".to_owned(),
+            images: vec![HotelImage {
+                publication_id: "room-1".to_owned(),
+                alt: "Deluxe room".to_owned(),
+            }],
         }],
     }
 }
@@ -232,6 +239,7 @@ impl Fake {
                 id: "res-1".to_owned(),
                 number: "BKG-1".to_owned(),
                 state: "confirmed".to_owned(),
+                version: 2,
                 hotel_id: "hotel-1".to_owned(),
                 hotel_name: "Hotel One".to_owned(),
                 hotel_address: "1 Beach Road".to_owned(),
@@ -295,7 +303,7 @@ impl Fake {
                 documents: vec![DocumentRow {
                     id: "doc-1".to_owned(),
                     kind: "invoice".to_owned(),
-                    created_at: 1793200000,
+                    created_at: 1793200000000,
                 }],
                 due_at_hotel: 5000,
                 pending_change: None,
@@ -518,6 +526,7 @@ impl BookingPort for Fake {
         token: &'a str,
         _kind: ChangeKind,
         _proposal_token: &'a str,
+        _version: i64,
         _key: &'a str,
         booking_id: &'a str,
         booking_number: &'a str,
@@ -530,6 +539,34 @@ impl BookingPort for Fake {
             attempt_token: None,
             expires_at: None,
         });
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => found.ok_or_else(|| BookingError::Unauthorized),
+            }
+        })
+    }
+
+    fn cancel_booking<'a>(
+        &'a self,
+        token: &'a str,
+        _key: &'a str,
+        _version: i64,
+        booking_id: &'a str,
+        booking_number: &'a str,
+    ) -> Fut<'a, ChangeReceipt> {
+        let found = (token == "mgmt-1"
+            && booking_id == self.managed.id
+            && booking_number == self.managed.number)
+            .then(|| ChangeReceipt {
+                id: booking_id.to_owned(),
+                number: booking_number.to_owned(),
+                state: "cancelled".to_owned(),
+                checkout_url: None,
+                attempt_token: None,
+                expires_at: None,
+            });
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -578,9 +615,9 @@ fn hotel_record_renders_hotel_offers_and_selection() {
     assert_has(&rendered, "3,000.00 THB");
     assert_has(&rendered, "Add room to selection");
     assert_has(&rendered, "Review price and policy");
-    assert_has(&rendered, "Your selection");
-    assert_has(&rendered, "Full name");
-    assert_has(&rendered, "Special requests");
+    assert_lacks(&rendered, "Your selection");
+    assert_lacks(&rendered, "Full name");
+    assert_lacks(&rendered, "Special requests");
     assert!(rendered.tags.iter().any(|tag| tag == "button"));
     assert!(rendered.tags.iter().any(|tag| tag == "input"));
 }
@@ -644,7 +681,9 @@ fn manage_record_renders_booking_rooms_and_recover() {
     assert_has(&rendered, "Refresh booking");
     assert_has(&rendered, "Refunds");
     assert_has(&rendered, "10.00 THB");
+    assert_has(&rendered, "Awaiting independent approval");
     assert_has(&rendered, "Documents");
+    assert_has(&rendered, "2026-10-28");
     assert_has(&rendered, "Booking history");
     assert_has(&rendered, "created");
     assert_has(&rendered, "Find your booking");
@@ -668,6 +707,8 @@ fn document_record_renders_document() {
     assert_has(&rendered, "invoice");
     assert_has(&rendered, "Hotel One");
     assert_has(&rendered, "Ada");
+    assert_has(&rendered, "Guest account");
+    assert_has(&rendered, "Ada Lovelace");
     assert_has(&rendered, "2026-11-01");
     assert_has(&rendered, "3,000.00 THB");
     assert_has(&rendered, "Room Deluxe");
@@ -690,4 +731,109 @@ fn recover_record_renders_form() {
     assert_has(&rendered, "Email a private link");
     assert!(rendered.tags.iter().any(|tag| tag == "input"));
     assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn payment_record_renders_checkout_and_refund_without_manage_link() {
+    let mut fake = Fake::sample();
+    fake.payment.checkout_url = Some("https://checkout.stripe.com/c/pay/cs_1".to_owned());
+    fake.payment.refund_state = Some("requested".to_owned());
+    fake.payment.management_token = None;
+    let rendered = render(payment_root, props(fake, "hotel-1"));
+    assert_has(&rendered, "Booking payment");
+    assert_has(&rendered, "BKG-1");
+    assert_has(&rendered, "requested");
+    assert_has(&rendered, "Checkout");
+    assert_has(&rendered, "Continue to payment");
+    assert_has(&rendered, "https://checkout.stripe.com/c/pay/cs_1");
+    assert_lacks(&rendered, "Manage booking");
+}
+
+#[test]
+fn payment_record_pending_shows_waiting_and_checking_again() {
+    let mut fake = Fake::sample();
+    fake.payment.state = "payment_pending".to_owned();
+    fake.payment.checkout_url = Some("https://checkout.stripe.com/c/pay/cs_1".to_owned());
+    let rendered = render(payment_root, props(fake, "hotel-1"));
+    assert_has(&rendered, "Waiting for payment");
+    assert_has(
+        &rendered,
+        "Your room is held for 30 minutes. Complete payment in Stripe Checkout.",
+    );
+    assert_has(&rendered, "Checking again automatically");
+    assert_has(&rendered, "Continue to payment");
+    assert_has(&rendered, "Manage booking");
+}
+
+#[test]
+fn payment_record_confirmed_received_shows_terminal_copy() {
+    let mut fake = Fake::sample();
+    fake.payment.state = "confirmed".to_owned();
+    let rendered = render(payment_root, props(fake, "hotel-1"));
+    assert_has(&rendered, "Booking confirmed");
+    assert_has(
+        &rendered,
+        "Payment confirmed. A confirmation email and private management link are on the way.",
+    );
+    assert_lacks(&rendered, "Checking again automatically");
+}
+
+#[test]
+fn manage_record_with_pending_change_shows_awaiting_payment_notice() {
+    let mut fake = Fake::sample();
+    fake.managed.pending_change = Some(PendingChange {
+        attempt_token: "pay-1.sig".to_owned(),
+        expires_at: 1793500000,
+    });
+    let rendered = render(manage_root, props(fake, "mgmt-1"));
+    assert_has(&rendered, "BKG-1");
+    assert_has(
+        &rendered,
+        "Your original booking remains confirmed while the change awaits payment.",
+    );
+    assert_has(&rendered, "Refresh payment status");
+    assert_lacks(&rendered, "pay-1.sig");
+}
+
+#[test]
+fn hotel_record_renders_galleries_and_room_details() {
+    let rendered = render(record_root, props(Fake::sample(), "hotel-1"));
+    assert_has(&rendered, "img");
+    assert_has(
+        &rendered,
+        "/api/public/holdings/acme/media-publications/img-1/content",
+    );
+    assert_has(&rendered, "Front");
+    assert_has(
+        &rendered,
+        "/api/public/holdings/acme/media-publications/room-1/content",
+    );
+    assert_has(&rendered, "Deluxe room");
+    assert_has(&rendered, "King bed");
+    assert_has(&rendered, "32 m²");
+    assert_has(&rendered, "Sea-view balcony");
+}
+
+#[test]
+fn hotel_list_renders_hotel_gallery() {
+    let rendered = render(list_root, props(Fake::sample(), "hotel-1"));
+    assert_has(
+        &rendered,
+        "/api/public/holdings/acme/media-publications/img-1/content",
+    );
+    assert_has(&rendered, "Hotel One");
+}
+
+#[test]
+fn hotel_record_without_images_renders_no_gallery() {
+    let mut fake = Fake::sample();
+    fake.record.hotel.images.clear();
+    fake.record.hotel.rooms[0].images.clear();
+    fake.record.hotel.rooms[0].beds.clear();
+    fake.record.hotel.rooms[0].size_sqm = None;
+    fake.record.hotel.rooms[0].amenities.clear();
+    let rendered = render(record_root, props(fake, "hotel-1"));
+    assert_has(&rendered, "Hotel One");
+    assert_lacks(&rendered, "media-publications");
+    assert_lacks(&rendered, "King bed");
 }

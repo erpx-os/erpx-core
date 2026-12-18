@@ -33,6 +33,13 @@
 .bk-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}
 .bk-check{display:flex;gap:10px;align-items:flex-start}
 .bk-check input{min-height:auto;margin-top:4px}
+.bk-gallery{margin:0 0 12px;min-width:0}
+.bk-gallery img{display:block;width:100%;height:auto;border-radius:var(--ui-radius-md,8px);object-fit:cover}
+.bk-gallery-compact{margin:0 0 8px;max-width:320px}
+.bk-gallery-compact img{aspect-ratio:16/10}
+.bk-gallery-thumbs{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.bk-gallery-thumb{font:inherit;display:inline-flex;align-items:center;justify-content:center;background:none;color:var(--ui-brand,#1d5fb8);border:1px solid var(--ui-line-strong,#b9cbdf);border-radius:var(--ui-radius-md,8px);min-width:var(--ui-control-height,44px);min-height:var(--ui-control-height,44px);padding:8px 12px;cursor:pointer}
+.bk-gallery-thumb[aria-pressed="true"]{background:var(--ui-brand-soft,#eef4fc);box-shadow:inset 0 0 0 1px var(--ui-brand,#1d5fb8)}
 .bk-fieldset{border:1px solid var(--ui-line,#d8e0ea);border-radius:var(--ui-radius-md,8px);margin:12px 0;padding:12px;min-width:0}
 .bk-fieldset legend{font-weight:600;font-size:14px;padding:0 6px}
 .bk-root button:focus-visible,.bk-root a:focus-visible,.bk-root input:focus-visible,.bk-root select:focus-visible,.bk-root textarea:focus-visible{outline:3px solid var(--ui-brand,#1d5fb8);outline-offset:2px}
