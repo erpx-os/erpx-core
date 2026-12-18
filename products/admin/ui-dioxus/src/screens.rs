@@ -6,9 +6,11 @@ use erpx_client::wire::command_key as wire_command_key;
 
 use crate::port::{
     Access, AdminError, AdminPort, Agent, AgentAction, AgentChange, AgentVersion, Assignment,
-    AssignmentChange, EvidenceWorkspace, GovernanceWorkspace, IAM_REASON_LIMIT, IamAssignment,
-    IamChange, IamRole, IamWorkspace, Invocation, Pool, PoolAction, PoolChange, Session,
-    SessionAction, SessionChange, VersionAction, VersionChange,
+    AssignmentChange, BRAND_REASON_LIMIT, BrandCategory, BrandChange, BrandDraft, BrandIdentity,
+    BrandLock, BrandLockChange, BrandRollbackChange, BrandVersion, BrandWorkspace,
+    EvidenceWorkspace, GovernanceWorkspace, IAM_REASON_LIMIT, IamAssignment, IamChange, IamRole,
+    IamWorkspace, Invocation, Pool, PoolAction, PoolChange, RecordKind, Session, SessionAction,
+    SessionChange, VersionAction, VersionChange,
 };
 
 const CSS: &str = include_str!("admin.css");
@@ -63,6 +65,31 @@ pub fn retryable(error: &AdminError) -> bool {
 
 pub fn replay_held<T>(held: &Option<T>, error: Option<&AdminError>) -> bool {
     held.is_some() && error.is_some_and(retryable)
+}
+
+pub fn needs_refresh(error: &AdminError) -> bool {
+    matches!(error, AdminError::Conflict(_))
+}
+
+pub fn invitation_note(access: &Access) -> Option<String> {
+    if access.can_invite() {
+        None
+    } else {
+        Some(
+            "Your role can view this workspace but cannot send account invitations. Invitations need the holding owner."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn section_detail(
+    kind: Option<RecordKind>,
+    id: Option<String>,
+) -> Option<(RecordKind, String)> {
+    match (kind, id) {
+        (Some(kind), Some(id)) if !id.trim().is_empty() => Some((kind, id)),
+        _ => None,
+    }
 }
 
 fn join_bits(parts: &[&str]) -> String {
@@ -445,6 +472,232 @@ pub fn iam_revoke_key(id: &str, expected_version: i64, reason: &str) -> String {
     )
 }
 
+pub fn brand_reason_ready(reason: &str) -> bool {
+    (3..=BRAND_REASON_LIMIT).contains(&reason.trim().chars().count())
+}
+
+pub fn brand_identity_ready(
+    short_name: &str,
+    tagline: &str,
+    accent_color: &str,
+    logo_publication_id: &str,
+) -> bool {
+    let short_name = short_name.trim();
+    let accent_color = accent_color.trim();
+    let logo = logo_publication_id.trim();
+    (1..=40).contains(&short_name.chars().count())
+        && tagline.trim().chars().count() <= 160
+        && accent_color.chars().count() == 7
+        && accent_color.starts_with('#')
+        && accent_color[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+        && logo.chars().count() <= 200
+        && !logo
+            .chars()
+            .any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}'))
+}
+
+pub fn brand_draft_row(row: &BrandDraft) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.identity.short_name.clone(),
+        sub: join_bits(&[&row.status, &row.id]),
+        amount: format!("v{}", row.version),
+    }
+}
+
+pub fn brand_version_row(row: &BrandVersion) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.identity.short_name.clone(),
+        sub: join_bits(&[&format!("revision {}", row.revision), &row.id]),
+        amount: row.published_at.to_string(),
+    }
+}
+
+pub fn brand_lock_row(row: &BrandLock) -> Row {
+    let state = if row.locked { "locked" } else { "open" };
+    Row {
+        id: row.category.as_str().to_owned(),
+        title: row.category.as_str().to_owned(),
+        sub: join_bits(&[state, &row.updated_by]),
+        amount: format!("v{}", row.version),
+    }
+}
+
+pub fn brand_event_row(row: &crate::port::BrandEvent) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.action.clone(),
+        sub: join_bits(&[&row.reason, &row.actor_id]),
+        amount: row.created_at.to_string(),
+    }
+}
+
+pub fn brand_media_row(row: &crate::port::BrandMedia) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.id.clone(),
+        sub: row.name.as_deref().unwrap_or("").to_owned(),
+        amount: String::new(),
+    }
+}
+
+pub fn brand_save_note(can_manage: bool) -> Option<String> {
+    if !can_manage {
+        return Some(
+            "Your role can view the Brand identity but cannot save drafts. Saving a Brand draft needs the organization.manage permission."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+pub fn brand_publish_note(
+    can_manage: bool,
+    actor_id: &str,
+    row: &BrandDraft,
+) -> Option<String> {
+    if !can_manage {
+        return Some(
+            "Your role can view Brand drafts but cannot publish them. Publishing a Brand draft needs the organization.manage permission."
+                .to_owned(),
+        );
+    }
+    if row.status != "draft" {
+        return Some("Only a draft Brand identity can be published.".to_owned());
+    }
+    if row.created_by == actor_id || row.updated_by == actor_id {
+        return Some(
+            "A different person must publish this draft. The person who created or last updated it cannot publish it."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+pub fn brand_cancel_note(can_manage: bool, row: &BrandDraft) -> Option<String> {
+    if !can_manage {
+        return Some(
+            "Your role can view Brand drafts but cannot cancel them. Cancelling a Brand draft needs the organization.manage permission."
+                .to_owned(),
+        );
+    }
+    if row.status != "draft" {
+        return Some("Only a draft Brand identity can be cancelled.".to_owned());
+    }
+    None
+}
+
+pub fn brand_rollback_note(
+    can_manage: bool,
+    active_id: Option<&str>,
+    version_id: &str,
+) -> Option<String> {
+    if !can_manage {
+        return Some(
+            "Your role can view published Brand versions but cannot restore them. Rolling back a Brand identity needs the organization.manage permission."
+                .to_owned(),
+        );
+    }
+    match active_id {
+        None => Some("There is no published Brand identity to roll back from.".to_owned()),
+        Some(active) if active == version_id => {
+            Some("This version is already the published identity.".to_owned())
+        }
+        Some(_) => None,
+    }
+}
+
+pub fn brand_lock_note(can_lock: bool, has_active: bool) -> Option<String> {
+    if !can_lock {
+        return Some(
+            "Your role can view category protection but cannot change it. Category locks need the company.owner permission."
+                .to_owned(),
+        );
+    }
+    if !has_active {
+        return Some("Publish a Brand identity before locking a category.".to_owned());
+    }
+    None
+}
+
+pub fn brand_save_key(
+    id: &str,
+    expected_version: i64,
+    expected_published_version: i64,
+    identity: &BrandIdentity,
+    reason: &str,
+) -> String {
+    let logo = identity.logo_publication_id.as_deref().unwrap_or("");
+    wire_command_key(
+        "admin-brand-save",
+        &[
+            id,
+            &expected_version.to_string(),
+            &expected_published_version.to_string(),
+            identity.short_name.trim(),
+            identity.tagline.trim(),
+            &identity.accent_color.trim().to_ascii_lowercase(),
+            logo.trim(),
+            reason.trim(),
+        ],
+    )
+}
+
+pub fn brand_publish_key(
+    id: &str,
+    expected_version: i64,
+    expected_published_version: i64,
+    reason: &str,
+) -> String {
+    wire_command_key(
+        "admin-brand-publish",
+        &[
+            id,
+            &expected_version.to_string(),
+            &expected_published_version.to_string(),
+            reason.trim(),
+        ],
+    )
+}
+
+pub fn brand_cancel_key(id: &str, expected_version: i64, reason: &str) -> String {
+    wire_command_key(
+        "admin-brand-cancel",
+        &[id, &expected_version.to_string(), reason.trim()],
+    )
+}
+
+pub fn brand_rollback_key(
+    published_id: &str,
+    expected_published_version: i64,
+    reason: &str,
+) -> String {
+    wire_command_key(
+        "admin-brand-rollback",
+        &[published_id, &expected_published_version.to_string(), reason.trim()],
+    )
+}
+
+pub fn brand_lock_key(
+    category: BrandCategory,
+    locked: bool,
+    expected_version: i64,
+    expected_published_version: i64,
+    reason: &str,
+) -> String {
+    wire_command_key(
+        "admin-brand-category-lock",
+        &[
+            category.as_str(),
+            if locked { "locked" } else { "open" },
+            &expected_version.to_string(),
+            &expected_published_version.to_string(),
+            reason.trim(),
+        ],
+    )
+}
+
 fn head(title: &str, slug: &str) -> Element {
     rsx! {
         header { class: "ad-head",
@@ -455,6 +708,19 @@ fn head(title: &str, slug: &str) -> Element {
 }
 
 fn fail_block(error: &AdminError, retry: Callback<()>) -> Element {
+    if needs_refresh(error) {
+        return rsx! {
+            div { class: "ad-load-error",
+                p { class: "ad-error", role: "alert", "{error_line(error)}" }
+                p { class: "ad-muted", "This record changed since it was loaded. Refresh to see the current version, then try again." }
+                button {
+                    class: "ad-btn",
+                    onclick: move |_| retry.call(()),
+                    "Refresh"
+                }
+            }
+        };
+    }
     if matches!(error, AdminError::Forbidden) {
         return rsx! {
             div { class: "ad-signin", role: "alert",
@@ -502,6 +768,37 @@ fn not_found(title: &str) -> Element {
             p { class: "ad-empty-title", "{title}" }
             p { class: "ad-muted", "That record was not found." }
         }
+    }
+}
+
+fn not_found_page(title: &str, slug: &str) -> Element {
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head(title, slug)}
+            section { class: "ad-card", aria_label: "Record",
+                {not_found(title)}
+            }
+        }
+    }
+}
+
+fn write_fail(error: &AdminError, refresh: Callback<()>) -> Element {
+    if needs_refresh(error) {
+        return rsx! {
+            div {
+                p { class: "ad-error", role: "alert", "{error_line(error)}" }
+                p { class: "ad-muted", "This record changed since it was loaded. Refresh to see the current version, then try again." }
+                button {
+                    class: "ad-btn",
+                    onclick: move |_| refresh.call(()),
+                    "Refresh"
+                }
+            }
+        };
+    }
+    rsx! {
+        p { class: "ad-error", role: "alert", "{error_line(error)}" }
     }
 }
 
@@ -784,7 +1081,7 @@ pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
     let mut reason = use_signal(String::new);
     let mut draft = use_signal(|| None::<SessionDraft>);
     let mut receipt = use_signal(|| None::<SessionChange>);
-    let mut failed = use_signal(|| None::<String>);
+    let mut failed = use_signal(|| None::<AdminError>);
     let mut applied = use_signal(|| None::<String>);
     let second = port.clone();
     let write = use_resource(move || {
@@ -820,7 +1117,7 @@ pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
             match (*got).as_ref() {
                 None => None,
                 Some(Ok(change)) => Some(Ok(change.clone())),
-                Some(Err(error)) => Some(Err(error_line(error))),
+                Some(Err(error)) => Some(Err(error.clone())),
             }
         };
         let Some(done) = done else {
@@ -845,8 +1142,8 @@ pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
                 r.restart();
             }
             Ok(None) => {}
-            Err(line) => {
-                failed.set(Some(line));
+            Err(error) => {
+                failed.set(Some(error));
                 draft.set(None);
             }
         }
@@ -901,6 +1198,15 @@ pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
         let mut r = record;
         r.restart();
     });
+    let refresh = {
+        let failed = failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut r = record;
+            r.restart();
+        })
+    };
     let reason_now = reason.read().clone();
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
@@ -966,8 +1272,8 @@ pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
                                 if busy {
                                     p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
                                 }
-                                if let Some(line) = &failed_now {
-                                    p { class: "ad-error", role: "alert", "{line}" }
+                                if let Some(error) = &failed_now {
+                                    {write_fail(error, refresh)}
                                 }
                                 if let Some(change) = &receipt_now {
                                     p { class: "ad-muted", role: "status",
@@ -1038,7 +1344,7 @@ pub fn PoolRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) ->
     let members = use_signal(String::new);
     let mut draft = use_signal(|| None::<PoolDraft>);
     let mut receipt = use_signal(|| None::<PoolChange>);
-    let mut failed = use_signal(|| None::<String>);
+    let mut failed = use_signal(|| None::<AdminError>);
     let mut applied = use_signal(|| None::<String>);
     let second = port.clone();
     let write = use_resource(move || {
@@ -1075,7 +1381,7 @@ pub fn PoolRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) ->
             match (*got).as_ref() {
                 None => None,
                 Some(Ok(change)) => Some(Ok(change.clone())),
-                Some(Err(error)) => Some(Err(error_line(error))),
+                Some(Err(error)) => Some(Err(error.clone())),
             }
         };
         let Some(done) = done else {
@@ -1100,8 +1406,8 @@ pub fn PoolRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) ->
                 r.restart();
             }
             Ok(None) => {}
-            Err(line) => {
-                failed.set(Some(line));
+            Err(error) => {
+                failed.set(Some(error));
                 draft.set(None);
             }
         }
@@ -1171,6 +1477,15 @@ pub fn PoolRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) ->
         let mut r = record;
         r.restart();
     });
+    let refresh = {
+        let failed = failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut r = record;
+            r.restart();
+        })
+    };
     let reason_now = reason.read().clone();
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
@@ -1243,8 +1558,8 @@ pub fn PoolRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) ->
                                 if busy {
                                     p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
                                 }
-                                if let Some(line) = &failed_now {
-                                    p { class: "ad-error", role: "alert", "{line}" }
+                                if let Some(error) = &failed_now {
+                                    {write_fail(error, refresh)}
                                 }
                                 if let Some(change) = &receipt_now {
                                     p { class: "ad-muted", role: "status",
@@ -1285,7 +1600,7 @@ pub fn AssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
     let mut reason = use_signal(String::new);
     let mut draft = use_signal(|| None::<AssignmentDraft>);
     let mut receipt = use_signal(|| None::<AssignmentChange>);
-    let mut failed = use_signal(|| None::<String>);
+    let mut failed = use_signal(|| None::<AdminError>);
     let mut applied = use_signal(|| None::<String>);
     let second = port.clone();
     let write = use_resource(move || {
@@ -1320,7 +1635,7 @@ pub fn AssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
             match (*got).as_ref() {
                 None => None,
                 Some(Ok(change)) => Some(Ok(change.clone())),
-                Some(Err(error)) => Some(Err(error_line(error))),
+                Some(Err(error)) => Some(Err(error.clone())),
             }
         };
         let Some(done) = done else {
@@ -1345,8 +1660,8 @@ pub fn AssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
                 r.restart();
             }
             Ok(None) => {}
-            Err(line) => {
-                failed.set(Some(line));
+            Err(error) => {
+                failed.set(Some(error));
                 draft.set(None);
             }
         }
@@ -1397,6 +1712,15 @@ pub fn AssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
         let mut r = record;
         r.restart();
     });
+    let refresh = {
+        let failed = failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut r = record;
+            r.restart();
+        })
+    };
     let reason_now = reason.read().clone();
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
@@ -1440,8 +1764,8 @@ pub fn AssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
                                 if busy {
                                     p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
                                 }
-                                if let Some(line) = &failed_now {
-                                    p { class: "ad-error", role: "alert", "{line}" }
+                                if let Some(error) = &failed_now {
+                                    {write_fail(error, refresh)}
                                 }
                                 if let Some(change) = &receipt_now {
                                     p { class: "ad-muted", role: "status",
@@ -1483,7 +1807,7 @@ pub fn VersionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
     let reason = use_signal(String::new);
     let draft = use_signal(|| None::<VersionDraft>);
     let receipt = use_signal(|| None::<VersionChange>);
-    let failed = use_signal(|| None::<String>);
+    let failed = use_signal(|| None::<AdminError>);
     let applied = use_signal(|| None::<String>);
     let second = port.clone();
     let write = use_resource(move || {
@@ -1519,7 +1843,7 @@ pub fn VersionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
             match (*got).as_ref() {
                 None => None,
                 Some(Ok(change)) => Some(Ok(change.clone())),
-                Some(Err(error)) => Some(Err(error_line(error))),
+                Some(Err(error)) => Some(Err(error.clone())),
             }
         };
         let Some(done) = done else {
@@ -1544,8 +1868,8 @@ pub fn VersionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
                 r.restart();
             }
             Ok(None) => {}
-            Err(line) => {
-                failed.set(Some(line));
+            Err(error) => {
+                failed.set(Some(error));
                 draft.set(None);
             }
         }
@@ -1600,6 +1924,15 @@ pub fn VersionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
         let mut r = record;
         r.restart();
     });
+    let refresh = {
+        let failed = failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut r = record;
+            r.restart();
+        })
+    };
     let reason_now = reason.read().clone();
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
@@ -1665,8 +1998,8 @@ pub fn VersionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
                                 if busy {
                                     p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
                                 }
-                                if let Some(line) = &failed_now {
-                                    p { class: "ad-error", role: "alert", "{line}" }
+                                if let Some(error) = &failed_now {
+                                    {write_fail(error, refresh)}
                                 }
                                 if let Some(change) = &receipt_now {
                                     p { class: "ad-muted", role: "status",
@@ -1708,7 +2041,7 @@ pub fn AgentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -
     let reason = use_signal(String::new);
     let draft = use_signal(|| None::<AgentDraft>);
     let receipt = use_signal(|| None::<AgentChange>);
-    let failed = use_signal(|| None::<String>);
+    let failed = use_signal(|| None::<AdminError>);
     let applied = use_signal(|| None::<String>);
     let second = port.clone();
     let write = use_resource(move || {
@@ -1744,7 +2077,7 @@ pub fn AgentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -
             match (*got).as_ref() {
                 None => None,
                 Some(Ok(change)) => Some(Ok(change.clone())),
-                Some(Err(error)) => Some(Err(error_line(error))),
+                Some(Err(error)) => Some(Err(error.clone())),
             }
         };
         let Some(done) = done else {
@@ -1769,8 +2102,8 @@ pub fn AgentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -
                 r.restart();
             }
             Ok(None) => {}
-            Err(line) => {
-                failed.set(Some(line));
+            Err(error) => {
+                failed.set(Some(error));
                 draft.set(None);
             }
         }
@@ -1825,6 +2158,15 @@ pub fn AgentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -
         let mut r = record;
         r.restart();
     });
+    let refresh = {
+        let failed = failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut r = record;
+            r.restart();
+        })
+    };
     let reason_now = reason.read().clone();
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
@@ -1890,8 +2232,8 @@ pub fn AgentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -
                                 if busy {
                                     p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
                                 }
-                                if let Some(line) = &failed_now {
-                                    p { class: "ad-error", role: "alert", "{line}" }
+                                if let Some(error) = &failed_now {
+                                    {write_fail(error, refresh)}
                                 }
                                 if let Some(change) = &receipt_now {
                                     p { class: "ad-muted", role: "status",
@@ -1930,7 +2272,7 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
     let purpose = use_signal(String::new);
     let draft = use_signal(|| None::<AgentCreateDraft>);
     let receipt = use_signal(|| None::<AgentChange>);
-    let failed = use_signal(|| None::<String>);
+    let failed = use_signal(|| None::<AdminError>);
     let applied = use_signal(|| None::<String>);
     let second = port.clone();
     let write = use_resource(move || {
@@ -1960,7 +2302,7 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
             match (*got).as_ref() {
                 None => None,
                 Some(Ok(change)) => Some(Ok(change.clone())),
-                Some(Err(error)) => Some(Err(error_line(error))),
+                Some(Err(error)) => Some(Err(error.clone())),
             }
         };
         let Some(done) = done else {
@@ -1985,8 +2327,8 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
                 w.restart();
             }
             Ok(None) => {}
-            Err(line) => {
-                failed.set(Some(line));
+            Err(error) => {
+                failed.set(Some(error));
                 draft.set(None);
             }
         }
@@ -2031,6 +2373,15 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
         let mut w = workspace;
         w.restart();
     });
+    let refresh = {
+        let failed = failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut w = workspace;
+            w.restart();
+        })
+    };
     let name_now = name.read().clone();
     let purpose_now = purpose.read().clone();
     let busy = draft.read().is_some();
@@ -2084,8 +2435,8 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
                                 if busy {
                                     p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
                                 }
-                                if let Some(line) = &failed_now {
-                                    p { class: "ad-error", role: "alert", "{line}" }
+                                if let Some(error) = &failed_now {
+                                    {write_fail(error, refresh)}
                                 }
                                 if let Some(change) = &receipt_now {
                                     p { class: "ad-muted", role: "status",
@@ -2125,7 +2476,7 @@ pub fn IamAssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: S
     let reason = use_signal(String::new);
     let draft = use_signal(|| None::<IamAssignmentDraft>);
     let receipt = use_signal(|| None::<IamChange>);
-    let failed = use_signal(|| None::<String>);
+    let failed = use_signal(|| None::<AdminError>);
     let applied = use_signal(|| None::<String>);
     let second = port.clone();
     let write = use_resource(move || {
@@ -2160,7 +2511,7 @@ pub fn IamAssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: S
             match (*got).as_ref() {
                 None => None,
                 Some(Ok(change)) => Some(Ok(change.clone())),
-                Some(Err(error)) => Some(Err(error_line(error))),
+                Some(Err(error)) => Some(Err(error.clone())),
             }
         };
         let Some(done) = done else {
@@ -2185,8 +2536,8 @@ pub fn IamAssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: S
                 r.restart();
             }
             Ok(None) => {}
-            Err(line) => {
-                failed.set(Some(line));
+            Err(error) => {
+                failed.set(Some(error));
                 draft.set(None);
             }
         }
@@ -2237,6 +2588,15 @@ pub fn IamAssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: S
         let mut r = record;
         r.restart();
     });
+    let refresh = {
+        let failed = failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut r = record;
+            r.restart();
+        })
+    };
     let reason_now = reason.read().clone();
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
@@ -2280,8 +2640,8 @@ pub fn IamAssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: S
                                 if busy {
                                     p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
                                 }
-                                if let Some(line) = &failed_now {
-                                    p { class: "ad-error", role: "alert", "{line}" }
+                                if let Some(error) = &failed_now {
+                                    {write_fail(error, refresh)}
                                 }
                                 if let Some(change) = &receipt_now {
                                     p { class: "ad-muted", role: "status",
@@ -2323,4 +2683,1457 @@ pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
             }
         }
     }
+}
+
+fn brand_identity_view(identity: &BrandIdentity) -> Element {
+    let logo = identity.logo_publication_id.as_deref().unwrap_or("");
+    rsx! {
+        dl { class: "ad-fields",
+            {field("Short name", &identity.short_name)}
+            {field("Tagline", &identity.tagline)}
+            {field("Accent color", &identity.accent_color)}
+            {field("Approved logo", logo)}
+        }
+    }
+}
+
+fn brand_workspace_view(workspace: &BrandWorkspace) -> Element {
+    let drafts: Vec<Row> = workspace.drafts.iter().map(brand_draft_row).collect();
+    let versions: Vec<Row> = workspace.versions.iter().map(brand_version_row).collect();
+    let locks: Vec<Row> = workspace.locks.iter().map(brand_lock_row).collect();
+    let history: Vec<Row> = workspace.history.iter().map(brand_event_row).collect();
+    let media: Vec<Row> = workspace.media.iter().map(brand_media_row).collect();
+    rsx! {
+        div {
+            h2 { class: "ad-h2", "Published identity" }
+            match &workspace.active {
+                Some(active) => rsx! {
+                    {brand_identity_view(&active.identity)}
+                    dl { class: "ad-fields",
+                        {field("Revision", &active.revision.to_string())}
+                        {field("Published by", &active.published_by)}
+                        {field("Published at", &active.published_at.to_string())}
+                    }
+                },
+                None => rsx! {
+                    p { class: "ad-muted", "Using the existing profile. Publish an independently reviewed identity to start version history." }
+                },
+            }
+            h2 { class: "ad-h2", "Drafts" }
+            if drafts.is_empty() {
+                p { class: "ad-muted", "No Brand drafts in this workspace." }
+            } else {
+                {row_list(&drafts)}
+            }
+            h2 { class: "ad-h2", "Published versions" }
+            if versions.is_empty() {
+                p { class: "ad-muted", "No published Brand versions in this workspace." }
+            } else {
+                {row_list(&versions)}
+            }
+            h2 { class: "ad-h2", "Category protection" }
+            if locks.is_empty() {
+                p { class: "ad-muted", "No Brand category locks in this workspace." }
+            } else {
+                {row_list(&locks)}
+            }
+            h2 { class: "ad-h2", "Identity history" }
+            if history.is_empty() {
+                p { class: "ad-muted", "No Brand identity history in this workspace." }
+            } else {
+                {row_list(&history)}
+            }
+            h2 { class: "ad-h2", "Approved logos" }
+            if media.is_empty() {
+                p { class: "ad-muted", "No approved Brand logos in this workspace." }
+            } else {
+                {row_list(&media)}
+            }
+        }
+    }
+}
+
+fn brand_draft_view(row: &BrandDraft) -> Element {
+    rsx! {
+        dl { class: "ad-fields",
+            {field("Status", &row.status)}
+            {field("Based revision", &row.based_revision.to_string())}
+            {field("Version", &row.version.to_string())}
+            {field("Created by", &row.created_by)}
+            {field("Updated by", &row.updated_by)}
+            {field("Created", &row.created_at.to_string())}
+            {field("Updated", &row.updated_at.to_string())}
+        }
+        {brand_identity_view(&row.identity)}
+    }
+}
+
+fn brand_version_view(row: &BrandVersion) -> Element {
+    rsx! {
+        dl { class: "ad-fields",
+            {field("Revision", &row.revision.to_string())}
+            {field("Draft", &row.draft_id)}
+            {field("Draft version", &row.draft_version.to_string())}
+            {field("Created by", &row.created_by)}
+            {field("Published by", &row.published_by)}
+            {field("Published at", &row.published_at.to_string())}
+        }
+        {brand_identity_view(&row.identity)}
+    }
+}
+
+#[derive(Clone)]
+struct BrandSaveDraft {
+    expected_published_version: i64,
+    identity: BrandIdentity,
+    reason: String,
+    key: String,
+}
+
+#[derive(Clone)]
+struct BrandLockDraft {
+    category: BrandCategory,
+    locked: bool,
+    expected_version: i64,
+    expected_published_version: i64,
+    reason: String,
+    key: String,
+}
+
+#[allow(non_snake_case)]
+pub fn BrandWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_brand_workspace().await }
+    });
+    let short_name = use_signal(String::new);
+    let tagline = use_signal(String::new);
+    let accent = use_signal(String::new);
+    let logo = use_signal(String::new);
+    let save_reason = use_signal(String::new);
+    let lock_reason = use_signal(String::new);
+    let seeded = use_signal(|| false);
+    let mut save_draft = use_signal(|| None::<BrandSaveDraft>);
+    let mut lock_draft = use_signal(|| None::<BrandLockDraft>);
+    let mut save_receipt = use_signal(|| None::<BrandChange>);
+    let mut lock_receipt = use_signal(|| None::<BrandLockChange>);
+    let mut failed_save = use_signal(|| None::<AdminError>);
+    let mut failed_lock = use_signal(|| None::<AdminError>);
+    let mut applied_save = use_signal(|| None::<String>);
+    let mut applied_lock = use_signal(|| None::<String>);
+    use_effect(move || {
+        let mut short_name = short_name;
+        let mut tagline = tagline;
+        let mut accent = accent;
+        let mut logo = logo;
+        let mut seeded = seeded;
+        if *seeded.read() {
+            return;
+        }
+        let got = workspace.read();
+        if let Some(Ok(page)) = (*got).as_ref() {
+            short_name.set(page.initial.short_name.clone());
+            tagline.set(page.initial.tagline.clone());
+            accent.set(page.initial.accent_color.clone());
+            logo.set(page.initial.logo_publication_id.clone().unwrap_or_default());
+            seeded.set(true);
+        }
+    });
+    let second = port.clone();
+    let save_write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = save_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.save_brand_draft(
+                        None,
+                        None,
+                        want.expected_published_version,
+                        &want.identity,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut save_draft = save_draft;
+        let mut save_receipt = save_receipt;
+        let mut failed_save = failed_save;
+        let mut applied_save = applied_save;
+        if save_draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = save_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!("{}:{}:{}", change.id, change.status, change.version);
+                if applied_save.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied_save.set(Some(fingerprint));
+                save_receipt.set(Some(change));
+                failed_save.set(None);
+                save_draft.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed_save.set(Some(error));
+                save_draft.set(None);
+            }
+        }
+    });
+    let third = port.clone();
+    let lock_write = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = lock_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.change_brand_category_lock(
+                        want.category,
+                        want.locked,
+                        want.expected_version,
+                        want.expected_published_version,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut lock_draft = lock_draft;
+        let mut lock_receipt = lock_receipt;
+        let mut failed_lock = failed_lock;
+        let mut applied_lock = applied_lock;
+        if lock_draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = lock_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!(
+                    "{}:{}:{}",
+                    change.category.as_str(),
+                    change.locked,
+                    change.version
+                );
+                if applied_lock.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied_lock.set(Some(fingerprint));
+                lock_receipt.set(Some(change));
+                failed_lock.set(None);
+                lock_draft.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed_lock.set(Some(error));
+                lock_draft.set(None);
+            }
+        }
+    });
+    let on_save = {
+        let mut save_draft = save_draft;
+        let mut save_receipt = save_receipt;
+        let mut failed_save = failed_save;
+        let lock_draft = lock_draft;
+        let workspace = workspace;
+        Callback::new(move |_: MouseEvent| {
+            let mut save_draft = save_draft;
+            let mut save_receipt = save_receipt;
+            let mut failed_save = failed_save;
+            if save_draft.read().is_some() || lock_draft.read().is_some() {
+                return;
+            }
+            let short_now = short_name.read().clone();
+            let tagline_now = tagline.read().clone();
+            let accent_now = accent.read().clone();
+            let logo_now = logo.read().clone();
+            let reason_now = save_reason.read().clone();
+            if !brand_identity_ready(&short_now, &tagline_now, &accent_now, &logo_now)
+                || !brand_reason_ready(&reason_now)
+            {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok(page)) if page.can_manage => Some(page.published_version()),
+                    _ => None,
+                }
+            };
+            let Some(expected_published) = held else {
+                return;
+            };
+            let logo_trimmed = logo_now.trim();
+            let identity = BrandIdentity {
+                short_name: short_now.trim().to_owned(),
+                tagline: tagline_now.trim().to_owned(),
+                accent_color: accent_now.trim().to_ascii_lowercase(),
+                logo_publication_id: if logo_trimmed.is_empty() {
+                    None
+                } else {
+                    Some(logo_trimmed.to_owned())
+                },
+            };
+            let key = brand_save_key("", 0, expected_published, &identity, &reason_now);
+            save_receipt.set(None);
+            failed_save.set(None);
+            save_draft.set(Some(BrandSaveDraft {
+                expected_published_version: expected_published,
+                identity,
+                reason: reason_now.trim().to_owned(),
+                key,
+            }));
+        })
+    };
+    let submit_lock = |category: BrandCategory| {
+        let mut lock_draft = lock_draft;
+        let mut lock_receipt = lock_receipt;
+        let mut failed_lock = failed_lock;
+        let save_draft = save_draft;
+        let lock_reason = lock_reason;
+        let workspace = workspace;
+        Callback::new(move |_: MouseEvent| {
+            let mut lock_draft = lock_draft;
+            let mut lock_receipt = lock_receipt;
+            let mut failed_lock = failed_lock;
+            if save_draft.read().is_some() || lock_draft.read().is_some() {
+                return;
+            }
+            let reason_now = lock_reason.read().clone();
+            if !brand_reason_ready(&reason_now) {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok(page)) => Some(page.clone()),
+                    _ => None,
+                }
+            };
+            let Some(page) = held else {
+                return;
+            };
+            if brand_lock_note(page.can_lock, page.active.is_some()).is_some() {
+                return;
+            }
+            let (locked_now, version_now) = match page
+                .locks
+                .iter()
+                .find(|row| row.category == category)
+            {
+                Some(row) => (row.locked, row.version),
+                None => (false, 0),
+            };
+            let expected_published = page.published_version();
+            let target = !locked_now;
+            let key = brand_lock_key(category, target, version_now, expected_published, &reason_now);
+            lock_receipt.set(None);
+            failed_lock.set(None);
+            lock_draft.set(Some(BrandLockDraft {
+                category,
+                locked: target,
+                expected_version: version_now,
+                expected_published_version: expected_published,
+                reason: reason_now.trim().to_owned(),
+                key,
+            }));
+        })
+    };
+    let on_identity_lock = submit_lock(BrandCategory::Identity);
+    let on_visual_lock = submit_lock(BrandCategory::Visual);
+    let got = workspace.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+    });
+    let refresh = {
+        let failed_save = failed_save;
+        let failed_lock = failed_lock;
+        Callback::new(move |_: ()| {
+            let mut failed_save = failed_save;
+            failed_save.set(None);
+            let mut failed_lock = failed_lock;
+            failed_lock.set(None);
+            let mut w = workspace;
+            w.restart();
+        })
+    };
+    let short_now = short_name.read().clone();
+    let tagline_now = tagline.read().clone();
+    let accent_now = accent.read().clone();
+    let logo_now = logo.read().clone();
+    let save_reason_now = save_reason.read().clone();
+    let lock_reason_now = lock_reason.read().clone();
+    let busy = save_draft.read().is_some() || lock_draft.read().is_some();
+    let save_receipt_now = save_receipt.read().clone();
+    let lock_receipt_now = lock_receipt.read().clone();
+    let failed_save_now = failed_save.read().clone();
+    let failed_lock_now = failed_lock.read().clone();
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Brand identity", &holding_slug)}
+            section { class: "ad-card", aria_label: "Brand identity workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(page) => {
+                        let save_ready = brand_identity_ready(&short_now, &tagline_now, &accent_now, &logo_now)
+                            && brand_reason_ready(&save_reason_now);
+                        let lock_ready = brand_reason_ready(&lock_reason_now);
+                        let save_note = brand_save_note(page.can_manage);
+                        let lock_note = brand_lock_note(page.can_lock, page.active.is_some());
+                        let identity_lock = page.locks.iter().find(|row| row.category == BrandCategory::Identity);
+                        let identity_locked = identity_lock.map(|row| row.locked).unwrap_or(false);
+                        let identity_lock_version = identity_lock.map(|row| row.version).unwrap_or(0);
+                        let visual_lock = page.locks.iter().find(|row| row.category == BrandCategory::Visual);
+                        let visual_locked = visual_lock.map(|row| row.locked).unwrap_or(false);
+                        let visual_lock_version = visual_lock.map(|row| row.version).unwrap_or(0);
+                        let identity_lock_line = format!(
+                            "identity · {} · version {}",
+                            if identity_locked { "Locked to approved values" } else { "Open for reviewed changes" },
+                            identity_lock_version
+                        );
+                        let visual_lock_line = format!(
+                            "visual · {} · version {}",
+                            if visual_locked { "Locked to approved values" } else { "Open for reviewed changes" },
+                            visual_lock_version
+                        );
+                        let identity_lock_label = if identity_locked {
+                            "Unlock identity category"
+                        } else {
+                            "Lock identity category"
+                        };
+                        let visual_lock_label = if visual_locked {
+                            "Unlock visual category"
+                        } else {
+                            "Lock visual category"
+                        };
+                        let lock_receipt_line = lock_receipt_now.as_ref().map(|change| {
+                            format!(
+                                "Category {} {} — version {}.",
+                                change.category.as_str(),
+                                if change.locked { "locked" } else { "unlocked" },
+                                change.version
+                            )
+                        });
+                        rsx! {
+                            {brand_workspace_view(page)}
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "New Brand draft" }
+                                label { class: "ad-label", for: "ad-brand-short-name", "Short name" }
+                                input {
+                                    id: "ad-brand-short-name",
+                                    class: "ad-input",
+                                    value: "{short_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = short_name;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-brand-tagline", "Tagline" }
+                                input {
+                                    id: "ad-brand-tagline",
+                                    class: "ad-input",
+                                    value: "{tagline_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = tagline;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-brand-accent", "Accent color" }
+                                input {
+                                    id: "ad-brand-accent",
+                                    class: "ad-input",
+                                    value: "{accent_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = accent;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-brand-logo", "Approved logo" }
+                                select {
+                                    id: "ad-brand-logo",
+                                    class: "ad-input",
+                                    disabled: busy,
+                                    onchange: move |event| {
+                                        let mut value = logo;
+                                        value.set(event.value());
+                                    },
+                                    option { value: "", "Use name without a logo" }
+                                    for item in &page.media {
+                                        option {
+                                            value: "{item.id}",
+                                            selected: logo_now == item.id,
+                                            "{item.name.clone().unwrap_or_else(|| item.id.clone())}"
+                                        }
+                                    }
+                                }
+                                label { class: "ad-label", for: "ad-brand-save-reason", "Reason" }
+                                input {
+                                    id: "ad-brand-save-reason",
+                                    class: "ad-input",
+                                    value: "{save_reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = save_reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &save_note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn",
+                                        disabled: busy || !save_ready || save_note.is_some(),
+                                        onclick: on_save,
+                                        "Save draft"
+                                    }
+                                }
+                                if busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(error) = &failed_save_now {
+                                    {write_fail(error, refresh)}
+                                }
+                                if let Some(change) = &save_receipt_now {
+                                    p { class: "ad-muted", role: "status",
+                                        "Brand draft {change.id} saved as {change.status} — version {change.version}."
+                                    }
+                                }
+                            }
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "Category protection" }
+                                label { class: "ad-label", for: "ad-brand-lock-reason", "Owner reason" }
+                                input {
+                                    id: "ad-brand-lock-reason",
+                                    class: "ad-input",
+                                    value: "{lock_reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = lock_reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &lock_note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                p { class: "ad-muted", "{identity_lock_line}" }
+                                p { class: "ad-muted", "{visual_lock_line}" }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !lock_ready || lock_note.is_some(),
+                                        onclick: on_identity_lock,
+                                        "{identity_lock_label}"
+                                    }
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !lock_ready || lock_note.is_some(),
+                                        onclick: on_visual_lock,
+                                        "{visual_lock_label}"
+                                    }
+                                }
+                                if let Some(error) = &failed_lock_now {
+                                    {write_fail(error, refresh.clone())}
+                                }
+                                if let Some(line) = &lock_receipt_line {
+                                    p { class: "ad-muted", role: "status", "{line}" }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct BrandEditDraft {
+    id: String,
+    expected_version: i64,
+    expected_published_version: i64,
+    identity: BrandIdentity,
+    reason: String,
+    key: String,
+}
+
+#[derive(Clone)]
+struct BrandDecisionDraft {
+    publish: bool,
+    id: String,
+    expected_version: i64,
+    expected_published_version: i64,
+    reason: String,
+    key: String,
+}
+
+#[allow(non_snake_case)]
+pub fn BrandDraftRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let page = p.get_brand_workspace().await?;
+            let row = page.drafts.iter().find(|row| row.id == want).cloned();
+            Ok((row, page))
+        }
+    });
+    let short_name = use_signal(String::new);
+    let tagline = use_signal(String::new);
+    let accent = use_signal(String::new);
+    let logo = use_signal(String::new);
+    let edit_reason = use_signal(String::new);
+    let decision_reason = use_signal(String::new);
+    let seeded = use_signal(|| false);
+    let mut edit_draft = use_signal(|| None::<BrandEditDraft>);
+    let mut decision_draft = use_signal(|| None::<BrandDecisionDraft>);
+    let mut edit_receipt = use_signal(|| None::<BrandChange>);
+    let mut decision_receipt = use_signal(|| None::<BrandChange>);
+    let mut failed_edit = use_signal(|| None::<AdminError>);
+    let mut failed_decision = use_signal(|| None::<AdminError>);
+    let mut applied_edit = use_signal(|| None::<String>);
+    let mut applied_decision = use_signal(|| None::<String>);
+    use_effect(move || {
+        let mut short_name = short_name;
+        let mut tagline = tagline;
+        let mut accent = accent;
+        let mut logo = logo;
+        let mut seeded = seeded;
+        if *seeded.read() {
+            return;
+        }
+        let got = record.read();
+        if let Some(Ok((Some(row), _))) = (*got).as_ref() {
+            short_name.set(row.identity.short_name.clone());
+            tagline.set(row.identity.tagline.clone());
+            accent.set(row.identity.accent_color.clone());
+            logo.set(row.identity.logo_publication_id.clone().unwrap_or_default());
+            seeded.set(true);
+        }
+    });
+    let second = port.clone();
+    let edit_write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = edit_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.save_brand_draft(
+                        Some(&want.id),
+                        Some(want.expected_version),
+                        want.expected_published_version,
+                        &want.identity,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut edit_draft = edit_draft;
+        let mut edit_receipt = edit_receipt;
+        let mut failed_edit = failed_edit;
+        let mut applied_edit = applied_edit;
+        if edit_draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = edit_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!("{}:{}:{}", change.id, change.status, change.version);
+                if applied_edit.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied_edit.set(Some(fingerprint));
+                edit_receipt.set(Some(change));
+                failed_edit.set(None);
+                edit_draft.set(None);
+                let mut r = record;
+                r.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed_edit.set(Some(error));
+                edit_draft.set(None);
+            }
+        }
+    });
+    let third = port.clone();
+    let decision_write = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = decision_draft.read().clone();
+            match current {
+                Some(want) => {
+                    if want.publish {
+                        p.publish_brand_draft(
+                            &want.id,
+                            want.expected_version,
+                            want.expected_published_version,
+                            &want.reason,
+                            &want.key,
+                        )
+                        .await
+                        .map(Some)
+                    } else {
+                        p.cancel_brand_draft(
+                            &want.id,
+                            want.expected_version,
+                            &want.reason,
+                            &want.key,
+                        )
+                        .await
+                        .map(Some)
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut decision_draft = decision_draft;
+        let mut decision_receipt = decision_receipt;
+        let mut failed_decision = failed_decision;
+        let mut applied_decision = applied_decision;
+        if decision_draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = decision_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!("{}:{}:{}", change.id, change.status, change.version);
+                if applied_decision.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied_decision.set(Some(fingerprint));
+                decision_receipt.set(Some(change));
+                failed_decision.set(None);
+                decision_draft.set(None);
+                let mut r = record;
+                r.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed_decision.set(Some(error));
+                decision_draft.set(None);
+            }
+        }
+    });
+    let on_edit = {
+        let mut edit_draft = edit_draft;
+        let mut edit_receipt = edit_receipt;
+        let mut failed_edit = failed_edit;
+        let decision_draft = decision_draft;
+        let record = record;
+        Callback::new(move |_: MouseEvent| {
+            let mut edit_draft = edit_draft;
+            let mut edit_receipt = edit_receipt;
+            let mut failed_edit = failed_edit;
+            if edit_draft.read().is_some() || decision_draft.read().is_some() {
+                return;
+            }
+            let short_now = short_name.read().clone();
+            let tagline_now = tagline.read().clone();
+            let accent_now = accent.read().clone();
+            let logo_now = logo.read().clone();
+            let reason_now = edit_reason.read().clone();
+            if !brand_identity_ready(&short_now, &tagline_now, &accent_now, &logo_now)
+                || !brand_reason_ready(&reason_now)
+            {
+                return;
+            }
+            let held = {
+                let got = record.read();
+                match (*got).as_ref() {
+                    Some(Ok((Some(row), page))) if page.can_manage => {
+                        Some((row.clone(), page.published_version()))
+                    }
+                    _ => None,
+                }
+            };
+            let Some((row, expected_published)) = held else {
+                return;
+            };
+            let logo_trimmed = logo_now.trim();
+            let identity = BrandIdentity {
+                short_name: short_now.trim().to_owned(),
+                tagline: tagline_now.trim().to_owned(),
+                accent_color: accent_now.trim().to_ascii_lowercase(),
+                logo_publication_id: if logo_trimmed.is_empty() {
+                    None
+                } else {
+                    Some(logo_trimmed.to_owned())
+                },
+            };
+            let key = brand_save_key(&row.id, row.version, expected_published, &identity, &reason_now);
+            edit_receipt.set(None);
+            failed_edit.set(None);
+            edit_draft.set(Some(BrandEditDraft {
+                id: row.id.clone(),
+                expected_version: row.version,
+                expected_published_version: expected_published,
+                identity,
+                reason: reason_now.trim().to_owned(),
+                key,
+            }));
+        })
+    };
+    let submit_decision = |publish: bool| {
+        let mut decision_draft = decision_draft;
+        let mut decision_receipt = decision_receipt;
+        let mut failed_decision = failed_decision;
+        let edit_draft = edit_draft;
+        let decision_reason = decision_reason;
+        let record = record;
+        Callback::new(move |_: MouseEvent| {
+            let mut decision_draft = decision_draft;
+            let mut decision_receipt = decision_receipt;
+            let mut failed_decision = failed_decision;
+            if edit_draft.read().is_some() || decision_draft.read().is_some() {
+                return;
+            }
+            let reason_now = decision_reason.read().clone();
+            if !brand_reason_ready(&reason_now) {
+                return;
+            }
+            let held = {
+                let got = record.read();
+                match (*got).as_ref() {
+                    Some(Ok((Some(row), page))) => Some((row.clone(), page.clone())),
+                    _ => None,
+                }
+            };
+            let Some((row, page)) = held else {
+                return;
+            };
+            let note = if publish {
+                brand_publish_note(page.can_manage, &page.actor_id, &row)
+            } else {
+                brand_cancel_note(page.can_manage, &row)
+            };
+            if note.is_some() {
+                return;
+            }
+            let expected_published = page.published_version();
+            let key = if publish {
+                brand_publish_key(&row.id, row.version, expected_published, &reason_now)
+            } else {
+                brand_cancel_key(&row.id, row.version, &reason_now)
+            };
+            decision_receipt.set(None);
+            failed_decision.set(None);
+            decision_draft.set(Some(BrandDecisionDraft {
+                publish,
+                id: row.id.clone(),
+                expected_version: row.version,
+                expected_published_version: expected_published,
+                reason: reason_now.trim().to_owned(),
+                key,
+            }));
+        })
+    };
+    let on_publish = submit_decision(true);
+    let on_cancel = submit_decision(false);
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh = {
+        let failed_edit = failed_edit;
+        let failed_decision = failed_decision;
+        Callback::new(move |_: ()| {
+            let mut failed_edit = failed_edit;
+            failed_edit.set(None);
+            let mut failed_decision = failed_decision;
+            failed_decision.set(None);
+            let mut r = record;
+            r.restart();
+        })
+    };
+    let short_now = short_name.read().clone();
+    let tagline_now = tagline.read().clone();
+    let accent_now = accent.read().clone();
+    let logo_now = logo.read().clone();
+    let edit_reason_now = edit_reason.read().clone();
+    let decision_reason_now = decision_reason.read().clone();
+    let busy = edit_draft.read().is_some() || decision_draft.read().is_some();
+    let edit_receipt_now = edit_receipt.read().clone();
+    let decision_receipt_now = decision_receipt.read().clone();
+    let failed_edit_now = failed_edit.read().clone();
+    let failed_decision_now = failed_decision.read().clone();
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Brand draft", &holding_slug)}
+            section { class: "ad-card", aria_label: "Brand draft record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready((Some(row), page)) => {
+                        let edit_ready = brand_identity_ready(&short_now, &tagline_now, &accent_now, &logo_now)
+                            && brand_reason_ready(&edit_reason_now);
+                        let decision_ready = brand_reason_ready(&decision_reason_now);
+                        let edit_note = brand_save_note(page.can_manage);
+                        let publish_note = brand_publish_note(page.can_manage, &page.actor_id, row);
+                        let cancel_note = brand_cancel_note(page.can_manage, row);
+                        rsx! {
+                            {brand_draft_view(row)}
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "Save reviewed changes" }
+                                label { class: "ad-label", for: "ad-brand-draft-short-name", "Short name" }
+                                input {
+                                    id: "ad-brand-draft-short-name",
+                                    class: "ad-input",
+                                    value: "{short_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = short_name;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-brand-draft-tagline", "Tagline" }
+                                input {
+                                    id: "ad-brand-draft-tagline",
+                                    class: "ad-input",
+                                    value: "{tagline_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = tagline;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-brand-draft-accent", "Accent color" }
+                                input {
+                                    id: "ad-brand-draft-accent",
+                                    class: "ad-input",
+                                    value: "{accent_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = accent;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-brand-draft-logo", "Approved logo" }
+                                select {
+                                    id: "ad-brand-draft-logo",
+                                    class: "ad-input",
+                                    disabled: busy,
+                                    onchange: move |event| {
+                                        let mut value = logo;
+                                        value.set(event.value());
+                                    },
+                                    option { value: "", "Use name without a logo" }
+                                    for item in &page.media {
+                                        option {
+                                            value: "{item.id}",
+                                            selected: logo_now == item.id,
+                                            "{item.name.clone().unwrap_or_else(|| item.id.clone())}"
+                                        }
+                                    }
+                                }
+                                label { class: "ad-label", for: "ad-brand-edit-reason", "Reason" }
+                                input {
+                                    id: "ad-brand-edit-reason",
+                                    class: "ad-input",
+                                    value: "{edit_reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = edit_reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &edit_note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn",
+                                        disabled: busy || !edit_ready || edit_note.is_some(),
+                                        onclick: on_edit,
+                                        "Save reviewed changes"
+                                    }
+                                }
+                                if busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(error) = &failed_edit_now {
+                                    {write_fail(error, refresh)}
+                                }
+                                if let Some(change) = &edit_receipt_now {
+                                    p { class: "ad-muted", role: "status",
+                                        "Brand draft {change.id} saved as {change.status} — version {change.version}."
+                                    }
+                                }
+                            }
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "Draft decision" }
+                                label { class: "ad-label", for: "ad-brand-decision-reason", "Review reason" }
+                                input {
+                                    id: "ad-brand-decision-reason",
+                                    class: "ad-input",
+                                    value: "{decision_reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = decision_reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &publish_note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                if let Some(note) = &cancel_note {
+                                    if publish_note.as_deref() != Some(note.as_str()) {
+                                        p { class: "ad-muted", "{note}" }
+                                    }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn",
+                                        disabled: busy || !decision_ready || publish_note.is_some(),
+                                        onclick: on_publish,
+                                        "Publish identity"
+                                    }
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !decision_ready || cancel_note.is_some(),
+                                        onclick: on_cancel,
+                                        "Cancel draft"
+                                    }
+                                }
+                                if let Some(error) = &failed_decision_now {
+                                    {write_fail(error, refresh.clone())}
+                                }
+                                if let Some(change) = &decision_receipt_now {
+                                    if change.status == "published" {
+                                        p { class: "ad-muted", role: "status",
+                                            "Brand identity published as {change.published_id.as_deref().unwrap_or(\"\")} — revision {change.revision.unwrap_or_default()}, published version {change.published_version.unwrap_or_default()}."
+                                        }
+                                    } else {
+                                        p { class: "ad-muted", role: "status",
+                                            "Brand draft cancelled — version {change.version}."
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    View::Ready((None, _)) => not_found("Brand draft not found"),
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct BrandRollbackDraft {
+    published_id: String,
+    expected_published_version: i64,
+    reason: String,
+    key: String,
+}
+
+#[allow(non_snake_case)]
+pub fn BrandVersionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let page = p.get_brand_workspace().await?;
+            let row = page.versions.iter().find(|row| row.id == want).cloned();
+            Ok((row, page))
+        }
+    });
+    let reason = use_signal(String::new);
+    let mut draft = use_signal(|| None::<BrandRollbackDraft>);
+    let mut receipt = use_signal(|| None::<BrandRollbackChange>);
+    let mut failed = use_signal(|| None::<AdminError>);
+    let mut applied = use_signal(|| None::<String>);
+    let second = port.clone();
+    let write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.rollback_brand_version(
+                        &want.published_id,
+                        want.expected_published_version,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut draft = draft;
+        let mut receipt = receipt;
+        let mut failed = failed;
+        let mut applied = applied;
+        if draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!(
+                    "{}:{}:{}",
+                    change.id,
+                    change.revision,
+                    change.published_version
+                );
+                if applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied.set(Some(fingerprint));
+                receipt.set(Some(change));
+                failed.set(None);
+                draft.set(None);
+                let mut r = record;
+                r.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed.set(Some(error));
+                draft.set(None);
+            }
+        }
+    });
+    let on_rollback = {
+        let mut draft = draft;
+        let mut receipt = receipt;
+        let mut failed = failed;
+        let reason = reason;
+        let record = record;
+        Callback::new(move |_: MouseEvent| {
+            let mut draft = draft;
+            let mut receipt = receipt;
+            let mut failed = failed;
+            let reason = reason;
+            if draft.read().is_some() {
+                return;
+            }
+            let reason_now = reason.read().clone();
+            if !brand_reason_ready(&reason_now) {
+                return;
+            }
+            let held = {
+                let got = record.read();
+                match (*got).as_ref() {
+                    Some(Ok((Some(row), page))) => Some((row.clone(), page.clone())),
+                    _ => None,
+                }
+            };
+            let Some((row, page)) = held else {
+                return;
+            };
+            let active_id = page.active.as_ref().map(|active| active.id.clone());
+            if brand_rollback_note(page.can_manage, active_id.as_deref(), &row.id).is_some() {
+                return;
+            }
+            let expected_published = page.published_version();
+            let key = brand_rollback_key(&row.id, expected_published, &reason_now);
+            receipt.set(None);
+            failed.set(None);
+            draft.set(Some(BrandRollbackDraft {
+                published_id: row.id.clone(),
+                expected_published_version: expected_published,
+                reason: reason_now.trim().to_owned(),
+                key,
+            }));
+        })
+    };
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh = {
+        let failed = failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut r = record;
+            r.restart();
+        })
+    };
+    let reason_now = reason.read().clone();
+    let busy = draft.read().is_some();
+    let receipt_now = receipt.read().clone();
+    let failed_now = failed.read().clone();
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Brand version", &holding_slug)}
+            section { class: "ad-card", aria_label: "Brand version record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready((Some(row), page)) => {
+                        let ready = brand_reason_ready(&reason_now);
+                        let active_id = page.active.as_ref().map(|active| active.id.as_str());
+                        let note = brand_rollback_note(page.can_manage, active_id, &row.id);
+                        rsx! {
+                            {brand_version_view(row)}
+                            div { class: "ad-actions",
+                                label { class: "ad-label", for: "ad-brand-rollback-reason", "Rollback reason" }
+                                input {
+                                    id: "ad-brand-rollback-reason",
+                                    class: "ad-input",
+                                    value: "{reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !ready || note.is_some(),
+                                        onclick: on_rollback,
+                                        "Restore this published version"
+                                    }
+                                }
+                                if busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(error) = &failed_now {
+                                    {write_fail(error, refresh)}
+                                }
+                                if let Some(change) = &receipt_now {
+                                    p { class: "ad-muted", role: "status",
+                                        "Brand identity restored to revision {change.revision} — published version {change.published_version}."
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    View::Ready((None, _)) => not_found("Brand version not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn EvidenceSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
+        return match kind {
+            RecordKind::AgentInvocation => InvocationRecord(port, holding_slug, id),
+            RecordKind::AgentSession => SessionRecord(port, holding_slug, id),
+            _ => not_found_page("Agent evidence record not found", &holding_slug),
+        };
+    }
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Agent evidence record not found", &holding_slug);
+    }
+    EvidenceWorkspaceScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn GovernanceSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
+        return match kind {
+            RecordKind::AgentPool => PoolRecord(port, holding_slug, id),
+            RecordKind::AgentAssignment => AssignmentRecord(port, holding_slug, id),
+            RecordKind::AgentVersion => VersionRecord(port, holding_slug, id),
+            _ => not_found_page("Agent record not found", &holding_slug),
+        };
+    }
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Agent record not found", &holding_slug);
+    }
+    GovernanceWorkspaceScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn IamSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
+        return match kind {
+            RecordKind::IamAssignment => IamAssignmentRecord(port, holding_slug, id),
+            _ => not_found_page("IAM assignment not found", &holding_slug),
+        };
+    }
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("IAM assignment not found", &holding_slug);
+    }
+    IamWorkspaceScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn BrandSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
+        return match kind {
+            RecordKind::BrandDraft => BrandDraftRecord(port, holding_slug, id),
+            RecordKind::BrandVersion => BrandVersionRecord(port, holding_slug, id),
+            _ => not_found_page("Brand record not found", &holding_slug),
+        };
+    }
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Brand record not found", &holding_slug);
+    }
+    BrandWorkspaceScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn AdminSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
+        return match kind {
+            RecordKind::AgentInvocation => InvocationRecord(port, holding_slug, id),
+            RecordKind::AgentSession => SessionRecord(port, holding_slug, id),
+            RecordKind::AgentPool => PoolRecord(port, holding_slug, id),
+            RecordKind::AgentAssignment => AssignmentRecord(port, holding_slug, id),
+            RecordKind::AgentVersion => VersionRecord(port, holding_slug, id),
+            RecordKind::IamAssignment => IamAssignmentRecord(port, holding_slug, id),
+            RecordKind::BrandDraft => BrandDraftRecord(port, holding_slug, id),
+            RecordKind::BrandVersion => BrandVersionRecord(port, holding_slug, id),
+            _ => not_found_page("Record not found", &holding_slug),
+        };
+    }
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Record not found", &holding_slug);
+    }
+    EvidenceWorkspaceScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn AdminEntry(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<String>,
+    detail_id: Option<String>,
+) -> Element {
+    match detail_kind.as_deref() {
+        Some("agent" | "agent_catalog") => {
+            return match detail_id {
+                Some(id) if !id.trim().is_empty() => AgentRecord(port, holding_slug, id),
+                _ => not_found_page("Agent not found", &holding_slug),
+            };
+        }
+        Some(kind) => {
+            return match RecordKind::parse(kind) {
+                Some(parsed) => AdminSection(port, holding_slug, Some(parsed), detail_id),
+                None => not_found_page("Record not found", &holding_slug),
+            };
+        }
+        None => {}
+    }
+    if detail_id.is_some() {
+        return not_found_page("Record not found", &holding_slug);
+    }
+    EvidenceWorkspaceScreen(port, holding_slug)
 }

@@ -3,14 +3,15 @@ use std::sync::Arc;
 use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::*;
 use erpx_admin_product_ui::port::{
-    Access, AdminError, AdminPort, Agent, AgentVersion, Assignment, EvidenceWorkspace, Fut,
-    GovernanceWorkspace, IamAssignment, IamRole, IamWorkspace, Invocation, Pool, RecordDetail,
-    RecordKind, Session,
+    Access, AdminError, AdminPort, Agent, AgentVersion, Assignment, BrandActive, BrandCategory,
+    BrandDraft, BrandEvent, BrandIdentity, BrandLock, BrandMedia, BrandVersion, BrandWorkspace,
+    EvidenceWorkspace, Fut, GovernanceWorkspace, IamAssignment, IamRole, IamWorkspace, Invocation,
+    Pool, RecordDetail, RecordKind, Session,
 };
 use erpx_admin_product_ui::screens::{
-    AgentRecord, AssignmentRecord, EvidenceWorkspaceScreen, GovernanceWorkspaceScreen,
-    IamAssignmentRecord, IamWorkspaceScreen, InvocationRecord, PoolRecord, SessionRecord,
-    VersionRecord,
+    AgentRecord, AssignmentRecord, BrandDraftRecord, BrandVersionRecord, BrandWorkspaceScreen,
+    EvidenceWorkspaceScreen, GovernanceWorkspaceScreen, IamAssignmentRecord, IamWorkspaceScreen,
+    InvocationRecord, PoolRecord, SessionRecord, VersionRecord,
 };
 
 #[derive(Clone)]
@@ -67,6 +68,18 @@ fn iam_assignment_root(props: RootProps) -> Element {
 
 fn iam_workspace_root(props: RootProps) -> Element {
     IamWorkspaceScreen(props.port.0, props.holding_slug)
+}
+
+fn brand_workspace_root(props: RootProps) -> Element {
+    BrandWorkspaceScreen(props.port.0, props.holding_slug)
+}
+
+fn brand_draft_root(props: RootProps) -> Element {
+    BrandDraftRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn brand_version_root(props: RootProps) -> Element {
+    BrandVersionRecord(props.port.0, props.holding_slug, props.id)
 }
 
 #[derive(Default)]
@@ -301,11 +314,130 @@ fn sample_governance() -> GovernanceWorkspace {
     }
 }
 
+fn sample_brand_identity(short: &str) -> BrandIdentity {
+    BrandIdentity {
+        short_name: short.to_owned(),
+        tagline: "Approved goods".to_owned(),
+        accent_color: "#224488".to_owned(),
+        logo_publication_id: None,
+    }
+}
+
+fn sample_brand_draft() -> BrandDraft {
+    BrandDraft {
+        id: "bd-1".to_owned(),
+        company_id: "co1".to_owned(),
+        based_revision: 2,
+        identity: BrandIdentity {
+            tagline: "Draft tagline".to_owned(),
+            accent_color: "#112233".to_owned(),
+            logo_publication_id: Some("logo-1".to_owned()),
+            ..sample_brand_identity("Acme New")
+        },
+        status: "draft".to_owned(),
+        version: 3,
+        created_by: "u2".to_owned(),
+        updated_by: "u3".to_owned(),
+        created_at: 1730000000000,
+        updated_at: 1730001000000,
+    }
+}
+
+fn sample_brand_version() -> BrandVersion {
+    BrandVersion {
+        id: "bv-1".to_owned(),
+        company_id: "co1".to_owned(),
+        revision: 1,
+        identity: sample_brand_identity("Acme"),
+        draft_id: "bd-0".to_owned(),
+        draft_version: 2,
+        created_by: "u2".to_owned(),
+        published_by: "u9".to_owned(),
+        published_at: 1720000000000,
+    }
+}
+
+fn sample_brand_workspace() -> BrandWorkspace {
+    let active_identity = sample_brand_identity("Acme Two");
+    BrandWorkspace {
+        drafts: vec![sample_brand_draft()],
+        versions: vec![
+            BrandVersion {
+                id: "bv-2".to_owned(),
+                revision: 2,
+                identity: active_identity.clone(),
+                draft_id: "bd-9".to_owned(),
+                draft_version: 3,
+                published_at: 1730002000000,
+                ..sample_brand_version()
+            },
+            sample_brand_version(),
+        ],
+        locks: vec![
+            BrandLock {
+                company_id: "co1".to_owned(),
+                category: BrandCategory::Identity,
+                locked: true,
+                version: 2,
+                updated_by: "owner-1".to_owned(),
+                reason: "Protect the approved identity".to_owned(),
+                updated_at: 1730000500000,
+            },
+            BrandLock {
+                company_id: "co1".to_owned(),
+                category: BrandCategory::Visual,
+                locked: false,
+                version: 1,
+                updated_by: "owner-1".to_owned(),
+                reason: "Keep the visual category open".to_owned(),
+                updated_at: 1730000500000,
+            },
+        ],
+        history: vec![BrandEvent {
+            id: "ev-1".to_owned(),
+            company_id: "co1".to_owned(),
+            record_id: "bd-1".to_owned(),
+            action: "brand.identity.save".to_owned(),
+            version: 3,
+            actor_id: "u2".to_owned(),
+            reason: "Saved the reviewed draft".to_owned(),
+            created_at: 1730001000000,
+        }],
+        active: Some(BrandActive {
+            id: "bv-2".to_owned(),
+            company_id: "co1".to_owned(),
+            revision: 2,
+            identity: active_identity.clone(),
+            draft_id: "bd-9".to_owned(),
+            draft_version: 3,
+            created_by: "u2".to_owned(),
+            published_by: "u9".to_owned(),
+            published_at: 1730002000000,
+            active_version: 4,
+        }),
+        initial: active_identity,
+        media: vec![
+            BrandMedia {
+                id: "logo-1".to_owned(),
+                name: Some("Acme logo".to_owned()),
+            },
+            BrandMedia {
+                id: "logo-2".to_owned(),
+                name: None,
+            },
+        ],
+        actor_id: "admin-1".to_owned(),
+        can_manage: true,
+        can_lock: true,
+    }
+}
+
 #[derive(Clone)]
 struct Fake {
     evidence: Option<EvidenceWorkspace>,
     governance: Option<GovernanceWorkspace>,
     iam: Option<IamWorkspace>,
+    brand: Option<BrandWorkspace>,
     access: Access,
     fail: Option<AdminError>,
     pending: bool,
@@ -317,6 +449,7 @@ impl Fake {
             evidence: Some(sample_evidence()),
             governance: Some(sample_governance()),
             iam: Some(sample_iam_workspace()),
+            brand: Some(sample_brand_workspace()),
             access: Access {
                 read: true,
                 manage: true,
@@ -364,6 +497,18 @@ impl Fake {
                 current_user_id: "admin-1".into(),
                 scope_kind: "holding".into(),
                 scope_node_id: None,
+            }),
+            brand: Some(BrandWorkspace {
+                drafts: Vec::new(),
+                versions: Vec::new(),
+                locks: Vec::new(),
+                history: Vec::new(),
+                active: None,
+                initial: sample_brand_identity("Acme"),
+                media: Vec::new(),
+                actor_id: "admin-1".into(),
+                can_manage: true,
+                can_lock: true,
             }),
             access: Access {
                 read: true,
@@ -422,6 +567,16 @@ impl AdminPort for Fake {
                 .as_ref()
                 .and_then(|page| page.assignments.iter().find(|row| row.id == id).cloned())
                 .map(RecordDetail::IamAssignment),
+            RecordKind::BrandDraft => self
+                .brand
+                .as_ref()
+                .and_then(|page| page.drafts.iter().find(|row| row.id == id).cloned())
+                .map(RecordDetail::BrandDraft),
+            RecordKind::BrandVersion => self
+                .brand
+                .as_ref()
+                .and_then(|page| page.versions.iter().find(|row| row.id == id).cloned())
+                .map(RecordDetail::BrandVersion),
             _ => None,
         };
         let supported = matches!(
@@ -432,6 +587,8 @@ impl AdminPort for Fake {
                 | RecordKind::AgentAssignment
                 | RecordKind::AgentVersion
                 | RecordKind::IamAssignment
+                | RecordKind::BrandDraft
+                | RecordKind::BrandVersion
         );
         Box::pin(async move {
             if !supported {
@@ -508,6 +665,25 @@ impl AdminPort for Fake {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(access),
+            }
+        })
+    }
+
+    fn get_brand_workspace<'a>(&'a self) -> Fut<'a, BrandWorkspace> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let fail = self.fail.clone();
+        let found = self.brand.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match found {
+                Some(page) => Ok(page),
+                None => Err(AdminError::Unavailable(
+                    "brand identity workspace read is not available in this workspace.".into(),
+                )),
             }
         })
     }
@@ -842,4 +1018,140 @@ fn iam_workspace_empty_shows_empty_states() {
     assert_has(&rendered, "IAM assignments");
     assert_has(&rendered, "No IAM assignments in this workspace.");
     assert_has(&rendered, "No IAM roles in this workspace.");
+}
+
+fn brand_view_only() -> Fake {
+    let mut fake = Fake::sample();
+    if let Some(page) = &mut fake.brand {
+        page.can_manage = false;
+        page.can_lock = false;
+    }
+    fake
+}
+
+#[test]
+fn brand_workspace_renders_lists_and_forms() {
+    let rendered = render(brand_workspace_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Brand identity");
+    assert_has(&rendered, "Published identity");
+    assert_has(&rendered, "Acme Two");
+    assert_has(&rendered, "Drafts");
+    assert_has(&rendered, "Acme New");
+    assert_has(&rendered, "Published versions");
+    assert_has(&rendered, "Category protection");
+    assert_has(&rendered, "Unlock identity category");
+    assert_has(&rendered, "Lock visual category");
+    assert_has(&rendered, "Identity history");
+    assert_has(&rendered, "brand.identity.save");
+    assert_has(&rendered, "Approved logos");
+    assert_has(&rendered, "logo-1");
+    assert_has(&rendered, "New Brand draft");
+    assert_has(&rendered, "Save draft");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+    assert!(rendered.tags.iter().any(|tag| tag == "input"));
+    assert!(rendered.tags.iter().any(|tag| tag == "select"));
+}
+
+#[test]
+fn brand_workspace_empty_shows_empty_states() {
+    let rendered = render(brand_workspace_root, props(Fake::empty(), ""));
+    assert_has(&rendered, "Brand identity");
+    assert_has(&rendered, "Using the existing profile");
+    assert_has(&rendered, "No Brand drafts in this workspace.");
+    assert_has(&rendered, "No published Brand versions in this workspace.");
+    assert_has(&rendered, "No Brand category locks in this workspace.");
+    assert_has(&rendered, "No approved Brand logos in this workspace.");
+}
+
+#[test]
+fn brand_workspace_view_only_shows_permission_notes() {
+    let rendered = render(brand_workspace_root, props(brand_view_only(), ""));
+    assert_has(&rendered, "Brand identity");
+    assert_has(&rendered, "organization.manage permission");
+    assert_has(&rendered, "company.owner permission");
+    assert_has(&rendered, "Save draft");
+}
+
+#[test]
+fn brand_workspace_unauthorized_shows_sign_in() {
+    let rendered = render(
+        brand_workspace_root,
+        props(Fake::failing(AdminError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Save draft");
+}
+
+#[test]
+fn brand_workspace_pending_shows_loading() {
+    let rendered = render(brand_workspace_root, props(Fake::hanging(), ""));
+    assert_has(&rendered, "Brand identity");
+    assert_has(&rendered, "Loading…");
+    assert_lacks(&rendered, "Save draft");
+}
+
+#[test]
+fn brand_draft_record_renders_detail_and_actions() {
+    let rendered = render(brand_draft_root, props(Fake::sample(), "bd-1"));
+    assert_has(&rendered, "Brand draft");
+    assert_has(&rendered, "Acme New");
+    assert_has(&rendered, "Draft tagline");
+    assert_has(&rendered, "Save reviewed changes");
+    assert_has(&rendered, "Publish identity");
+    assert_has(&rendered, "Cancel draft");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn brand_draft_record_own_draft_shows_independent_note() {
+    let mut fake = Fake::sample();
+    if let Some(page) = &mut fake.brand {
+        page.actor_id = "u2".to_owned();
+    }
+    let rendered = render(brand_draft_root, props(fake, "bd-1"));
+    assert_has(&rendered, "Brand draft");
+    assert_has(&rendered, "A different person must publish this draft");
+    assert_has(&rendered, "Cancel draft");
+}
+
+#[test]
+fn brand_draft_record_view_only_shows_permission_note() {
+    let rendered = render(brand_draft_root, props(brand_view_only(), "bd-1"));
+    assert_has(&rendered, "Brand draft");
+    assert_has(&rendered, "organization.manage permission");
+    assert_has(&rendered, "Publish identity");
+}
+
+#[test]
+fn brand_draft_record_not_found_shows_empty_state() {
+    let rendered = render(brand_draft_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Brand draft not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Publish identity");
+}
+
+#[test]
+fn brand_version_record_renders_detail_and_rollback() {
+    let rendered = render(brand_version_root, props(Fake::sample(), "bv-1"));
+    assert_has(&rendered, "Brand version");
+    assert_has(&rendered, "Acme");
+    assert_has(&rendered, "Restore this published version");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn brand_version_record_active_shows_already_published_note() {
+    let rendered = render(brand_version_root, props(Fake::sample(), "bv-2"));
+    assert_has(&rendered, "Brand version");
+    assert_has(&rendered, "already the published identity");
+    assert_has(&rendered, "Restore this published version");
+}
+
+#[test]
+fn brand_version_record_not_found_shows_empty_state() {
+    let rendered = render(brand_version_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Brand version not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Restore this published version");
 }

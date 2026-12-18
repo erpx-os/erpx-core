@@ -61,6 +61,14 @@ impl Access {
     pub fn can_manage(&self) -> bool {
         self.manage
     }
+
+    pub fn is_holding_owner(&self) -> bool {
+        self.role.as_deref() == Some("holding_owner")
+    }
+
+    pub fn can_invite(&self) -> bool {
+        self.is_holding_owner()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +216,156 @@ pub struct IamChange {
 pub const IAM_LIMIT: usize = 1000;
 pub const IAM_REASON_LIMIT: usize = 1000;
 pub const IAM_VERSION_LIMIT: i64 = 1_000_000_000;
+
+pub const BRAND_LIMIT: usize = 1000;
+pub const BRAND_HISTORY_LIMIT: usize = 200;
+pub const BRAND_REASON_LIMIT: usize = 4000;
+pub const BRAND_VERSION_LIMIT: i64 = 9_007_199_254_740_991;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandIdentity {
+    pub short_name: String,
+    pub tagline: String,
+    pub accent_color: String,
+    pub logo_publication_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrandCategory {
+    Identity,
+    Visual,
+}
+
+impl BrandCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Identity => "identity",
+            Self::Visual => "visual",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "identity" => Some(Self::Identity),
+            "visual" => Some(Self::Visual),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandDraft {
+    pub id: String,
+    pub company_id: String,
+    pub based_revision: i64,
+    pub identity: BrandIdentity,
+    pub status: String,
+    pub version: i64,
+    pub created_by: String,
+    pub updated_by: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandVersion {
+    pub id: String,
+    pub company_id: String,
+    pub revision: i64,
+    pub identity: BrandIdentity,
+    pub draft_id: String,
+    pub draft_version: i64,
+    pub created_by: String,
+    pub published_by: String,
+    pub published_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandActive {
+    pub id: String,
+    pub company_id: String,
+    pub revision: i64,
+    pub identity: BrandIdentity,
+    pub draft_id: String,
+    pub draft_version: i64,
+    pub created_by: String,
+    pub published_by: String,
+    pub published_at: i64,
+    pub active_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandLock {
+    pub company_id: String,
+    pub category: BrandCategory,
+    pub locked: bool,
+    pub version: i64,
+    pub updated_by: String,
+    pub reason: String,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandEvent {
+    pub id: String,
+    pub company_id: String,
+    pub record_id: String,
+    pub action: String,
+    pub version: i64,
+    pub actor_id: String,
+    pub reason: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandMedia {
+    pub id: String,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandWorkspace {
+    pub drafts: Vec<BrandDraft>,
+    pub versions: Vec<BrandVersion>,
+    pub locks: Vec<BrandLock>,
+    pub history: Vec<BrandEvent>,
+    pub active: Option<BrandActive>,
+    pub initial: BrandIdentity,
+    pub media: Vec<BrandMedia>,
+    pub actor_id: String,
+    pub can_manage: bool,
+    pub can_lock: bool,
+}
+
+impl BrandWorkspace {
+    pub fn published_version(&self) -> i64 {
+        self.active.as_ref().map(|row| row.active_version).unwrap_or(0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandChange {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub published_id: Option<String>,
+    pub revision: Option<i64>,
+    pub published_version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandRollbackChange {
+    pub id: String,
+    pub revision: i64,
+    pub published_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandLockChange {
+    pub category: BrandCategory,
+    pub locked: bool,
+    pub version: i64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolAction {
@@ -409,6 +567,14 @@ impl RecordKind {
             Self::AgentPool | Self::AgentAssignment | Self::AgentVersion
         )
     }
+
+    pub fn brand_kind(self) -> bool {
+        matches!(self, Self::BrandDraft | Self::BrandVersion)
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        KINDS.iter().copied().find(|kind| kind.as_str() == value)
+    }
 }
 
 pub const KINDS: [RecordKind; 24] = [
@@ -446,6 +612,8 @@ pub enum RecordDetail {
     Assignment(Assignment),
     Version(AgentVersion),
     IamAssignment(IamAssignment),
+    BrandDraft(BrandDraft),
+    BrandVersion(BrandVersion),
 }
 
 impl RecordDetail {
@@ -457,6 +625,8 @@ impl RecordDetail {
             Self::Assignment(row) => &row.id,
             Self::Version(row) => &row.id,
             Self::IamAssignment(row) => &row.id,
+            Self::BrandDraft(row) => &row.id,
+            Self::BrandVersion(row) => &row.id,
         }
     }
 }
@@ -702,6 +872,113 @@ pub trait AdminPort: Send + Sync {
             ))
         })
     }
+
+    fn get_brand_workspace<'a>(&'a self) -> Fut<'a, BrandWorkspace> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "brand identity workspace read is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn get_brand_draft<'a>(&'a self, id: &'a str) -> Fut<'a, Option<BrandDraft>> {
+        Box::pin(async move {
+            match self.get_record(RecordKind::BrandDraft, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::BrandDraft(row)) => Ok(Some(row)),
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in Brand identity response".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_brand_version<'a>(&'a self, id: &'a str) -> Fut<'a, Option<BrandVersion>> {
+        Box::pin(async move {
+            match self.get_record(RecordKind::BrandVersion, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::BrandVersion(row)) => Ok(Some(row)),
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in Brand identity response".into(),
+                )),
+            }
+        })
+    }
+
+    fn save_brand_draft<'a>(
+        &'a self,
+        _id: Option<&'a str>,
+        _expected_version: Option<i64>,
+        _expected_published_version: i64,
+        _identity: &'a BrandIdentity,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, BrandChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "brand draft save is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn publish_brand_draft<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _expected_published_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, BrandChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "brand draft publish is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn cancel_brand_draft<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, BrandChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "brand draft cancel is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn rollback_brand_version<'a>(
+        &'a self,
+        _published_id: &'a str,
+        _expected_published_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, BrandRollbackChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "brand version rollback is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn change_brand_category_lock<'a>(
+        &'a self,
+        _category: BrandCategory,
+        _locked: bool,
+        _expected_version: i64,
+        _expected_published_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, BrandLockChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "brand category lock change is not available in this workspace.".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -797,6 +1074,15 @@ impl<T: Transport> HttpAdminPort<T> {
         )
     }
 
+    fn brand_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/brand{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
     fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
         self.send_url(&self.url(suffix))
     }
@@ -877,6 +1163,18 @@ impl<T: Transport> HttpAdminPort<T> {
         };
         let data = data_of(&reply.body)?;
         iam_workspace_of(&data)
+    }
+
+    fn brand_workspace(&self) -> Result<BrandWorkspace, AdminError> {
+        if self.slug.is_empty() {
+            return Err(AdminError::Invalid("holding slug is required".into()));
+        }
+        let reply = match self.send_url(&self.brand_url("")) {
+            Ok(reply) => reply,
+            Err(error) => return Err(error.into_error()),
+        };
+        let data = data_of(&reply.body)?;
+        brand_workspace_of(&data)
     }
 
     fn post_command(&self, body: &Value, key: &str) -> Result<Value, AdminError> {
@@ -981,6 +1279,23 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                         .into_iter()
                         .find(|row| row.id == id)
                         .map(RecordDetail::Version),
+                    _ => unreachable!(),
+                });
+            }
+            if kind.brand_kind() {
+                self.check_record(id, "record id is required")?;
+                let workspace = self.brand_workspace()?;
+                return Ok(match kind {
+                    RecordKind::BrandDraft => workspace
+                        .drafts
+                        .into_iter()
+                        .find(|row| row.id == id)
+                        .map(RecordDetail::BrandDraft),
+                    RecordKind::BrandVersion => workspace
+                        .versions
+                        .into_iter()
+                        .find(|row| row.id == id)
+                        .map(RecordDetail::BrandVersion),
                     _ => unreachable!(),
                 });
             }
@@ -1382,6 +1697,228 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
             let url = self.iam_url(&format!("/{}/revoke", escape(id)));
             let data = self.post_to(&url, &body, key, true)?;
             iam_change_of(&data, id, expected_version)
+        })
+    }
+
+    fn get_brand_workspace<'a>(&'a self) -> Fut<'a, BrandWorkspace> {
+        Box::pin(async move { self.brand_workspace() })
+    }
+
+    fn save_brand_draft<'a>(
+        &'a self,
+        id: Option<&'a str>,
+        expected_version: Option<i64>,
+        expected_published_version: i64,
+        identity: &'a BrandIdentity,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, BrandChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            let (want_id, want_version) = match (id, expected_version) {
+                (None, None) => (String::new(), 0),
+                (Some(id), Some(version)) => (id.to_owned(), version),
+                _ => {
+                    return Err(AdminError::Invalid(
+                        "Use the current positive draft version.".into(),
+                    ));
+                }
+            };
+            if !want_id.is_empty() && !text(&want_id, 200) {
+                return Err(AdminError::Invalid("draft id is required".into()));
+            }
+            if want_version < 0 || want_version > BRAND_VERSION_LIMIT {
+                return Err(AdminError::Invalid(
+                    "Use the current positive draft version.".into(),
+                ));
+            }
+            if !want_id.is_empty() && want_version < 1 {
+                return Err(AdminError::Invalid(
+                    "Use the current positive draft version.".into(),
+                ));
+            }
+            if !(0..=BRAND_VERSION_LIMIT).contains(&expected_published_version) {
+                return Err(AdminError::Invalid(
+                    "Review the current published identity version.".into(),
+                ));
+            }
+            let identity = brand_identity_checked(identity)?;
+            let reason = brand_reason(reason)?;
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let mut body = serde_json::json!({
+                "action": "save",
+                "expectedPublishedVersion": expected_published_version,
+                "identity": {
+                    "identity": {
+                        "shortName": identity.short_name,
+                        "tagline": identity.tagline,
+                    },
+                    "visual": {
+                        "accentColor": identity.accent_color,
+                        "logoPublicationId": identity.logo_publication_id,
+                    },
+                },
+                "reason": reason,
+            });
+            if !want_id.is_empty() {
+                body["id"] = serde_json::json!(want_id);
+                body["expectedVersion"] = serde_json::json!(want_version);
+            }
+            let data = self.post_to(&self.brand_url(""), &body, key, true)?;
+            brand_change_of(&data, &want_id, "draft", want_version, None)
+        })
+    }
+
+    fn publish_brand_draft<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        expected_published_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, BrandChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            if !text(id, 200) {
+                return Err(AdminError::Invalid("draft id is required".into()));
+            }
+            if !(1..=BRAND_VERSION_LIMIT).contains(&expected_version) {
+                return Err(AdminError::Invalid(
+                    "Use the current positive draft version.".into(),
+                ));
+            }
+            if !(0..=BRAND_VERSION_LIMIT).contains(&expected_published_version) {
+                return Err(AdminError::Invalid(
+                    "Review the current published identity version.".into(),
+                ));
+            }
+            let reason = brand_reason(reason)?;
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let body = serde_json::json!({
+                "action": "publish",
+                "id": id,
+                "expectedVersion": expected_version,
+                "expectedPublishedVersion": expected_published_version,
+                "reason": reason,
+            });
+            let data = self.post_to(&self.brand_url(""), &body, key, true)?;
+            brand_change_of(&data, id, "published", expected_version, Some(expected_published_version))
+        })
+    }
+
+    fn cancel_brand_draft<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, BrandChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            if !text(id, 200) {
+                return Err(AdminError::Invalid("draft id is required".into()));
+            }
+            if !(1..=BRAND_VERSION_LIMIT).contains(&expected_version) {
+                return Err(AdminError::Invalid(
+                    "Use the current positive draft version.".into(),
+                ));
+            }
+            let reason = brand_reason(reason)?;
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let body = serde_json::json!({
+                "action": "cancel",
+                "id": id,
+                "expectedVersion": expected_version,
+                "reason": reason,
+            });
+            let data = self.post_to(&self.brand_url(""), &body, key, true)?;
+            brand_change_of(&data, id, "cancelled", expected_version, None)
+        })
+    }
+
+    fn rollback_brand_version<'a>(
+        &'a self,
+        published_id: &'a str,
+        expected_published_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, BrandRollbackChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            if !text(published_id, 200) {
+                return Err(AdminError::Invalid("published version id is required".into()));
+            }
+            if !(1..=BRAND_VERSION_LIMIT).contains(&expected_published_version) {
+                return Err(AdminError::Invalid(
+                    "Review the current published identity version.".into(),
+                ));
+            }
+            let reason = brand_reason(reason)?;
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let body = serde_json::json!({
+                "action": "rollback",
+                "publishedId": published_id,
+                "expectedPublishedVersion": expected_published_version,
+                "reason": reason,
+            });
+            let data = self.post_to(&self.brand_url(""), &body, key, true)?;
+            brand_rollback_change_of(&data, published_id, expected_published_version)
+        })
+    }
+
+    fn change_brand_category_lock<'a>(
+        &'a self,
+        category: BrandCategory,
+        locked: bool,
+        expected_version: i64,
+        expected_published_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, BrandLockChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            if !(0..=BRAND_VERSION_LIMIT).contains(&expected_version) {
+                return Err(AdminError::Invalid(
+                    "Review the current category lock version.".into(),
+                ));
+            }
+            if !(1..=BRAND_VERSION_LIMIT).contains(&expected_published_version) {
+                return Err(AdminError::Invalid(
+                    "Review the current published identity version.".into(),
+                ));
+            }
+            let reason = brand_reason(reason)?;
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let body = serde_json::json!({
+                "action": "category-lock",
+                "category": category.as_str(),
+                "locked": locked,
+                "expectedVersion": expected_version,
+                "expectedPublishedVersion": expected_published_version,
+                "reason": reason,
+            });
+            let data = self.post_to(&self.brand_url(""), &body, key, true)?;
+            brand_lock_change_of(&data, category, locked, expected_version)
         })
     }
 }
@@ -2087,5 +2624,469 @@ fn iam_change_of(
         id: got_id,
         status,
         version,
+    })
+}
+
+fn req_version(row: &Value, key: &str, min: i64) -> Option<i64> {
+    row.get(key)?
+        .as_i64()
+        .filter(|value| *value >= min && *value <= BRAND_VERSION_LIMIT)
+}
+
+fn brand_reason(reason: &str) -> Result<String, AdminError> {
+    let reason = reason.trim();
+    if !(3..=BRAND_REASON_LIMIT).contains(&reason.chars().count()) {
+        return Err(AdminError::Invalid(
+            "Provide a Brand identity change reason.".into(),
+        ));
+    }
+    Ok(reason.to_owned())
+}
+
+fn brand_identity_checked(identity: &BrandIdentity) -> Result<BrandIdentity, AdminError> {
+    let short_name = identity.short_name.trim();
+    if !(1..=40).contains(&short_name.chars().count()) {
+        return Err(AdminError::Invalid(
+            "Provide a Brand short name of 1 to 40 characters.".into(),
+        ));
+    }
+    let tagline = identity.tagline.trim();
+    if tagline.chars().count() > 160 {
+        return Err(AdminError::Invalid(
+            "Use a Brand tagline of at most 160 characters.".into(),
+        ));
+    }
+    let accent = identity.accent_color.as_str();
+    if accent.chars().count() != 7
+        || !accent.starts_with('#')
+        || !accent[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(AdminError::Invalid(
+            "Use a six-digit hex Brand accent color such as #224488.".into(),
+        ));
+    }
+    let logo = match &identity.logo_publication_id {
+        None => None,
+        Some(value) => {
+            let value = value.trim();
+            if !text(value, 200) {
+                return Err(AdminError::Invalid(
+                    "Choose an approved logo publication or none.".into(),
+                ));
+            }
+            Some(value.to_owned())
+        }
+    };
+    Ok(BrandIdentity {
+        short_name: short_name.to_owned(),
+        tagline: tagline.to_owned(),
+        accent_color: accent.to_ascii_lowercase(),
+        logo_publication_id: logo,
+    })
+}
+
+fn brand_change_of(
+    data: &Value,
+    id: &str,
+    want_status: &str,
+    expected_version: i64,
+    published: Option<i64>,
+) -> Result<BrandChange, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed brand identity change row".into());
+    let got_id = req_text(data, "id", 200).ok_or_else(malformed)?;
+    if !id.is_empty() && got_id != id {
+        return Err(AdminError::Unavailable("brand change id mismatch".into()));
+    }
+    let status = req_text(data, "status", 16).ok_or_else(malformed)?;
+    if status != want_status {
+        return Err(AdminError::Unavailable(
+            "brand change status mismatch".into(),
+        ));
+    }
+    let version = req_version(data, "version", 1).ok_or_else(malformed)?;
+    if version != expected_version.saturating_add(1) {
+        return Err(AdminError::Unavailable(
+            "brand change version mismatch".into(),
+        ));
+    }
+    let published_id = opt_text(data, "publishedId", 200).ok_or_else(malformed)?;
+    let revision = match data.get("revision") {
+        None => None,
+        Some(_) => Some(req_version(data, "revision", 1).ok_or_else(malformed)?),
+    };
+    let published_version = match data.get("publishedVersion") {
+        None => None,
+        Some(_) => Some(req_version(data, "publishedVersion", 1).ok_or_else(malformed)?),
+    };
+    match published {
+        Some(expected_published) => {
+            if published_id.is_none()
+                || revision.is_none()
+                || published_version != Some(expected_published.saturating_add(1))
+            {
+                return Err(malformed());
+            }
+        }
+        None => {
+            if published_id.is_some() || revision.is_some() || published_version.is_some() {
+                return Err(malformed());
+            }
+        }
+    }
+    Ok(BrandChange {
+        id: got_id,
+        status,
+        version,
+        published_id,
+        revision,
+        published_version,
+    })
+}
+
+fn brand_rollback_change_of(
+    data: &Value,
+    id: &str,
+    expected_published: i64,
+) -> Result<BrandRollbackChange, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed brand rollback change row".into());
+    let got_id = req_text(data, "id", 200).ok_or_else(malformed)?;
+    if got_id != id {
+        return Err(AdminError::Unavailable("brand rollback id mismatch".into()));
+    }
+    let revision = req_version(data, "revision", 1).ok_or_else(malformed)?;
+    let published_version = req_version(data, "publishedVersion", 1).ok_or_else(malformed)?;
+    if published_version != expected_published.saturating_add(1) {
+        return Err(AdminError::Unavailable(
+            "brand rollback published version mismatch".into(),
+        ));
+    }
+    Ok(BrandRollbackChange {
+        id: got_id,
+        revision,
+        published_version,
+    })
+}
+
+fn brand_lock_change_of(
+    data: &Value,
+    category: BrandCategory,
+    locked: bool,
+    expected_version: i64,
+) -> Result<BrandLockChange, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed brand category lock change row".into());
+    let got_category = req_text(data, "category", 16)
+        .and_then(|value| BrandCategory::parse(&value))
+        .ok_or_else(malformed)?;
+    if got_category != category {
+        return Err(AdminError::Unavailable(
+            "brand category lock category mismatch".into(),
+        ));
+    }
+    let got_locked = data.get("locked").and_then(Value::as_bool).ok_or_else(malformed)?;
+    if got_locked != locked {
+        return Err(AdminError::Unavailable(
+            "brand category lock state mismatch".into(),
+        ));
+    }
+    let version = req_version(data, "version", 1).ok_or_else(malformed)?;
+    if version != expected_version.saturating_add(1) {
+        return Err(AdminError::Unavailable(
+            "brand category lock version mismatch".into(),
+        ));
+    }
+    Ok(BrandLockChange {
+        category: got_category,
+        locked: got_locked,
+        version,
+    })
+}
+
+fn brand_identity_of(value: &Value) -> Option<BrandIdentity> {
+    let root = value.as_object()?;
+    if root.len() != 2 || !root.contains_key("identity") || !root.contains_key("visual") {
+        return None;
+    }
+    let identity = root.get("identity")?.as_object()?;
+    if identity.keys().any(|key| key != "shortName" && key != "tagline") {
+        return None;
+    }
+    let short_raw = identity.get("shortName")?.as_str()?.trim();
+    if short_raw.is_empty() || !text(short_raw, 40) {
+        return None;
+    }
+    let tagline = match identity.get("tagline") {
+        None => String::new(),
+        Some(value) => {
+            let tagline = value.as_str()?.trim();
+            if tagline.chars().count() > 160
+                || tagline
+                    .chars()
+                    .any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}'))
+            {
+                return None;
+            }
+            tagline.to_owned()
+        }
+    };
+    let visual = root.get("visual")?.as_object()?;
+    if visual
+        .keys()
+        .any(|key| key != "accentColor" && key != "logoPublicationId")
+    {
+        return None;
+    }
+    let accent = visual.get("accentColor")?.as_str()?;
+    if accent.chars().count() != 7
+        || !accent.starts_with('#')
+        || !accent[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let logo = match visual.get("logoPublicationId")? {
+        Value::Null => None,
+        Value::String(value) if text(value, 200) => Some(value.clone()),
+        _ => return None,
+    };
+    Some(BrandIdentity {
+        short_name: short_raw.to_owned(),
+        tagline,
+        accent_color: accent.to_ascii_lowercase(),
+        logo_publication_id: logo,
+    })
+}
+
+fn brand_identity_json_of(raw: &str) -> Option<BrandIdentity> {
+    if raw.chars().count() > 4000 {
+        return None;
+    }
+    let value: Value = serde_json::from_str(raw).ok()?;
+    brand_identity_of(&value)
+}
+
+fn brand_draft_of(row: &Value) -> Option<BrandDraft> {
+    let status = req_text(row, "status", 16)?;
+    if !matches!(status.as_str(), "draft" | "published" | "cancelled") {
+        return None;
+    }
+    Some(BrandDraft {
+        id: req_text(row, "id", 200)?,
+        company_id: req_text(row, "company_id", 200)?,
+        based_revision: req_version(row, "based_revision", 0)?,
+        identity: brand_identity_json_of(&req_text(row, "identity_json", 4000)?)?,
+        status,
+        version: req_version(row, "version", 1)?,
+        created_by: req_text(row, "created_by", 200)?,
+        updated_by: req_text(row, "updated_by", 200)?,
+        created_at: req_int(row, "created_at", 0)?,
+        updated_at: req_int(row, "updated_at", 0)?,
+    })
+}
+
+fn brand_version_of(row: &Value) -> Option<BrandVersion> {
+    let identity = brand_identity_json_of(&req_text(row, "identity_json", 4000)?)?;
+    let created_by = req_text(row, "created_by", 200)?;
+    let published_by = req_text(row, "published_by", 200)?;
+    if created_by == published_by {
+        return None;
+    }
+    Some(BrandVersion {
+        id: req_text(row, "id", 200)?,
+        company_id: req_text(row, "company_id", 200)?,
+        revision: req_version(row, "revision", 1)?,
+        identity,
+        draft_id: req_text(row, "draft_id", 200)?,
+        draft_version: req_version(row, "draft_version", 1)?,
+        created_by,
+        published_by,
+        published_at: req_int(row, "published_at", 0)?,
+    })
+}
+
+fn brand_active_of(row: &Value) -> Option<BrandActive> {
+    let identity = brand_identity_json_of(&req_text(row, "identity_json", 4000)?)?;
+    if brand_identity_of(row.get("identity")?)? != identity {
+        return None;
+    }
+    let created_by = req_text(row, "created_by", 200)?;
+    let published_by = req_text(row, "published_by", 200)?;
+    if created_by == published_by {
+        return None;
+    }
+    Some(BrandActive {
+        id: req_text(row, "id", 200)?,
+        company_id: req_text(row, "company_id", 200)?,
+        revision: req_version(row, "revision", 1)?,
+        identity,
+        draft_id: req_text(row, "draft_id", 200)?,
+        draft_version: req_version(row, "draft_version", 1)?,
+        created_by,
+        published_by,
+        published_at: req_int(row, "published_at", 0)?,
+        active_version: req_version(row, "active_version", 1)?,
+    })
+}
+
+fn brand_lock_of(row: &Value) -> Option<BrandLock> {
+    let category = req_text(row, "category", 16).and_then(|value| BrandCategory::parse(&value))?;
+    let locked = row.get("locked")?.as_bool()?;
+    let snapshot = req_text(row, "approved_snapshot_json", 100_000)?;
+    serde_json::from_str::<Value>(&snapshot).ok()?;
+    Some(BrandLock {
+        company_id: req_text(row, "company_id", 200)?,
+        category,
+        locked,
+        version: req_version(row, "version", 1)?,
+        updated_by: req_text(row, "updated_by", 200)?,
+        reason: req_text(row, "reason", BRAND_REASON_LIMIT)?,
+        updated_at: req_int(row, "updated_at", 0)?,
+    })
+}
+
+fn brand_event_of(row: &Value) -> Option<BrandEvent> {
+    let details = req_text(row, "details_json", 100_000)?;
+    serde_json::from_str::<Value>(&details).ok()?;
+    Some(BrandEvent {
+        id: req_text(row, "id", 200)?,
+        company_id: req_text(row, "company_id", 200)?,
+        record_id: req_text(row, "record_id", 200)?,
+        action: req_text(row, "action", 64)?,
+        version: req_version(row, "version", 0)?,
+        actor_id: req_text(row, "actor_id", 200)?,
+        reason: req_text(row, "reason", BRAND_REASON_LIMIT)?,
+        created_at: req_int(row, "created_at", 0)?,
+    })
+}
+
+fn brand_media_of(row: &Value) -> Option<BrandMedia> {
+    let name = match row.get("name")? {
+        Value::Null => None,
+        Value::String(value)
+            if value.chars().count() <= 2000
+                && !value
+                    .chars()
+                    .any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}')) =>
+        {
+            Some(value.clone())
+        }
+        _ => return None,
+    };
+    Some(BrandMedia {
+        id: req_text(row, "id", 200)?,
+        name,
+    })
+}
+
+fn brand_workspace_of(data: &Value) -> Result<BrandWorkspace, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed brand identity workspace".into());
+    let raw_drafts = data
+        .get("drafts")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_versions = data
+        .get("versions")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_locks = data
+        .get("locks")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_history = data
+        .get("history")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_media = data
+        .get("media")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if raw_drafts.len() > BRAND_LIMIT
+        || raw_versions.len() > BRAND_LIMIT
+        || raw_media.len() > BRAND_LIMIT
+        || raw_history.len() > BRAND_HISTORY_LIMIT
+    {
+        return Err(malformed());
+    }
+    let mut drafts = Vec::with_capacity(raw_drafts.len());
+    for row in raw_drafts {
+        drafts.push(
+            brand_draft_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed brand draft row".into()))?,
+        );
+    }
+    let mut versions = Vec::with_capacity(raw_versions.len());
+    for row in raw_versions {
+        versions.push(
+            brand_version_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed brand version row".into()))?,
+        );
+    }
+    let mut locks = Vec::with_capacity(raw_locks.len());
+    for row in raw_locks {
+        locks.push(
+            brand_lock_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed brand category lock row".into()))?,
+        );
+    }
+    let mut history = Vec::with_capacity(raw_history.len());
+    for row in raw_history {
+        history.push(
+            brand_event_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed brand history row".into()))?,
+        );
+    }
+    let mut media = Vec::with_capacity(raw_media.len());
+    for row in raw_media {
+        media.push(
+            brand_media_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed brand media row".into()))?,
+        );
+    }
+    let active = match data.get("active").ok_or_else(malformed)? {
+        Value::Null => None,
+        row => Some(
+            brand_active_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed brand active row".into()))?,
+        ),
+    };
+    let mut seen = std::collections::HashSet::new();
+    if !drafts.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !versions.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !history.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !media.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !locks
+        .iter()
+        .all(|row| seen.insert(row.category.as_str()))
+    {
+        return Err(malformed());
+    }
+    Ok(BrandWorkspace {
+        drafts,
+        versions,
+        locks,
+        history,
+        active,
+        initial: brand_identity_of(data.get("initial").ok_or_else(malformed)?)
+            .ok_or_else(malformed)?,
+        media,
+        actor_id: req_text(data, "actor_id", 200).ok_or_else(malformed)?,
+        can_manage: data
+            .get("can_manage")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?,
+        can_lock: data
+            .get("can_lock")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?,
     })
 }

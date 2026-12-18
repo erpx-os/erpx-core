@@ -4,17 +4,22 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_admin_product_ui::port::{
     Access, AdminError, AdminPort, Agent, AgentAction, AgentChange, AgentVersion, Assignment,
-    AssignmentChange, EvidenceWorkspace, Fut, GovernanceWorkspace, HttpAdminPort, IamAssignment,
-    IamChange, IamRole, IamWorkspace, Invocation, KINDS, Pool, PoolAction, PoolChange,
-    RecordDetail, RecordKind, Session, SessionAction, SessionChange, VersionAction, VersionChange,
+    AssignmentChange, BrandActive, BrandCategory, BrandDraft, BrandEvent, BrandIdentity,
+    BrandLock, BrandMedia, BrandVersion, BrandWorkspace, EvidenceWorkspace, Fut,
+    GovernanceWorkspace, HttpAdminPort, IamAssignment, IamChange, IamRole, IamWorkspace,
+    Invocation, KINDS, Pool, PoolAction, PoolChange, RecordDetail, RecordKind, Session,
+    SessionAction, SessionChange, VersionAction, VersionChange,
 };
 use erpx_admin_product_ui::screens::{
     agent_action_key, agent_action_note, agent_create_key, agent_create_ready, agent_row,
-    assignment_action_key, assignment_action_note, error_line, governance_rows,
-    iam_assignment_row, iam_reason_ready, iam_revoke_key, iam_revoke_note, iam_role_row, iam_rows,
-    invocation_row, pool_action_key, pool_action_note, pool_members, pool_row, replay_held,
-    retryable, session_action_key, session_action_note, session_reason_ready, session_row,
-    version_action_key, version_action_note, workspace_rows,
+    assignment_action_key, assignment_action_note, brand_cancel_key, brand_cancel_note,
+    brand_draft_row, brand_event_row, brand_identity_ready, brand_lock_key, brand_lock_note,
+    brand_lock_row, brand_media_row, brand_publish_key, brand_publish_note, brand_reason_ready,
+    brand_rollback_key, brand_rollback_note, brand_save_key, brand_save_note, brand_version_row,
+    error_line, governance_rows, iam_assignment_row, iam_reason_ready, iam_revoke_key,
+    iam_revoke_note, iam_role_row, iam_rows, invocation_row, pool_action_key, pool_action_note,
+    pool_members, pool_row, replay_held, retryable, session_action_key, session_action_note,
+    session_reason_ready, session_row, version_action_key, version_action_note, workspace_rows,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
@@ -388,6 +393,7 @@ fn http_unsupported_kinds_fail_closed_without_transport() {
     for kind in KINDS {
         if kind.evidence_kind().is_some()
             || kind.governance_kind()
+            || kind.brand_kind()
             || kind == RecordKind::IamAssignment
         {
             continue;
@@ -3328,6 +3334,790 @@ fn mock_iam_reads_and_revoke_fail_closed() {
         .expect_err("mock iam revoke must fail closed"),
         AdminError::Unavailable(
             "iam assignment revoke is not available in this workspace.".into()
+        )
+    );
+}
+
+fn brand_identity_text(short: &str, tagline: &str, accent: &str, logo: Option<&str>) -> String {
+    let logo = match logo {
+        Some(value) => format!("\"{value}\""),
+        None => "null".to_owned(),
+    };
+    format!(
+        "{{\"identity\":{{\"shortName\":\"{short}\",\"tagline\":\"{tagline}\"}},\"visual\":{{\"accentColor\":\"{accent}\",\"logoPublicationId\":{logo}}}}}"
+    )
+}
+
+fn brand_escaped(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn brand_draft_text(
+    id: &str,
+    status: &str,
+    based_revision: i64,
+    version: i64,
+    created_by: &str,
+    updated_by: &str,
+    short: &str,
+) -> String {
+    let identity = brand_escaped(&brand_identity_text(short, "Draft tagline", "#112233", Some("logo-1")));
+    format!(
+        "{{\"id\":\"{id}\",\"company_id\":\"co1\",\"based_revision\":{based_revision},\"identity_json\":\"{identity}\",\"status\":\"{status}\",\"version\":{version},\"created_by\":\"{created_by}\",\"updated_by\":\"{updated_by}\",\"created_at\":1730000000000,\"updated_at\":1730001000000}}"
+    )
+}
+
+fn brand_version_text(
+    id: &str,
+    revision: i64,
+    short: &str,
+    published_at: i64,
+) -> String {
+    let identity = brand_escaped(&brand_identity_text(short, "Approved goods", "#224488", None));
+    format!(
+        "{{\"id\":\"{id}\",\"company_id\":\"co1\",\"revision\":{revision},\"identity_json\":\"{identity}\",\"draft_id\":\"bd-0\",\"draft_version\":2,\"created_by\":\"u2\",\"published_by\":\"u9\",\"published_at\":{published_at}}}"
+    )
+}
+
+fn brand_active_text() -> String {
+    let identity = brand_identity_text("Acme Two", "Current goods", "#445566", Some("logo-1"));
+    let escaped = brand_escaped(&identity);
+    format!(
+        "{{\"id\":\"bv-2\",\"company_id\":\"co1\",\"revision\":2,\"identity_json\":\"{escaped}\",\"identity\":{identity},\"draft_id\":\"bd-9\",\"draft_version\":3,\"created_by\":\"u2\",\"published_by\":\"u9\",\"published_at\":1730002000000,\"active_version\":4}}"
+    )
+}
+
+fn brand_workspace_body(
+    drafts: &[String],
+    versions: &[String],
+    active: &str,
+) -> String {
+    let drafts = drafts.join(",");
+    let versions = versions.join(",");
+    let snapshot = brand_escaped(&brand_identity_text("Acme Two", "Current goods", "#445566", Some("logo-1")));
+    let initial = brand_identity_text("Acme Two", "Current goods", "#445566", Some("logo-1"));
+    format!(
+        "{{\"data\":{{\"drafts\":[{drafts}],\"versions\":[{versions}],\"locks\":[{{\"company_id\":\"co1\",\"category\":\"identity\",\"locked\":true,\"approved_snapshot_json\":\"{snapshot}\",\"version\":2,\"updated_by\":\"owner-1\",\"reason\":\"Protect the approved identity\",\"updated_at\":1730000500000}},{{\"company_id\":\"co1\",\"category\":\"visual\",\"locked\":false,\"approved_snapshot_json\":\"{{}}\",\"version\":1,\"updated_by\":\"owner-1\",\"reason\":\"Keep the visual category open\",\"updated_at\":1730000500000}}],\"history\":[{{\"id\":\"ev-1\",\"company_id\":\"co1\",\"record_id\":\"bd-1\",\"action\":\"brand.identity.save\",\"version\":3,\"actor_id\":\"u2\",\"reason\":\"Saved the reviewed draft\",\"details_json\":\"{{}}\",\"created_at\":1730001000000}}],\"active\":{active},\"initial\":{initial},\"media\":[{{\"id\":\"logo-1\",\"name\":\"Acme logo\"}},{{\"id\":\"logo-2\",\"name\":null}}],\"actor_id\":\"admin-1\",\"can_manage\":true,\"can_lock\":true}}}}"
+    )
+}
+
+fn sample_brand_identity(short: &str) -> BrandIdentity {
+    BrandIdentity {
+        short_name: short.to_owned(),
+        tagline: "Draft tagline".to_owned(),
+        accent_color: "#112233".to_owned(),
+        logo_publication_id: Some("logo-1".to_owned()),
+    }
+}
+
+fn sample_brand_draft() -> BrandDraft {
+    BrandDraft {
+        id: "bd-1".to_owned(),
+        company_id: "co1".to_owned(),
+        based_revision: 2,
+        identity: sample_brand_identity("Acme New"),
+        status: "draft".to_owned(),
+        version: 3,
+        created_by: "u2".to_owned(),
+        updated_by: "u3".to_owned(),
+        created_at: 1730000000000,
+        updated_at: 1730001000000,
+    }
+}
+
+fn sample_brand_version() -> BrandVersion {
+    BrandVersion {
+        id: "bv-1".to_owned(),
+        company_id: "co1".to_owned(),
+        revision: 1,
+        identity: BrandIdentity {
+            short_name: "Acme".to_owned(),
+            tagline: "Approved goods".to_owned(),
+            accent_color: "#224488".to_owned(),
+            logo_publication_id: None,
+        },
+        draft_id: "bd-0".to_owned(),
+        draft_version: 2,
+        created_by: "u2".to_owned(),
+        published_by: "u9".to_owned(),
+        published_at: 1720000000000,
+    }
+}
+
+fn sample_brand_workspace() -> BrandWorkspace {
+    let active_identity = BrandIdentity {
+        short_name: "Acme Two".to_owned(),
+        tagline: "Current goods".to_owned(),
+        accent_color: "#445566".to_owned(),
+        logo_publication_id: Some("logo-1".to_owned()),
+    };
+    BrandWorkspace {
+        drafts: vec![sample_brand_draft()],
+        versions: vec![
+            BrandVersion {
+                id: "bv-2".to_owned(),
+                revision: 2,
+                identity: BrandIdentity {
+                    short_name: "Acme Two".to_owned(),
+                    tagline: "Approved goods".to_owned(),
+                    accent_color: "#224488".to_owned(),
+                    logo_publication_id: None,
+                },
+                published_at: 1730002000000,
+                ..sample_brand_version()
+            },
+            sample_brand_version(),
+        ],
+        locks: vec![
+            BrandLock {
+                company_id: "co1".to_owned(),
+                category: BrandCategory::Identity,
+                locked: true,
+                version: 2,
+                updated_by: "owner-1".to_owned(),
+                reason: "Protect the approved identity".to_owned(),
+                updated_at: 1730000500000,
+            },
+            BrandLock {
+                company_id: "co1".to_owned(),
+                category: BrandCategory::Visual,
+                locked: false,
+                version: 1,
+                updated_by: "owner-1".to_owned(),
+                reason: "Keep the visual category open".to_owned(),
+                updated_at: 1730000500000,
+            },
+        ],
+        history: vec![BrandEvent {
+            id: "ev-1".to_owned(),
+            company_id: "co1".to_owned(),
+            record_id: "bd-1".to_owned(),
+            action: "brand.identity.save".to_owned(),
+            version: 3,
+            actor_id: "u2".to_owned(),
+            reason: "Saved the reviewed draft".to_owned(),
+            created_at: 1730001000000,
+        }],
+        active: Some(BrandActive {
+            id: "bv-2".to_owned(),
+            company_id: "co1".to_owned(),
+            revision: 2,
+            identity: active_identity.clone(),
+            draft_id: "bd-9".to_owned(),
+            draft_version: 3,
+            created_by: "u2".to_owned(),
+            published_by: "u9".to_owned(),
+            published_at: 1730002000000,
+            active_version: 4,
+        }),
+        initial: active_identity,
+        media: vec![
+            BrandMedia {
+                id: "logo-1".to_owned(),
+                name: Some("Acme logo".to_owned()),
+            },
+            BrandMedia {
+                id: "logo-2".to_owned(),
+                name: None,
+            },
+        ],
+        actor_id: "admin-1".to_owned(),
+        can_manage: true,
+        can_lock: true,
+    }
+}
+
+fn brand_body() -> String {
+    brand_workspace_body(
+        &[brand_draft_text("bd-1", "draft", 2, 3, "u2", "u3", "Acme New")],
+        &[
+            brand_version_text("bv-2", 2, "Acme Two", 1730002000000),
+            brand_version_text("bv-1", 1, "Acme", 1720000000000),
+        ],
+        &brand_active_text(),
+    )
+}
+
+#[test]
+fn http_get_brand_workspace_reads_all_lists() {
+    let rec = Rec::new(200, &brand_body());
+    let port = http(rec.clone());
+    let page = run(port.get_brand_workspace()).expect("brand workspace read");
+    assert_eq!(page, sample_brand_workspace());
+    assert_eq!(page.published_version(), 4);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, "http://127.0.0.1:4100/api/v1/holdings/acme/brand");
+}
+
+#[test]
+fn http_brand_workspace_empty_lists_are_ready() {
+    let rec = Rec::new(200, &brand_workspace_body(&[], &[], "null"));
+    let port = http(rec.clone());
+    let page = run(port.get_brand_workspace()).expect("empty brand workspace is ready");
+    assert!(page.drafts.is_empty());
+    assert!(page.versions.is_empty());
+    assert!(page.history.is_empty());
+    assert!(page.active.is_none());
+    assert_eq!(page.published_version(), 0);
+    assert_eq!(page.initial.short_name, "Acme Two");
+}
+
+#[test]
+fn http_brand_workspace_rejects_bad_shapes_without_fabricating_rows() {
+    let good = brand_body();
+    let mut cases: Vec<String> = Vec::new();
+    cases.push(good.replace("\"status\":\"draft\"", "\"status\":\"archived\""));
+    cases.push(good.replace("1730001000000", "\"soon\""));
+    cases.push(good.replace("\"published_by\":\"u9\",\"published_at\":1720000000000", "\"published_by\":\"u2\",\"published_at\":1720000000000"));
+    cases.push(good.replace("\"can_manage\":true", "\"can_manage\":\"yes\""));
+    cases.push(good.replace("\"category\":\"identity\"", "\"category\":\"other\""));
+    cases.push(good.replace("\"accentColor\":\"#445566\",", "\"accentColor\":\"red\","));
+    let dup_draft = brand_draft_text("bd-1", "draft", 2, 3, "u2", "u3", "Acme New");
+    cases.push(brand_workspace_body(
+        &[dup_draft.clone(), dup_draft],
+        &[],
+        "null",
+    ));
+    let events: Vec<String> = (0..201)
+        .map(|index| {
+            format!(
+                "{{\"id\":\"ev-{index}\",\"company_id\":\"co1\",\"record_id\":\"bd-1\",\"action\":\"save\",\"version\":1,\"actor_id\":\"u2\",\"reason\":\"Saved a draft\",\"details_json\":\"{{}}\",\"created_at\":1730001000000}}"
+            )
+        })
+        .collect();
+    let start = good.find("\"history\":[").expect("history marker");
+    let end = start + good[start..].find("],\"active\"").expect("history end") + 1;
+    let mut big = good.clone();
+    big.replace_range(start..end, &format!("\"history\":[{}]", events.join(",")));
+    cases.push(big);
+    for body in cases {
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let err = run(port.get_brand_workspace()).expect_err("malformed brand workspace must fail");
+        assert!(
+            matches!(err, AdminError::Unavailable(_)),
+            "expected Unavailable, got {err:?} for {body}"
+        );
+    }
+}
+
+#[test]
+fn http_brand_workspace_errors_are_not_an_empty_workspace() {
+    let rec = Rec::new(403, DENIED_BODY);
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_brand_workspace()).expect_err("denied brand read must fail"),
+        AdminError::Forbidden
+    );
+    let rec = Rec::new(401, DENIED_BODY);
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_brand_workspace()).expect_err("unauthorized brand read must fail"),
+        AdminError::Unauthorized
+    );
+    let rec = Rec::new(404, GENERIC_404_BODY);
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_brand_workspace()).expect_err("missing brand workspace must fail"),
+        AdminError::NotFound
+    );
+    let rec = Rec::down("connection refused");
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_brand_workspace()).expect_err("down brand read must fail"),
+        AdminError::Unavailable("connection refused".into())
+    );
+}
+
+#[test]
+fn http_get_record_reads_brand_kinds_from_workspace() {
+    let rec = Rec::new(200, &brand_body());
+    let port = http(rec.clone());
+    let draft = run(port.get_brand_draft("bd-1")).expect("brand draft by id");
+    assert_eq!(draft, Some(sample_brand_draft()));
+    let version = run(port.get_brand_version("bv-1")).expect("brand version by id");
+    assert_eq!(version, Some(sample_brand_version()));
+    let missing = run(port.get_record(RecordKind::BrandDraft, "gone")).expect("missing brand draft");
+    assert!(missing.is_none());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls
+        .iter()
+        .all(|call| call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/brand"));
+}
+
+const BRAND_KEY: &str = "brand-cmd-key-0001";
+
+fn brand_reason() -> &'static str {
+    "Reviewed the new Brand identity"
+}
+
+#[test]
+fn http_save_brand_draft_create_posts_and_parses() {
+    let rec = Rec::posting(
+        200,
+        r#"{"data":{"id":"brand-draft-brand-cmd-key-0001","status":"draft","version":1}}"#,
+    );
+    let port = http(rec.clone());
+    let change = run(port.save_brand_draft(
+        None,
+        None,
+        4,
+        &sample_brand_identity("Acme New"),
+        brand_reason(),
+        BRAND_KEY,
+    ))
+    .expect("brand draft create");
+    assert_eq!(change.id, "brand-draft-brand-cmd-key-0001");
+    assert_eq!(change.status, "draft");
+    assert_eq!(change.version, 1);
+    assert!(change.published_id.is_none());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST {\"action\":\"save\""));
+    assert!(calls[0].0.contains("\"expectedPublishedVersion\":4"));
+    assert!(calls[0].0.contains("\"shortName\":\"Acme New\""));
+    assert!(calls[0].0.contains("\"accentColor\":\"#112233\""));
+    assert!(calls[0].0.contains("\"logoPublicationId\":\"logo-1\""));
+    assert!(!calls[0].0.contains("\"expectedVersion\""));
+    assert_eq!(calls[0].1, "http://127.0.0.1:4100/api/v1/holdings/acme/brand");
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(name, value)| name == "idempotency-key" && value == BRAND_KEY));
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(name, value)| name == "content-type" && value == "application/json"));
+}
+
+#[test]
+fn http_save_brand_draft_edit_posts_id_and_expected_version() {
+    let rec = Rec::posting(200, r#"{"data":{"id":"bd-1","status":"draft","version":4}}"#);
+    let port = http(rec.clone());
+    let change = run(port.save_brand_draft(
+        Some("bd-1"),
+        Some(3),
+        4,
+        &sample_brand_identity("Acme New"),
+        brand_reason(),
+        "brand-edit-key-001",
+    ))
+    .expect("brand draft edit");
+    assert_eq!(change.version, 4);
+    let calls = rec.calls();
+    assert!(calls[0].0.contains("\"id\":\"bd-1\""));
+    assert!(calls[0].0.contains("\"expectedVersion\":3"));
+}
+
+#[test]
+fn http_publish_brand_draft_posts_and_parses_published_receipt() {
+    let rec = Rec::posting(
+        200,
+        r#"{"data":{"id":"bd-1","status":"published","version":4,"publishedId":"brand-version-brand-cmd-key-0001","revision":3,"publishedVersion":5}}"#,
+    );
+    let port = http(rec.clone());
+    let change = run(port.publish_brand_draft("bd-1", 3, 4, brand_reason(), BRAND_KEY))
+        .expect("brand draft publish");
+    assert_eq!(change.id, "bd-1");
+    assert_eq!(change.status, "published");
+    assert_eq!(change.version, 4);
+    assert_eq!(
+        change.published_id.as_deref(),
+        Some("brand-version-brand-cmd-key-0001")
+    );
+    assert_eq!(change.revision, Some(3));
+    assert_eq!(change.published_version, Some(5));
+    let calls = rec.calls();
+    assert!(calls[0].0.starts_with("POST {\"action\":\"publish\""));
+    assert!(calls[0].0.contains("\"expectedPublishedVersion\":4"));
+}
+
+#[test]
+fn http_publish_brand_draft_replay_returns_same_receipt() {
+    let rec = Rec::posting(
+        200,
+        r#"{"data":{"id":"bd-1","status":"published","version":4,"publishedId":"brand-version-brand-cmd-key-0001","revision":3,"publishedVersion":5}}"#,
+    );
+    let port = http(rec.clone());
+    let first = run(port.publish_brand_draft("bd-1", 3, 4, brand_reason(), BRAND_KEY))
+        .expect("first publish");
+    let second = run(port.publish_brand_draft("bd-1", 3, 4, brand_reason(), BRAND_KEY))
+        .expect("published replay");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    let keys: Vec<&str> = calls
+        .iter()
+        .map(|call| {
+            call.2
+                .iter()
+                .find(|(name, _)| name == "idempotency-key")
+                .map(|(_, value)| value.as_str())
+                .expect("idempotency key")
+        })
+        .collect();
+    assert_eq!(keys, vec![BRAND_KEY, BRAND_KEY]);
+}
+
+#[test]
+fn http_cancel_brand_draft_posts_and_parses() {
+    let rec = Rec::posting(200, r#"{"data":{"id":"bd-1","status":"cancelled","version":4}}"#);
+    let port = http(rec.clone());
+    let change = run(port.cancel_brand_draft("bd-1", 3, brand_reason(), BRAND_KEY))
+        .expect("brand draft cancel");
+    assert_eq!(change.status, "cancelled");
+    assert_eq!(change.version, 4);
+    assert!(rec.calls()[0].0.starts_with("POST {\"action\":\"cancel\""));
+}
+
+#[test]
+fn http_rollback_brand_version_posts_and_parses() {
+    let rec = Rec::posting(
+        200,
+        r#"{"data":{"id":"bv-1","revision":1,"publishedVersion":5}}"#,
+    );
+    let port = http(rec.clone());
+    let change = run(port.rollback_brand_version("bv-1", 4, brand_reason(), BRAND_KEY))
+        .expect("brand rollback");
+    assert_eq!(change.id, "bv-1");
+    assert_eq!(change.revision, 1);
+    assert_eq!(change.published_version, 5);
+    let calls = rec.calls();
+    assert!(calls[0].0.starts_with("POST {\"action\":\"rollback\""));
+    assert!(calls[0].0.contains("\"publishedId\":\"bv-1\""));
+    assert!(calls[0].0.contains("\"expectedPublishedVersion\":4"));
+}
+
+#[test]
+fn http_change_brand_category_lock_posts_and_parses() {
+    let rec = Rec::posting(
+        200,
+        r#"{"data":{"category":"visual","locked":true,"version":2}}"#,
+    );
+    let port = http(rec.clone());
+    let change = run(port.change_brand_category_lock(
+        BrandCategory::Visual,
+        true,
+        1,
+        4,
+        brand_reason(),
+        BRAND_KEY,
+    ))
+    .expect("brand category lock");
+    assert_eq!(change.category, BrandCategory::Visual);
+    assert!(change.locked);
+    assert_eq!(change.version, 2);
+    let calls = rec.calls();
+    assert!(calls[0].0.starts_with("POST {\"action\":\"category-lock\""));
+    assert!(calls[0].0.contains("\"category\":\"visual\""));
+    assert!(calls[0].0.contains("\"locked\":true"));
+    assert!(calls[0].0.contains("\"expectedVersion\":1"));
+}
+
+#[test]
+fn http_brand_command_validation_fails_without_transport() {
+    let rec = Rec::posting(200, "{}");
+    let port = http(rec.clone());
+    let identity = sample_brand_identity("Acme New");
+    let long_short = BrandIdentity {
+        short_name: "😀".repeat(41),
+        ..identity.clone()
+    };
+    let empty_short = BrandIdentity {
+        short_name: "  ".to_owned(),
+        ..identity.clone()
+    };
+    let long_tagline = BrandIdentity {
+        tagline: "x".repeat(161),
+        ..identity.clone()
+    };
+    let bad_accent = BrandIdentity {
+        accent_color: "224488".to_owned(),
+        ..identity.clone()
+    };
+    let empty_logo = BrandIdentity {
+        logo_publication_id: Some("  ".to_owned()),
+        ..identity.clone()
+    };
+    for (label, ident) in [
+        ("long short", &long_short),
+        ("empty short", &empty_short),
+        ("long tagline", &long_tagline),
+        ("bad accent", &bad_accent),
+        ("empty logo", &empty_logo),
+    ] {
+        let err = run(port.save_brand_draft(None, None, 4, ident, brand_reason(), BRAND_KEY))
+            .expect_err(label);
+        assert!(matches!(err, AdminError::Invalid(_)), "{label}: {err:?}");
+    }
+    let err = run(port.save_brand_draft(Some("bd-1"), None, 4, &identity, brand_reason(), BRAND_KEY))
+        .expect_err("edit without expected version");
+    assert!(matches!(err, AdminError::Invalid(_)));
+    let err = run(port.save_brand_draft(None, Some(1), 4, &identity, brand_reason(), BRAND_KEY))
+        .expect_err("create with expected version");
+    assert!(matches!(err, AdminError::Invalid(_)));
+    let err = run(port.save_brand_draft(None, None, -1, &identity, brand_reason(), BRAND_KEY))
+        .expect_err("negative published version");
+    assert!(matches!(err, AdminError::Invalid(_)));
+    let err = run(port.save_brand_draft(None, None, 4, &identity, "no", BRAND_KEY))
+        .expect_err("short brand reason");
+    assert!(matches!(err, AdminError::Invalid(_)));
+    let err = run(port.save_brand_draft(None, None, 4, &identity, brand_reason(), "bad key!"))
+        .expect_err("invalid command key");
+    assert!(matches!(err, AdminError::Invalid(_)));
+    let err = run(port.publish_brand_draft("bd-1", 0, 4, brand_reason(), BRAND_KEY))
+        .expect_err("publish zero draft version");
+    assert!(matches!(err, AdminError::Invalid(_)));
+    let err = run(port.cancel_brand_draft("", 3, brand_reason(), BRAND_KEY))
+        .expect_err("cancel empty draft id");
+    assert!(matches!(err, AdminError::Invalid(_)));
+    let err = run(port.rollback_brand_version("bv-1", 0, brand_reason(), BRAND_KEY))
+        .expect_err("rollback zero published version");
+    assert!(matches!(err, AdminError::Invalid(_)));
+    let err = run(port.change_brand_category_lock(
+        BrandCategory::Identity,
+        true,
+        -1,
+        4,
+        brand_reason(),
+        BRAND_KEY,
+    ))
+    .expect_err("lock negative version");
+    assert!(matches!(err, AdminError::Invalid(_)));
+    let err = run(port.change_brand_category_lock(
+        BrandCategory::Identity,
+        true,
+        0,
+        0,
+        brand_reason(),
+        BRAND_KEY,
+    ))
+    .expect_err("lock zero published version");
+    assert!(matches!(err, AdminError::Invalid(_)));
+    assert!(rec.calls().is_empty(), "validation must not reach transport");
+    let rec = Rec::posting(200, "{}");
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    let err = run(port.save_brand_draft(None, None, 0, &identity, brand_reason(), BRAND_KEY))
+        .expect_err("empty slug");
+    assert_eq!(err, AdminError::Invalid("holding slug is required".into()));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_brand_command_errors_and_mismatches_fail_closed() {
+    let rec = Rec::posting(409, DENIED_BODY);
+    let port = http(rec);
+    let err = run(port.publish_brand_draft("bd-1", 3, 4, brand_reason(), BRAND_KEY))
+        .expect_err("conflict publish");
+    assert!(matches!(err, AdminError::Conflict(_)), "{err:?}");
+    let rec = Rec::post_down("connection refused");
+    let port = http(rec);
+    assert_eq!(
+        run(port.cancel_brand_draft("bd-1", 3, brand_reason(), BRAND_KEY))
+            .expect_err("down cancel"),
+        AdminError::Unavailable("connection refused".into())
+    );
+    for reply in [
+        r#"{"data":{"id":"bd-1","status":"draft","version":4,"publishedId":"bv-x","revision":3,"publishedVersion":5}}"#,
+        r#"{"data":{"id":"bd-1","status":"published","version":9,"publishedId":"bv-x","revision":3,"publishedVersion":5}}"#,
+        r#"{"data":{"id":"bd-1","status":"published","version":4,"revision":3,"publishedVersion":5}}"#,
+        r#"{"data":{"id":"bd-2","status":"published","version":4,"publishedId":"bv-x","revision":3,"publishedVersion":5}}"#,
+        r#"{"data":{"id":"bd-1","status":"published","version":4,"publishedId":"bv-x","revision":3,"publishedVersion":6}}"#,
+    ] {
+        let rec = Rec::posting(200, reply);
+        let port = http(rec);
+        let err = run(port.publish_brand_draft("bd-1", 3, 4, brand_reason(), BRAND_KEY))
+            .expect_err("mismatched publish reply");
+        assert!(matches!(err, AdminError::Unavailable(_)), "{err:?} for {reply}");
+    }
+    let rec = Rec::posting(200, r#"{"data":{"id":"bv-1","revision":1,"publishedVersion":9}}"#);
+    let port = http(rec);
+    let err = run(port.rollback_brand_version("bv-1", 4, brand_reason(), BRAND_KEY))
+        .expect_err("mismatched rollback reply");
+    assert!(matches!(err, AdminError::Unavailable(_)));
+    let rec = Rec::posting(200, r#"{"data":{"category":"visual","locked":false,"version":2}}"#);
+    let port = http(rec);
+    let err = run(port.change_brand_category_lock(
+        BrandCategory::Visual,
+        true,
+        1,
+        4,
+        brand_reason(),
+        BRAND_KEY,
+    ))
+    .expect_err("mismatched lock reply");
+    assert!(matches!(err, AdminError::Unavailable(_)));
+    let rec = Rec::posting(200, r#"{"data":{"id":"bd-1","status":"draft","version":1,"publishedId":"bv-x"}}"#);
+    let port = http(rec);
+    let err = run(port.save_brand_draft(
+        None,
+        None,
+        4,
+        &sample_brand_identity("Acme New"),
+        brand_reason(),
+        BRAND_KEY,
+    ))
+    .expect_err("save reply with publish fields");
+    assert!(matches!(err, AdminError::Unavailable(_)));
+}
+
+#[test]
+fn brand_helpers_rows_notes_keys_and_bounds() {
+    let draft = sample_brand_draft();
+    let row = brand_draft_row(&draft);
+    assert_eq!(row.id, "bd-1");
+    assert_eq!(row.title, "Acme New");
+    assert_eq!(row.sub, "draft · bd-1");
+    assert_eq!(row.amount, "v3");
+    let version = sample_brand_version();
+    let row = brand_version_row(&version);
+    assert_eq!(row.title, "Acme");
+    assert_eq!(row.sub, "revision 1 · bv-1");
+    assert_eq!(row.amount, "1720000000000");
+    let workspace = sample_brand_workspace();
+    let lock = &workspace.locks[0];
+    let row = brand_lock_row(lock);
+    assert_eq!(row.title, "identity");
+    assert_eq!(row.sub, "locked · owner-1");
+    assert_eq!(row.amount, "v2");
+    let row = brand_event_row(&workspace.history[0]);
+    assert_eq!(row.title, "brand.identity.save");
+    assert!(row.sub.contains("Saved the reviewed draft"));
+    let row = brand_media_row(&workspace.media[1]);
+    assert_eq!(row.title, "logo-2");
+    assert_eq!(row.sub, "");
+    assert!(brand_save_note(true).is_none());
+    assert!(brand_save_note(false)
+        .expect("save note")
+        .contains("organization.manage"));
+    assert!(brand_publish_note(true, "admin-1", &draft).is_none());
+    assert!(brand_publish_note(true, "u2", &draft)
+        .expect("creator cannot publish")
+        .contains("different person"));
+    assert!(brand_publish_note(true, "u3", &draft)
+        .expect("updater cannot publish")
+        .contains("different person"));
+    assert!(brand_publish_note(false, "admin-1", &draft)
+        .expect("publish needs manage")
+        .contains("organization.manage"));
+    let mut published = draft.clone();
+    published.status = "published".to_owned();
+    assert!(brand_publish_note(true, "admin-1", &published)
+        .expect("only draft publishes")
+        .contains("Only a draft"));
+    assert!(brand_cancel_note(true, &draft).is_none());
+    assert!(brand_cancel_note(true, &published)
+        .expect("only draft cancels")
+        .contains("Only a draft"));
+    assert!(brand_rollback_note(true, Some("bv-2"), "bv-1").is_none());
+    assert!(brand_rollback_note(true, Some("bv-2"), "bv-2")
+        .expect("active cannot rollback")
+        .contains("already the published"));
+    assert!(brand_rollback_note(true, None, "bv-1")
+        .expect("no active no rollback")
+        .contains("no published"));
+    assert!(brand_rollback_note(false, Some("bv-2"), "bv-1")
+        .expect("rollback needs manage")
+        .contains("organization.manage"));
+    assert!(brand_lock_note(true, true).is_none());
+    assert!(brand_lock_note(false, true)
+        .expect("lock needs owner")
+        .contains("company.owner"));
+    assert!(brand_lock_note(true, false)
+        .expect("lock needs active")
+        .contains("Publish a Brand identity"));
+    assert!(brand_identity_ready("😀".repeat(40).as_str(), "", "#224488", ""));
+    assert!(!brand_identity_ready("😀".repeat(41).as_str(), "", "#224488", ""));
+    assert!(brand_identity_ready("Acme", &"😀".repeat(160), "#224488", ""));
+    assert!(!brand_identity_ready("Acme", &"😀".repeat(161), "#224488", ""));
+    assert!(brand_identity_ready("Acme", "", "#AABBCC", "logo-1"));
+    assert!(!brand_identity_ready("Acme", "", "#aabbcc ", "logo-1") == false);
+    assert!(!brand_identity_ready("", "", "#224488", ""));
+    assert!(!brand_identity_ready("Acme", "", "224488", ""));
+    assert!(!brand_identity_ready("Acme", "", "#22448", ""));
+    assert!(!brand_identity_ready("Acme", "", "#22448g", ""));
+    assert!(brand_reason_ready("😀😀😀"));
+    assert!(!brand_reason_ready("😀😀"));
+    assert!(brand_reason_ready(&"x".repeat(4000)));
+    assert!(!brand_reason_ready(&"x".repeat(4001)));
+    let identity = sample_brand_identity("Acme New");
+    let key = brand_save_key("bd-1", 3, 4, &identity, brand_reason());
+    assert_eq!(key, brand_save_key("bd-1", 3, 4, &identity, brand_reason()));
+    assert_ne!(key, brand_save_key("bd-1", 4, 4, &identity, brand_reason()));
+    assert_ne!(key, brand_save_key("bd-1", 3, 4, &identity, "Another reviewed reason"));
+    assert_ne!(
+        brand_publish_key("bd-1", 3, 4, brand_reason()),
+        brand_cancel_key("bd-1", 3, brand_reason())
+    );
+    assert_ne!(
+        brand_lock_key(BrandCategory::Identity, true, 0, 4, brand_reason()),
+        brand_lock_key(BrandCategory::Visual, true, 0, 4, brand_reason())
+    );
+    assert_ne!(
+        brand_rollback_key("bv-1", 4, brand_reason()),
+        brand_rollback_key("bv-1", 5, brand_reason())
+    );
+}
+
+#[test]
+fn mock_brand_workspace_and_commands_fail_closed() {
+    assert_eq!(
+        run(Mock.get_brand_workspace()).expect_err("mock brand workspace must fail closed"),
+        AdminError::Unavailable(
+            "brand identity workspace read is not available in this workspace.".into()
+        )
+    );
+    assert_eq!(
+        run(Mock.get_brand_draft("bd-1")).expect_err("mock brand draft must fail closed"),
+        AdminError::Unavailable(
+            "brand_draft record read is not available in this workspace.".into()
+        )
+    );
+    assert_eq!(
+        run(Mock.save_brand_draft(
+            None,
+            None,
+            0,
+            &sample_brand_identity("Acme"),
+            brand_reason(),
+            BRAND_KEY,
+        ))
+        .expect_err("mock brand save must fail closed"),
+        AdminError::Unavailable("brand draft save is not available in this workspace.".into())
+    );
+    assert_eq!(
+        run(Mock.publish_brand_draft("bd-1", 1, 0, brand_reason(), BRAND_KEY))
+            .expect_err("mock brand publish must fail closed"),
+        AdminError::Unavailable("brand draft publish is not available in this workspace.".into())
+    );
+    assert_eq!(
+        run(Mock.cancel_brand_draft("bd-1", 1, brand_reason(), BRAND_KEY))
+            .expect_err("mock brand cancel must fail closed"),
+        AdminError::Unavailable("brand draft cancel is not available in this workspace.".into())
+    );
+    assert_eq!(
+        run(Mock.rollback_brand_version("bv-1", 1, brand_reason(), BRAND_KEY))
+            .expect_err("mock brand rollback must fail closed"),
+        AdminError::Unavailable(
+            "brand version rollback is not available in this workspace.".into()
+        )
+    );
+    assert_eq!(
+        run(Mock.change_brand_category_lock(
+            BrandCategory::Identity,
+            true,
+            0,
+            1,
+            brand_reason(),
+            BRAND_KEY,
+        ))
+        .expect_err("mock brand lock must fail closed"),
+        AdminError::Unavailable(
+            "brand category lock change is not available in this workspace.".into()
         )
     );
 }
