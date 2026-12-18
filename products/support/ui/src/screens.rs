@@ -11,7 +11,8 @@ use crate::port::{
     PortalBinding, PortalDecisionInput, PortalRespond, PortalWorkspace, RevokeEvidence,
     ServiceTeam, ServiceTeamInput, ServiceTeamOptions, SessionChangeInput, SessionDetail,
     SessionTicketSource, SessionWorkspace, SlaAcknowledge, SlaAlert, SlaAttach, SlaCalendar,
-    SlaClockItem, SlaPolicyChangeInput, SlaPolicyRecord, SlaPolicySpec, SlaWorkspace,
+    SlaClockItem, SlaPolicyChangeInput, SlaPolicyDetail, SlaPolicyRecord, SlaPolicySpec,
+    SlaPolicyWorkItem, SlaWorkspace,
     SupportError, SupportPort, SupportSession, TeamCoverageRow, TeamHandler, Ticket,
     TicketChangeInput, TicketDetail, TicketEvent, TicketPage, TicketResult, TicketWorkspace,
 };
@@ -828,6 +829,75 @@ pub fn filter_sla_clocks(
         })
         .cloned()
         .collect()
+}
+
+pub fn sla_policy_work_row(item: &SlaPolicyWorkItem) -> Row {
+    let title = if item.title.trim().is_empty() {
+        item.id.clone()
+    } else {
+        item.title.clone()
+    };
+    Row {
+        id: item.id.clone(),
+        title,
+        sub: join_bits(&[&item.detail, &item.next_action, &item.blocker]),
+        tag: if item.can_act {
+            "Action needed".to_owned()
+        } else {
+            item.queue.clone()
+        },
+    }
+}
+
+pub fn sla_policy_work_queues(items: &[SlaPolicyWorkItem]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        if !item.queue.is_empty() && !out.contains(&item.queue) {
+            out.push(item.queue.clone());
+        }
+    }
+    out
+}
+
+pub fn filter_sla_policy_work(
+    items: &[SlaPolicyWorkItem],
+    queue: &str,
+    query: &str,
+) -> Vec<SlaPolicyWorkItem> {
+    let want = query.trim().to_lowercase();
+    items
+        .iter()
+        .filter(|item| {
+            if !queue.is_empty() && item.queue != queue {
+                return false;
+            }
+            if want.is_empty() {
+                return true;
+            }
+            [
+                item.id.as_str(),
+                item.title.as_str(),
+                item.detail.as_str(),
+                item.status.as_str(),
+                item.queue.as_str(),
+                item.responsible_queue.as_str(),
+                item.next_action.as_str(),
+                item.blocker.as_str(),
+            ]
+            .iter()
+            .any(|value| value.to_lowercase().contains(&want))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn sla_policy_approved_line(detail: &SlaPolicyDetail) -> String {
+    match (detail.approved_at, detail.approved_by.trim().is_empty()) {
+        (Some(at), false) => format!("Approved by {} · {}", detail.approved_by, expiry_label(at)),
+        (Some(at), true) => format!("Approved {}", expiry_label(at)),
+        (None, false) => format!("Approved by {}", detail.approved_by),
+        (None, true) => "Not approved yet".to_owned(),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5632,6 +5702,68 @@ fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>)
     }
 }
 
+fn sla_policy_detail_block(
+    port: Arc<dyn SupportPort>,
+    detail: SlaPolicyDetail,
+    workspace: Option<SlaWorkspace>,
+    on_refresh: Callback<()>,
+) -> Element {
+    let days_line: String = detail
+        .spec
+        .calendar
+        .weekdays
+        .iter()
+        .map(|day| weekday_name(*day))
+        .collect::<Vec<String>>()
+        .join(", ");
+    let opens_line = clock_label(detail.spec.calendar.opens_at_minute);
+    let closes_line = clock_label(detail.spec.calendar.closes_at_minute);
+    let holidays_line = if detail.spec.calendar.holidays.is_empty() {
+        "None recorded".to_owned()
+    } else {
+        detail.spec.calendar.holidays.join(", ")
+    };
+    let pause_line = if detail.spec.pause_while_waiting {
+        "Waiting for customer pauses the clock"
+    } else {
+        "Clock continues while waiting for customer"
+    };
+    let approved = sla_policy_approved_line(&detail);
+    let created = expiry_label(detail.created_at);
+    let updated = expiry_label(detail.updated_at);
+    let record = workspace
+        .as_ref()
+        .and_then(|ws| ws.policies.iter().find(|item| item.id == detail.id).cloned());
+    rsx! {
+        div { class: "sup-actions", aria_label: "Resolution-time policy",
+            p { class: "sup-empty-title", "{detail.name} · {detail.status}" }
+            p { class: "sup-muted", "{detail.spec.target_minutes} working minutes · {detail.spec.calendar.timezone} · Working days {days_line}" }
+            p { class: "sup-muted", "{pause_line} · Hours {opens_line}–{closes_line} · Holidays: {holidays_line}" }
+            dl { class: "sup-fields",
+                div { class: "sup-field", dt { "Status" } dd { "{detail.status}" } }
+                div { class: "sup-field", dt { "Version" } dd { "{detail.version}" } }
+                div { class: "sup-field", dt { "Created by" } dd { "{detail.created_by}" } }
+                div { class: "sup-field", dt { "Approval" } dd { "{approved}" } }
+                div { class: "sup-field", dt { "Created" } dd { "{created}" } }
+                div { class: "sup-field", dt { "Updated" } dd { "{updated}" } }
+            }
+            if let Some(ws) = workspace {
+                if let Some(found) = record {
+                    SlaPolicyDecisionPanel {
+                        key: "policy-{found.id}-v{found.version}",
+                        port: TicketPort(port),
+                        workspace: ws,
+                        policy: found,
+                        on_refresh,
+                    }
+                } else {
+                    p { class: "sup-muted", "This policy is not in the current workspace decisions." }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn SlaPolicyDecisionPanel(
     port: TicketPort,
@@ -7132,6 +7264,11 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
         let p = sixth.clone();
         async move { p.service_team_options().await }
     });
+    let seventh = port.clone();
+    let policy_work = use_resource(move || {
+        let p = seventh.clone();
+        async move { p.sla_policy_work().await }
+    });
     let got_tickets = tickets.read();
     let (tick_value, tick_caption) =
         tile(view((*got_tickets).as_ref()), |page: &TicketPage| {
@@ -7167,12 +7304,22 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
         tile(view((*got_teams).as_ref()), |page: &ServiceTeamOptions| {
             page.teams.len()
         });
+    let got_policy_work = policy_work.read();
+    let (pw_value, pw_caption) =
+        tile(view((*got_policy_work).as_ref()), |items: &Vec<SlaPolicyWorkItem>| {
+            items.iter().filter(|item| item.can_act).count()
+        });
+    let actionable: Vec<SlaPolicyWorkItem> = match &*got_policy_work {
+        Some(Ok(items)) => items.iter().filter(|item| item.can_act).cloned().collect(),
+        _ => Vec::new(),
+    };
     let destinations: Vec<(&str, String, String)> = vec![
         ("Service desk", desk_value, desk_caption),
         ("Service cases", case_value, case_caption),
         ("Incidents", inc_value.clone(), inc_caption.clone()),
         ("Sessions", sess_value.clone(), sess_caption.clone()),
         ("SLA policies", sla_value.clone(), sla_caption.clone()),
+        ("Policy reviews", pw_value.clone(), pw_caption.clone()),
         ("Customer access", portal_value.clone(), portal_caption.clone()),
         ("Service teams", team_value.clone(), team_caption.clone()),
     ];
@@ -7202,6 +7349,11 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
                     span { class: "sup-tile-caption", "{sla_caption}" }
                 }
                 div { class: "sup-tile",
+                    span { class: "sup-tile-label", "Policy reviews" }
+                    span { class: "sup-tile-value", "{pw_value}" }
+                    span { class: "sup-tile-caption", "{pw_caption}" }
+                }
+                div { class: "sup-tile",
                     span { class: "sup-tile-label", "Customer access" }
                     span { class: "sup-tile-value", "{portal_value}" }
                     span { class: "sup-tile-caption", "{portal_caption}" }
@@ -7223,6 +7375,37 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
                             }
                             span { class: "sup-row-tag", "{value}" }
                         }
+                    }
+                }
+            }
+            if matches!(&*got_policy_work, Some(Ok(_))) {
+                {home_policy_work_section(&actionable)}
+            }
+        }
+    }
+}
+
+fn home_policy_work_section(items: &[SlaPolicyWorkItem]) -> Element {
+    if items.is_empty() {
+        return rsx! {
+            section { class: "sup-card", aria_label: "Policy reviews",
+                h2 { class: "sup-h2", "Policy reviews" }
+                p { class: "sup-muted", "No resolution-time policies need your review right now." }
+            }
+        };
+    }
+    let rows: Vec<Row> = items.iter().map(sla_policy_work_row).collect();
+    rsx! {
+        section { class: "sup-card", aria_label: "Policy reviews",
+            h2 { class: "sup-h2", "Policy reviews needing action" }
+            div { class: "sup-rows",
+                for row in rows {
+                    div { key: "{row.id}", class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
                     }
                 }
             }
@@ -8216,6 +8399,26 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let mut w_queue = use_signal(String::new);
+    let mut w_query = use_signal(String::new);
+    let mut w_page = use_signal(|| 0usize);
+    let mut picked_policy = use_signal(|| None::<String>);
+    let third = port.clone();
+    let policy_work = use_resource(move || {
+        let p = third.clone();
+        async move { p.sla_policy_work().await }
+    });
+    let fourth = port.clone();
+    let policy_record = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let want = picked_policy.read().clone();
+            match want {
+                Some(id) => p.get_sla_policy(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
     let got = list.read();
     let (list_error, workspace) = match view((*got).as_ref()) {
         View::Ready(page) => (None, Some(page.clone())),
@@ -8266,17 +8469,66 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
         let mut r = case_record;
         r.restart();
     });
+    let retry_work = Callback::new(move |_: ()| {
+        let mut r = policy_work;
+        r.restart();
+    });
+    let retry_policy = Callback::new(move |_: ()| {
+        let mut r = policy_record;
+        r.restart();
+    });
     let refresh = Callback::new(move |_: ()| {
         let mut l = list;
         l.restart();
         let mut r = case_record;
         r.restart();
+        let mut w = policy_work;
+        w.restart();
+        let mut pr = policy_record;
+        pr.restart();
     });
     let open_case = Callback::new(move |id: String| {
         picked_case.set(Some(id));
     });
     let got_case = case_record.read();
     let want_case = picked_case.read().clone();
+    let got_work = policy_work.read();
+    let (work_error, work_items) = match view((*got_work).as_ref()) {
+        View::Ready(items) => (None, items.clone()),
+        View::Fail(error) => (Some(error.clone()), Vec::new()),
+        View::Wait => (None, Vec::new()),
+    };
+    let work_waiting = (*got_work).is_none();
+    let work_queue_now = w_queue.read().clone();
+    let work_query_now = w_query.read().clone();
+    let work_returned = work_items.len();
+    let work_queues: Vec<(String, usize)> = sla_policy_work_queues(&work_items)
+        .into_iter()
+        .map(|queue| {
+            let count = work_items
+                .iter()
+                .filter(|item| item.queue == queue)
+                .count();
+            (queue, count)
+        })
+        .collect();
+    let work_filtered = filter_sla_policy_work(&work_items, &work_queue_now, &work_query_now);
+    let (work_window, work_page_now, work_pages_now) =
+        queue_window(&work_filtered, *w_page.read(), QUEUE_PAGE_SIZE);
+    let work_filtering = !work_queue_now.is_empty() || !work_query_now.trim().is_empty();
+    let mut work_count_line = format!("Policy reviews returned: {work_returned}");
+    if work_filtered.len() != work_returned {
+        work_count_line.push_str(&format!(" · {} matching", work_filtered.len()));
+    }
+    if work_pages_now > 0 {
+        work_count_line.push_str(&format!(
+            " · page {} of {}",
+            work_page_now + 1,
+            work_pages_now
+        ));
+    }
+    let got_policy = policy_record.read();
+    let want_policy = picked_policy.read().clone();
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -8314,6 +8566,142 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                             on_refresh: refresh.clone(),
                             on_open: open_case.clone(),
                         }
+                    }
+                }
+            }
+            section { class: "sup-card", aria_label: "Policy review queue",
+                h2 { class: "sup-h2", "Policy review queue" }
+                p { class: "sup-muted", "Draft policies an independent Company Support manager can review. Opening a review shows the retained proposal; approving or retiring it is recorded below." }
+                if work_waiting {
+                    p { class: "sup-muted", "Loading…" }
+                }
+                if let Some(error) = &work_error {
+                    {fail_block(error, retry_work.clone())}
+                }
+                if work_returned > 0 {
+                    div { class: "sup-queue-controls",
+                        label { class: "sup-form-label", for: "sup-sla-work-queue",
+                            "Queue"
+                            select {
+                                id: "sup-sla-work-queue",
+                                class: "sup-input",
+                                value: "{work_queue_now}",
+                                onchange: move |event| {
+                                    w_queue.set(event.value());
+                                    w_page.set(0);
+                                    picked_policy.set(None);
+                                },
+                                option { value: "", "All queues" }
+                                for (value, count) in work_queues.clone() {
+                                    option { key: "{value}", value: "{value}", "{value} ({count})" }
+                                }
+                            }
+                        }
+                        label { class: "sup-form-label", for: "sup-sla-work-search",
+                            "Search"
+                            input {
+                                id: "sup-sla-work-search",
+                                class: "sup-input",
+                                value: "{work_query_now}",
+                                placeholder: "Policy, queue, next action…",
+                                oninput: move |event| {
+                                    w_query.set(event.value());
+                                    w_page.set(0);
+                                    picked_policy.set(None);
+                                },
+                            }
+                        }
+                    }
+                    p { class: "sup-muted", "{work_count_line}" }
+                    if work_filtering {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                w_queue.set(String::new());
+                                w_query.set(String::new());
+                                w_page.set(0);
+                                picked_policy.set(None);
+                            },
+                            "Clear filters"
+                        }
+                    }
+                }
+                if !work_waiting && work_error.is_none() {
+                    if work_returned == 0 {
+                        div { class: "sup-empty",
+                            p { class: "sup-empty-title", "No policy reviews" }
+                            p { class: "sup-muted", "Draft resolution-time policies awaiting independent review will appear here." }
+                        }
+                    }
+                    if work_returned > 0 && work_filtered.is_empty() {
+                        div { class: "sup-empty",
+                            p { class: "sup-empty-title", "No policy reviews match this filter" }
+                            p { class: "sup-muted", "Try a different queue or search." }
+                        }
+                    }
+                    div { class: "sup-rows",
+                        for row in work_window
+                            .iter()
+                            .map(sla_policy_work_row)
+                            .collect::<Vec<_>>() {
+                            button {
+                                key: "{row.id}",
+                                class: if want_policy.as_ref() == Some(&row.id) {
+                                    "sup-row sup-row-active"
+                                } else {
+                                    "sup-row"
+                                },
+                                aria_pressed: if want_policy.as_ref() == Some(&row.id) {
+                                    "true"
+                                } else {
+                                    "false"
+                                },
+                                onclick: move |_| picked_policy.set(Some(row.id.clone())),
+                                span {
+                                    span { class: "sup-row-title", "{row.title}" }
+                                    span { class: "sup-row-sub", "{row.sub}" }
+                                }
+                                span { class: "sup-row-tag", "{row.tag}" }
+                            }
+                        }
+                    }
+                    if work_pages_now > 1 {
+                        div { class: "sup-queue-nav",
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                disabled: work_page_now == 0,
+                                onclick: move |_| {
+                                    w_page.set(work_page_now.saturating_sub(1));
+                                    picked_policy.set(None);
+                                },
+                                "Previous"
+                            }
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                disabled: work_page_now + 1 >= work_pages_now,
+                                onclick: move |_| {
+                                    w_page.set(work_page_now + 1);
+                                    picked_policy.set(None);
+                                },
+                                "Next"
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want_policy {
+                section { class: "sup-card", aria_label: "Resolution-time policy",
+                    h2 { class: "sup-h2", "Policy {id}" }
+                    match view((*got_policy).as_ref()) {
+                        View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_policy.clone()),
+                        View::Ready(Some(detail)) => rsx! {
+                            {sla_policy_detail_block(port.clone(), detail.clone(), workspace.clone(), refresh.clone())}
+                        },
+                        View::Ready(None) => not_found("Policy not found"),
                     }
                 }
             }
@@ -8477,6 +8865,72 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                             }
                         },
                         View::Ready(None) => not_found("Case not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SlaRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_sla_policy(&want).await
+            }
+        }
+    });
+    let second = port.clone();
+    let list = use_resource(move || {
+        let p = second.clone();
+        async move { p.sla_workspace().await }
+    });
+    let got = record.read();
+    let got_list = list.read();
+    let workspace = match view((*got_list).as_ref()) {
+        View::Ready(ws) => Some(ws.clone()),
+        _ => None,
+    };
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut l = list;
+        l.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Resolution-time policy", &holding_slug)}
+            section { class: "sup-card", aria_label: "Resolution-time policy",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_record),
+                    View::Ready(Some(detail)) => rsx! {
+                        {sla_policy_detail_block(port.clone(), detail.clone(), workspace.clone(), refresh.clone())}
+                    },
+                    View::Ready(None) => not_found("Policy not found"),
+                }
+                if workspace.is_none() {
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        type: "button",
+                        onclick: move |_| retry_list.call(()),
+                        "Reload policies"
                     }
                 }
             }
@@ -9938,5 +10392,112 @@ mod tests {
             ..intent
         };
         assert!(!same_evidence_stage(&other_request, &held));
+    }
+
+    fn policy_work(id: &str, queue: &str, can_act: bool) -> SlaPolicyWorkItem {
+        SlaPolicyWorkItem {
+            id: id.to_owned(),
+            kind: "support_policy".to_owned(),
+            title: format!("Resolution-time policy · {id}"),
+            detail: "Review the proposal.".to_owned(),
+            href: "/support/sla".to_owned(),
+            status: "draft".to_owned(),
+            updated_at: 1_793_757_600_000,
+            queue: queue.to_owned(),
+            can_act,
+            responsible_queue: "Independent Company Support manager".to_owned(),
+            next_action: "Review or retire the proposed policy".to_owned(),
+            blocker: String::new(),
+            relationships: vec!["approval".to_owned()],
+        }
+    }
+
+    fn policy_detail(approved_by: &str, approved_at: Option<i64>) -> SlaPolicyDetail {
+        SlaPolicyDetail {
+            id: "p1".to_owned(),
+            name: "Standard".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            created_by: "u1".to_owned(),
+            approved_by: approved_by.to_owned(),
+            approved_at,
+            created_at: 1_793_757_000_000,
+            updated_at: 1_793_757_600_000,
+            spec: SlaPolicySpec {
+                target_minutes: 60,
+                pause_while_waiting: true,
+                calendar: SlaCalendar {
+                    timezone: "Asia/Bangkok".to_owned(),
+                    weekdays: vec![1, 2, 3, 4, 5],
+                    opens_at_minute: 540,
+                    closes_at_minute: 1020,
+                    holidays: Vec::new(),
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn sla_policy_work_queues_are_distinct_in_first_seen_order() {
+        let items = vec![
+            policy_work("p1", "todo", true),
+            policy_work("p2", "waiting", false),
+            policy_work("p3", "todo", true),
+            policy_work("p4", "", false),
+        ];
+        assert_eq!(sla_policy_work_queues(&items), vec!["todo", "waiting"]);
+        assert!(sla_policy_work_queues(&[]).is_empty());
+    }
+
+    #[test]
+    fn filter_sla_policy_work_matches_queue_then_search_fields() {
+        let mut blocked = policy_work("p2", "waiting", false);
+        blocked.blocker = "No independent eligible manager; administrator coverage is required".to_owned();
+        let items = vec![policy_work("p1", "todo", true), blocked, policy_work("p3", "completed", false)];
+        let ids = |found: Vec<SlaPolicyWorkItem>| {
+            found.iter().map(|item| item.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(filter_sla_policy_work(&items, "", "")), vec!["p1", "p2", "p3"]);
+        assert_eq!(ids(filter_sla_policy_work(&items, "todo", "")), vec!["p1"]);
+        assert_eq!(ids(filter_sla_policy_work(&items, "", "P2")), vec!["p2"]);
+        assert_eq!(ids(filter_sla_policy_work(&items, "waiting", "coverage")), vec!["p2"]);
+        assert_eq!(ids(filter_sla_policy_work(&items, "", "independent company")), vec!["p1", "p2", "p3"]);
+        assert_eq!(ids(filter_sla_policy_work(&items, "todo", "coverage")), Vec::<String>::new());
+        assert!(filter_sla_policy_work(&items, "", "nothing-matches").is_empty());
+    }
+
+    #[test]
+    fn sla_policy_work_row_follows_action_and_blocker() {
+        let mut item = policy_work("p1", "waiting", false);
+        item.blocker = "Administrator coverage required".to_owned();
+        let row = sla_policy_work_row(&item);
+        assert_eq!(row.id, "p1");
+        assert_eq!(row.title, "Resolution-time policy · p1");
+        assert_eq!(row.tag, "waiting");
+        assert!(row.sub.contains("Review the proposal."));
+        assert!(row.sub.contains("Review or retire the proposed policy"));
+        assert!(row.sub.contains("Administrator coverage required"));
+        let actionable = sla_policy_work_row(&policy_work("p2", "todo", true));
+        assert_eq!(actionable.tag, "Action needed");
+        let mut untitled = policy_work("p3", "todo", true);
+        untitled.title = "  ".to_owned();
+        assert_eq!(sla_policy_work_row(&untitled).title, "p3");
+    }
+
+    #[test]
+    fn sla_policy_approved_line_covers_approval_facts() {
+        let both = sla_policy_approved_line(&policy_detail("u2", Some(1_793_757_600_000)));
+        assert!(both.starts_with("Approved by u2"), "{both}");
+        let when_only = sla_policy_approved_line(&policy_detail("", Some(1_793_757_600_000)));
+        assert!(when_only.starts_with("Approved "), "{when_only}");
+        assert_ne!(when_only, "Not approved yet");
+        assert_eq!(
+            sla_policy_approved_line(&policy_detail("u2", None)),
+            "Approved by u2"
+        );
+        assert_eq!(
+            sla_policy_approved_line(&policy_detail("", None)),
+            "Not approved yet"
+        );
     }
 }

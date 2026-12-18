@@ -239,6 +239,37 @@ pub struct SlaAcknowledge {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlaPolicyDetail {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub version: i64,
+    pub created_by: String,
+    pub approved_by: String,
+    pub approved_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub spec: SlaPolicySpec,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlaPolicyWorkItem {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub href: String,
+    pub status: String,
+    pub updated_at: i64,
+    pub queue: String,
+    pub can_act: bool,
+    pub responsible_queue: String,
+    pub next_action: String,
+    pub blocker: String,
+    pub relationships: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvidenceItem {
     pub id: String,
     pub original_name: String,
@@ -1272,6 +1303,20 @@ pub trait SupportPort: Send + Sync {
         Box::pin(async move {
             Err(SupportError::Unavailable(
                 "SLA workspace is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_sla_policy<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SlaPolicyDetail>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "SLA policy detail is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn sla_policy_work<'a>(&'a self) -> Fut<'a, Vec<SlaPolicyWorkItem>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "SLA policy work is unavailable in this port".into(),
             ))
         })
     }
@@ -3704,6 +3749,75 @@ fn sla_workspace_of(data: &Value) -> Result<SlaWorkspace, SupportError> {
     })
 }
 
+fn policy_id_ok(value: &str) -> bool {
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
+}
+
+fn sla_policy_detail_of(data: &Value, want_id: &str) -> Result<SlaPolicyDetail, SupportError> {
+    let id = req_text(data, "id", "SLA policy")?;
+    if id.is_empty() || id != want_id {
+        return Err(malformed("SLA policy"));
+    }
+    let spec_row = data
+        .get("policy_json")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| malformed("SLA policy"))?;
+    let approved_at = match data.get("approved_at") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(value)) => Some(
+            value
+                .as_i64()
+                .ok_or_else(|| malformed("SLA policy"))?,
+        ),
+        Some(_) => return Err(malformed("SLA policy")),
+    };
+    Ok(SlaPolicyDetail {
+        id,
+        name: req_text(data, "name", "SLA policy")?,
+        status: req_text(data, "status", "SLA policy")?,
+        version: req_num(data, "version", "SLA policy")?,
+        created_by: opt_text(data, "created_by", "SLA policy")?,
+        approved_by: opt_text(data, "approved_by", "SLA policy")?,
+        approved_at,
+        created_at: req_num(data, "created_at", "SLA policy")?,
+        updated_at: req_num(data, "updated_at", "SLA policy")?,
+        spec: sla_spec_of(spec_row)?,
+    })
+}
+
+fn sla_policy_work_item_of(row: &Value) -> Result<SlaPolicyWorkItem, SupportError> {
+    let kind_text = "SLA policy work item";
+    let id = req_text(row, "id", kind_text)?;
+    if id.is_empty() {
+        return Err(malformed(kind_text));
+    }
+    let mut relationships = Vec::new();
+    if let Some(rows) = row.get("relationships").and_then(Value::as_array) {
+        for rel in rows {
+            relationships.push(
+                rel.as_str()
+                    .ok_or_else(|| malformed(kind_text))?
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(SlaPolicyWorkItem {
+        id,
+        kind: opt_text(row, "type", kind_text)?,
+        title: opt_text(row, "title", kind_text)?,
+        detail: opt_text(row, "detail", kind_text)?,
+        href: opt_text(row, "href", kind_text)?,
+        status: opt_text(row, "status", kind_text)?,
+        updated_at: req_num(row, "updatedAt", kind_text)?,
+        queue: req_text(row, "queue", kind_text)?,
+        can_act: bool_of(row, "canAct", kind_text)?,
+        responsible_queue: opt_text(row, "responsibleQueue", kind_text)?,
+        next_action: opt_text(row, "nextAction", kind_text)?,
+        blocker: opt_text(row, "blocker", kind_text)?,
+        relationships,
+    })
+}
+
 fn team_active_of(row: &Value) -> Result<bool, SupportError> {
     match row.get("active") {
         Some(Value::Bool(value)) => Ok(*value),
@@ -4289,6 +4403,35 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let reply = self.get("/sla")?;
             let data = data_of(&reply.body)?;
             sla_workspace_of(&data)
+        })
+    }
+
+    fn get_sla_policy<'a>(&'a self, id: &'a str) -> Fut<'a, Option<SlaPolicyDetail>> {
+        Box::pin(async move {
+            if !policy_id_ok(id) {
+                return Err(SupportError::Invalid("policy id is required".into()));
+            }
+            let suffix = format!("/sla/policies/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["SUPPORT_POLICY_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(sla_policy_detail_of(&data, id)?))
+        })
+    }
+
+    fn sla_policy_work<'a>(&'a self) -> Fut<'a, Vec<SlaPolicyWorkItem>> {
+        Box::pin(async move {
+            let reply = self.get("/sla/policies/work")?;
+            let data = data_of(&reply.body)?;
+            let rows = data.as_array().ok_or_else(|| {
+                SupportError::Unavailable("missing SLA policy work in Support response".into())
+            })?;
+            let mut items = Vec::with_capacity(rows.len());
+            for row in rows {
+                items.push(sla_policy_work_item_of(row)?);
+            }
+            Ok(items)
         })
     }
 
@@ -5049,5 +5192,156 @@ mod tests {
         assert!(evidence_media_ok("application/pdf"));
         assert!(!evidence_media_ok("text/plain"));
         assert!(!evidence_media_ok("application/zip"));
+    }
+
+    const POLICY_BODY: &str = r#"{"data":{"id":"support-policy-1","company_id":"co1","name":"Standard support","policy_json":{"targetMinutes":60,"pauseWhileWaiting":true,"calendar":{"timezone":"Asia/Bangkok","weekdays":[1,2,3,4,5],"opensAtMinute":540,"closesAtMinute":1020,"holidays":[]}},"status":"draft","version":1,"created_by":"creator","approved_by":null,"approved_at":null,"created_at":1793757000000,"updated_at":1793757600000}}"#;
+
+    const POLICY_WORK_BODY: &str = r#"{"data":[{"id":"support-policy-1","type":"support_policy","title":"Resolution-time policy · Standard support","detail":"Review the proposed working calendar and target before use.","href":"/support/sla","status":"draft","updatedAt":1793757600000,"queue":"todo","canAct":true,"responsibleQueue":"Independent Company Support manager","nextAction":"Review or retire the proposed policy","blocker":null,"relationships":["approval"]},{"id":"support-policy-2","type":"support_policy","title":"Resolution-time policy · Weekend cover","detail":"Review the proposed working calendar and target before use.","href":"/support/sla","status":"draft","updatedAt":1793757000000,"queue":"waiting","canAct":false,"responsibleQueue":"Independent Company Support manager","nextAction":"Review or retire the proposed policy","blocker":"No independent eligible Company Support manager; administrator coverage is required","relationships":["team"]}]}"#;
+
+    #[test]
+    fn http_get_sla_policy_request_and_result() {
+        let rec = Rec::new(200, POLICY_BODY);
+        let port = http(rec.clone());
+        let detail = run(port.get_sla_policy("support-policy-1"))
+            .expect("policy detail")
+            .expect("policy present");
+        assert_eq!(detail.id, "support-policy-1");
+        assert_eq!(detail.name, "Standard support");
+        assert_eq!(detail.status, "draft");
+        assert_eq!(detail.version, 1);
+        assert_eq!(detail.created_by, "creator");
+        assert_eq!(detail.approved_by, "");
+        assert_eq!(detail.approved_at, None);
+        assert_eq!(detail.created_at, 1_793_757_000_000);
+        assert_eq!(detail.updated_at, 1_793_757_600_000);
+        assert_eq!(detail.spec.target_minutes, 60);
+        assert!(detail.spec.pause_while_waiting);
+        assert_eq!(detail.spec.calendar.timezone, "Asia/Bangkok");
+        assert_eq!(detail.spec.calendar.weekdays, vec![1, 2, 3, 4, 5]);
+        assert_eq!(detail.spec.calendar.opens_at_minute, 540);
+        assert_eq!(detail.spec.calendar.closes_at_minute, 1020);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/support/sla/policies/support-policy-1"
+        );
+        assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    }
+
+    #[test]
+    fn http_get_sla_policy_not_found_denied_and_mismatch() {
+        let rec = Rec::new(
+            404,
+            r#"{"error":{"code":"SUPPORT_POLICY_NOT_FOUND","message":"Policy not found in this Company."}}"#,
+        );
+        let port = http(rec);
+        assert_eq!(run(port.get_sla_policy("support-policy-9")).expect("missing policy"), None);
+        let rec = Rec::new(
+            403,
+            r#"{"error":{"code":"SUPPORT_READ_REQUIRED","message":"A current Support read assignment is required."}}"#,
+        );
+        let port = http(rec);
+        let err = run(port.get_sla_policy("support-policy-1")).expect_err("denied policy");
+        assert!(
+            matches!(err, SupportError::Denied(ref message) if message.contains("Support read")),
+            "{err:?}"
+        );
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"support-policy-2","company_id":"co1","name":"Other","policy_json":{"targetMinutes":60,"pauseWhileWaiting":true,"calendar":{"timezone":"Asia/Bangkok","weekdays":[1],"opensAtMinute":540,"closesAtMinute":1020,"holidays":[]}},"status":"draft","version":1,"created_by":"creator","approved_by":null,"approved_at":null,"created_at":1,"updated_at":2}}"#,
+        );
+        let port = http(rec);
+        let err = run(port.get_sla_policy("support-policy-1")).expect_err("mismatched policy");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
+    #[test]
+    fn http_get_sla_policy_validation_stays_local() {
+        let rec = Rec::new(200, POLICY_BODY);
+        let port = http(rec.clone());
+        for bad in ["", "policy\nid"] {
+            let err = run(port.get_sla_policy(bad)).expect_err("invalid policy id");
+            assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+        }
+        let long = "p".repeat(201);
+        let err = run(port.get_sla_policy(&long)).expect_err("oversized policy id");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_sla_policy_work_request_and_result() {
+        let rec = Rec::new(200, POLICY_WORK_BODY);
+        let port = http(rec.clone());
+        let items = run(port.sla_policy_work()).expect("policy work");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "support-policy-1");
+        assert_eq!(items[0].kind, "support_policy");
+        assert_eq!(items[0].queue, "todo");
+        assert!(items[0].can_act);
+        assert_eq!(items[0].blocker, "");
+        assert_eq!(items[0].relationships, vec!["approval".to_owned()]);
+        assert_eq!(items[0].updated_at, 1_793_757_600_000);
+        assert_eq!(items[1].queue, "waiting");
+        assert!(!items[1].can_act);
+        assert!(items[1].blocker.contains("administrator coverage"));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/support/sla/policies/work"
+        );
+    }
+
+    #[test]
+    fn http_sla_policy_work_malformed_is_unavailable() {
+        let rec = Rec::new(200, r#"{"data":{"items":[]}}"#);
+        let port = http(rec);
+        let err = run(port.sla_policy_work()).expect_err("object work payload");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let rec = Rec::new(
+            200,
+            r#"{"data":[{"id":"support-policy-1","type":"support_policy","title":"T","detail":"D","href":"/support/sla","status":"draft","updatedAt":1,"canAct":true,"responsibleQueue":"Q","nextAction":"N","blocker":null,"relationships":[]}]}"#,
+        );
+        let port = http(rec);
+        let err = run(port.sla_policy_work()).expect_err("work item without queue");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
+    struct Bare;
+
+    impl SupportPort for Bare {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("tickets".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("ticket".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("incidents".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("incident".into())) })
+        }
+    }
+
+    #[test]
+    fn sla_policy_reads_fail_closed_without_http_port() {
+        let bare = Bare;
+        let err = run(bare.get_sla_policy("support-policy-1")).expect_err("detail must fail closed");
+        assert_eq!(
+            err,
+            SupportError::Unavailable("SLA policy detail is unavailable in this port".to_owned())
+        );
+        let err = run(bare.sla_policy_work()).expect_err("work must fail closed");
+        assert_eq!(
+            err,
+            SupportError::Unavailable("SLA policy work is unavailable in this port".to_owned())
+        );
     }
 }
