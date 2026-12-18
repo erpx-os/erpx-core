@@ -201,6 +201,20 @@ pub struct LinkReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordReference {
+    pub target_module: String,
+    pub target_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReferenceReceipt {
+    pub id: String,
+    pub version: i64,
+    pub target_kind: String,
+    pub target_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentReceipt {
     pub id: String,
     pub version: i64,
@@ -607,6 +621,95 @@ pub struct HoldReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SigningReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+    pub envelope_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExecutedReviewRow {
+    pub id: String,
+    pub executed_copy_id: String,
+    pub item_version: i64,
+    pub decision: String,
+    pub checks: Value,
+    pub reason: String,
+    pub reviewer_id: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExecutedCopy {
+    pub id: String,
+    pub item_id: String,
+    pub document_id: String,
+    pub approved_cycle: i64,
+    pub approved_document_id: String,
+    pub approved_hash: String,
+    pub executed_hash: String,
+    pub metadata: Value,
+    pub state: String,
+    pub imported_by: String,
+    pub imported_at: i64,
+    pub reviewed_by: Option<String>,
+    pub reviewed_at: Option<i64>,
+    pub version: i64,
+    pub document_name: String,
+    pub document_version: i64,
+    pub reviews: Vec<ExecutedReviewRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutedReviewReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+    pub executed_copy_id: String,
+    pub executed_copy_state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalStep {
+    pub ordinal: i64,
+    pub approver_id: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalDecisionRow {
+    pub action: String,
+    pub actor_id: String,
+    pub approver_id: String,
+    pub previous_approver_id: String,
+    pub reason: String,
+    pub reviewed_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalState {
+    pub instance_id: String,
+    pub instance_state: String,
+    pub current_step: i64,
+    pub steps: Vec<ApprovalStep>,
+    pub history: Vec<ApprovalDecisionRow>,
+}
+
+impl ApprovalState {
+    pub fn pending(&self) -> bool {
+        self.instance_state == "pending"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreateReceipt {
     pub id: String,
     pub version: i64,
@@ -651,6 +754,54 @@ pub struct RetentionState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetentionReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntakeFormField {
+    pub key: String,
+    pub label: String,
+    pub required: bool,
+    pub field_type: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntakeForm {
+    pub id: String,
+    pub name: String,
+    pub fields: Vec<IntakeFormField>,
+    pub sla_days: i64,
+    pub state: String,
+    pub created_by: String,
+    pub approved_by: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SigningAuthority {
+    pub id: String,
+    pub item_id: String,
+    pub user_id: String,
+    pub document_id: String,
+    pub currency: String,
+    pub limit_minor: i64,
+    pub valid_from: String,
+    pub valid_until: String,
+    pub state: String,
+    pub created_by: String,
+    pub approved_by: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernanceState {
+    pub forms: Vec<IntakeForm>,
+    pub authorities: Vec<SigningAuthority>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernanceReceipt {
     pub id: String,
     pub version: i64,
 }
@@ -1621,6 +1772,61 @@ pub fn link_key(
     ))
 }
 
+pub const REFERENCE_TARGET_KINDS: [&str; 4] = [
+    "person",
+    "commerce_order",
+    "employee_request",
+    "expense",
+];
+
+pub fn valid_reference_kind(kind: &str) -> bool {
+    REFERENCE_TARGET_KINDS.contains(&kind)
+}
+
+pub fn reference_target_label(kind: &str) -> &'static str {
+    match kind {
+        "person" => "Person",
+        "commerce_order" => "Commerce order",
+        "employee_request" => "Employee request",
+        "expense" => "Expense",
+        _ => "Record",
+    }
+}
+
+pub fn reference_people_required(kind: &str) -> bool {
+    kind == "person"
+}
+
+pub fn checked_reference_target_id(target_id: &str) -> Option<String> {
+    let target_id = js_trim(target_id);
+    if !target_id.is_empty()
+        && target_id.chars().count() <= 200
+        && !target_id.chars().any(char::is_control)
+    {
+        Some(target_id.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn reference_key(
+    id: &str,
+    expected_version: i64,
+    target_kind: &str,
+    target_id: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) || !valid_reference_kind(target_kind) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let target_id = js_trim(target_id);
+    Some(command_key(
+        "legal-reference",
+        &[nonce, id, &version, target_kind, target_id],
+    ))
+}
+
 pub fn checked_name(name: &str) -> Option<String> {
     let name = js_trim(name);
     if !name.is_empty() && name.chars().count() <= 200 && !name.chars().any(char::is_control) {
@@ -1864,6 +2070,251 @@ pub fn hold_ack_key(
     ))
 }
 
+pub fn checked_envelope_id(envelope_id: &str) -> Option<String> {
+    let envelope_id = js_trim(envelope_id);
+    if !envelope_id.is_empty()
+        && envelope_id.chars().count() <= 200
+        && !envelope_id.chars().any(char::is_control)
+    {
+        Some(envelope_id.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn checked_signing_consent(consent: &str) -> Option<String> {
+    let consent = js_trim(consent);
+    if (20..=10000).contains(&consent.chars().count()) {
+        Some(consent.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn signing_view_key(
+    id: &str,
+    expected_version: i64,
+    envelope_id: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let envelope_id = js_trim(envelope_id);
+    Some(command_key(
+        "legal-signing-view",
+        &[nonce, id, &version, envelope_id],
+    ))
+}
+
+pub fn signing_send_key(
+    id: &str,
+    expected_version: i64,
+    expires_at: i64,
+    consent: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let expiry = expires_at.to_string();
+    let consent = js_trim(consent);
+    Some(command_key(
+        "legal-signing-send",
+        &[nonce, id, &version, &expiry, consent],
+    ))
+}
+
+pub fn signing_action_key(
+    action: &str,
+    id: &str,
+    expected_version: i64,
+    envelope_id: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) || !matches!(action, "signing.sign" | "signing.decline") {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let envelope_id = js_trim(envelope_id);
+    Some(command_key(
+        "legal-signing-action",
+        &[nonce, id, &version, action, envelope_id],
+    ))
+}
+
+pub const EXECUTED_CHECK_KEYS: [&str; 5] = [
+    "contentMatches",
+    "pagesComplete",
+    "partiesVerified",
+    "signaturesComplete",
+    "authorityVerified",
+];
+
+pub fn checked_executed_copy_id(copy_id: &str) -> Option<String> {
+    let copy_id = js_trim(copy_id);
+    if !copy_id.is_empty()
+        && copy_id.chars().count() <= 200
+        && !copy_id.chars().any(char::is_control)
+    {
+        Some(copy_id.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn checked_executed_reason(reason: &str) -> Option<String> {
+    let reason = js_trim(reason);
+    if (10..=4000).contains(&reason.chars().count()) {
+        Some(reason.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn valid_executed_decision(decision: &str) -> bool {
+    matches!(decision, "confirm" | "changes_required")
+}
+
+pub fn executed_checks_complete(checks: &[bool]) -> bool {
+    checks.len() == 5 && checks.iter().all(|checked| *checked)
+}
+
+pub fn executed_review_key(
+    id: &str,
+    expected_version: i64,
+    copy_id: &str,
+    decision: &str,
+    checks: &[bool],
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) || checks.len() != 5 || !valid_executed_decision(decision) {
+        return None;
+    }
+    if decision == "confirm" && !executed_checks_complete(checks) {
+        return None;
+    }
+    let copy_id = checked_executed_copy_id(copy_id)?;
+    let reason = checked_executed_reason(reason)?;
+    let version = expected_version.to_string();
+    let bits = checks
+        .iter()
+        .map(|checked| if *checked { "1" } else { "0" })
+        .collect::<Vec<&str>>()
+        .join(",");
+    Some(command_key(
+        "legal-executed-review",
+        &[nonce, id, &version, &copy_id, decision, &bits, &reason],
+    ))
+}
+
+pub fn checked_approval_people(people: &[String], max: usize) -> Option<Vec<String>> {
+    if people.is_empty() || people.len() > max {
+        return None;
+    }
+    let mut checked: Vec<String> = Vec::with_capacity(people.len());
+    for person in people {
+        let person = checked_owner(person)?;
+        if checked.contains(&person) {
+            return None;
+        }
+        checked.push(person);
+    }
+    Some(checked)
+}
+
+pub fn valid_approval_decision(decision: &str) -> bool {
+    matches!(decision, "approve" | "revise" | "reject")
+}
+
+pub fn approval_openable_state(state: &str) -> bool {
+    matches!(state, "draft" | "review" | "approval")
+}
+
+pub fn approval_decision_state(decision: &str, receipt_state: &str) -> bool {
+    match decision {
+        "approve" => matches!(receipt_state, "approval" | "approved"),
+        "revise" => receipt_state == "draft",
+        "reject" => receipt_state == "rejected",
+        _ => false,
+    }
+}
+
+fn approval_people_bits(people: &[String]) -> String {
+    people.join(",")
+}
+
+pub fn approval_open_key(
+    id: &str,
+    expected_version: i64,
+    document_id: &str,
+    signers: &[String],
+    approvers: &[String],
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let document_id = checked_document(document_id)?;
+    let signers = checked_approval_people(signers, 20)?;
+    let approvers = checked_approval_people(approvers, 10)?;
+    let reason = checked_reason(reason)?;
+    let version = expected_version.to_string();
+    Some(command_key(
+        "legal-approval-open",
+        &[
+            nonce,
+            id,
+            &version,
+            &document_id,
+            &approval_people_bits(&signers),
+            &approval_people_bits(&approvers),
+            &reason,
+        ],
+    ))
+}
+
+pub fn approval_decide_key(
+    id: &str,
+    expected_version: i64,
+    decision: &str,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) || !valid_approval_decision(decision) {
+        return None;
+    }
+    let reason = checked_reason(reason)?;
+    let version = expected_version.to_string();
+    Some(command_key(
+        "legal-approval-decide",
+        &[nonce, id, &version, decision, &reason],
+    ))
+}
+
+pub fn approval_reroute_key(
+    id: &str,
+    expected_version: i64,
+    approver_id: &str,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let approver_id = checked_owner(approver_id)?;
+    let reason = checked_reason(reason)?;
+    let version = expected_version.to_string();
+    Some(command_key(
+        "legal-approval-reroute",
+        &[nonce, id, &version, &approver_id, &reason],
+    ))
+}
+
 pub fn checked_retention_id(value: &str) -> Option<String> {
     let value = js_trim(value);
     if !value.is_empty()
@@ -1953,6 +2404,337 @@ pub fn retention_decide_key(
     Some(command_key(
         scope,
         &[nonce, id, &version, request_id, action, confirmation, reason],
+    ))
+}
+
+pub fn checked_governance_id(value: &str) -> Option<String> {
+    let value = js_trim(value);
+    if !value.is_empty()
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
+    {
+        Some(value.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn checked_form_name(name: &str) -> Option<String> {
+    let name = js_trim(name);
+    if (3..=200).contains(&name.chars().count()) {
+        Some(name.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn valid_intake_field_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    key.chars().count() <= 40 && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+pub fn checked_intake_field(field: &IntakeFormField) -> Option<IntakeFormField> {
+    let key = js_trim(&field.key);
+    let label = js_trim(&field.label);
+    if !valid_intake_field_key(key)
+        || !(1..=200).contains(&label.chars().count())
+        || !matches!(field.field_type.as_str(), "text" | "date" | "number")
+    {
+        return None;
+    }
+    Some(IntakeFormField {
+        key: key.to_owned(),
+        label: label.to_owned(),
+        required: field.required,
+        field_type: field.field_type.clone(),
+    })
+}
+
+pub fn checked_form_fields(fields: &[IntakeFormField]) -> Option<Vec<IntakeFormField>> {
+    if !(1..=30).contains(&fields.len()) {
+        return None;
+    }
+    let mut checked = Vec::with_capacity(fields.len());
+    for field in fields {
+        let field = checked_intake_field(field)?;
+        if checked.iter().any(|known: &IntakeFormField| known.key == field.key) {
+            return None;
+        }
+        checked.push(field);
+    }
+    Some(checked)
+}
+
+fn valid_intake_number(answer: &str) -> bool {
+    let mut parts = answer.splitn(2, '.');
+    let int_part = parts.next().unwrap_or_default();
+    if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    match parts.next() {
+        None => true,
+        Some(frac) => {
+            !frac.is_empty() && frac.bytes().all(|b| b.is_ascii_digit()) && !frac.contains('.')
+        }
+    }
+}
+
+pub fn checked_intake_answers(
+    form: &IntakeForm,
+    answers: &BTreeMap<String, String>,
+) -> Option<BTreeMap<String, String>> {
+    if answers.len() > 30
+        || answers
+            .values()
+            .any(|value| value.chars().count() > 12000 || value.chars().any(char::is_control))
+    {
+        return None;
+    }
+    for key in answers.keys() {
+        if !form.fields.iter().any(|field| &field.key == key) {
+            return None;
+        }
+    }
+    for field in &form.fields {
+        let answer = answers.get(&field.key).map(String::as_str).unwrap_or("");
+        if field.required && js_trim(answer).is_empty() {
+            return None;
+        }
+        if !answer.is_empty() && field.field_type == "date" && !valid_citation_date(answer) {
+            return None;
+        }
+        if !answer.is_empty() && field.field_type == "number" && !valid_intake_number(answer) {
+            return None;
+        }
+    }
+    let mut checked = BTreeMap::new();
+    for field in &form.fields {
+        if let Some(answer) = answers.get(&field.key) {
+            checked.insert(field.key.clone(), answer.clone());
+        }
+    }
+    Some(checked)
+}
+
+pub fn checked_escalation_owner(value: &str) -> Option<String> {
+    let value = js_trim(value);
+    if value.is_empty() {
+        return Some(String::new());
+    }
+    checked_governance_id(value)
+}
+
+pub fn checked_currency(currency: &str) -> Option<String> {
+    let currency = js_trim(currency);
+    if currency.chars().count() == 3 && currency.bytes().all(|b| b.is_ascii_uppercase()) {
+        Some(currency.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn checked_limit_minor(limit_minor: i64) -> Option<i64> {
+    if (0..=9007199254740991).contains(&limit_minor) {
+        Some(limit_minor)
+    } else {
+        None
+    }
+}
+
+pub fn checked_authority_dates(from: &str, until: &str) -> Option<(String, String)> {
+    let from = js_trim(from);
+    let until = js_trim(until);
+    if valid_citation_date(from) && valid_citation_date(until) && until >= from {
+        Some((from.to_owned(), until.to_owned()))
+    } else {
+        None
+    }
+}
+
+pub fn form_approvable(state: &str) -> bool {
+    state == "draft"
+}
+
+pub fn intake_applicable(kind: &str, state: &str) -> bool {
+    kind == "request" && matches!(state, "draft" | "submitted" | "triage")
+}
+
+pub fn authority_kind_applies(kind: &str) -> bool {
+    matches!(kind, "contract" | "corporate")
+}
+
+pub fn authority_decidable(action: &str, state: &str) -> bool {
+    match action {
+        "approve" => state == "proposed",
+        "revoke" => state == "approved",
+        _ => false,
+    }
+}
+
+fn form_fields_fingerprint(fields: &[IntakeFormField]) -> String {
+    let mut out = String::new();
+    for field in fields {
+        if !out.is_empty() {
+            out.push(';');
+        }
+        out.push_str(&field.key);
+        out.push(':');
+        out.push_str(&field.label);
+        out.push(':');
+        out.push_str(if field.required { "1" } else { "0" });
+        out.push(':');
+        out.push_str(&field.field_type);
+    }
+    out
+}
+
+fn answers_fingerprint(answers: &BTreeMap<String, String>) -> String {
+    let mut out = String::new();
+    for (key, value) in answers {
+        if !out.is_empty() {
+            out.push(';');
+        }
+        out.push_str(key);
+        out.push('=');
+        out.push_str(value);
+    }
+    out
+}
+
+pub fn form_create_key(
+    name: &str,
+    sla_days: i64,
+    fields: &[IntakeFormField],
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let sla = sla_days.to_string();
+    Some(command_key(
+        "legal-intake-form-create",
+        &[
+            nonce,
+            js_trim(name),
+            &sla,
+            &form_fields_fingerprint(fields),
+            js_trim(reason),
+        ],
+    ))
+}
+
+pub fn form_approve_key(
+    form_id: &str,
+    form_version: i64,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = form_version.to_string();
+    Some(command_key(
+        "legal-intake-form-approve",
+        &[nonce, js_trim(form_id), &version, js_trim(reason)],
+    ))
+}
+
+pub fn intake_apply_key(
+    id: &str,
+    expected_version: i64,
+    form_id: &str,
+    answers: &BTreeMap<String, String>,
+    escalation_owner: &str,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    Some(command_key(
+        "legal-intake-apply",
+        &[
+            nonce,
+            id,
+            &version,
+            js_trim(form_id),
+            &answers_fingerprint(answers),
+            js_trim(escalation_owner),
+            js_trim(reason),
+        ],
+    ))
+}
+
+pub fn authority_create_key(
+    id: &str,
+    expected_version: i64,
+    user_id: &str,
+    document_id: &str,
+    currency: &str,
+    limit_minor: i64,
+    valid_from: &str,
+    valid_until: &str,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let limit = limit_minor.to_string();
+    Some(command_key(
+        "legal-authority-create",
+        &[
+            nonce,
+            id,
+            &version,
+            js_trim(user_id),
+            js_trim(document_id),
+            js_trim(currency),
+            &limit,
+            js_trim(valid_from),
+            js_trim(valid_until),
+            js_trim(reason),
+        ],
+    ))
+}
+
+pub fn authority_decide_key(
+    id: &str,
+    expected_version: i64,
+    authority_id: &str,
+    authority_version: i64,
+    action: &str,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) || !matches!(action, "approve" | "revoke") {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let authority_version = authority_version.to_string();
+    let scope = if action == "approve" {
+        "legal-authority-approve"
+    } else {
+        "legal-authority-revoke"
+    };
+    Some(command_key(
+        scope,
+        &[
+            nonce,
+            id,
+            &version,
+            js_trim(authority_id),
+            &authority_version,
+            action,
+            js_trim(reason),
+        ],
     ))
 }
 
@@ -2742,6 +3524,369 @@ pub fn convert_key(id: &str, expected_version: i64, item: &Value, nonce: &str) -
     Some(command_key(
         "legal-convert",
         &[nonce, id, &version, &body],
+    ))
+}
+
+pub const RECORD_SECTIONS: [&str; 9] = [
+    "overview",
+    "tasks",
+    "documents",
+    "workflow",
+    "access",
+    "holds",
+    "retention",
+    "ai",
+    "activity",
+];
+
+pub fn valid_record_section(section: &str) -> bool {
+    RECORD_SECTIONS.contains(&section)
+}
+
+pub fn record_section(section: &str) -> Option<&'static str> {
+    RECORD_SECTIONS.iter().copied().find(|known| *known == section)
+}
+
+pub fn updatable_state(kind: &str, state: &str) -> bool {
+    if matches!(kind, "contract" | "rule" | "template") {
+        state == "draft"
+    } else {
+        matches!(state, "draft" | "active")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordData {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+    pub can_edit: bool,
+    pub country: String,
+    pub language: String,
+    pub currency: String,
+    pub timezone: String,
+    pub data: Vec<CreateField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+pub fn update_key(id: &str, expected_version: i64, item: &Value, nonce: &str) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let body = item.to_string();
+    Some(command_key(
+        "legal-update",
+        &[nonce, id, &version, &body],
+    ))
+}
+
+pub fn checked_finance_summary(summary: &str) -> Option<String> {
+    let summary = js_trim(summary);
+    if (3..=500).contains(&summary.chars().count())
+        && !summary.chars().any(char::is_control)
+    {
+        Some(summary.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn checked_estimated_cost(value: &str) -> Option<String> {
+    let value = js_trim(value);
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (value, None),
+    };
+    if whole.is_empty()
+        || whole.len() > 12
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    if fraction.is_some_and(|digits| {
+        !(1..=2).contains(&digits.len()) || !digits.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinanceReceipt {
+    pub id: String,
+    pub version: i64,
+    pub request_id: String,
+}
+
+pub fn finance_key(
+    id: &str,
+    expected_version: i64,
+    summary: &str,
+    estimated_cost: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let summary = js_trim(summary);
+    let estimated_cost = js_trim(estimated_cost);
+    Some(command_key(
+        "legal-finance",
+        &[nonce, id, &version, summary, estimated_cost],
+    ))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceAttachReceipt {
+    pub id: String,
+    pub version: i64,
+    pub document_id: Option<String>,
+}
+
+pub fn source_attach_key(
+    id: &str,
+    expected_version: i64,
+    attachment_id: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let attachment_id = js_trim(attachment_id);
+    Some(command_key(
+        "legal-source-attach",
+        &[nonce, id, &version, attachment_id],
+    ))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleImpactItem {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub state: String,
+    pub due_date: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleImpact {
+    pub rule_id: String,
+    pub rule_version: i64,
+    pub notice: String,
+    pub items: Vec<RuleImpactItem>,
+}
+
+pub const RULE_IMPACT_NOTICE: &str = "Only accessible linked records are shown. Existing deadlines remain unchanged until their owner reviews and updates each record.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiProposal {
+    pub id: String,
+    pub source_version: i64,
+    pub question: String,
+    pub draft: String,
+    pub state: String,
+    pub error: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiQueueReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiApplyReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+pub fn checked_ai_question(question: &str) -> Option<String> {
+    let question = js_trim(question);
+    if (3..=2000).contains(&question.chars().count()) {
+        Some(question.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn ai_queue_key(
+    id: &str,
+    expected_version: i64,
+    question: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let question = js_trim(question);
+    Some(command_key(
+        "legal-ai-queue",
+        &[nonce, id, &version, question],
+    ))
+}
+
+pub fn ai_apply_key(
+    id: &str,
+    expected_version: i64,
+    proposal_id: &str,
+    name: &str,
+    body: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let proposal_id = js_trim(proposal_id);
+    let name = js_trim(name);
+    let body = js_trim(body);
+    Some(command_key(
+        "legal-ai-apply",
+        &[nonce, id, &version, proposal_id, name, body],
+    ))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompanySettings {
+    pub enabled: bool,
+    pub ai_enabled: bool,
+    pub reminder_days: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+pub fn checked_reminder_days(text: &str) -> Option<Vec<i64>> {
+    let text = js_trim(text);
+    if text.is_empty() {
+        return None;
+    }
+    let mut days = Vec::new();
+    for part in text.split(',') {
+        let part = js_trim(part);
+        if part.is_empty() {
+            return None;
+        }
+        let day: i64 = part.parse().ok()?;
+        if !(1..=365).contains(&day) {
+            return None;
+        }
+        if !days.contains(&day) {
+            days.push(day);
+        }
+    }
+    if days.is_empty() || days.len() > 20 {
+        return None;
+    }
+    days.sort_unstable_by(|left, right| right.cmp(left));
+    Some(days)
+}
+
+pub fn settings_key(
+    enabled: bool,
+    ai_enabled: bool,
+    reminder_days: &[i64],
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let days: Vec<String> = reminder_days.iter().map(i64::to_string).collect();
+    let joined = days.join(",");
+    Some(command_key(
+        "legal-settings",
+        &[nonce, if enabled { "1" } else { "0" }, if ai_enabled { "1" } else { "0" }, &joined],
+    ))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedView {
+    pub name: String,
+    pub kind: String,
+    pub search: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewSaveReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+pub fn checked_view_name(name: &str) -> Option<String> {
+    let name = js_trim(name);
+    if !name.is_empty() && name.chars().count() <= 80 {
+        Some(name.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn view_save_key(
+    name: &str,
+    kind: &str,
+    search: &str,
+    state: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let name = js_trim(name);
+    let search = js_trim(search);
+    let state = js_trim(state);
+    Some(command_key(
+        "legal-view-save",
+        &[nonce, name, kind, search, state],
+    ))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportPreview {
+    pub rows: Value,
+    pub errors: Vec<ThailandPreviewError>,
+    pub digest: String,
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportCommitReceipt {
+    pub ids: Vec<String>,
+    pub digest: String,
+}
+
+pub fn import_preview_key(rows: &Value, nonce: &str) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let body = rows.to_string();
+    Some(command_key("legal-import-preview", &[nonce, &body]))
+}
+
+pub fn import_commit_key(digest: &str, rows: &Value, nonce: &str) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let digest = js_trim(digest);
+    let body = rows.to_string();
+    Some(command_key(
+        "legal-import-commit",
+        &[nonce, digest, &body],
     ))
 }
 
@@ -3615,6 +4760,43 @@ pub trait LegalPort: Send + Sync {
         self.link_kind(kind, id, target_id, relation)
     }
 
+    fn references_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Vec<RecordReference>> {
+        let _ = (kind, id);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "record references are unavailable".into(),
+            ))
+        })
+    }
+
+    fn reference_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        target_kind: &'a str,
+        target_id: &'a str,
+    ) -> Fut<'a, ReferenceReceipt> {
+        let _ = (kind, id, target_kind, target_id);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "record references are unavailable".into(),
+            ))
+        })
+    }
+
+    fn reference_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        target_kind: &'a str,
+        target_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, ReferenceReceipt> {
+        let _ = (expected_version, key);
+        self.reference_kind(kind, id, target_kind, target_id)
+    }
+
     fn doc_kind<'a>(
         &'a self,
         kind: &'a str,
@@ -3845,6 +5027,256 @@ pub trait LegalPort: Send + Sync {
         self.hold_ack_kind(kind, id, hold_id, note)
     }
 
+    fn signing_view_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        envelope_id: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        let _ = (kind, id, envelope_id);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "signing views are unavailable".into(),
+            ))
+        })
+    }
+
+    fn signing_view_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        envelope_id: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.signing_view_kind(kind, id, envelope_id)
+    }
+
+    fn signing_send_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        expires_at: i64,
+        consent: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        let _ = (kind, id, expires_at, consent);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "signing sends are unavailable".into(),
+            ))
+        })
+    }
+
+    fn signing_send_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        expires_at: i64,
+        consent: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.signing_send_kind(kind, id, expires_at, consent)
+    }
+
+    fn signing_sign_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        envelope_id: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        let _ = (kind, id, envelope_id);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "signing actions are unavailable".into(),
+            ))
+        })
+    }
+
+    fn signing_sign_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        envelope_id: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.signing_sign_kind(kind, id, envelope_id)
+    }
+
+    fn signing_decline_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        envelope_id: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        let _ = (kind, id, envelope_id);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "signing declines are unavailable".into(),
+            ))
+        })
+    }
+
+    fn signing_decline_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        envelope_id: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.signing_decline_kind(kind, id, envelope_id)
+    }
+
+    fn executed_copies_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+    ) -> Fut<'a, Vec<ExecutedCopy>> {
+        let _ = (kind, id);
+        Box::pin(async move {
+            Err(LegalError::Invalid("executed copies are unavailable".into()))
+        })
+    }
+
+    fn executed_review_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        copy_id: &'a str,
+        decision: &'a str,
+        checks: &'a [bool],
+        reason: &'a str,
+    ) -> Fut<'a, ExecutedReviewReceipt> {
+        let _ = (kind, id, copy_id, decision, checks, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "executed copy reviews are unavailable".into(),
+            ))
+        })
+    }
+
+    fn executed_review_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        copy_id: &'a str,
+        decision: &'a str,
+        checks: &'a [bool],
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ExecutedReviewReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.executed_review_kind(kind, id, copy_id, decision, checks, reason)
+    }
+
+    fn approval_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+    ) -> Fut<'a, Option<ApprovalState>> {
+        let _ = (kind, id);
+        Box::pin(async move {
+            Err(LegalError::Invalid("contract approvals are unavailable".into()))
+        })
+    }
+
+    fn approval_open_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        document_id: &'a str,
+        signers: &'a [String],
+        approvers: &'a [String],
+        reason: &'a str,
+    ) -> Fut<'a, ApprovalReceipt> {
+        let _ = (kind, id, document_id, signers, approvers, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid("contract approvals are unavailable".into()))
+        })
+    }
+
+    fn approval_open_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        document_id: &'a str,
+        signers: &'a [String],
+        approvers: &'a [String],
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ApprovalReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.approval_open_kind(kind, id, document_id, signers, approvers, reason)
+    }
+
+    fn approval_decide_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        decision: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, ApprovalReceipt> {
+        let _ = (kind, id, decision, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid("contract approvals are unavailable".into()))
+        })
+    }
+
+    fn approval_decide_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        decision: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ApprovalReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.approval_decide_kind(kind, id, decision, reason)
+    }
+
+    fn approval_reroute_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        approver_id: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, ApprovalReceipt> {
+        let _ = (kind, id, approver_id, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid("contract approvals are unavailable".into()))
+        })
+    }
+
+    fn approval_reroute_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        approver_id: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ApprovalReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.approval_reroute_kind(kind, id, approver_id, reason)
+    }
+
     fn retention_state<'a>(&'a self, id: &'a str) -> Fut<'a, RetentionState> {
         let _ = id;
         Box::pin(async move {
@@ -3939,6 +5371,190 @@ pub trait LegalPort: Send + Sync {
     ) -> Fut<'a, RetentionReceipt> {
         let _ = (expected_version, expected_state, key);
         self.retention_decide_kind(kind, id, request_id, action, confirmation, reason)
+    }
+
+    fn governance_state<'a>(&'a self, id: &'a str) -> Fut<'a, GovernanceState> {
+        let _ = id;
+        Box::pin(async move {
+            Err(LegalError::Invalid("legal governance is unavailable".into()))
+        })
+    }
+
+    fn form_create_kind<'a>(
+        &'a self,
+        name: &'a str,
+        sla_days: i64,
+        fields: &'a [IntakeFormField],
+        reason: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        let _ = (name, sla_days, fields, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "intake form creation is unavailable".into(),
+            ))
+        })
+    }
+
+    fn form_create_exact<'a>(
+        &'a self,
+        name: &'a str,
+        sla_days: i64,
+        fields: &'a [IntakeFormField],
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        let _ = key;
+        self.form_create_kind(name, sla_days, fields, reason)
+    }
+
+    fn form_approve_kind<'a>(
+        &'a self,
+        form_id: &'a str,
+        form_version: i64,
+        reason: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        let _ = (form_id, form_version, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "intake form approval is unavailable".into(),
+            ))
+        })
+    }
+
+    fn form_approve_exact<'a>(
+        &'a self,
+        form_id: &'a str,
+        form_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        let _ = key;
+        self.form_approve_kind(form_id, form_version, reason)
+    }
+
+    fn intake_apply_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        form_id: &'a str,
+        answers: &'a BTreeMap<String, String>,
+        escalation_owner: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        let _ = (kind, id, form_id, answers, escalation_owner, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "intake applications are unavailable".into(),
+            ))
+        })
+    }
+
+    fn intake_apply_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        form_id: &'a str,
+        answers: &'a BTreeMap<String, String>,
+        escalation_owner: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.intake_apply_kind(kind, id, form_id, answers, escalation_owner, reason)
+    }
+
+    fn authority_create_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        user_id: &'a str,
+        document_id: &'a str,
+        currency: &'a str,
+        limit_minor: i64,
+        valid_from: &'a str,
+        valid_until: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        let _ = (
+            kind,
+            id,
+            user_id,
+            document_id,
+            currency,
+            limit_minor,
+            valid_from,
+            valid_until,
+            reason,
+        );
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "signing authority creation is unavailable".into(),
+            ))
+        })
+    }
+
+    fn authority_create_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        user_id: &'a str,
+        document_id: &'a str,
+        currency: &'a str,
+        limit_minor: i64,
+        valid_from: &'a str,
+        valid_until: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.authority_create_kind(
+            kind,
+            id,
+            user_id,
+            document_id,
+            currency,
+            limit_minor,
+            valid_from,
+            valid_until,
+            reason,
+        )
+    }
+
+    fn authority_decide_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        authority_id: &'a str,
+        authority_version: i64,
+        action: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        let _ = (kind, id, authority_id, authority_version, action, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "signing authority decisions are unavailable".into(),
+            ))
+        })
+    }
+
+    fn authority_decide_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        authority_id: &'a str,
+        authority_version: i64,
+        action: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.authority_decide_kind(kind, id, authority_id, authority_version, action, reason)
     }
 
     fn feature_groups_kind<'a>(
@@ -4184,6 +5800,271 @@ pub trait LegalPort: Send + Sync {
     ) -> Fut<'a, CreateReceipt> {
         let _ = (expected_version, expected_state, key);
         self.convert_kind(kind, id, create)
+    }
+
+    fn record_data_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<RecordData>> {
+        let _ = (kind, id);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "record edit data is unavailable".into(),
+            ))
+        })
+    }
+
+    fn update_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        create: &'a LegalCreate,
+    ) -> Fut<'a, UpdateReceipt> {
+        let _ = (kind, id, create);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "record updates are unavailable".into(),
+            ))
+        })
+    }
+
+    fn update_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        create: &'a LegalCreate,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, UpdateReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.update_kind(kind, id, create)
+    }
+
+    fn finance_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        summary: &'a str,
+        estimated_cost: &'a str,
+    ) -> Fut<'a, FinanceReceipt> {
+        let _ = (kind, id, summary, estimated_cost);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "spending handoffs are unavailable".into(),
+            ))
+        })
+    }
+
+    fn finance_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        summary: &'a str,
+        estimated_cost: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, FinanceReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.finance_kind(kind, id, summary, estimated_cost)
+    }
+
+    fn source_attach_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        attachment_id: &'a str,
+    ) -> Fut<'a, SourceAttachReceipt> {
+        let _ = (kind, id, attachment_id);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "source attachments are unavailable".into(),
+            ))
+        })
+    }
+
+    fn source_attach_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        attachment_id: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SourceAttachReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.source_attach_kind(kind, id, attachment_id)
+    }
+
+    fn rule_impact_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<RuleImpact>> {
+        let _ = (kind, id);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "rule impact previews are unavailable".into(),
+            ))
+        })
+    }
+
+    fn ai_history_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+    ) -> Fut<'a, Option<Vec<AiProposal>>> {
+        let _ = (kind, id);
+        Box::pin(async move {
+            Err(LegalError::Invalid("AI proposals are unavailable".into()))
+        })
+    }
+
+    fn ai_queue_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        question: &'a str,
+    ) -> Fut<'a, AiQueueReceipt> {
+        let _ = (kind, id, question);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "AI proposal requests are unavailable".into(),
+            ))
+        })
+    }
+
+    fn ai_queue_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        question: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, AiQueueReceipt> {
+        let _ = (expected_version, key);
+        self.ai_queue_kind(kind, id, question)
+    }
+
+    fn ai_apply_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        proposal_id: &'a str,
+        name: &'a str,
+        body: &'a str,
+    ) -> Fut<'a, AiApplyReceipt> {
+        let _ = (kind, id, proposal_id, name, body);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "AI proposal acceptance is unavailable".into(),
+            ))
+        })
+    }
+
+    fn ai_apply_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        proposal_id: &'a str,
+        name: &'a str,
+        body: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, AiApplyReceipt> {
+        let _ = (expected_version, key);
+        self.ai_apply_kind(kind, id, proposal_id, name, body)
+    }
+
+    fn company_settings_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+    ) -> Fut<'a, Option<CompanySettings>> {
+        let _ = (kind, id);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "company settings are unavailable".into(),
+            ))
+        })
+    }
+
+    fn settings_save<'a>(
+        &'a self,
+        enabled: bool,
+        ai_enabled: bool,
+        reminder_days: &'a [i64],
+    ) -> Fut<'a, SettingsReceipt> {
+        let _ = (enabled, ai_enabled, reminder_days);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "company settings are unavailable".into(),
+            ))
+        })
+    }
+
+    fn settings_save_exact<'a>(
+        &'a self,
+        enabled: bool,
+        ai_enabled: bool,
+        reminder_days: &'a [i64],
+        key: &'a str,
+    ) -> Fut<'a, SettingsReceipt> {
+        let _ = key;
+        self.settings_save(enabled, ai_enabled, reminder_days)
+    }
+
+    fn saved_views<'a>(&'a self) -> Fut<'a, Vec<SavedView>> {
+        Box::pin(async move {
+            Err(LegalError::Invalid("saved views are unavailable".into()))
+        })
+    }
+
+    fn view_save<'a>(
+        &'a self,
+        name: &'a str,
+        kind: &'a str,
+        search: &'a str,
+        state: &'a str,
+    ) -> Fut<'a, ViewSaveReceipt> {
+        let _ = (name, kind, search, state);
+        Box::pin(async move {
+            Err(LegalError::Invalid("saved views are unavailable".into()))
+        })
+    }
+
+    fn view_save_exact<'a>(
+        &'a self,
+        name: &'a str,
+        kind: &'a str,
+        search: &'a str,
+        state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ViewSaveReceipt> {
+        let _ = key;
+        self.view_save(name, kind, search, state)
+    }
+
+    fn import_preview<'a>(&'a self, rows: &'a Value) -> Fut<'a, ImportPreview> {
+        let _ = rows;
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "record imports are unavailable".into(),
+            ))
+        })
+    }
+
+    fn import_commit<'a>(&'a self, rows: &'a Value, digest: &'a str) -> Fut<'a, ImportCommitReceipt> {
+        let _ = (rows, digest);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "record imports are unavailable".into(),
+            ))
+        })
+    }
+
+    fn import_commit_exact<'a>(
+        &'a self,
+        rows: &'a Value,
+        digest: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ImportCommitReceipt> {
+        let _ = key;
+        self.import_commit(rows, digest)
     }
 }
 
@@ -6687,6 +8568,158 @@ impl<T: Transport> HttpLegalPort<T> {
         )
     }
 
+    fn reference_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        target_kind: &str,
+        target_id: &str,
+    ) -> Result<(String, String), LegalError> {
+        let _ = self;
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        detail_id(id)?;
+        if !valid_reference_kind(target_kind) {
+            return Err(LegalError::Invalid(
+                "choose a reference type".into(),
+            ));
+        }
+        let target_id = checked_reference_target_id(target_id).ok_or_else(|| {
+            LegalError::Invalid("enter the referenced record ID".into())
+        })?;
+        Ok((target_kind.to_owned(), target_id))
+    }
+
+    fn fetch_references(&self, kind: &str, id: &str) -> Result<Vec<RecordReference>, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        detail_id(id)?;
+        let suffix = format!("/references/{}", escape(id));
+        let reply = self.get(&suffix)?;
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| LegalError::Unavailable(error.to_string()))?;
+        let rows = root.as_array().ok_or_else(|| {
+            LegalError::Unavailable("malformed record references in Legal response".into())
+        })?;
+        if rows.len() > 50 {
+            return Err(LegalError::Unavailable(
+                "malformed record references in Legal response".into(),
+            ));
+        }
+        let mut references = Vec::with_capacity(rows.len());
+        for row in rows {
+            references.push(record_reference_of(row).ok_or_else(|| {
+                LegalError::Unavailable("malformed record references in Legal response".into())
+            })?);
+        }
+        Ok(references)
+    }
+
+    fn fetch_reference(
+        &self,
+        kind: &str,
+        id: &str,
+        target_kind: &str,
+        target_id: &str,
+    ) -> Result<ReferenceReceipt, LegalError> {
+        let (target_kind, target_id) = self.reference_inputs(kind, id, target_kind, target_id)?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot add a reference to this record".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                reference_key(id, facts.version, &target_kind, &target_id, &nonce)
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_reference(
+            kind,
+            id,
+            &target_kind,
+            &target_id,
+            facts.version,
+            &key,
+        )
+    }
+
+    fn fetch_reference_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        target_kind: &str,
+        target_id: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<ReferenceReceipt, LegalError> {
+        let (target_kind, target_id) = self.reference_inputs(kind, id, target_kind, target_id)?;
+        self.post_reference(
+            kind,
+            id,
+            &target_kind,
+            &target_id,
+            expected_version,
+            key,
+        )
+    }
+
+    fn post_reference(
+        &self,
+        kind: &str,
+        id: &str,
+        target_kind: &str,
+        target_id: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<ReferenceReceipt, LegalError> {
+        let _ = kind;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1 {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let body = serde_json::json!({
+            "id": id,
+            "expectedVersion": expected_version,
+            "targetKind": target_kind,
+            "targetId": target_id,
+        })
+        .to_string();
+        let reply = self.post_to(&self.url("/references/commands"), &body, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        if seen_id != Some(id) || seen_version != Some(next_version) {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal reference response".into(),
+            ));
+        }
+        Ok(ReferenceReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            target_kind: target_kind.to_owned(),
+            target_id: target_id.to_owned(),
+        })
+    }
+
     fn fetch_doc(
         &self,
         kind: &str,
@@ -7718,6 +9751,909 @@ impl<T: Transport> HttpLegalPort<T> {
         )
     }
 
+    fn signing_envelope_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        envelope_id: &str,
+    ) -> Result<String, LegalError> {
+        let _ = self;
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        checked_envelope_id(envelope_id).ok_or_else(|| {
+            LegalError::Invalid("enter the signing envelope ID".into())
+        })
+    }
+
+    fn signing_send_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        expires_at: i64,
+        consent: &str,
+    ) -> Result<String, LegalError> {
+        let _ = self;
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        if expires_at < 1 {
+            return Err(LegalError::Invalid("choose a signing expiry".into()));
+        }
+        checked_signing_consent(consent).ok_or_else(|| {
+            LegalError::Invalid(
+                "record signer consent between 20 and 10000 characters".into(),
+            )
+        })
+    }
+
+    fn post_signing(
+        &self,
+        action: &str,
+        id: &str,
+        envelope_id: &str,
+        expires_at: i64,
+        consent: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<SigningReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let payload = if action == "signing.send" {
+            serde_json::json!({
+                "action": action,
+                "id": id,
+                "expectedVersion": expected_version,
+                "expiresAt": expires_at,
+                "consent": consent,
+            })
+        } else {
+            serde_json::json!({
+                "action": action,
+                "id": id,
+                "expectedVersion": expected_version,
+                "envelopeId": envelope_id,
+            })
+        }
+        .to_string();
+        let reply = self.post_to(&self.url("/signing/commands"), &payload, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let seen_state = data.get("state").and_then(Value::as_str);
+        if seen_id != Some(id)
+            || seen_version != Some(next_version)
+            || seen_state != Some(expected_state)
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal signing response".into(),
+            ));
+        }
+        Ok(SigningReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            state: expected_state.to_owned(),
+            envelope_id: envelope_id.to_owned(),
+        })
+    }
+
+    fn executed_review_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        copy_id: &str,
+        decision: &str,
+        checks: &[bool],
+        reason: &str,
+    ) -> Result<(String, String, Vec<bool>, String), LegalError> {
+        let _ = self;
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if kind != "contract" {
+            return Err(LegalError::Invalid(
+                "executed copies belong to contracts".into(),
+            ));
+        }
+        detail_id(id)?;
+        let copy_id = checked_executed_copy_id(copy_id).ok_or_else(|| {
+            LegalError::Invalid("choose a signed original under review".into())
+        })?;
+        if !valid_executed_decision(decision) {
+            return Err(LegalError::Invalid(
+                "choose confirm or changes requested".into(),
+            ));
+        }
+        if checks.len() != 5 {
+            return Err(LegalError::Invalid(
+                "record every executed-copy review check".into(),
+            ));
+        }
+        if decision == "confirm" && !executed_checks_complete(checks) {
+            return Err(LegalError::Invalid(
+                "confirm content, complete pages, parties, signatures and authority before accepting an executed copy".into(),
+            ));
+        }
+        let reason = checked_executed_reason(reason).ok_or_else(|| {
+            LegalError::Invalid(
+                "record an executed-copy review reason between 10 and 4000 characters".into(),
+            )
+        })?;
+        Ok((copy_id, decision.to_owned(), checks.to_vec(), reason))
+    }
+
+    fn fetch_executed_copies(&self, kind: &str, id: &str) -> Result<Vec<ExecutedCopy>, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        detail_id(id)?;
+        let suffix = format!("/items/{}/executed-copies", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["LEGAL_NOT_FOUND", "NOT_FOUND"])? else {
+            return Err(LegalError::NotFound);
+        };
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| LegalError::Unavailable(error.to_string()))?;
+        let rows = root
+            .as_array()
+            .or_else(|| root.get("data").and_then(Value::as_array))
+            .ok_or_else(|| {
+                LegalError::Unavailable("malformed executed copies in Legal response".into())
+            })?;
+        let mut copies = Vec::with_capacity(rows.len());
+        for row in rows {
+            let copy = executed_copy_of(row).ok_or_else(|| {
+                LegalError::Unavailable("malformed executed copies in Legal response".into())
+            })?;
+            if copy.item_id != id {
+                return Err(LegalError::Unavailable(
+                    "executed copy item mismatch in Legal response".into(),
+                ));
+            }
+            copies.push(copy);
+        }
+        Ok(copies)
+    }
+
+    fn fetch_executed_review(
+        &self,
+        kind: &str,
+        id: &str,
+        copy_id: &str,
+        decision: &str,
+        checks: &[bool],
+        reason: &str,
+    ) -> Result<ExecutedReviewReceipt, LegalError> {
+        let (copy_id, decision, checks, reason) =
+            self.executed_review_inputs(kind, id, copy_id, decision, checks, reason)?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !matches!(facts.state.as_str(), "approved" | "executed" | "active") {
+            return Err(LegalError::Invalid(
+                "executed copy review requires an approved, executed or active contract".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                executed_review_key(
+                    id,
+                    facts.version,
+                    &copy_id,
+                    &decision,
+                    &checks,
+                    &reason,
+                    &nonce,
+                )
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_executed_review(
+            kind,
+            id,
+            &copy_id,
+            &decision,
+            &checks,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_executed_review_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        copy_id: &str,
+        decision: &str,
+        checks: &[bool],
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<ExecutedReviewReceipt, LegalError> {
+        let (copy_id, decision, checks, reason) =
+            self.executed_review_inputs(kind, id, copy_id, decision, checks, reason)?;
+        self.post_executed_review(
+            kind,
+            id,
+            &copy_id,
+            &decision,
+            &checks,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_executed_review(
+        &self,
+        kind: &str,
+        id: &str,
+        copy_id: &str,
+        decision: &str,
+        checks: &[bool],
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<ExecutedReviewReceipt, LegalError> {
+        let _ = kind;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+            || !matches!(expected_state, "approved" | "executed" | "active")
+        {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let result_state = if decision == "confirm" && expected_state == "approved" {
+            "executed"
+        } else {
+            expected_state
+        };
+        let copy_state = if decision == "confirm" {
+            "confirmed"
+        } else {
+            "changes_required"
+        };
+        let mut check_map = serde_json::Map::new();
+        for (name, checked) in EXECUTED_CHECK_KEYS.iter().zip(checks.iter()) {
+            check_map.insert((*name).to_owned(), Value::Bool(*checked));
+        }
+        let payload = serde_json::json!({
+            "action": "executed.review",
+            "id": id,
+            "expectedVersion": expected_version,
+            "executedCopyId": copy_id,
+            "decision": decision,
+            "checks": Value::Object(check_map),
+            "reason": reason,
+        })
+        .to_string();
+        let reply = self.post_command(&payload, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let seen_state = data.get("state").and_then(Value::as_str);
+        let seen_copy = data.get("executedCopyId").and_then(Value::as_str);
+        let seen_copy_state = data.get("executedCopyState").and_then(Value::as_str);
+        if seen_id != Some(id)
+            || seen_version != Some(next_version)
+            || seen_state != Some(result_state)
+            || seen_copy != Some(copy_id)
+            || seen_copy_state != Some(copy_state)
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal executed review response".into(),
+            ));
+        }
+        Ok(ExecutedReviewReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            state: result_state.to_owned(),
+            executed_copy_id: copy_id.to_owned(),
+            executed_copy_state: copy_state.to_owned(),
+        })
+    }
+
+    fn approval_contract(&self, kind: &str, id: &str) -> Result<(), LegalError> {
+        let _ = self;
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if kind != "contract" {
+            return Err(LegalError::Invalid(
+                "approvals belong to contracts".into(),
+            ));
+        }
+        detail_id(id)
+    }
+
+    fn approval_reason(&self, reason: &str) -> Result<String, LegalError> {
+        let _ = self;
+        checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })
+    }
+
+    fn fetch_approval(&self, kind: &str, id: &str) -> Result<Option<ApprovalState>, LegalError> {
+        self.approval_contract(kind, id)?;
+        let suffix = format!("/approval/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["LEGAL_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        approval_state_of(&data)
+            .map(Some)
+            .ok_or_else(|| {
+                LegalError::Unavailable("malformed approval route in Legal response".into())
+            })
+    }
+
+    fn approval_open_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        document_id: &str,
+        signers: &[String],
+        approvers: &[String],
+        reason: &str,
+    ) -> Result<(String, Vec<String>, Vec<String>, String), LegalError> {
+        self.approval_contract(kind, id)?;
+        let document_id = checked_document(document_id).ok_or_else(|| {
+            LegalError::Invalid("select a document from this contract".into())
+        })?;
+        let signers = checked_approval_people(signers, 20).ok_or_else(|| {
+            LegalError::Invalid("choose between 1 and 20 unique current signers".into())
+        })?;
+        let approvers = checked_approval_people(approvers, 10).ok_or_else(|| {
+            LegalError::Invalid("choose between 1 and 10 unique current approvers".into())
+        })?;
+        let reason = self.approval_reason(reason)?;
+        Ok((document_id, signers, approvers, reason))
+    }
+
+    fn fetch_approval_open(
+        &self,
+        kind: &str,
+        id: &str,
+        document_id: &str,
+        signers: &[String],
+        approvers: &[String],
+        reason: &str,
+    ) -> Result<ApprovalReceipt, LegalError> {
+        let (document_id, signers, approvers, reason) =
+            self.approval_open_inputs(kind, id, document_id, signers, approvers, reason)?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !approval_openable_state(&facts.state) {
+            return Err(LegalError::Invalid(
+                "return this contract to draft, review or approval before opening an approval route"
+                    .into(),
+            ));
+        }
+        let activity = self.fetch_activity(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !activity
+            .documents
+            .iter()
+            .any(|document| document.id == document_id)
+        {
+            return Err(LegalError::Invalid(
+                "select a document from this contract".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                approval_open_key(
+                    id,
+                    facts.version,
+                    &document_id,
+                    &signers,
+                    &approvers,
+                    &reason,
+                    &nonce,
+                )
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_approval_open(
+            kind,
+            id,
+            &document_id,
+            &signers,
+            &approvers,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_approval_open_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        document_id: &str,
+        signers: &[String],
+        approvers: &[String],
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<ApprovalReceipt, LegalError> {
+        let (document_id, signers, approvers, reason) =
+            self.approval_open_inputs(kind, id, document_id, signers, approvers, reason)?;
+        self.post_approval_open(
+            kind,
+            id,
+            &document_id,
+            &signers,
+            &approvers,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_approval_open(
+        &self,
+        kind: &str,
+        id: &str,
+        document_id: &str,
+        signers: &[String],
+        approvers: &[String],
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<ApprovalReceipt, LegalError> {
+        let _ = kind;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1 || !approval_openable_state(expected_state) {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let payload = serde_json::json!({
+            "action": "approval.open",
+            "id": id,
+            "expectedVersion": expected_version,
+            "documentId": document_id,
+            "signerIds": signers,
+            "approverIds": approvers,
+            "reason": reason,
+        })
+        .to_string();
+        let reply = self.post_command(&payload, key)?;
+        self.approval_receipt(&reply.body, id, next_version, &["approval"])
+    }
+
+    fn approval_receipt(
+        &self,
+        body: &str,
+        id: &str,
+        next_version: i64,
+        states: &[&str],
+    ) -> Result<ApprovalReceipt, LegalError> {
+        let _ = self;
+        let data = data_of(body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let seen_state = data.get("state").and_then(Value::as_str);
+        if seen_id != Some(id)
+            || seen_version != Some(next_version)
+            || !seen_state.is_some_and(|state| states.contains(&state))
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal approval response".into(),
+            ));
+        }
+        Ok(ApprovalReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            state: seen_state.expect("checked state").to_owned(),
+        })
+    }
+
+    fn approval_decide_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        decision: &str,
+        reason: &str,
+    ) -> Result<(String, String), LegalError> {
+        self.approval_contract(kind, id)?;
+        if !valid_approval_decision(decision) {
+            return Err(LegalError::Invalid(
+                "choose approve, revise or reject".into(),
+            ));
+        }
+        let reason = self.approval_reason(reason)?;
+        Ok((decision.to_owned(), reason))
+    }
+
+    fn fetch_approval_decide(
+        &self,
+        kind: &str,
+        id: &str,
+        decision: &str,
+        reason: &str,
+    ) -> Result<ApprovalReceipt, LegalError> {
+        let (decision, reason) = self.approval_decide_inputs(kind, id, decision, reason)?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if facts.state != "approval" {
+            return Err(LegalError::Invalid(
+                "this contract has no pending approval decision".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| approval_decide_key(id, facts.version, &decision, &reason, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_approval_decide(
+            kind,
+            id,
+            &decision,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_approval_decide_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        decision: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<ApprovalReceipt, LegalError> {
+        let (decision, reason) = self.approval_decide_inputs(kind, id, decision, reason)?;
+        self.post_approval_decide(
+            kind,
+            id,
+            &decision,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_approval_decide(
+        &self,
+        kind: &str,
+        id: &str,
+        decision: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<ApprovalReceipt, LegalError> {
+        let _ = kind;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1 || expected_state != "approval" {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let payload = serde_json::json!({
+            "action": "approval.decide",
+            "id": id,
+            "expectedVersion": expected_version,
+            "decision": decision,
+            "reason": reason,
+        })
+        .to_string();
+        let reply = self.post_command(&payload, key)?;
+        let states: &[&str] = match decision {
+            "revise" => &["draft"],
+            "reject" => &["rejected"],
+            _ => &["approval", "approved"],
+        };
+        self.approval_receipt(&reply.body, id, next_version, states)
+    }
+
+    fn approval_reroute_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        approver_id: &str,
+        reason: &str,
+    ) -> Result<(String, String), LegalError> {
+        self.approval_contract(kind, id)?;
+        let approver_id = checked_owner(approver_id).ok_or_else(|| {
+            LegalError::Invalid("choose a replacement reviewer".into())
+        })?;
+        let reason = self.approval_reason(reason)?;
+        Ok((approver_id, reason))
+    }
+
+    fn fetch_approval_reroute(
+        &self,
+        kind: &str,
+        id: &str,
+        approver_id: &str,
+        reason: &str,
+    ) -> Result<ApprovalReceipt, LegalError> {
+        let (approver_id, reason) =
+            self.approval_reroute_inputs(kind, id, approver_id, reason)?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if facts.state != "approval" {
+            return Err(LegalError::Invalid(
+                "this contract has no pending approval decision".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                approval_reroute_key(id, facts.version, &approver_id, &reason, &nonce)
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_approval_reroute(
+            kind,
+            id,
+            &approver_id,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_approval_reroute_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        approver_id: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<ApprovalReceipt, LegalError> {
+        let (approver_id, reason) =
+            self.approval_reroute_inputs(kind, id, approver_id, reason)?;
+        self.post_approval_reroute(
+            kind,
+            id,
+            &approver_id,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_approval_reroute(
+        &self,
+        kind: &str,
+        id: &str,
+        approver_id: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<ApprovalReceipt, LegalError> {
+        let _ = kind;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1 || expected_state != "approval" {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let payload = serde_json::json!({
+            "action": "approval.reroute",
+            "id": id,
+            "expectedVersion": expected_version,
+            "approverId": approver_id,
+            "reason": reason,
+        })
+        .to_string();
+        let reply = self.post_command(&payload, key)?;
+        self.approval_receipt(&reply.body, id, next_version, &["approval"])
+    }
+
+    fn fetch_signing_view(
+        &self,
+        kind: &str,
+        id: &str,
+        envelope_id: &str,
+    ) -> Result<SigningReceipt, LegalError> {
+        let envelope_id = self.signing_envelope_inputs(kind, id, envelope_id)?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| signing_view_key(id, facts.version, &envelope_id, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_signing(
+            "signing.view",
+            id,
+            &envelope_id,
+            0,
+            "",
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_signing_view_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        envelope_id: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<SigningReceipt, LegalError> {
+        let envelope_id = self.signing_envelope_inputs(kind, id, envelope_id)?;
+        self.post_signing(
+            "signing.view",
+            id,
+            &envelope_id,
+            0,
+            "",
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn fetch_signing_send(
+        &self,
+        kind: &str,
+        id: &str,
+        expires_at: i64,
+        consent: &str,
+    ) -> Result<SigningReceipt, LegalError> {
+        let consent = self.signing_send_inputs(kind, id, expires_at, consent)?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| signing_send_key(id, facts.version, expires_at, &consent, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_signing(
+            "signing.send",
+            id,
+            "",
+            expires_at,
+            &consent,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_signing_send_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        expires_at: i64,
+        consent: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<SigningReceipt, LegalError> {
+        let consent = self.signing_send_inputs(kind, id, expires_at, consent)?;
+        self.post_signing(
+            "signing.send",
+            id,
+            "",
+            expires_at,
+            &consent,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn fetch_signing_action(
+        &self,
+        action: &str,
+        kind: &str,
+        id: &str,
+        envelope_id: &str,
+    ) -> Result<SigningReceipt, LegalError> {
+        let envelope_id = self.signing_envelope_inputs(kind, id, envelope_id)?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| signing_action_key(action, id, facts.version, &envelope_id, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_signing(
+            action,
+            id,
+            &envelope_id,
+            0,
+            "",
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_signing_action_exact(
+        &self,
+        action: &str,
+        kind: &str,
+        id: &str,
+        envelope_id: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<SigningReceipt, LegalError> {
+        let envelope_id = self.signing_envelope_inputs(kind, id, envelope_id)?;
+        self.post_signing(
+            action,
+            id,
+            &envelope_id,
+            0,
+            "",
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
     fn fetch_retention(&self, id: &str) -> Result<RetentionState, LegalError> {
         detail_id(id)?;
         let suffix = format!("/retention/{}", escape(id));
@@ -8137,6 +11073,761 @@ impl<T: Transport> HttpLegalPort<T> {
         let body = payload.to_string();
         let reply = self.post_retention(&body, key)?;
         self.retention_receipt(&reply, id, expected_version)
+    }
+
+    fn fetch_governance(&self, suffix: &str) -> Result<GovernanceState, LegalError> {
+        let reply = self.get(suffix)?;
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| LegalError::Unavailable(error.to_string()))?;
+        governance_state_of(&root).ok_or_else(|| {
+            LegalError::Unavailable("malformed governance in Legal response".into())
+        })
+    }
+
+    fn fetch_governance_state(&self, id: &str) -> Result<GovernanceState, LegalError> {
+        detail_id(id)?;
+        self.fetch_governance(&format!("/governance/{}", escape(id)))
+    }
+
+    fn fetch_governance_forms(&self) -> Result<Vec<IntakeForm>, LegalError> {
+        Ok(self.fetch_governance("/governance")?.forms)
+    }
+
+    fn governance_reason(&self, kind: &str, id: &str, reason: &str) -> Result<String, LegalError> {
+        let _ = self;
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("explain the decision in 3 to 4000 characters".into())
+        })
+    }
+
+    fn form_reason(&self, reason: &str) -> Result<String, LegalError> {
+        let _ = self;
+        checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("explain the decision in 3 to 4000 characters".into())
+        })
+    }
+
+    fn checked_form_create(
+        &self,
+        name: &str,
+        sla_days: i64,
+        fields: &[IntakeFormField],
+    ) -> Result<(String, Vec<IntakeFormField>), LegalError> {
+        let _ = self;
+        let name = checked_form_name(name).ok_or_else(|| {
+            LegalError::Invalid("name the intake form in 3 to 200 characters".into())
+        })?;
+        if !(1..=365).contains(&sla_days) {
+            return Err(LegalError::Invalid(
+                "choose an intake SLA from 1 to 365 days".into(),
+            ));
+        }
+        let fields = checked_form_fields(fields).ok_or_else(|| {
+            LegalError::Invalid("define 1 to 30 valid unique intake form fields".into())
+        })?;
+        Ok((name, fields))
+    }
+
+    fn draft_form(
+        &self,
+        form_id: &str,
+        form_version: i64,
+    ) -> Result<IntakeForm, LegalError> {
+        self.fetch_governance_forms()?
+            .into_iter()
+            .find(|form| form.id == form_id)
+            .filter(|form| form_approvable(&form.state) && form.version == form_version)
+            .ok_or_else(|| {
+                LegalError::Invalid(
+                    "the intake form has changed; check it before trying again".into(),
+                )
+            })
+    }
+
+    fn approved_form(&self, id: &str, form_id: &str) -> Result<IntakeForm, LegalError> {
+        self.fetch_governance_state(id)?
+            .forms
+            .into_iter()
+            .find(|form| form.id == form_id && form.state == "approved")
+            .ok_or_else(|| LegalError::Invalid("choose an approved intake form".into()))
+    }
+
+    fn fetch_form_create(
+        &self,
+        name: &str,
+        sla_days: i64,
+        fields: &[IntakeFormField],
+        reason: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        let reason = self.form_reason(reason)?;
+        let (name, fields) = self.checked_form_create(name, sla_days, fields)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| form_create_key(&name, sla_days, &fields, &reason, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_form_create(&name, sla_days, &fields, &reason, &key)
+    }
+
+    fn fetch_form_create_exact(
+        &self,
+        name: &str,
+        sla_days: i64,
+        fields: &[IntakeFormField],
+        reason: &str,
+        key: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        let reason = self.form_reason(reason)?;
+        let (name, fields) = self.checked_form_create(name, sla_days, fields)?;
+        self.post_form_create(&name, sla_days, &fields, &reason, key)
+    }
+
+    fn fetch_form_approve(
+        &self,
+        form_id: &str,
+        form_version: i64,
+        reason: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        let reason = self.form_reason(reason)?;
+        let form_id = checked_governance_id(form_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current intake form".into())
+        })?;
+        if form_version < 1 {
+            return Err(LegalError::Invalid(
+                "check this intake form before trying again".into(),
+            ));
+        }
+        self.draft_form(&form_id, form_version)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| form_approve_key(&form_id, form_version, &reason, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_form_approve(&form_id, form_version, &reason, &key)
+    }
+
+    fn fetch_form_approve_exact(
+        &self,
+        form_id: &str,
+        form_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        let reason = self.form_reason(reason)?;
+        let form_id = checked_governance_id(form_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current intake form".into())
+        })?;
+        if form_version < 1 {
+            return Err(LegalError::Invalid(
+                "check this intake form before trying again".into(),
+            ));
+        }
+        self.draft_form(&form_id, form_version)?;
+        self.post_form_approve(&form_id, form_version, &reason, key)
+    }
+
+    fn checked_intake(
+        &self,
+        form_id: &str,
+        answers: &BTreeMap<String, String>,
+        escalation_owner: &str,
+    ) -> Result<(String, BTreeMap<String, String>, String), LegalError> {
+        let _ = self;
+        let form_id = checked_governance_id(form_id).ok_or_else(|| {
+            LegalError::Invalid("choose an approved intake form".into())
+        })?;
+        let escalation_owner = checked_escalation_owner(escalation_owner).ok_or_else(|| {
+            LegalError::Invalid("choose an escalation owner with access to this record".into())
+        })?;
+        Ok((form_id, answers.clone(), escalation_owner))
+    }
+
+    fn fetch_intake_apply(
+        &self,
+        kind: &str,
+        id: &str,
+        form_id: &str,
+        answers: &BTreeMap<String, String>,
+        escalation_owner: &str,
+        reason: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        let reason = self.governance_reason(kind, id, reason)?;
+        let (form_id, answers, escalation_owner) =
+            self.checked_intake(form_id, answers, escalation_owner)?;
+        let activity = self.fetch_activity(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !activity.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot change this record".into(),
+            ));
+        }
+        if !intake_applicable(kind, &activity.state) {
+            return Err(LegalError::Invalid(
+                "apply an intake form while the request is being prepared".into(),
+            ));
+        }
+        let form = self.approved_form(id, &form_id)?;
+        let answers = checked_intake_answers(&form, &answers).ok_or_else(|| {
+            LegalError::Invalid(
+                "complete the required intake fields with valid values".into(),
+            )
+        })?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                intake_apply_key(
+                    id,
+                    activity.version,
+                    &form_id,
+                    &answers,
+                    &escalation_owner,
+                    &reason,
+                    &nonce,
+                )
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_intake_apply(
+            id,
+            &form_id,
+            &answers,
+            &escalation_owner,
+            &reason,
+            activity.version,
+            &activity.state,
+            &key,
+        )
+    }
+
+    fn fetch_intake_apply_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        form_id: &str,
+        answers: &BTreeMap<String, String>,
+        escalation_owner: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        let reason = self.governance_reason(kind, id, reason)?;
+        let (form_id, answers, escalation_owner) =
+            self.checked_intake(form_id, answers, escalation_owner)?;
+        let activity = self.pin_activity(kind, id, expected_version, expected_state)?;
+        if !intake_applicable(kind, &activity.state) {
+            return Err(LegalError::Invalid(
+                "apply an intake form while the request is being prepared".into(),
+            ));
+        }
+        let form = self.approved_form(id, &form_id)?;
+        let answers = checked_intake_answers(&form, &answers).ok_or_else(|| {
+            LegalError::Invalid(
+                "complete the required intake fields with valid values".into(),
+            )
+        })?;
+        self.post_intake_apply(
+            id,
+            &form_id,
+            &answers,
+            &escalation_owner,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn checked_authority_create(
+        &self,
+        user_id: &str,
+        document_id: &str,
+        currency: &str,
+        limit_minor: i64,
+        valid_from: &str,
+        valid_until: &str,
+    ) -> Result<(String, String, String, i64, String, String), LegalError> {
+        let _ = self;
+        let user_id = checked_governance_id(user_id).ok_or_else(|| {
+            LegalError::Invalid("choose the signer for this authority".into())
+        })?;
+        let document_id = checked_governance_id(document_id).ok_or_else(|| {
+            LegalError::Invalid("attach the authority evidence to this record first".into())
+        })?;
+        let currency = checked_currency(currency).ok_or_else(|| {
+            LegalError::Invalid("use a three-letter currency code".into())
+        })?;
+        let limit_minor = checked_limit_minor(limit_minor).ok_or_else(|| {
+            LegalError::Invalid("use a valid authority limit".into())
+        })?;
+        let (valid_from, valid_until) =
+            checked_authority_dates(valid_from, valid_until).ok_or_else(|| {
+                LegalError::Invalid("use valid authority dates in order".into())
+            })?;
+        Ok((user_id, document_id, currency, limit_minor, valid_from, valid_until))
+    }
+
+    fn authority_document_ready(activity: &RecordActivity, document_id: &str) -> bool {
+        activity
+            .documents
+            .iter()
+            .any(|document| document.id == document_id)
+    }
+
+    fn fetch_authority_create(
+        &self,
+        kind: &str,
+        id: &str,
+        user_id: &str,
+        document_id: &str,
+        currency: &str,
+        limit_minor: i64,
+        valid_from: &str,
+        valid_until: &str,
+        reason: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        let reason = self.governance_reason(kind, id, reason)?;
+        let (user_id, document_id, currency, limit_minor, valid_from, valid_until) =
+            self.checked_authority_create(
+                user_id,
+                document_id,
+                currency,
+                limit_minor,
+                valid_from,
+                valid_until,
+            )?;
+        if !authority_kind_applies(kind) {
+            return Err(LegalError::Invalid(
+                "record authority on a contract or corporate record".into(),
+            ));
+        }
+        let activity = self.fetch_activity(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !activity.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot change this record".into(),
+            ));
+        }
+        if !Self::authority_document_ready(&activity, &document_id) {
+            return Err(LegalError::Invalid(
+                "attach the authority evidence to this record first".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                authority_create_key(
+                    id,
+                    activity.version,
+                    &user_id,
+                    &document_id,
+                    &currency,
+                    limit_minor,
+                    &valid_from,
+                    &valid_until,
+                    &reason,
+                    &nonce,
+                )
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_authority_create(
+            id,
+            &user_id,
+            &document_id,
+            &currency,
+            limit_minor,
+            &valid_from,
+            &valid_until,
+            &reason,
+            activity.version,
+            &activity.state,
+            &key,
+        )
+    }
+
+    fn fetch_authority_create_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        user_id: &str,
+        document_id: &str,
+        currency: &str,
+        limit_minor: i64,
+        valid_from: &str,
+        valid_until: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        let reason = self.governance_reason(kind, id, reason)?;
+        let (user_id, document_id, currency, limit_minor, valid_from, valid_until) =
+            self.checked_authority_create(
+                user_id,
+                document_id,
+                currency,
+                limit_minor,
+                valid_from,
+                valid_until,
+            )?;
+        if !authority_kind_applies(kind) {
+            return Err(LegalError::Invalid(
+                "record authority on a contract or corporate record".into(),
+            ));
+        }
+        let activity = self.pin_activity(kind, id, expected_version, expected_state)?;
+        if !Self::authority_document_ready(&activity, &document_id) {
+            return Err(LegalError::Invalid(
+                "attach the authority evidence to this record first".into(),
+            ));
+        }
+        self.post_authority_create(
+            id,
+            &user_id,
+            &document_id,
+            &currency,
+            limit_minor,
+            &valid_from,
+            &valid_until,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn decidable_authority(
+        &self,
+        id: &str,
+        authority_id: &str,
+        authority_version: i64,
+        action: &str,
+    ) -> Result<SigningAuthority, LegalError> {
+        self.fetch_governance_state(id)?
+            .authorities
+            .into_iter()
+            .find(|authority| authority.id == authority_id)
+            .filter(|authority| {
+                authority.version == authority_version
+                    && authority_decidable(action, &authority.state)
+            })
+            .ok_or_else(|| {
+                LegalError::Invalid(
+                    "the signing authority has changed; check it before trying again".into(),
+                )
+            })
+    }
+
+    fn fetch_authority_decide(
+        &self,
+        kind: &str,
+        id: &str,
+        authority_id: &str,
+        authority_version: i64,
+        action: &str,
+        reason: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        let reason = self.governance_reason(kind, id, reason)?;
+        let authority_id = checked_governance_id(authority_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current signing authority".into())
+        })?;
+        if !matches!(action, "approve" | "revoke") || authority_version < 1 {
+            return Err(LegalError::Invalid(
+                "choose a current signing authority decision".into(),
+            ));
+        }
+        let activity = self.fetch_activity(kind, id)?.ok_or(LegalError::NotFound)?;
+        self.decidable_authority(id, &authority_id, authority_version, action)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                authority_decide_key(
+                    id,
+                    activity.version,
+                    &authority_id,
+                    authority_version,
+                    action,
+                    &reason,
+                    &nonce,
+                )
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_authority_decide(
+            id,
+            &authority_id,
+            authority_version,
+            action,
+            &reason,
+            activity.version,
+            &activity.state,
+            &key,
+        )
+    }
+
+    fn fetch_authority_decide_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        authority_id: &str,
+        authority_version: i64,
+        action: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        let reason = self.governance_reason(kind, id, reason)?;
+        let authority_id = checked_governance_id(authority_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current signing authority".into())
+        })?;
+        if !matches!(action, "approve" | "revoke") || authority_version < 1 {
+            return Err(LegalError::Invalid(
+                "choose a current signing authority decision".into(),
+            ));
+        }
+        self.pin_activity(kind, id, expected_version, expected_state)?;
+        self.decidable_authority(id, &authority_id, authority_version, action)?;
+        self.post_authority_decide(
+            id,
+            &authority_id,
+            authority_version,
+            action,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_governance(&self, body: &str, key: &str) -> Result<TransportResponse, LegalError> {
+        self.post_to(&self.url("/governance/commands"), body, key)
+    }
+
+    fn governance_item_receipt(
+        &self,
+        reply: &TransportResponse,
+        id: &str,
+        expected_version: i64,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        let _ = self;
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let data = data_of(&reply.body)?;
+        if data.get("id").and_then(Value::as_str) != Some(id)
+            || data.get("version").and_then(Value::as_i64) != Some(next_version)
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal governance response".into(),
+            ));
+        }
+        Ok(GovernanceReceipt {
+            id: id.to_owned(),
+            version: next_version,
+        })
+    }
+
+    fn governance_form_receipt(
+        &self,
+        reply: &TransportResponse,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        let _ = self;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        if data.get("version").and_then(Value::as_i64) != Some(1)
+            || seen_id.is_none_or(|value| value.is_empty())
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal governance response".into(),
+            ));
+        }
+        Ok(GovernanceReceipt {
+            id: seen_id.expect("checked governance id").to_owned(),
+            version: 1,
+        })
+    }
+
+    fn pinned_expected(
+        &self,
+        expected_version: i64,
+        expected_state: &str,
+    ) -> Result<(), LegalError> {
+        let _ = self;
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn post_form_create(
+        &self,
+        name: &str,
+        sla_days: i64,
+        fields: &[IntakeFormField],
+        reason: &str,
+        key: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        let payload = serde_json::json!({
+            "action": "form.create",
+            "reason": reason,
+            "name": name,
+            "slaDays": sla_days,
+            "fields": fields
+                .iter()
+                .map(|field| serde_json::json!({
+                    "key": field.key,
+                    "label": field.label,
+                    "required": field.required,
+                    "type": field.field_type,
+                }))
+                .collect::<Vec<_>>(),
+        })
+        .to_string();
+        let reply = self.post_governance(&payload, key)?;
+        self.governance_form_receipt(&reply)
+    }
+
+    fn post_form_approve(
+        &self,
+        form_id: &str,
+        form_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if form_version < 1 {
+            return Err(LegalError::Invalid(
+                "check this intake form before trying again".into(),
+            ));
+        }
+        let payload = serde_json::json!({
+            "action": "form.approve",
+            "reason": reason,
+            "formId": form_id,
+            "formVersion": form_version,
+        })
+        .to_string();
+        let reply = self.post_governance(&payload, key)?;
+        self.governance_form_receipt(&reply)
+    }
+
+    fn post_intake_apply(
+        &self,
+        id: &str,
+        form_id: &str,
+        answers: &BTreeMap<String, String>,
+        escalation_owner: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        self.pinned_expected(expected_version, expected_state)?;
+        let mut payload = serde_json::json!({
+            "action": "intake.apply",
+            "id": id,
+            "expectedVersion": expected_version,
+            "reason": reason,
+            "formId": form_id,
+            "answers": answers,
+        });
+        if !escalation_owner.is_empty() {
+            payload["escalationOwner"] = Value::String(escalation_owner.to_owned());
+        }
+        let reply = self.post_governance(&payload.to_string(), key)?;
+        self.governance_item_receipt(&reply, id, expected_version)
+    }
+
+    fn post_authority_create(
+        &self,
+        id: &str,
+        user_id: &str,
+        document_id: &str,
+        currency: &str,
+        limit_minor: i64,
+        valid_from: &str,
+        valid_until: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        self.pinned_expected(expected_version, expected_state)?;
+        let payload = serde_json::json!({
+            "action": "authority.create",
+            "id": id,
+            "expectedVersion": expected_version,
+            "reason": reason,
+            "userId": user_id,
+            "documentId": document_id,
+            "currency": currency,
+            "limitMinor": limit_minor,
+            "validFrom": valid_from,
+            "validUntil": valid_until,
+        })
+        .to_string();
+        let reply = self.post_governance(&payload, key)?;
+        self.governance_item_receipt(&reply, id, expected_version)
+    }
+
+    fn post_authority_decide(
+        &self,
+        id: &str,
+        authority_id: &str,
+        authority_version: i64,
+        action: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<GovernanceReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        self.pinned_expected(expected_version, expected_state)?;
+        let payload = serde_json::json!({
+            "action": format!("authority.{action}"),
+            "id": id,
+            "expectedVersion": expected_version,
+            "reason": reason,
+            "authorityId": authority_id,
+            "authorityVersion": authority_version,
+        })
+        .to_string();
+        let reply = self.post_governance(&payload, key)?;
+        self.governance_item_receipt(&reply, id, expected_version)
     }
 
     fn feature_inputs(
@@ -9087,6 +12778,954 @@ impl<T: Transport> HttpLegalPort<T> {
             version: 1,
         })
     }
+
+    fn post_sources(&self, body: &str, key: &str) -> Result<TransportResponse, LegalError> {
+        self.post_to(&self.url("/sources/commands"), body, key)
+    }
+
+    fn post_ai(&self, body: &str, key: &str) -> Result<TransportResponse, LegalError> {
+        self.post_to(&self.url("/ai/commands"), body, key)
+    }
+
+    fn fetch_record_data(&self, kind: &str, id: &str) -> Result<Option<RecordData>, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        detail_id(id)?;
+        let suffix = format!("/records/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["LEGAL_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        let item = data
+            .get("item")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| LegalError::Unavailable("missing item in Legal response".into()))?;
+        let record = record_of(item).ok_or_else(|| {
+            LegalError::Unavailable("malformed record row in Legal response".into())
+        })?;
+        if record.kind != kind {
+            return Ok(None);
+        }
+        if record.id != id {
+            return Err(LegalError::Unavailable(
+                "record id mismatch in Legal response".into(),
+            ));
+        }
+        let version = version_of(item).ok_or_else(|| {
+            LegalError::Unavailable("missing version in Legal response".into())
+        })?;
+        let can_edit = data
+            .get("can_edit")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                LegalError::Unavailable("missing can_edit in Legal response".into())
+            })?;
+        let malformed =
+            || LegalError::Unavailable("malformed record data in Legal response".into());
+        let country = nonempty_text(item, "country").ok_or_else(malformed)?;
+        let language = nonempty_text(item, "language").ok_or_else(malformed)?;
+        let currency = nonempty_text(item, "currency").ok_or_else(malformed)?;
+        let timezone = nonempty_text(item, "timezone").ok_or_else(malformed)?;
+        let raw_data = item.get("data").filter(|value| value.is_object()).ok_or_else(malformed)?;
+        let specs = create_specs(kind);
+        let mut fields = Vec::new();
+        for (key, value) in raw_data.as_object().expect("checked data object") {
+            if !specs.iter().any(|(name, _, _, _)| *name == key.as_str()) {
+                return Err(malformed());
+            }
+            match value {
+                Value::String(text) => fields.push(CreateField {
+                    key: key.clone(),
+                    value: CreateValue::Text(text.clone()),
+                }),
+                Value::Number(number) => {
+                    let number = number.as_i64().ok_or_else(malformed)?;
+                    fields.push(CreateField {
+                        key: key.clone(),
+                        value: CreateValue::Number(number),
+                    });
+                }
+                _ => return Err(malformed()),
+            }
+        }
+        Ok(Some(RecordData {
+            id: record.id,
+            version,
+            state: record.state,
+            can_edit,
+            country,
+            language,
+            currency,
+            timezone,
+            data: fields,
+        }))
+    }
+
+    fn fetch_update(
+        &self,
+        kind: &str,
+        id: &str,
+        create: &LegalCreate,
+    ) -> Result<UpdateReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if create.kind != kind {
+            return Err(LegalError::Invalid("record type cannot change".into()));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let item = checked_create_item(create)
+            .ok_or_else(|| LegalError::Invalid("complete the required Legal record fields".into()))?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot edit this record".into(),
+            ));
+        }
+        if !updatable_state(kind, &facts.state) {
+            return Err(LegalError::Invalid(
+                "return this record to draft before changing approved content".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| update_key(id, facts.version, &item, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_update(kind, id, &item, facts.version, &facts.state, &key)
+    }
+
+    fn fetch_update_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        create: &LegalCreate,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<UpdateReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if create.kind != kind {
+            return Err(LegalError::Invalid("record type cannot change".into()));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let item = checked_create_item(create)
+            .ok_or_else(|| LegalError::Invalid("complete the required Legal record fields".into()))?;
+        self.post_update(kind, id, &item, expected_version, expected_state, key)
+    }
+
+    fn post_update(
+        &self,
+        kind: &str,
+        id: &str,
+        item: &Value,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<UpdateReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        if !updatable_state(kind, expected_state) {
+            return Err(LegalError::Invalid(
+                "return this record to draft before changing approved content".into(),
+            ));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let body = serde_json::json!({
+            "action": "update",
+            "id": id,
+            "expectedVersion": expected_version,
+            "item": item,
+        })
+        .to_string();
+        let reply = self.post_records_write(&body, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let seen_state = data.get("state").and_then(Value::as_str);
+        if seen_id != Some(id) || seen_version != Some(next_version) || seen_state != Some(expected_state) {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal update response".into(),
+            ));
+        }
+        Ok(UpdateReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            state: expected_state.to_owned(),
+        })
+    }
+
+    fn fetch_finance(
+        &self,
+        kind: &str,
+        id: &str,
+        summary: &str,
+        estimated_cost: &str,
+    ) -> Result<FinanceReceipt, LegalError> {
+        if kind != "counsel" {
+            return Err(LegalError::Invalid(
+                "spending handoffs are available for counsel records".into(),
+            ));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let summary = checked_finance_summary(summary).ok_or_else(|| {
+            LegalError::Invalid("describe the permitted spending summary (3 to 500 characters)".into())
+        })?;
+        let estimated_cost = checked_estimated_cost(estimated_cost)
+            .ok_or_else(|| LegalError::Invalid("enter a bounded estimated cost".into()))?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot prepare spending for this record".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| finance_key(id, facts.version, &summary, &estimated_cost, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_finance(
+            id,
+            &summary,
+            &estimated_cost,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_finance_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        summary: &str,
+        estimated_cost: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<FinanceReceipt, LegalError> {
+        if kind != "counsel" {
+            return Err(LegalError::Invalid(
+                "spending handoffs are available for counsel records".into(),
+            ));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let summary = checked_finance_summary(summary).ok_or_else(|| {
+            LegalError::Invalid("describe the permitted spending summary (3 to 500 characters)".into())
+        })?;
+        let estimated_cost = checked_estimated_cost(estimated_cost)
+            .ok_or_else(|| LegalError::Invalid("enter a bounded estimated cost".into()))?;
+        self.post_finance(id, &summary, &estimated_cost, expected_version, expected_state, key)
+    }
+
+    fn post_finance(
+        &self,
+        id: &str,
+        summary: &str,
+        estimated_cost: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<FinanceReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let body = serde_json::json!({
+            "action": "finance.prepare",
+            "id": id,
+            "expectedVersion": expected_version,
+            "summary": summary,
+            "estimatedCost": estimated_cost,
+        })
+        .to_string();
+        let reply = self.post_command(&body, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let request_id = data
+            .get("requestId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty() && !value.chars().any(char::is_control));
+        if seen_id != Some(id) || seen_version != Some(next_version) || request_id.is_none() {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal spending handoff response".into(),
+            ));
+        }
+        Ok(FinanceReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            request_id: request_id.expect("checked request id").to_owned(),
+        })
+    }
+
+    fn fetch_source_attach(
+        &self,
+        kind: &str,
+        id: &str,
+        attachment_id: &str,
+    ) -> Result<SourceAttachReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let attachment_id = checked_target(attachment_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current source attachment".into())
+        })?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot preserve attachments on this record".into(),
+            ));
+        }
+        if facts.state != "draft" {
+            return Err(LegalError::Invalid(
+                "return this record to draft before preserving a source attachment".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| source_attach_key(id, facts.version, &attachment_id, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_source_attach(id, &attachment_id, facts.version, &key)
+    }
+
+    fn fetch_source_attach_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        attachment_id: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<SourceAttachReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let attachment_id = checked_target(attachment_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current source attachment".into())
+        })?;
+        if expected_state != "draft" {
+            return Err(LegalError::Invalid(
+                "return this record to draft before preserving a source attachment".into(),
+            ));
+        }
+        self.post_source_attach(id, &attachment_id, expected_version, key)
+    }
+
+    fn post_source_attach(
+        &self,
+        id: &str,
+        attachment_id: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<SourceAttachReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1 {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let body = serde_json::json!({
+            "action": "source.attach",
+            "id": id,
+            "expectedVersion": expected_version,
+            "attachmentId": attachment_id,
+        })
+        .to_string();
+        let reply = self.post_sources(&body, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let document_id = match data.get("documentId") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) if !text.is_empty() && !text.chars().any(char::is_control) => {
+                Some(text.clone())
+            }
+            _ => {
+                return Err(LegalError::Unavailable(
+                    "unexpected Legal source attach response".into(),
+                ))
+            }
+        };
+        if seen_id != Some(id) || seen_version != Some(next_version) {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal source attach response".into(),
+            ));
+        }
+        Ok(SourceAttachReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            document_id,
+        })
+    }
+
+    fn fetch_rule_impact(&self, kind: &str, id: &str) -> Result<Option<RuleImpact>, LegalError> {
+        if kind != "rule" {
+            return Err(LegalError::Invalid(
+                "rule impact previews are available for rules".into(),
+            ));
+        }
+        detail_id(id)?;
+        let suffix = format!("/rule-impact/{}", escape(id));
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        rule_impact_of(&data, id)
+            .map(Some)
+            .ok_or_else(|| LegalError::Unavailable("malformed rule impact in Legal response".into()))
+    }
+
+    fn fetch_ai_history(
+        &self,
+        kind: &str,
+        id: &str,
+    ) -> Result<Option<Vec<AiProposal>>, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        detail_id(id)?;
+        let suffix = format!("/ai/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["LEGAL_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        let rows = data.as_array().ok_or_else(|| {
+            LegalError::Unavailable("malformed AI proposals in Legal response".into())
+        })?;
+        let mut proposals = Vec::with_capacity(rows.len());
+        for row in rows {
+            proposals.push(ai_proposal_of(row).ok_or_else(|| {
+                LegalError::Unavailable("malformed AI proposal in Legal response".into())
+            })?);
+        }
+        Ok(Some(proposals))
+    }
+
+    fn fetch_ai_queue(
+        &self,
+        kind: &str,
+        id: &str,
+        question: &str,
+    ) -> Result<AiQueueReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let question = checked_ai_question(question).ok_or_else(|| {
+            LegalError::Invalid("ask a question between 3 and 2000 characters".into())
+        })?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| ai_queue_key(id, facts.version, &question, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_ai_queue(id, &question, facts.version, &key)
+    }
+
+    fn fetch_ai_queue_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        question: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<AiQueueReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let question = checked_ai_question(question).ok_or_else(|| {
+            LegalError::Invalid("ask a question between 3 and 2000 characters".into())
+        })?;
+        self.post_ai_queue(id, &question, expected_version, key)
+    }
+
+    fn post_ai_queue(
+        &self,
+        id: &str,
+        question: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<AiQueueReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1 {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let body = serde_json::json!({
+            "action": "ai.generate",
+            "id": id,
+            "expectedVersion": expected_version,
+            "question": question,
+        })
+        .to_string();
+        let reply = self.post_ai(&body, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        if seen_id != Some(id) || seen_version != Some(expected_version) {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal AI queue response".into(),
+            ));
+        }
+        Ok(AiQueueReceipt {
+            id: id.to_owned(),
+            version: expected_version,
+        })
+    }
+
+    fn fetch_ai_apply(
+        &self,
+        kind: &str,
+        id: &str,
+        proposal_id: &str,
+        name: &str,
+        body: &str,
+    ) -> Result<AiApplyReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let proposal_id = checked_target(proposal_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current AI proposal".into())
+        })?;
+        let name = checked_name(name).ok_or_else(|| {
+            LegalError::Invalid("name the reviewed document with 1 to 200 characters".into())
+        })?;
+        let body = checked_text(body).ok_or_else(|| {
+            LegalError::Invalid("the reviewed document needs content".into())
+        })?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot accept AI proposals on this record".into(),
+            ));
+        }
+        if facts.state != "draft" {
+            return Err(LegalError::Invalid(
+                "return this record to draft before accepting a proposal".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| ai_apply_key(id, facts.version, &proposal_id, &name, &body, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_ai_apply(id, &proposal_id, &name, &body, facts.version, &key)
+    }
+
+    fn fetch_ai_apply_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        proposal_id: &str,
+        name: &str,
+        body: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<AiApplyReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let proposal_id = checked_target(proposal_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current AI proposal".into())
+        })?;
+        let name = checked_name(name).ok_or_else(|| {
+            LegalError::Invalid("name the reviewed document with 1 to 200 characters".into())
+        })?;
+        let body = checked_text(body).ok_or_else(|| {
+            LegalError::Invalid("the reviewed document needs content".into())
+        })?;
+        self.post_ai_apply(id, &proposal_id, &name, &body, expected_version, key)
+    }
+
+    fn post_ai_apply(
+        &self,
+        id: &str,
+        proposal_id: &str,
+        name: &str,
+        body: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<AiApplyReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1 {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let payload = serde_json::json!({
+            "action": "ai.apply",
+            "id": id,
+            "expectedVersion": expected_version,
+            "proposalId": proposal_id,
+            "name": name,
+            "body": body,
+        })
+        .to_string();
+        let reply = self.post_ai(&payload, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        if seen_id != Some(id) || seen_version != Some(next_version) {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal AI apply response".into(),
+            ));
+        }
+        Ok(AiApplyReceipt {
+            id: id.to_owned(),
+            version: next_version,
+        })
+    }
+
+    fn fetch_company_settings(
+        &self,
+        kind: &str,
+        id: &str,
+    ) -> Result<Option<CompanySettings>, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        detail_id(id)?;
+        let suffix = format!("/governance/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["LEGAL_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        let settings = match data.get("settings") {
+            None | Some(Value::Null) => return Ok(None),
+            Some(value) => value,
+        };
+        company_settings_of(settings)
+            .map(Some)
+            .ok_or_else(|| LegalError::Unavailable("malformed company settings in Legal response".into()))
+    }
+
+    fn fetch_settings_save(
+        &self,
+        enabled: bool,
+        ai_enabled: bool,
+        reminder_days: &[i64],
+    ) -> Result<SettingsReceipt, LegalError> {
+        validate_reminder_days(reminder_days)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| settings_key(enabled, ai_enabled, reminder_days, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_settings_save(enabled, ai_enabled, reminder_days, &key)
+    }
+
+    fn fetch_settings_save_exact(
+        &self,
+        enabled: bool,
+        ai_enabled: bool,
+        reminder_days: &[i64],
+        key: &str,
+    ) -> Result<SettingsReceipt, LegalError> {
+        validate_reminder_days(reminder_days)?;
+        self.post_settings_save(enabled, ai_enabled, reminder_days, key)
+    }
+
+    fn post_settings_save(
+        &self,
+        enabled: bool,
+        ai_enabled: bool,
+        reminder_days: &[i64],
+        key: &str,
+    ) -> Result<SettingsReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        validate_reminder_days(reminder_days)?;
+        let body = serde_json::json!({
+            "action": "settings",
+            "enabled": enabled,
+            "aiEnabled": ai_enabled,
+            "reminderDays": reminder_days,
+        })
+        .to_string();
+        let reply = self.post_records_write(&body, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        if seen_version != Some(1) || seen_id.is_none_or(|value| value.is_empty()) {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal settings response".into(),
+            ));
+        }
+        Ok(SettingsReceipt {
+            id: seen_id.expect("checked settings id").to_owned(),
+            version: 1,
+        })
+    }
+
+    fn fetch_saved_views(&self) -> Result<Vec<SavedView>, LegalError> {
+        let reply = self.get("/views")?;
+        let data = data_of(&reply.body)?;
+        let rows = data.as_array().ok_or_else(|| {
+            LegalError::Unavailable("malformed saved views in Legal response".into())
+        })?;
+        let mut views = Vec::with_capacity(rows.len());
+        for row in rows {
+            views.push(saved_view_of(row).ok_or_else(|| {
+                LegalError::Unavailable("malformed saved view in Legal response".into())
+            })?);
+        }
+        Ok(views)
+    }
+
+    fn fetch_view_save(
+        &self,
+        name: &str,
+        kind: &str,
+        search: &str,
+        state: &str,
+    ) -> Result<ViewSaveReceipt, LegalError> {
+        let (name, search, state) = view_save_inputs(name, kind, search, state)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| view_save_key(&name, kind, &search, &state, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_view_save(&name, kind, &search, &state, &key)
+    }
+
+    fn fetch_view_save_exact(
+        &self,
+        name: &str,
+        kind: &str,
+        search: &str,
+        state: &str,
+        key: &str,
+    ) -> Result<ViewSaveReceipt, LegalError> {
+        let (name, search, state) = view_save_inputs(name, kind, search, state)?;
+        self.post_view_save(&name, kind, &search, &state, key)
+    }
+
+    fn post_view_save(
+        &self,
+        name: &str,
+        kind: &str,
+        search: &str,
+        state: &str,
+        key: &str,
+    ) -> Result<ViewSaveReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        let body = serde_json::json!({
+            "action": "view.save",
+            "name": name,
+            "query": { "kind": kind, "search": search, "state": state },
+        })
+        .to_string();
+        let reply = self.post_operations(&body, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        if seen_version != Some(1) || seen_id.is_none_or(|value| value.is_empty()) {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal saved view response".into(),
+            ));
+        }
+        Ok(ViewSaveReceipt {
+            id: seen_id.expect("checked saved view id").to_owned(),
+            version: 1,
+        })
+    }
+
+    fn fetch_import_preview(&self, rows: &Value) -> Result<ImportPreview, LegalError> {
+        let sent = import_rows_count(rows)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| import_preview_key(rows, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_import_preview(rows, sent, &key)
+    }
+
+    fn post_import_preview(
+        &self,
+        rows: &Value,
+        sent: usize,
+        key: &str,
+    ) -> Result<ImportPreview, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        let body = serde_json::json!({ "action": "import.preview", "rows": rows }).to_string();
+        let reply = self.post_operations(&body, key)?;
+        let data = data_of(&reply.body)?;
+        import_preview_of(&data, sent).ok_or_else(|| {
+            LegalError::Unavailable("malformed import preview in Legal response".into())
+        })
+    }
+
+    fn fetch_import_commit(&self, rows: &Value, digest: &str) -> Result<ImportCommitReceipt, LegalError> {
+        let digest = checked_digest(digest).ok_or_else(|| {
+            LegalError::Invalid("preview the records before importing them".into())
+        })?;
+        let preview = self.fetch_import_preview(rows)?;
+        if !preview.errors.is_empty() {
+            return Err(LegalError::Invalid(
+                "import preview has errors; fix them, then preview again".into(),
+            ));
+        }
+        if preview.digest != digest {
+            return Err(LegalError::Invalid(
+                "import rows changed since the preview; preview them again".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| import_commit_key(&digest, &preview.rows, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_import_commit(&preview.rows, &digest, &key)
+    }
+
+    fn fetch_import_commit_exact(
+        &self,
+        rows: &Value,
+        digest: &str,
+        key: &str,
+    ) -> Result<ImportCommitReceipt, LegalError> {
+        import_rows_count(rows)?;
+        let digest = checked_digest(digest).ok_or_else(|| {
+            LegalError::Invalid("preview the records before importing them".into())
+        })?;
+        self.post_import_commit(rows, &digest, key)
+    }
+
+    fn post_import_commit(
+        &self,
+        rows: &Value,
+        digest: &str,
+        key: &str,
+    ) -> Result<ImportCommitReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        let want = import_rows_count(rows)?;
+        let body = serde_json::json!({
+            "action": "import.commit",
+            "rows": rows,
+            "digest": digest,
+        })
+        .to_string();
+        let reply = self.post_operations(&body, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_digest = data.get("digest").and_then(Value::as_str);
+        if seen_digest != Some(digest) {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal import response".into(),
+            ));
+        }
+        let items = data
+            .get("items")
+            .and_then(Value::as_array)
+            .ok_or_else(|| LegalError::Unavailable("unexpected Legal import response".into()))?;
+        if items.is_empty() || items.len() != want {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal import response".into(),
+            ));
+        }
+        let mut ids = Vec::with_capacity(items.len());
+        for item in items {
+            let id = item.get("id").and_then(Value::as_str);
+            let version = item.get("version").and_then(Value::as_i64);
+            match (id, version) {
+                (Some(id), Some(1)) if !id.is_empty() && !id.chars().any(char::is_control) => {
+                    ids.push(id.to_owned());
+                }
+                _ => {
+                    return Err(LegalError::Unavailable(
+                        "unexpected Legal import response".into(),
+                    ))
+                }
+            }
+        }
+        Ok(ImportCommitReceipt {
+            ids,
+            digest: digest.to_owned(),
+        })
+    }
 }
 
 enum FetchError {
@@ -9159,6 +13798,207 @@ fn record_of(row: &Value) -> Option<LegalRecord> {
         due_date: due_of(row)?,
         owner_id: nonempty_text(row, "owner_id")?,
         state: nonempty_text(row, "state")?,
+    })
+}
+
+fn rule_impact_of(data: &Value, id: &str) -> Option<RuleImpact> {
+    let rule_id = nonempty_text(data, "rule_id")?;
+    if rule_id != id {
+        return None;
+    }
+    let rule_version = data.get("rule_version")?.as_i64().filter(|version| *version > 0)?;
+    let notice = text_of(data, "notice")?;
+    if notice != RULE_IMPACT_NOTICE {
+        return None;
+    }
+    let rows = data.get("items")?.as_array()?;
+    if rows.len() > 500 {
+        return None;
+    }
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(RuleImpactItem {
+            id: nonempty_text(row, "id")?,
+            kind: {
+                let kind = nonempty_text(row, "kind")?;
+                if !valid_kind(&kind) {
+                    return None;
+                }
+                kind
+            },
+            title: text_of(row, "title")?,
+            state: nonempty_text(row, "state")?,
+            due_date: due_of(row)?,
+            version: row.get("version")?.as_i64().filter(|version| *version > 0)?,
+        });
+    }
+    Some(RuleImpact {
+        rule_id,
+        rule_version,
+        notice,
+        items,
+    })
+}
+
+fn ai_proposal_of(row: &Value) -> Option<AiProposal> {
+    let draft = match row.get("proposal") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(value) => value
+            .get("draft")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    Some(AiProposal {
+        id: nonempty_text(row, "id")?,
+        source_version: row.get("source_version")?.as_i64().filter(|version| *version > 0)?,
+        question: text_of(row, "question")?,
+        draft,
+        state: nonempty_text(row, "state")?,
+        error: opt_text_of(row, "error")?,
+        created_at: row.get("created_at").and_then(Value::as_i64).unwrap_or(0),
+    })
+}
+
+fn company_settings_of(row: &Value) -> Option<CompanySettings> {
+    let enabled = row.get("enabled")?.as_bool()?;
+    let ai_enabled = row
+        .get("ai_enabled")
+        .or_else(|| row.get("aiEnabled"))?
+        .as_bool()?;
+    let reminder_days = match row.get("reminder_days") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(days)) => {
+            let mut parsed = Vec::with_capacity(days.len());
+            for day in days {
+                let day = day.as_i64().filter(|value| (1..=365).contains(value))?;
+                parsed.push(day);
+            }
+            parsed
+        }
+        Some(Value::String(text)) => {
+            let parsed: Vec<i64> = serde_json::from_str(text).ok()?;
+            if parsed.iter().any(|day| !(1..=365).contains(day)) {
+                return None;
+            }
+            parsed
+        }
+        Some(_) => return None,
+    };
+    if reminder_days.len() > 20 {
+        return None;
+    }
+    Some(CompanySettings {
+        enabled,
+        ai_enabled,
+        reminder_days,
+    })
+}
+
+fn validate_reminder_days(days: &[i64]) -> Result<(), LegalError> {
+    if days.is_empty() || days.len() > 20 || days.iter().any(|day| !(1..=365).contains(day)) {
+        return Err(LegalError::Invalid(
+            "choose 1 to 20 reminder days between 1 and 365".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn saved_view_of(row: &Value) -> Option<SavedView> {
+    let name = nonempty_text(row, "name")?;
+    if name.chars().count() > 80 {
+        return None;
+    }
+    let query = match row.get("query")? {
+        Value::Object(_) => row.get("query")?,
+        Value::String(text) => {
+            return saved_view_query_of(&name, &serde_json::from_str::<Value>(text).ok()?)
+        }
+        _ => return None,
+    };
+    saved_view_query_of(&name, query)
+}
+
+fn saved_view_query_of(name: &str, query: &Value) -> Option<SavedView> {
+    let kind = nonempty_text(query, "kind")?;
+    if !valid_kind(&kind) {
+        return None;
+    }
+    let search = text_of(query, "search").unwrap_or_default();
+    let state = text_of(query, "state").unwrap_or_default();
+    if search.chars().count() > 200 || state.chars().count() > 40 {
+        return None;
+    }
+    Some(SavedView {
+        name: name.to_owned(),
+        kind,
+        search,
+        state,
+    })
+}
+
+fn view_save_inputs(
+    name: &str,
+    kind: &str,
+    search: &str,
+    state: &str,
+) -> Result<(String, String, String), LegalError> {
+    if !valid_kind(kind) {
+        return Err(LegalError::Invalid(format!(
+            "unsupported legal kind: {kind}"
+        )));
+    }
+    let name = checked_view_name(name).ok_or_else(|| {
+        LegalError::Invalid("name the view with 1 to 80 characters".into())
+    })?;
+    let search = js_trim(search);
+    if search.chars().count() > 200 || search.chars().any(char::is_control) {
+        return Err(LegalError::Invalid("keep the saved search under 200 characters".into()));
+    }
+    let state = js_trim(state);
+    if state.chars().count() > 40 || state.chars().any(char::is_control) {
+        return Err(LegalError::Invalid("choose a current view state".into()));
+    }
+    Ok((name, search.to_owned(), state.to_owned()))
+}
+
+fn import_rows_count(rows: &Value) -> Result<usize, LegalError> {
+    let list = rows.as_array().ok_or_else(|| {
+        LegalError::Invalid("import between 1 and 100 records as a JSON array".into())
+    })?;
+    if list.is_empty() || list.len() > 100 || list.iter().any(|row| !row.is_object()) {
+        return Err(LegalError::Invalid(
+            "import between 1 and 100 records as a JSON array".into(),
+        ));
+    }
+    Ok(list.len())
+}
+
+fn import_preview_of(data: &Value, sent: usize) -> Option<ImportPreview> {
+    let rows = data.get("rows")?.clone();
+    if !rows.is_array() {
+        return None;
+    }
+    let count = data.get("count")?.as_i64()?;
+    if count != sent as i64 {
+        return None;
+    }
+    let digest = data.get("digest")?.as_str()?;
+    let digest = checked_digest(digest)?;
+    let error_rows = data.get("errors")?.as_array()?;
+    let mut errors = Vec::with_capacity(error_rows.len());
+    for row in error_rows {
+        errors.push(ThailandPreviewError {
+            row: row.get("row")?.as_i64().filter(|value| *value > 0)?,
+            message: nonempty_text(row, "message")?,
+        });
+    }
+    Some(ImportPreview {
+        rows,
+        errors,
+        digest,
+        count,
     })
 }
 
@@ -9250,6 +14090,16 @@ fn link_of(row: &Value) -> Option<RecordLink> {
     })
 }
 
+fn record_reference_of(row: &Value) -> Option<RecordReference> {
+    if !row.is_object() {
+        return None;
+    }
+    Some(RecordReference {
+        target_module: nonempty_text(row, "target_module")?,
+        target_id: nonempty_text(row, "target_id")?,
+    })
+}
+
 fn hold_of(row: &Value) -> Option<RecordHold> {
     if !row.is_object() {
         return None;
@@ -9284,6 +14134,122 @@ fn member_of(row: &Value) -> Option<RecordMember> {
     Some(RecordMember {
         user_id: nonempty_text(row, "user_id")?,
         access: text_of(row, "access")?,
+    })
+}
+
+fn executed_review_of(row: &Value) -> Option<ExecutedReviewRow> {
+    if !row.is_object() {
+        return None;
+    }
+    Some(ExecutedReviewRow {
+        id: nonempty_text(row, "id")?,
+        executed_copy_id: nonempty_text(row, "executed_copy_id")?,
+        item_version: stamp_of(row, "item_version")?,
+        decision: text_of(row, "decision")?,
+        checks: row.get("checks")?.clone(),
+        reason: text_of(row, "reason")?,
+        reviewer_id: nonempty_text(row, "reviewer_id")?,
+        created_at: stamp_of(row, "created_at")?,
+    })
+}
+
+fn approval_state_of(data: &Value) -> Option<ApprovalState> {
+    let instance = data.get("instance")?;
+    let steps_raw = data.get("steps")?.as_array()?;
+    let history_raw = data.get("history")?.as_array()?;
+    if instance.is_null() {
+        return Some(ApprovalState {
+            instance_id: String::new(),
+            instance_state: String::new(),
+            current_step: 0,
+            steps: Vec::new(),
+            history: approval_history_of(history_raw)?,
+        });
+    }
+    let instance_id = nonempty_text(instance, "id")?;
+    let instance_state = nonempty_text(instance, "state")?;
+    let current_step = instance.get("current_step")?.as_i64()?;
+    if current_step < 0 {
+        return None;
+    }
+    let mut steps = Vec::with_capacity(steps_raw.len());
+    for row in steps_raw {
+        let ordinal = row.get("ordinal")?.as_i64()?;
+        if ordinal < 0 {
+            return None;
+        }
+        steps.push(ApprovalStep {
+            ordinal,
+            approver_id: nonempty_text(row, "approver_user_id")?,
+            state: nonempty_text(row, "state")?,
+        });
+    }
+    Some(ApprovalState {
+        instance_id,
+        instance_state,
+        current_step,
+        steps,
+        history: approval_history_of(history_raw)?,
+    })
+}
+
+fn approval_history_of(rows: &[Value]) -> Option<Vec<ApprovalDecisionRow>> {
+    let mut history = Vec::with_capacity(rows.len());
+    for row in rows {
+        history.push(ApprovalDecisionRow {
+            action: nonempty_text(row, "action")?,
+            actor_id: nonempty_text(row, "actor_user_id")?,
+            approver_id: approval_text(row, "approver_user_id")?,
+            previous_approver_id: approval_text(row, "previous_approver_user_id")?,
+            reason: text_of(row, "reason")?,
+            reviewed_version: row.get("reviewed_version")?.as_i64()?,
+        });
+    }
+    Some(history)
+}
+
+fn approval_text(row: &Value, key: &str) -> Option<String> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(String::new()),
+        Some(value) => value.as_str().map(str::to_owned),
+    }
+}
+
+fn executed_copy_of(row: &Value) -> Option<ExecutedCopy> {
+    if !row.is_object() {
+        return None;
+    }
+    let metadata = match row.get("metadata") {
+        None | Some(Value::Null) => Value::Null,
+        Some(value) if value.is_object() => value.clone(),
+        Some(_) => return None,
+    };
+    Some(ExecutedCopy {
+        id: nonempty_text(row, "id")?,
+        item_id: nonempty_text(row, "item_id")?,
+        document_id: nonempty_text(row, "document_id")?,
+        approved_cycle: stamp_of(row, "approved_cycle")?,
+        approved_document_id: nonempty_text(row, "approved_document_id")?,
+        approved_hash: text_of(row, "approved_hash")?,
+        executed_hash: text_of(row, "executed_hash")?,
+        metadata,
+        state: nonempty_text(row, "state")?,
+        imported_by: nonempty_text(row, "imported_by")?,
+        imported_at: stamp_of(row, "imported_at")?,
+        reviewed_by: opt_text_of(row, "reviewed_by")?,
+        reviewed_at: opt_stamp_of(row, "reviewed_at")?,
+        version: version_of(row)?,
+        document_name: text_of(row, "document_name")?,
+        document_version: row
+            .get("document_version")?
+            .as_i64()
+            .filter(|version| *version > 0)?,
+        reviews: row
+            .get("reviews")?
+            .as_array()?
+            .iter()
+            .map(executed_review_of)
+            .collect::<Option<Vec<ExecutedReviewRow>>>()?,
     })
 }
 
@@ -10007,6 +14973,108 @@ fn retention_state_of(root: &Value) -> Option<RetentionState> {
         assignment,
         requests,
     })
+}
+
+fn intake_form_of(row: &Value) -> Option<IntakeForm> {
+    if !row.is_object() {
+        return None;
+    }
+    let state = text_of(row, "state")?;
+    if !matches!(state.as_str(), "draft" | "approved") {
+        return None;
+    }
+    let sla_days = row.get("sla_days")?.as_i64().filter(|days| (1..=365).contains(days))?;
+    let field_rows = row.get("fields")?.as_array()?;
+    if !(1..=30).contains(&field_rows.len()) {
+        return None;
+    }
+    let mut fields = Vec::with_capacity(field_rows.len());
+    for field_row in field_rows {
+        if !field_row.is_object() {
+            return None;
+        }
+        let field = IntakeFormField {
+            key: nonempty_text(field_row, "key")?,
+            label: nonempty_text(field_row, "label")?,
+            required: field_row.get("required")?.as_bool()?,
+            field_type: text_of(field_row, "type")?,
+        };
+        let field = checked_intake_field(&field)?;
+        if fields.iter().any(|known: &IntakeFormField| known.key == field.key) {
+            return None;
+        }
+        fields.push(field);
+    }
+    Some(IntakeForm {
+        id: nonempty_text(row, "id")?,
+        name: nonempty_text(row, "name")?,
+        fields,
+        sla_days,
+        state,
+        created_by: nonempty_text(row, "created_by")?,
+        approved_by: opt_text_of(row, "approved_by")?,
+        version: version_of(row)?,
+    })
+}
+
+fn signing_authority_of(row: &Value) -> Option<SigningAuthority> {
+    if !row.is_object() {
+        return None;
+    }
+    let state = text_of(row, "state")?;
+    if !matches!(state.as_str(), "proposed" | "approved" | "revoked") {
+        return None;
+    }
+    let currency = text_of(row, "currency")?;
+    if checked_currency(&currency).is_none() {
+        return None;
+    }
+    let limit_minor = row
+        .get("limit_minor")?
+        .as_i64()
+        .filter(|limit| checked_limit_minor(*limit).is_some())?;
+    let valid_from = text_of(row, "valid_from")?;
+    let valid_until = text_of(row, "valid_until")?;
+    if checked_authority_dates(&valid_from, &valid_until).is_none() {
+        return None;
+    }
+    Some(SigningAuthority {
+        id: nonempty_text(row, "id")?,
+        item_id: nonempty_text(row, "item_id")?,
+        user_id: nonempty_text(row, "user_id")?,
+        document_id: nonempty_text(row, "document_id")?,
+        currency,
+        limit_minor,
+        valid_from,
+        valid_until,
+        state,
+        created_by: nonempty_text(row, "created_by")?,
+        approved_by: opt_text_of(row, "approved_by")?,
+        version: version_of(row)?,
+    })
+}
+
+fn governance_state_of(root: &Value) -> Option<GovernanceState> {
+    if !root.is_object() {
+        return None;
+    }
+    let form_rows = root.get("forms")?.as_array()?;
+    if form_rows.len() > 500 {
+        return None;
+    }
+    let mut forms = Vec::with_capacity(form_rows.len());
+    for row in form_rows {
+        forms.push(intake_form_of(row)?);
+    }
+    let authority_rows = root.get("authorities")?.as_array()?;
+    if authority_rows.len() > 500 {
+        return None;
+    }
+    let mut authorities = Vec::with_capacity(authority_rows.len());
+    for row in authority_rows {
+        authorities.push(signing_authority_of(row)?);
+    }
+    Some(GovernanceState { forms, authorities })
 }
 
 fn release_gate_of(row: &Value) -> Option<ReleaseGate> {
@@ -10852,6 +15920,34 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         })
     }
 
+    fn references_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Vec<RecordReference>> {
+        Box::pin(async move { self.fetch_references(kind, id) })
+    }
+
+    fn reference_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        target_kind: &'a str,
+        target_id: &'a str,
+    ) -> Fut<'a, ReferenceReceipt> {
+        Box::pin(async move { self.fetch_reference(kind, id, target_kind, target_id) })
+    }
+
+    fn reference_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        target_kind: &'a str,
+        target_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, ReferenceReceipt> {
+        Box::pin(async move {
+            self.fetch_reference_exact(kind, id, target_kind, target_id, expected_version, key)
+        })
+    }
+
     fn doc_kind<'a>(
         &'a self,
         kind: &'a str,
@@ -11098,6 +16194,297 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         })
     }
 
+    fn signing_view_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        envelope_id: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        Box::pin(async move { self.fetch_signing_view(kind, id, envelope_id) })
+    }
+
+    fn signing_view_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        envelope_id: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        Box::pin(async move {
+            self.fetch_signing_view_exact(
+                kind,
+                id,
+                envelope_id,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn signing_send_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        expires_at: i64,
+        consent: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        Box::pin(async move { self.fetch_signing_send(kind, id, expires_at, consent) })
+    }
+
+    fn signing_send_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        expires_at: i64,
+        consent: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        Box::pin(async move {
+            self.fetch_signing_send_exact(
+                kind,
+                id,
+                expires_at,
+                consent,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn signing_sign_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        envelope_id: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        Box::pin(async move { self.fetch_signing_action("signing.sign", kind, id, envelope_id) })
+    }
+
+    fn signing_sign_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        envelope_id: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        Box::pin(async move {
+            self.fetch_signing_action_exact(
+                "signing.sign",
+                kind,
+                id,
+                envelope_id,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn signing_decline_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        envelope_id: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        Box::pin(async move {
+            self.fetch_signing_action("signing.decline", kind, id, envelope_id)
+        })
+    }
+
+    fn signing_decline_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        envelope_id: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SigningReceipt> {
+        Box::pin(async move {
+            self.fetch_signing_action_exact(
+                "signing.decline",
+                kind,
+                id,
+                envelope_id,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn executed_copies_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+    ) -> Fut<'a, Vec<ExecutedCopy>> {
+        Box::pin(async move { self.fetch_executed_copies(kind, id) })
+    }
+
+    fn executed_review_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        copy_id: &'a str,
+        decision: &'a str,
+        checks: &'a [bool],
+        reason: &'a str,
+    ) -> Fut<'a, ExecutedReviewReceipt> {
+        Box::pin(async move {
+            self.fetch_executed_review(kind, id, copy_id, decision, checks, reason)
+        })
+    }
+
+    fn executed_review_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        copy_id: &'a str,
+        decision: &'a str,
+        checks: &'a [bool],
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ExecutedReviewReceipt> {
+        Box::pin(async move {
+            self.fetch_executed_review_exact(
+                kind,
+                id,
+                copy_id,
+                decision,
+                checks,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn approval_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+    ) -> Fut<'a, Option<ApprovalState>> {
+        Box::pin(async move { self.fetch_approval(kind, id) })
+    }
+
+    fn approval_open_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        document_id: &'a str,
+        signers: &'a [String],
+        approvers: &'a [String],
+        reason: &'a str,
+    ) -> Fut<'a, ApprovalReceipt> {
+        Box::pin(async move {
+            self.fetch_approval_open(kind, id, document_id, signers, approvers, reason)
+        })
+    }
+
+    fn approval_open_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        document_id: &'a str,
+        signers: &'a [String],
+        approvers: &'a [String],
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ApprovalReceipt> {
+        Box::pin(async move {
+            self.fetch_approval_open_exact(
+                kind,
+                id,
+                document_id,
+                signers,
+                approvers,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn approval_decide_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        decision: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, ApprovalReceipt> {
+        Box::pin(async move { self.fetch_approval_decide(kind, id, decision, reason) })
+    }
+
+    fn approval_decide_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        decision: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ApprovalReceipt> {
+        Box::pin(async move {
+            self.fetch_approval_decide_exact(
+                kind,
+                id,
+                decision,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn approval_reroute_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        approver_id: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, ApprovalReceipt> {
+        Box::pin(async move { self.fetch_approval_reroute(kind, id, approver_id, reason) })
+    }
+
+    fn approval_reroute_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        approver_id: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ApprovalReceipt> {
+        Box::pin(async move {
+            self.fetch_approval_reroute_exact(
+                kind,
+                id,
+                approver_id,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
     fn retention_state<'a>(&'a self, id: &'a str) -> Fut<'a, RetentionState> {
         Box::pin(async move { self.fetch_retention(id) })
     }
@@ -11198,6 +16585,192 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
                 request_id,
                 action,
                 confirmation,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn governance_state<'a>(&'a self, id: &'a str) -> Fut<'a, GovernanceState> {
+        Box::pin(async move { self.fetch_governance_state(id) })
+    }
+
+    fn form_create_kind<'a>(
+        &'a self,
+        name: &'a str,
+        sla_days: i64,
+        fields: &'a [IntakeFormField],
+        reason: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        Box::pin(async move { self.fetch_form_create(name, sla_days, fields, reason) })
+    }
+
+    fn form_create_exact<'a>(
+        &'a self,
+        name: &'a str,
+        sla_days: i64,
+        fields: &'a [IntakeFormField],
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        Box::pin(async move { self.fetch_form_create_exact(name, sla_days, fields, reason, key) })
+    }
+
+    fn form_approve_kind<'a>(
+        &'a self,
+        form_id: &'a str,
+        form_version: i64,
+        reason: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        Box::pin(async move { self.fetch_form_approve(form_id, form_version, reason) })
+    }
+
+    fn form_approve_exact<'a>(
+        &'a self,
+        form_id: &'a str,
+        form_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        Box::pin(async move { self.fetch_form_approve_exact(form_id, form_version, reason, key) })
+    }
+
+    fn intake_apply_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        form_id: &'a str,
+        answers: &'a BTreeMap<String, String>,
+        escalation_owner: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        Box::pin(async move {
+            self.fetch_intake_apply(kind, id, form_id, answers, escalation_owner, reason)
+        })
+    }
+
+    fn intake_apply_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        form_id: &'a str,
+        answers: &'a BTreeMap<String, String>,
+        escalation_owner: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        Box::pin(async move {
+            self.fetch_intake_apply_exact(
+                kind,
+                id,
+                form_id,
+                answers,
+                escalation_owner,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn authority_create_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        user_id: &'a str,
+        document_id: &'a str,
+        currency: &'a str,
+        limit_minor: i64,
+        valid_from: &'a str,
+        valid_until: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        Box::pin(async move {
+            self.fetch_authority_create(
+                kind,
+                id,
+                user_id,
+                document_id,
+                currency,
+                limit_minor,
+                valid_from,
+                valid_until,
+                reason,
+            )
+        })
+    }
+
+    fn authority_create_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        user_id: &'a str,
+        document_id: &'a str,
+        currency: &'a str,
+        limit_minor: i64,
+        valid_from: &'a str,
+        valid_until: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        Box::pin(async move {
+            self.fetch_authority_create_exact(
+                kind,
+                id,
+                user_id,
+                document_id,
+                currency,
+                limit_minor,
+                valid_from,
+                valid_until,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn authority_decide_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        authority_id: &'a str,
+        authority_version: i64,
+        action: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        Box::pin(async move {
+            self.fetch_authority_decide(kind, id, authority_id, authority_version, action, reason)
+        })
+    }
+
+    fn authority_decide_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        authority_id: &'a str,
+        authority_version: i64,
+        action: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, GovernanceReceipt> {
+        Box::pin(async move {
+            self.fetch_authority_decide_exact(
+                kind,
+                id,
+                authority_id,
+                authority_version,
+                action,
                 reason,
                 expected_version,
                 expected_state,
@@ -11469,6 +17042,223 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         Box::pin(async move {
             self.fetch_convert_exact(kind, id, create, expected_version, expected_state, key)
         })
+    }
+
+    fn record_data_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<RecordData>> {
+        Box::pin(async move { self.fetch_record_data(kind, id) })
+    }
+
+    fn update_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        create: &'a LegalCreate,
+    ) -> Fut<'a, UpdateReceipt> {
+        Box::pin(async move { self.fetch_update(kind, id, create) })
+    }
+
+    fn update_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        create: &'a LegalCreate,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, UpdateReceipt> {
+        Box::pin(async move {
+            self.fetch_update_exact(kind, id, create, expected_version, expected_state, key)
+        })
+    }
+
+    fn finance_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        summary: &'a str,
+        estimated_cost: &'a str,
+    ) -> Fut<'a, FinanceReceipt> {
+        Box::pin(async move { self.fetch_finance(kind, id, summary, estimated_cost) })
+    }
+
+    fn finance_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        summary: &'a str,
+        estimated_cost: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, FinanceReceipt> {
+        Box::pin(async move {
+            self.fetch_finance_exact(
+                kind,
+                id,
+                summary,
+                estimated_cost,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn source_attach_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        attachment_id: &'a str,
+    ) -> Fut<'a, SourceAttachReceipt> {
+        Box::pin(async move { self.fetch_source_attach(kind, id, attachment_id) })
+    }
+
+    fn source_attach_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        attachment_id: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SourceAttachReceipt> {
+        Box::pin(async move {
+            self.fetch_source_attach_exact(
+                kind,
+                id,
+                attachment_id,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn rule_impact_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<RuleImpact>> {
+        Box::pin(async move { self.fetch_rule_impact(kind, id) })
+    }
+
+    fn ai_history_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+    ) -> Fut<'a, Option<Vec<AiProposal>>> {
+        Box::pin(async move { self.fetch_ai_history(kind, id) })
+    }
+
+    fn ai_queue_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        question: &'a str,
+    ) -> Fut<'a, AiQueueReceipt> {
+        Box::pin(async move { self.fetch_ai_queue(kind, id, question) })
+    }
+
+    fn ai_queue_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        question: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, AiQueueReceipt> {
+        Box::pin(async move { self.fetch_ai_queue_exact(kind, id, question, expected_version, key) })
+    }
+
+    fn ai_apply_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        proposal_id: &'a str,
+        name: &'a str,
+        body: &'a str,
+    ) -> Fut<'a, AiApplyReceipt> {
+        Box::pin(async move { self.fetch_ai_apply(kind, id, proposal_id, name, body) })
+    }
+
+    fn ai_apply_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        proposal_id: &'a str,
+        name: &'a str,
+        body: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, AiApplyReceipt> {
+        Box::pin(async move {
+            self.fetch_ai_apply_exact(kind, id, proposal_id, name, body, expected_version, key)
+        })
+    }
+
+    fn company_settings_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+    ) -> Fut<'a, Option<CompanySettings>> {
+        Box::pin(async move { self.fetch_company_settings(kind, id) })
+    }
+
+    fn settings_save<'a>(
+        &'a self,
+        enabled: bool,
+        ai_enabled: bool,
+        reminder_days: &'a [i64],
+    ) -> Fut<'a, SettingsReceipt> {
+        Box::pin(async move { self.fetch_settings_save(enabled, ai_enabled, reminder_days) })
+    }
+
+    fn settings_save_exact<'a>(
+        &'a self,
+        enabled: bool,
+        ai_enabled: bool,
+        reminder_days: &'a [i64],
+        key: &'a str,
+    ) -> Fut<'a, SettingsReceipt> {
+        Box::pin(async move { self.fetch_settings_save_exact(enabled, ai_enabled, reminder_days, key) })
+    }
+
+    fn saved_views<'a>(&'a self) -> Fut<'a, Vec<SavedView>> {
+        Box::pin(async move { self.fetch_saved_views() })
+    }
+
+    fn view_save<'a>(
+        &'a self,
+        name: &'a str,
+        kind: &'a str,
+        search: &'a str,
+        state: &'a str,
+    ) -> Fut<'a, ViewSaveReceipt> {
+        Box::pin(async move { self.fetch_view_save(name, kind, search, state) })
+    }
+
+    fn view_save_exact<'a>(
+        &'a self,
+        name: &'a str,
+        kind: &'a str,
+        search: &'a str,
+        state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ViewSaveReceipt> {
+        Box::pin(async move { self.fetch_view_save_exact(name, kind, search, state, key) })
+    }
+
+    fn import_preview<'a>(&'a self, rows: &'a Value) -> Fut<'a, ImportPreview> {
+        Box::pin(async move { self.fetch_import_preview(rows) })
+    }
+
+    fn import_commit<'a>(&'a self, rows: &'a Value, digest: &'a str) -> Fut<'a, ImportCommitReceipt> {
+        Box::pin(async move { self.fetch_import_commit(rows, digest) })
+    }
+
+    fn import_commit_exact<'a>(
+        &'a self,
+        rows: &'a Value,
+        digest: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ImportCommitReceipt> {
+        Box::pin(async move { self.fetch_import_commit_exact(rows, digest, key) })
     }
 }
 
@@ -15262,5 +21052,2510 @@ mod tests {
             )),
             Err(LegalError::Invalid(_))
         ));
+    }
+
+    fn updated_matter_create() -> LegalCreate {
+        LegalCreate {
+            kind: "matter".to_owned(),
+            title: "Labour case updated".to_owned(),
+            description: "d".to_owned(),
+            classification: "confidential".to_owned(),
+            country: "TH".to_owned(),
+            jurisdiction: "Thailand".to_owned(),
+            language: "th".to_owned(),
+            currency: "THB".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+            priority: "high".to_owned(),
+            due_date: Some("2027-01-31".to_owned()),
+            owner_id: "u1".to_owned(),
+            data: vec![CreateField {
+                key: "parties".to_owned(),
+                value: CreateValue::Text("Acme and Beta".to_owned()),
+            }],
+        }
+    }
+
+    fn contract_create() -> LegalCreate {
+        LegalCreate {
+            kind: "contract".to_owned(),
+            title: "MSA renewal".to_owned(),
+            description: "d".to_owned(),
+            classification: "confidential".to_owned(),
+            country: "TH".to_owned(),
+            jurisdiction: "Thailand".to_owned(),
+            language: "th".to_owned(),
+            currency: "THB".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+            priority: "normal".to_owned(),
+            due_date: None,
+            owner_id: "u1".to_owned(),
+            data: vec![
+                CreateField {
+                    key: "contractType".to_owned(),
+                    value: CreateValue::Text("MSA".to_owned()),
+                },
+                CreateField {
+                    key: "parties".to_owned(),
+                    value: CreateValue::Text("Acme and Beta".to_owned()),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn record_data_reads_codes_and_kind_fields() {
+        let body = serde_json::json!({
+            "data": {
+                "item": {
+                    "id": "m1", "kind": "matter", "title": "Labour dispute", "description": "d",
+                    "classification": "confidential", "jurisdiction": "Thailand", "priority": "high",
+                    "due_date": "2027-01-31", "owner_id": "u1", "state": "active", "version": 4,
+                    "country": "TH", "language": "th", "currency": "THB", "timezone": "Asia/Bangkok",
+                    "data": { "parties": "Acme", "exposure": 1500 }
+                },
+                "documents": [], "events": [], "members": [], "holds": [], "links": [], "comments": [],
+                "can_edit": true, "can_hold": true, "can_release_hold": true, "can_share": false
+            }
+        })
+        .to_string();
+        let echo = Echo::new(&body);
+        let found = run(echo_port(echo.clone()).record_data_kind("matter", "m1"))
+            .expect("record data")
+            .expect("record present");
+        assert_eq!(found.id, "m1");
+        assert_eq!(found.version, 4);
+        assert_eq!(found.state, "active");
+        assert!(found.can_edit);
+        assert_eq!(found.country, "TH");
+        assert_eq!(found.currency, "THB");
+        assert_eq!(found.timezone, "Asia/Bangkok");
+        assert_eq!(found.data.len(), 2);
+        assert!(found.data.iter().any(|field| field.key == "parties"));
+        assert!(found
+            .data
+            .iter()
+            .any(|field| field.key == "exposure" && field.value == CreateValue::Number(1500)));
+        let bogus = body.replace("\"parties\":\"Acme\"", "\"bogus\":\"Acme\"");
+        let echo = Echo::new(&bogus);
+        let err = run(echo_port(echo).record_data_kind("matter", "m1")).expect_err("unknown field");
+        assert!(matches!(err, LegalError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_update_round_trip_and_draft_gate() {
+        let dual = Dual::new(&activity_body("active"), r#"{"data":{"id":"m1","version":5,"state":"active"}}"#);
+        let done = run(dual_port(dual.clone()).update_kind("matter", "m1", &updated_matter_create()))
+            .expect("update record");
+        assert_eq!(done.id, "m1");
+        assert_eq!(done.version, 5);
+        assert_eq!(done.state, "active");
+        let calls = dual.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/legal/records/m1"));
+        assert_eq!(calls[1].0, "POST");
+        assert!(calls[1].1.ends_with("/legal/records-write/commands"));
+        assert!(calls[1].3.contains("\"action\":\"update\""));
+        assert!(calls[1].3.contains("\"expectedVersion\":4"));
+        let dual = Dual::new(&contract_facts(), r#"{"data":{"id":"m1","version":5,"state":"active"}}"#);
+        let err = run(dual_port(dual.clone()).update_kind("contract", "m1", &contract_create()))
+            .expect_err("approved contract cannot update");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "return this record to draft before changing approved content".into()
+            )
+        );
+        assert_eq!(dual.calls().len(), 1);
+        assert!(updatable_state("matter", "active"));
+        assert!(updatable_state("contract", "draft"));
+        assert!(!updatable_state("contract", "active"));
+        assert!(!updatable_state("matter", "closed"));
+    }
+
+    #[test]
+    fn http_finance_and_source_attach_round_trips_and_gates() {
+        assert_eq!(checked_estimated_cost("12500").as_deref(), Some("12500"));
+        assert_eq!(checked_estimated_cost("12500.50").as_deref(), Some("12500.50"));
+        assert_eq!(checked_estimated_cost("12500.505"), None);
+        assert_eq!(checked_estimated_cost("-5"), None);
+        assert_eq!(checked_estimated_cost("1234567890123"), None);
+        assert_eq!(checked_finance_summary("ab"), None);
+        assert_eq!(
+            checked_finance_summary("External counsel filing fees").as_deref(),
+            Some("External counsel filing fees")
+        );
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let key = finance_key("m1", 4, "External counsel filing fees", "12500.50", nonce)
+            .expect("finance key");
+        assert!(valid_command_key(&key));
+        let rec = Rec::new(200, r#"{"data":{"id":"m1","version":5,"requestId":"req1"}}"#);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone());
+        let done = run(http.finance_exact(
+            "counsel",
+            "m1",
+            "External counsel filing fees",
+            "12500.50",
+            4,
+            "draft",
+            &key,
+        ))
+        .expect("finance prepare");
+        assert_eq!(done.version, 5);
+        assert_eq!(done.request_id, "req1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/acme/legal/commands"));
+        assert!(calls[0].3.contains("\"action\":\"finance.prepare\""));
+        let rec = Rec::new(200, r#"{"data":{"id":"m1","version":5,"requestId":"req1"}}"#);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone());
+        let err = run(http.finance_kind("matter", "m1", "External counsel filing fees", "12500.50"))
+            .expect_err("matter cannot prepare spending");
+        assert_eq!(
+            err,
+            LegalError::Invalid("spending handoffs are available for counsel records".into())
+        );
+        assert_eq!(rec.calls().len(), 0);
+        let key = source_attach_key("m1", 4, "att1", nonce).expect("source attach key");
+        assert!(valid_command_key(&key));
+        let rec = Rec::new(200, r#"{"data":{"id":"m1","version":5,"documentId":"doc9"}}"#);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone());
+        let done = run(http.source_attach_exact("matter", "m1", "att1", 4, "draft", &key))
+            .expect("source attach");
+        assert_eq!(done.version, 5);
+        assert_eq!(done.document_id.as_deref(), Some("doc9"));
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/legal/sources/commands"));
+        assert!(calls[0].3.contains("\"action\":\"source.attach\""));
+        let rec = Rec::new(200, r#"{"data":{"id":"m1","version":5}}"#);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone());
+        let err = run(http.source_attach_exact("matter", "m1", "att1", 4, "active", &key))
+            .expect_err("non-draft cannot preserve");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "return this record to draft before preserving a source attachment".into()
+            )
+        );
+        assert_eq!(rec.calls().len(), 0);
+    }
+
+    #[test]
+    fn rule_impact_and_ai_history_parse() {
+        let body = serde_json::json!({
+            "data": {
+                "rule_id": "rule1",
+                "rule_version": 3,
+                "notice": RULE_IMPACT_NOTICE,
+                "items": [{
+                    "id": "m1", "kind": "matter", "title": "Labour dispute",
+                    "state": "active", "due_date": "2027-01-31", "version": 4
+                }]
+            }
+        })
+        .to_string();
+        let echo = Echo::new(&body);
+        let found = run(echo_port(echo.clone()).rule_impact_kind("rule", "rule1"))
+            .expect("rule impact")
+            .expect("rule present");
+        assert_eq!(found.rule_id, "rule1");
+        assert_eq!(found.rule_version, 3);
+        assert_eq!(found.items.len(), 1);
+        assert_eq!(found.items[0].title, "Labour dispute");
+        assert_eq!(found.items[0].due_date, "2027-01-31");
+        let calls = echo.calls();
+        assert!(calls[0].1.ends_with("/legal/rule-impact/rule1"));
+        let echo = Echo::new(&body);
+        let err = run(echo_port(echo.clone()).rule_impact_kind("matter", "rule1"))
+            .expect_err("matter has no rule impact");
+        assert_eq!(
+            err,
+            LegalError::Invalid("rule impact previews are available for rules".into())
+        );
+        assert_eq!(echo.calls().len(), 0);
+        let wrong_notice = body.replace(RULE_IMPACT_NOTICE, "Something else");
+        let echo = Echo::new(&wrong_notice);
+        let err = run(echo_port(echo).rule_impact_kind("rule", "rule1"))
+            .expect_err("notice mismatch");
+        assert!(matches!(err, LegalError::Unavailable(_)));
+        let body = serde_json::json!({
+            "data": [{
+                "id": "ai1", "source_version": 4, "question": "Summarize the brief?",
+                "proposal": { "draft": "Draft text" }, "state": "proposed",
+                "error": null, "created_at": 1700000000
+            }]
+        })
+        .to_string();
+        let echo = Echo::new(&body);
+        let proposals = run(echo_port(echo).ai_history_kind("matter", "m1"))
+            .expect("ai history")
+            .expect("record present");
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(proposals[0].id, "ai1");
+        assert_eq!(proposals[0].state, "proposed");
+        assert_eq!(proposals[0].draft, "Draft text");
+        assert_eq!(proposals[0].error, None);
+    }
+
+    #[test]
+    fn http_ai_settings_views_import_round_trips() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        assert_eq!(checked_reminder_days("90, 30,90,7"), Some(vec![90, 30, 7]));
+        assert_eq!(checked_reminder_days("0"), None);
+        assert_eq!(checked_reminder_days(""), None);
+        assert_eq!(checked_reminder_days("366"), None);
+        assert_eq!(checked_ai_question("Summarize?").as_deref(), Some("Summarize?"));
+        assert_eq!(checked_ai_question("ab"), None);
+        let queue_key = ai_queue_key("m1", 4, "Summarize the brief?", nonce).expect("queue key");
+        assert!(valid_command_key(&queue_key));
+        let rec = Rec::new(200, r#"{"data":{"id":"m1","version":4}}"#);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone());
+        let done = run(http.ai_queue_exact("matter", "m1", "Summarize the brief?", 4, &queue_key))
+            .expect("ai queue");
+        assert_eq!(done.version, 4);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/legal/ai/commands"));
+        assert!(calls[0].3.contains("\"action\":\"ai.generate\""));
+        let apply_key =
+            ai_apply_key("m1", 4, "ai1", "Reviewed draft", "Body text", nonce).expect("apply key");
+        assert!(valid_command_key(&apply_key));
+        assert_ne!(queue_key, apply_key);
+        let rec = Rec::new(200, r#"{"data":{"id":"m1","version":5}}"#);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone());
+        let done = run(http.ai_apply_exact("matter", "m1", "ai1", "Reviewed draft", "Body text", 4, &apply_key))
+            .expect("ai apply");
+        assert_eq!(done.version, 5);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/legal/ai/commands"));
+        assert!(calls[0].3.contains("\"action\":\"ai.apply\""));
+        let governance = serde_json::json!({
+            "data": { "settings": { "enabled": true, "ai_enabled": false, "reminder_days": "[90,30]" } }
+        })
+        .to_string();
+        let echo = Echo::new(&governance);
+        let settings = run(echo_port(echo).company_settings_kind("matter", "m1"))
+            .expect("company settings")
+            .expect("settings present");
+        assert!(settings.enabled);
+        assert!(!settings.ai_enabled);
+        assert_eq!(settings.reminder_days, vec![90, 30]);
+        let settings_key = settings_key(true, false, &[90, 30], nonce).expect("settings key");
+        let rec = Rec::new(200, r#"{"data":{"id":"co1","version":1}}"#);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone());
+        let done = run(http.settings_save_exact(true, false, &[90, 30], &settings_key))
+            .expect("settings save");
+        assert_eq!(done.version, 1);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/legal/records-write/commands"));
+        assert!(calls[0].3.contains("\"action\":\"settings\""));
+        let views_body = serde_json::json!({
+            "data": [{ "name": "Open matters", "query": { "kind": "matter", "search": "", "state": "active" } }]
+        })
+        .to_string();
+        let echo = Echo::new(&views_body);
+        let views = run(echo_port(echo).saved_views()).expect("saved views");
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].name, "Open matters");
+        assert_eq!(views[0].kind, "matter");
+        assert_eq!(views[0].state, "active");
+        let view_key = view_save_key("Open matters", "matter", "", "active", nonce).expect("view key");
+        let rec = Rec::new(200, r#"{"data":{"id":"co1","version":1}}"#);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone());
+        let done = run(http.view_save_exact("Open matters", "matter", "", "active", &view_key))
+            .expect("view save");
+        assert_eq!(done.version, 1);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/acme/legal"));
+        assert!(calls[0].3.contains("\"action\":\"view.save\""));
+        assert!(calls[0].3.contains("\"kind\":\"matter\""));
+        let digest = "a".repeat(64);
+        let rows = serde_json::json!([{
+            "kind": "matter", "title": "New matter", "ownerId": "u1",
+            "data": { "parties": "Acme" }
+        }]);
+        let preview_body = serde_json::json!({
+            "data": { "rows": rows, "errors": [], "digest": digest, "count": 1 }
+        })
+        .to_string();
+        let rec = Rec::new(200, &preview_body);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone());
+        let preview = run(http.import_preview(&rows)).expect("import preview");
+        assert_eq!(preview.digest, digest);
+        assert_eq!(preview.count, 1);
+        assert!(preview.errors.is_empty());
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/acme/legal"));
+        assert!(calls[0].3.contains("\"action\":\"import.preview\""));
+        let commit_key = import_commit_key(&digest, &rows, nonce).expect("commit key");
+        let commit_body = serde_json::json!({
+            "data": { "digest": digest, "items": [{ "id": "new1", "version": 1 }] }
+        })
+        .to_string();
+        let rec = Rec::new(200, &commit_body);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone());
+        let done = run(http.import_commit_exact(&rows, &digest, &commit_key)).expect("import commit");
+        assert_eq!(done.ids, vec!["new1".to_owned()]);
+        let calls = rec.calls();
+        assert!(calls[0].3.contains("\"action\":\"import.commit\""));
+        assert!(valid_record_section("overview"));
+        assert!(valid_record_section("activity"));
+        assert!(!valid_record_section("bogus"));
+        assert_eq!(record_section("holds"), Some("holds"));
+    }
+
+    #[test]
+    fn mock_default_signing_fails_closed() {
+        struct Stub;
+        impl LegalPort for Stub {
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Unavailable("stub".into())) })
+            }
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = Stub;
+        let err = run(stub.signing_view_kind("contract", "c1", "env1")).expect_err("view");
+        assert_eq!(err, LegalError::Invalid("signing views are unavailable".into()));
+        let err = run(stub.signing_view_exact("contract", "c1", "env1", 2, "signing", "k"))
+            .expect_err("view exact");
+        assert_eq!(err, LegalError::Invalid("signing views are unavailable".into()));
+        let consent = "I consent to sign this record electronically.";
+        let err = run(stub.signing_send_kind("contract", "c1", 1, consent)).expect_err("send");
+        assert_eq!(err, LegalError::Invalid("signing sends are unavailable".into()));
+        let err = run(stub.signing_send_exact("contract", "c1", 1, consent, 2, "signing", "k"))
+            .expect_err("send exact");
+        assert_eq!(err, LegalError::Invalid("signing sends are unavailable".into()));
+        let err = run(stub.signing_sign_kind("contract", "c1", "env1")).expect_err("sign");
+        assert_eq!(err, LegalError::Invalid("signing actions are unavailable".into()));
+        let err = run(stub.signing_sign_exact("contract", "c1", "env1", 2, "signing", "k"))
+            .expect_err("sign exact");
+        assert_eq!(err, LegalError::Invalid("signing actions are unavailable".into()));
+        let err = run(stub.signing_decline_kind("contract", "c1", "env1")).expect_err("decline");
+        assert_eq!(
+            err,
+            LegalError::Invalid("signing declines are unavailable".into())
+        );
+        let err = run(stub.signing_decline_exact("contract", "c1", "env1", 2, "signing", "k"))
+            .expect_err("decline exact");
+        assert_eq!(
+            err,
+            LegalError::Invalid("signing declines are unavailable".into())
+        );
+    }
+
+    #[test]
+    fn checked_signing_validators_mirror_server_rules() {
+        assert_eq!(checked_envelope_id(" env1 "), Some("env1".to_owned()));
+        assert_eq!(checked_envelope_id(""), None);
+        assert_eq!(checked_envelope_id("   "), None);
+        assert_eq!(checked_envelope_id("bad\u{1}id"), None);
+        assert_eq!(checked_signing_consent("too short consent"), None);
+        assert_eq!(
+            checked_signing_consent("  12345678901234567890  "),
+            Some("12345678901234567890".to_owned())
+        );
+        let nonce = "0123456789abcdef0123456789abcdef";
+        assert!(signing_view_key("c1", 2, "env1", nonce).is_some());
+        assert!(signing_view_key("c1", 2, "env1", "short").is_none());
+        assert!(signing_send_key("c1", 2, 99, "12345678901234567890", nonce).is_some());
+        assert!(signing_action_key("signing.sign", "c1", 2, "env1", nonce).is_some());
+        assert!(signing_action_key("signing.decline", "c1", 2, "env1", nonce).is_some());
+        assert!(signing_action_key("signing.view", "c1", 2, "env1", nonce).is_none());
+        assert!(signing_action_key("signing.sign", "c1", 2, "env1", "short").is_none());
+    }
+
+    #[test]
+    fn http_signing_view_exact_posts_signing_commands_and_reads_receipt() {
+        let key = signing_view_key("c1", 2, "env1", "0123456789abcdef0123456789abcdef")
+            .expect("view key");
+        let rec = Rec::new(200, r#"{"data":{"id":"c1","version":3,"state":"signing"}}"#);
+        let done = run(port(rec.clone()).signing_view_exact(
+            "contract",
+            "c1",
+            " env1 ",
+            2,
+            "signing",
+            &key,
+        ))
+        .expect("signing view");
+        assert_eq!(done.id, "c1");
+        assert_eq!(done.version, 3);
+        assert_eq!(done.state, "signing");
+        assert_eq!(done.envelope_id, "env1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0].1.ends_with("/acme/legal/signing/commands"));
+        assert!(calls[0].3.contains(r#""action":"signing.view""#));
+        assert!(calls[0].3.contains(r#""envelopeId":"env1""#));
+        assert!(calls[0].3.contains(r#""expectedVersion":2"#));
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .map(|(_, value)| value.as_str()),
+            Some(key.as_str())
+        );
+    }
+
+    #[test]
+    fn http_signing_send_exact_surfaces_server_refusal() {
+        let consent = "I consent to sign this record electronically.";
+        let key = signing_send_key("c1", 2, 1_767_225_600_000, consent, "0123456789abcdef0123456789abcdef")
+            .expect("send key");
+        let rec = Rec::new(
+            409,
+            r#"{"error":{"code":"LEGAL_SIGNING_DISABLED","message":"Signing through ERPX is unavailable in this release. Import the signed original for independent review."}}"#,
+        );
+        let err = run(port(rec.clone()).signing_send_exact(
+            "contract",
+            "c1",
+            1_767_225_600_000,
+            consent,
+            2,
+            "signing",
+            &key,
+        ))
+        .expect_err("send must refuse");
+        assert_eq!(
+            err,
+            LegalError::Conflict(
+                "Signing through ERPX is unavailable in this release. Import the signed original for independent review."
+                    .to_owned()
+            )
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/acme/legal/signing/commands"));
+        assert!(calls[0].3.contains(r#""action":"signing.send""#));
+        assert!(calls[0].3.contains(r#""expiresAt":1767225600000"#));
+        assert!(calls[0].3.contains("I consent to sign this record electronically."));
+    }
+
+    #[test]
+    fn http_signing_sign_and_decline_exact_surface_server_refusal() {
+        let refused = r#"{"error":{"code":"LEGAL_SIGNING_DISABLED","message":"Signing through ERPX is unavailable in this release. Import the signed original for independent review."}}"#;
+        for action in ["signing.sign", "signing.decline"] {
+            let key = signing_action_key(action, "c1", 2, "env1", "0123456789abcdef0123456789abcdef")
+                .expect("action key");
+            let rec = Rec::new(409, refused);
+            let result = if action == "signing.sign" {
+                run(port(rec.clone()).signing_sign_exact(
+                    "contract", "c1", "env1", 2, "signing", &key,
+                ))
+            } else {
+                run(port(rec.clone()).signing_decline_exact(
+                    "contract", "c1", "env1", 2, "signing", &key,
+                ))
+            };
+            let err = result.expect_err("signing action must refuse");
+            assert_eq!(
+                err,
+                LegalError::Conflict(
+                    "Signing through ERPX is unavailable in this release. Import the signed original for independent review."
+                        .to_owned()
+                )
+            );
+            let calls = rec.calls();
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].3.contains(&format!(r#""action":"{action}""#)));
+            assert!(calls[0].3.contains(r#""envelopeId":"env1""#));
+        }
+    }
+
+    #[test]
+    fn http_signing_view_exact_rejects_malformed_receipt() {
+        let key = signing_view_key("c1", 2, "env1", "0123456789abcdef0123456789abcdef")
+            .expect("view key");
+        let rec = Rec::new(200, r#"{"data":{"id":"c1","version":9,"state":"signing"}}"#);
+        let err = run(port(rec).signing_view_exact("contract", "c1", "env1", 2, "signing", &key))
+            .expect_err("malformed receipt");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("unexpected Legal signing response".into())
+        );
+    }
+
+    #[test]
+    fn http_signing_view_exact_validates_inputs_without_posting() {
+        let key = signing_view_key("c1", 2, "env1", "0123456789abcdef0123456789abcdef")
+            .expect("view key");
+        let rec = Rec::new(200, r#"{"data":{"id":"c1","version":3,"state":"signing"}}"#);
+        let http = port(rec.clone());
+        let err = run(http.signing_view_exact("bogus", "c1", "env1", 2, "signing", &key))
+            .expect_err("bad kind");
+        assert_eq!(
+            err,
+            LegalError::Invalid("unsupported legal kind: bogus".into())
+        );
+        let err = run(http.signing_view_exact("contract", "c1", "  ", 2, "signing", &key))
+            .expect_err("bad envelope");
+        assert_eq!(err, LegalError::Invalid("enter the signing envelope ID".into()));
+        let err = run(http.signing_view_exact("contract", "c1", "env1", 0, "signing", &key))
+            .expect_err("bad version");
+        assert_eq!(
+            err,
+            LegalError::Invalid("check this record before trying again".into())
+        );
+        let err = run(http.signing_view_exact("contract", "c1", "env1", 2, "signing", "held"))
+            .expect_err("bad key");
+        assert_eq!(
+            err,
+            LegalError::Unavailable(
+                "secure request key is unavailable; reload the page, then try again".into()
+            )
+        );
+        let err = run(http.signing_send_exact("contract", "c1", 0, "I consent to sign this record electronically.", 2, "signing", &key))
+            .expect_err("bad expiry");
+        assert_eq!(err, LegalError::Invalid("choose a signing expiry".into()));
+        let err = run(http.signing_send_exact("contract", "c1", 1, "too short", 2, "signing", &key))
+            .expect_err("bad consent");
+        assert_eq!(
+            err,
+            LegalError::Invalid("record signer consent between 20 and 10000 characters".into())
+        );
+        assert!(rec.calls().is_empty());
+    }
+
+    fn executed_copy_body() -> String {
+        r#"[{"id":"copy1","item_id":"c1","document_id":"doc9","approved_cycle":2,"approved_document_id":"doc7","approved_hash":"aaa111","executed_hash":"bbb222","metadata":{"signedDate":"2026-01-20","declaredPageCount":12,"signers":[{"name":"Ann","party":"Acme","authority":["doc3"]}]},"state":"pending_review","imported_by":"u9","imported_at":1769000000000,"reviewed_by":null,"reviewed_at":null,"version":1,"document_name":"Signed MSA.pdf","document_version":3,"reviews":[{"id":"rev1","executed_copy_id":"copy1","item_version":4,"decision":"changes_required","checks":{"contentMatches":true,"pagesComplete":false,"partiesVerified":true,"signaturesComplete":true,"authorityVerified":true},"reason":"Missing annex pages in the scan.","reviewer_id":"u5","created_at":1769000100000}]}]"#
+            .to_owned()
+    }
+
+    #[test]
+    fn executed_validators_and_key_mirror_server_rules() {
+        assert_eq!(checked_executed_copy_id(" copy1 "), Some("copy1".to_owned()));
+        assert_eq!(checked_executed_copy_id(""), None);
+        assert_eq!(checked_executed_copy_id(&"x".repeat(201)), None);
+        assert_eq!(checked_executed_copy_id("bad\u{1}id"), None);
+        assert_eq!(checked_executed_reason("123456789"), None);
+        assert_eq!(
+            checked_executed_reason(" 1234567890 "),
+            Some("1234567890".to_owned())
+        );
+        assert!(valid_executed_decision("confirm"));
+        assert!(valid_executed_decision("changes_required"));
+        assert!(!valid_executed_decision("approve"));
+        assert!(executed_checks_complete(&[true, true, true, true, true]));
+        assert!(!executed_checks_complete(&[true, true, true, true, false]));
+        assert!(!executed_checks_complete(&[true, true]));
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let reason = "All pages and signatures match the approved draft.";
+        let all = [true, true, true, true, true];
+        let key = executed_review_key("c1", 2, "copy1", "confirm", &all, reason, nonce)
+            .expect("review key");
+        assert!(valid_command_key(&key));
+        let other = executed_review_key(
+            "c1",
+            2,
+            "copy1",
+            "changes_required",
+            &[true, false, true, true, true],
+            reason,
+            nonce,
+        )
+        .expect("changes key");
+        assert_ne!(key, other);
+        assert!(executed_review_key(
+            "c1",
+            2,
+            "copy1",
+            "confirm",
+            &[true, false, true, true, true],
+            reason,
+            nonce
+        )
+        .is_none());
+        assert!(executed_review_key("c1", 2, "copy1", "confirm", &all, reason, "short").is_none());
+        assert!(executed_review_key("c1", 2, "", "confirm", &all, reason, nonce).is_none());
+        assert!(executed_review_key("c1", 2, "copy1", "approve", &all, reason, nonce).is_none());
+    }
+
+    #[test]
+    fn http_executed_copies_read_parses_and_rejects_mismatch() {
+        let dual = Dual::new(&executed_copy_body(), "{}");
+        let copies = run(dual_port(dual.clone()).executed_copies_kind("contract", "c1"))
+            .expect("copies");
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].document_name, "Signed MSA.pdf");
+        assert_eq!(copies[0].document_version, 3);
+        assert_eq!(copies[0].state, "pending_review");
+        assert_eq!(copies[0].reviews.len(), 1);
+        assert_eq!(copies[0].reviews[0].decision, "changes_required");
+        assert_eq!(copies[0].reviews[0].reviewer_id, "u5");
+        let calls = dual.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.contains("/items/c1/executed-copies"));
+        let wrong_item = executed_copy_body().replace("\"item_id\":\"c1\"", "\"item_id\":\"c2\"");
+        let dual = Dual::new(&wrong_item, "{}");
+        let err = run(dual_port(dual.clone()).executed_copies_kind("contract", "c1"))
+            .expect_err("item mismatch");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("executed copy item mismatch in Legal response".into())
+        );
+        let malformed = executed_copy_body().replace("\"reviews\":[", "\"review_history\":[");
+        let dual = Dual::new(&malformed, "{}");
+        let err = run(dual_port(dual.clone()).executed_copies_kind("contract", "c1"))
+            .expect_err("malformed copy");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed executed copies in Legal response".into())
+        );
+        let dual = Dual::new(&executed_copy_body(), "{}");
+        let err = run(dual_port(dual.clone()).executed_copies_kind("matter", ""))
+            .expect_err("record id required");
+        assert_eq!(err, LegalError::Invalid("record id is required".into()));
+        assert!(dual.calls().is_empty());
+    }
+
+    #[test]
+    fn http_executed_review_exact_posts_and_reads_receipt() {
+        let reason = "All pages and signatures match the approved draft.";
+        let all = [true, true, true, true, true];
+        let key = executed_review_key(
+            "c1",
+            2,
+            "copy1",
+            "confirm",
+            &all,
+            reason,
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("review key");
+        let receipt =
+            r#"{"data":{"id":"c1","version":3,"state":"executed","executedCopyId":"copy1","executedCopyState":"confirmed"}}"#;
+        let rec = Rec::new(200, receipt);
+        let done = run(port(rec.clone()).executed_review_exact(
+            "contract",
+            "c1",
+            "copy1",
+            "confirm",
+            &all,
+            reason,
+            2,
+            "approved",
+            &key,
+        ))
+        .expect("executed review");
+        assert_eq!(done.state, "executed");
+        assert_eq!(done.executed_copy_state, "confirmed");
+        assert_eq!(done.version, 3);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/legal/commands"));
+        assert!(calls[0].3.contains(r#""action":"executed.review""#));
+        assert!(calls[0].3.contains(r#""executedCopyId":"copy1""#));
+        assert!(calls[0].3.contains(r#""decision":"confirm""#));
+        assert!(calls[0].3.contains(r#""contentMatches":true"#));
+        assert!(calls[0].3.contains(r#""authorityVerified":true"#));
+        let changes_key = executed_review_key(
+            "c1",
+            2,
+            "copy1",
+            "changes_required",
+            &[true, false, true, true, true],
+            reason,
+            "fedcba9876543210fedcba9876543210",
+        )
+        .expect("changes key");
+        let receipt =
+            r#"{"data":{"id":"c1","version":3,"state":"approved","executedCopyId":"copy1","executedCopyState":"changes_required"}}"#;
+        let rec = Rec::new(200, receipt);
+        let done = run(port(rec.clone()).executed_review_exact(
+            "contract",
+            "c1",
+            "copy1",
+            "changes_required",
+            &[true, false, true, true, true],
+            reason,
+            2,
+            "approved",
+            &changes_key,
+        ))
+        .expect("changes required");
+        assert_eq!(done.state, "approved");
+        assert_eq!(done.executed_copy_state, "changes_required");
+        let calls = rec.calls();
+        assert!(calls[0].3.contains(r#""pagesComplete":false"#));
+    }
+
+    #[test]
+    fn http_executed_review_exact_validation_and_receipt_gates() {
+        let reason = "All pages and signatures match the approved draft.";
+        let all = [true, true, true, true, true];
+        let key = executed_review_key(
+            "c1",
+            2,
+            "copy1",
+            "confirm",
+            &all,
+            reason,
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("review key");
+        let receipt =
+            r#"{"data":{"id":"c1","version":3,"state":"executed","executedCopyId":"copy1","executedCopyState":"confirmed"}}"#;
+        let rec = Rec::new(200, receipt);
+        let http = port(rec.clone());
+        let err = run(http.executed_review_exact("matter", "c1", "copy1", "confirm", &all, reason, 2, "approved", &key))
+            .expect_err("contract kind required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("executed copies belong to contracts".into())
+        );
+        let err = run(http.executed_review_exact("contract", "c1", " ", "confirm", &all, reason, 2, "approved", &key))
+            .expect_err("copy required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("choose a signed original under review".into())
+        );
+        let err = run(http.executed_review_exact("contract", "c1", "copy1", "approve", &all, reason, 2, "approved", &key))
+            .expect_err("decision required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("choose confirm or changes requested".into())
+        );
+        let err = run(http.executed_review_exact("contract", "c1", "copy1", "confirm", &[true, true], reason, 2, "approved", &key))
+            .expect_err("every check required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("record every executed-copy review check".into())
+        );
+        let err = run(http.executed_review_exact(
+            "contract",
+            "c1",
+            "copy1",
+            "confirm",
+            &[true, true, true, true, false],
+            reason,
+            2,
+            "approved",
+            &key,
+        ))
+        .expect_err("confirm incomplete");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "confirm content, complete pages, parties, signatures and authority before accepting an executed copy"
+                    .into()
+            )
+        );
+        let err = run(http.executed_review_exact("contract", "c1", "copy1", "confirm", &all, "short", 2, "approved", &key))
+            .expect_err("reason required");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "record an executed-copy review reason between 10 and 4000 characters".into()
+            )
+        );
+        let err = run(http.executed_review_exact("contract", "c1", "copy1", "confirm", &all, reason, 2, "draft", &key))
+            .expect_err("stale state");
+        assert_eq!(
+            err,
+            LegalError::Invalid("check this record before trying again".into())
+        );
+        let err = run(http.executed_review_exact("contract", "c1", "copy1", "confirm", &all, reason, 2, "approved", "held"))
+            .expect_err("bad key");
+        assert_eq!(
+            err,
+            LegalError::Unavailable(
+                "secure request key is unavailable; reload the page, then try again".into()
+            )
+        );
+        assert!(rec.calls().is_empty());
+        let bad_receipt =
+            r#"{"data":{"id":"c1","version":9,"state":"executed","executedCopyId":"copy1","executedCopyState":"confirmed"}}"#;
+        let rec = Rec::new(200, bad_receipt);
+        let err = run(port(rec).executed_review_exact("contract", "c1", "copy1", "confirm", &all, reason, 2, "approved", &key))
+            .expect_err("unexpected receipt");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("unexpected Legal executed review response".into())
+        );
+        let denied = Rec::new(
+            403,
+            r#"{"error":{"code":"LEGAL_REVIEWER_UNAVAILABLE","message":"The reviewer needs explicit contract membership."}}"#,
+        );
+        let err = run(port(denied).executed_review_exact("contract", "c1", "copy1", "confirm", &all, reason, 2, "approved", &key))
+            .expect_err("reviewer denied");
+        assert_eq!(err, LegalError::Forbidden);
+    }
+
+    #[test]
+    fn http_executed_review_kind_round_trip_and_state_gate() {
+        let reason = "All pages and signatures match the approved draft.";
+        let all = [true, true, true, true, true];
+        let receipt =
+            r#"{"data":{"id":"m1","version":5,"state":"executed","executedCopyId":"copy1","executedCopyState":"confirmed"}}"#;
+        let approved = activity_body("active")
+            .replace("\"kind\":\"matter\"", "\"kind\":\"contract\"")
+            .replace("\"owner_id\":\"u1\",\"state\":\"active\"", "\"owner_id\":\"u1\",\"state\":\"approved\"");
+        let dual = Dual::new(&approved, receipt);
+        let done = run(dual_port(dual.clone()).executed_review_kind(
+            "contract",
+            "m1",
+            "copy1",
+            "confirm",
+            &all,
+            reason,
+        ))
+        .expect("executed review kind");
+        assert_eq!(done.version, 5);
+        assert_eq!(done.state, "executed");
+        let calls = dual.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].3.contains(r#""action":"executed.review""#));
+        assert!(calls[1].3.contains(r#""expectedVersion":4"#));
+        let draft = activity_body("active")
+            .replace("\"kind\":\"matter\"", "\"kind\":\"contract\"")
+            .replace("\"owner_id\":\"u1\",\"state\":\"active\"", "\"owner_id\":\"u1\",\"state\":\"draft\"");
+        let dual = Dual::new(&draft, receipt);
+        let err = run(dual_port(dual.clone()).executed_review_kind(
+            "contract",
+            "m1",
+            "copy1",
+            "confirm",
+            &all,
+            reason,
+        ))
+        .expect_err("reviewable state required");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "executed copy review requires an approved, executed or active contract".into()
+            )
+        );
+        assert_eq!(dual.calls().len(), 1);
+    }
+
+    #[test]
+    fn mock_default_executed_copies_and_review_fail_closed() {
+        struct Stub;
+        impl LegalPort for Stub {
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Unavailable("stub".into())) })
+            }
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = Stub;
+        let all = [true, true, true, true, true];
+        let reason = "All pages and signatures match the approved draft.";
+        let err = run(stub.executed_copies_kind("contract", "c1")).expect_err("default copies");
+        assert_eq!(
+            err,
+            LegalError::Invalid("executed copies are unavailable".into())
+        );
+        let err = run(stub.executed_review_kind("contract", "c1", "copy1", "confirm", &all, reason))
+            .expect_err("default review");
+        assert_eq!(
+            err,
+            LegalError::Invalid("executed copy reviews are unavailable".into())
+        );
+        let err = run(stub.executed_review_exact("contract", "c1", "copy1", "confirm", &all, reason, 2, "approved", "k"))
+            .expect_err("default review exact");
+        assert_eq!(
+            err,
+            LegalError::Invalid("executed copy reviews are unavailable".into())
+        );
+    }
+
+    #[derive(Clone)]
+    struct Gov {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        activity: Arc<String>,
+        governance: Arc<String>,
+        post_body: Arc<String>,
+        post_status: Arc<u16>,
+    }
+
+    impl Gov {
+        fn new(activity: &str, governance: &str, post_body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                activity: Arc::new(activity.to_owned()),
+                governance: Arc::new(governance.to_owned()),
+                post_body: Arc::new(post_body.to_owned()),
+                post_status: Arc::new(200),
+            }
+        }
+
+        fn denied() -> Self {
+            let mut gov = Self::new(GOV_REQ_ACT, GOV_BODY, "{}");
+            gov.post_status = Arc::new(403);
+            gov.post_body = Arc::new(
+                r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role cannot run this Legal governance command."}}"#
+                    .to_owned(),
+            );
+            gov
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+
+        fn posts(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.calls()
+                .into_iter()
+                .filter(|call| call.0 == "POST")
+                .collect()
+        }
+    }
+
+    impl Transport for Gov {
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            let body = if url.contains("/governance") {
+                (*self.governance).clone()
+            } else {
+                (*self.activity).clone()
+            };
+            Ok(TransportResponse { status: 200, body })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            Ok(TransportResponse {
+                status: *self.post_status,
+                body: (*self.post_body).clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("governance does not patch".to_owned())
+        }
+    }
+
+    fn gov_port(gov: Gov) -> HttpLegalPort<Gov> {
+        HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], gov)
+    }
+
+    const GOV_REQ_ACT: &str = r#"{"data":{"item":{"id":"r1","kind":"request","title":"Vendor question","description":"d","classification":"confidential","jurisdiction":"Thailand","priority":"normal","due_date":"","owner_id":"u1","state":"draft","version":2},"documents":[],"events":[],"members":[],"holds":[],"links":[],"comments":[],"can_edit":true,"can_hold":true,"can_release_hold":true,"can_share":false},"context":{}}"#;
+
+    const GOV_CON_ACT: &str = r#"{"data":{"item":{"id":"c1","kind":"contract","title":"MSA Acme","description":"d","classification":"confidential","jurisdiction":"Thailand","priority":"normal","due_date":"","owner_id":"u1","state":"approved","version":3},"documents":[{"id":"doc1","name":"Authority letter","version":1,"checksum":"abc123","locked":false,"created_by":"u1","created_at":1700000000}],"events":[],"members":[],"holds":[],"links":[],"comments":[],"can_edit":true,"can_hold":true,"can_release_hold":true,"can_share":false},"context":{}}"#;
+
+    const GOV_BODY: &str = r#"{"forms":[{"id":"form1","company_id":"co1","name":"Vendor intake","fields":[{"key":"vendor","label":"Vendor","required":true,"type":"text"},{"key":"amount","label":"Amount","required":false,"type":"number"}],"sla_days":5,"state":"approved","created_by":"u1","approved_by":"u2","version":2},{"id":"form2","company_id":"co1","name":"Draft intake","fields":[{"key":"topic","label":"Topic","required":true,"type":"text"}],"sla_days":3,"state":"draft","created_by":"u1","approved_by":null,"version":1}],"authorities":[{"id":"auth1","item_id":"c1","company_id":"co1","user_id":"u3","document_id":"doc1","currency":"THB","limit_minor":500000,"valid_from":"2026-01-01","valid_until":"2027-01-01","state":"proposed","created_by":"u1","approved_by":null,"version":1},{"id":"auth2","item_id":"c1","company_id":"co1","user_id":"u4","document_id":"doc1","currency":"THB","limit_minor":100,"valid_from":"2026-01-01","valid_until":"2026-12-31","state":"approved","created_by":"u1","approved_by":"u2","version":2}],"settings":null}"#;
+
+    const GOV_FORM_RECEIPT: &str = r#"{"data":{"id":"co1","version":1}}"#;
+
+    const GOV_REQ_RECEIPT: &str = r#"{"data":{"id":"r1","version":3}}"#;
+
+    const GOV_CON_RECEIPT: &str = r#"{"data":{"id":"c1","version":4}}"#;
+
+    fn gov_fields() -> Vec<IntakeFormField> {
+        vec![
+            IntakeFormField {
+                key: "vendor".to_owned(),
+                label: "Vendor".to_owned(),
+                required: true,
+                field_type: "text".to_owned(),
+            },
+            IntakeFormField {
+                key: "amount".to_owned(),
+                label: "Amount".to_owned(),
+                required: false,
+                field_type: "number".to_owned(),
+            },
+        ]
+    }
+
+    fn gov_answers() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("amount".to_owned(), "1250.50".to_owned()),
+            ("vendor".to_owned(), "Acme".to_owned()),
+        ])
+    }
+
+    fn held_form_create_key() -> String {
+        form_create_key(
+            "Vendor intake",
+            5,
+            &gov_fields(),
+            "Onboard vendor requests.",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("held form create key")
+    }
+
+    fn held_intake_key() -> String {
+        intake_apply_key(
+            "r1",
+            2,
+            "form1",
+            &gov_answers(),
+            "",
+            "Apply vendor intake.",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("held intake key")
+    }
+
+    fn held_authority_key() -> String {
+        authority_create_key(
+            "c1",
+            3,
+            "u3",
+            "doc1",
+            "THB",
+            500000,
+            "2026-01-01",
+            "2027-01-01",
+            "Record signing authority.",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("held authority key")
+    }
+
+    #[test]
+    fn governance_keys_gates_and_bounds() {
+        assert_eq!(checked_governance_id(" form1 ").as_deref(), Some("form1"));
+        assert!(checked_governance_id("").is_none());
+        assert!(checked_governance_id(&"x".repeat(201)).is_none());
+        assert!(checked_governance_id("f\u{0001}1").is_none());
+        assert_eq!(
+            checked_form_name(" Vendor intake ").as_deref(),
+            Some("Vendor intake")
+        );
+        assert!(checked_form_name("ab").is_none());
+        assert!(checked_form_fields(&gov_fields()).is_some());
+        assert!(checked_form_fields(&[]).is_none());
+        let mut dup = gov_fields();
+        dup[1].key = "vendor".to_owned();
+        assert!(checked_form_fields(&dup).is_none());
+        let mut bad_key = gov_fields();
+        bad_key[0].key = "1vendor".to_owned();
+        assert!(checked_form_fields(&bad_key).is_none());
+        let mut bad_type = gov_fields();
+        bad_type[0].field_type = "file".to_owned();
+        assert!(checked_intake_field(&bad_type[0]).is_none());
+        assert!(checked_currency("THB").is_some());
+        assert!(checked_currency("thb").is_none());
+        assert!(checked_currency("TH").is_none());
+        assert!(checked_limit_minor(0).is_some());
+        assert!(checked_limit_minor(-1).is_none());
+        assert!(checked_limit_minor(9007199254740991).is_some());
+        assert!(checked_limit_minor(9007199254740992).is_none());
+        assert!(checked_authority_dates("2026-01-01", "2027-01-01").is_some());
+        assert!(checked_authority_dates("2027-01-01", "2026-01-01").is_none());
+        assert!(checked_authority_dates("2026-02-30", "2027-01-01").is_none());
+        assert!(form_approvable("draft"));
+        assert!(!form_approvable("approved"));
+        assert!(intake_applicable("request", "draft"));
+        assert!(intake_applicable("request", "triage"));
+        assert!(!intake_applicable("request", "active"));
+        assert!(!intake_applicable("matter", "draft"));
+        assert!(authority_kind_applies("contract"));
+        assert!(authority_kind_applies("corporate"));
+        assert!(!authority_kind_applies("request"));
+        assert!(authority_decidable("approve", "proposed"));
+        assert!(!authority_decidable("approve", "approved"));
+        assert!(authority_decidable("revoke", "approved"));
+        assert!(!authority_decidable("revoke", "proposed"));
+        assert!(!authority_decidable("destroy", "proposed"));
+        let form = IntakeForm {
+            id: "form1".to_owned(),
+            name: "Vendor intake".to_owned(),
+            fields: gov_fields(),
+            sla_days: 5,
+            state: "approved".to_owned(),
+            created_by: "u1".to_owned(),
+            approved_by: Some("u2".to_owned()),
+            version: 2,
+        };
+        assert!(checked_intake_answers(&form, &gov_answers()).is_some());
+        let missing = BTreeMap::from([("vendor".to_owned(), "Acme".to_owned())]);
+        assert!(checked_intake_answers(&form, &missing).is_some());
+        let blank = BTreeMap::from([("vendor".to_owned(), "  ".to_owned())]);
+        assert!(checked_intake_answers(&form, &blank).is_none());
+        let unknown = BTreeMap::from([
+            ("other".to_owned(), "x".to_owned()),
+            ("vendor".to_owned(), "Acme".to_owned()),
+        ]);
+        assert!(checked_intake_answers(&form, &unknown).is_none());
+        let bad_number = BTreeMap::from([
+            ("amount".to_owned(), "12.5.0".to_owned()),
+            ("vendor".to_owned(), "Acme".to_owned()),
+        ]);
+        assert!(checked_intake_answers(&form, &bad_number).is_none());
+        assert_eq!(checked_escalation_owner("").as_deref(), Some(""));
+        assert_eq!(checked_escalation_owner(" u9 ").as_deref(), Some("u9"));
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let create = held_form_create_key();
+        let approve = form_approve_key("form2", 1, "Reviewed the draft form.", nonce)
+            .expect("approve key");
+        let intake = held_intake_key();
+        let authority = held_authority_key();
+        assert!(valid_command_key(&create));
+        assert!(valid_command_key(&approve));
+        assert!(valid_command_key(&intake));
+        assert!(valid_command_key(&authority));
+        assert_ne!(create, approve);
+        assert_ne!(create, intake);
+        assert_ne!(intake, authority);
+        assert!(form_create_key("Vendor intake", 5, &gov_fields(), "Onboard.", "short").is_none());
+        assert!(authority_decide_key("c1", 3, "auth1", 1, "destroy", "Reviewed.", nonce).is_none());
+    }
+
+    #[test]
+    fn http_governance_state_parses_and_rejects_malformed() {
+        let gov = Gov::new(GOV_REQ_ACT, GOV_BODY, GOV_REQ_RECEIPT);
+        let state = run(gov_port(gov.clone()).governance_state("r1")).expect("governance state");
+        assert_eq!(state.forms.len(), 2);
+        assert_eq!(state.forms[0].id, "form1");
+        assert_eq!(state.forms[0].name, "Vendor intake");
+        assert_eq!(state.forms[0].sla_days, 5);
+        assert_eq!(state.forms[0].state, "approved");
+        assert_eq!(state.forms[0].fields.len(), 2);
+        assert_eq!(state.forms[0].fields[0].key, "vendor");
+        assert!(state.forms[0].fields[0].required);
+        assert_eq!(state.forms[0].approved_by.as_deref(), Some("u2"));
+        assert_eq!(state.forms[1].state, "draft");
+        assert_eq!(state.authorities.len(), 2);
+        assert_eq!(state.authorities[0].state, "proposed");
+        assert_eq!(state.authorities[0].currency, "THB");
+        assert_eq!(state.authorities[0].limit_minor, 500000);
+        assert_eq!(state.authorities[1].state, "approved");
+        assert_eq!(state.authorities[1].version, 2);
+        let calls = gov.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/governance/r1"
+        );
+        let missing = GOV_BODY.replace(r#""authorities":"#, r#""gone":"#);
+        let gov = Gov::new(GOV_REQ_ACT, &missing, GOV_REQ_RECEIPT);
+        let err = run(gov_port(gov).governance_state("r1")).expect_err("missing authorities");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed governance in Legal response".into())
+        );
+        let bad_state = GOV_BODY.replace(r#""state":"proposed""#, r#""state":"pending""#);
+        let gov = Gov::new(GOV_REQ_ACT, &bad_state, GOV_REQ_RECEIPT);
+        let err = run(gov_port(gov).governance_state("r1")).expect_err("bad authority state");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed governance in Legal response".into())
+        );
+    }
+
+    #[test]
+    fn http_form_create_and_approve_exact_posts_and_reads_receipts() {
+        let gov = Gov::new(GOV_REQ_ACT, GOV_BODY, GOV_FORM_RECEIPT);
+        let receipt = run(gov_port(gov.clone()).form_create_exact(
+            "Vendor intake",
+            5,
+            &gov_fields(),
+            "Onboard vendor requests.",
+            &held_form_create_key(),
+        ))
+        .expect("form create receipt");
+        assert_eq!(receipt.id, "co1");
+        assert_eq!(receipt.version, 1);
+        let posts = gov.posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            posts[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/governance/commands"
+        );
+        let sent: Value = serde_json::from_str(&posts[0].3).expect("sent body");
+        assert_eq!(sent["action"], "form.create");
+        assert_eq!(sent["name"], "Vendor intake");
+        assert_eq!(sent["slaDays"], 5);
+        assert_eq!(sent["fields"][0]["key"], "vendor");
+        assert_eq!(sent["fields"][0]["type"], "text");
+        assert_eq!(sent["fields"][1]["required"], false);
+        assert_eq!(sent["reason"], "Onboard vendor requests.");
+        let approve_key = form_approve_key(
+            "form2",
+            1,
+            "Reviewed the draft form.",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("approve key");
+        let gov = Gov::new(GOV_REQ_ACT, GOV_BODY, GOV_FORM_RECEIPT);
+        let receipt = run(gov_port(gov.clone()).form_approve_exact(
+            "form2",
+            1,
+            "Reviewed the draft form.",
+            &approve_key,
+        ))
+        .expect("form approve receipt");
+        assert_eq!(receipt.version, 1);
+        let posts = gov.posts();
+        assert_eq!(posts.len(), 1);
+        let sent: Value = serde_json::from_str(&posts[0].3).expect("sent body");
+        assert_eq!(sent["action"], "form.approve");
+        assert_eq!(sent["formId"], "form2");
+        assert_eq!(sent["formVersion"], 1);
+        let gov = Gov::new(GOV_REQ_ACT, GOV_BODY, GOV_FORM_RECEIPT);
+        let err = run(gov_port(gov.clone()).form_approve_exact(
+            "form1",
+            2,
+            "Reviewed the draft form.",
+            &approve_key,
+        ))
+        .expect_err("already approved form");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "the intake form has changed; check it before trying again".into()
+            )
+        );
+        assert!(gov.posts().is_empty());
+        let gov = Gov::new(GOV_REQ_ACT, GOV_BODY, GOV_FORM_RECEIPT);
+        let err = run(gov_port(gov.clone()).form_create_exact(
+            "Vendor intake",
+            5,
+            &gov_fields(),
+            "no",
+            &held_form_create_key(),
+        ))
+        .expect_err("short reason");
+        assert_eq!(
+            err,
+            LegalError::Invalid("explain the decision in 3 to 4000 characters".into())
+        );
+        assert_eq!(gov.calls().len(), 0);
+    }
+
+    #[test]
+    fn http_intake_apply_exact_posts_and_reads_receipt() {
+        let gov = Gov::new(GOV_REQ_ACT, GOV_BODY, GOV_REQ_RECEIPT);
+        let receipt = run(gov_port(gov.clone()).intake_apply_exact(
+            "request",
+            "r1",
+            "form1",
+            &gov_answers(),
+            "",
+            "Apply vendor intake.",
+            2,
+            "draft",
+            &held_intake_key(),
+        ))
+        .expect("intake receipt");
+        assert_eq!(receipt.id, "r1");
+        assert_eq!(receipt.version, 3);
+        let posts = gov.posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            posts[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/governance/commands"
+        );
+        let sent: Value = serde_json::from_str(&posts[0].3).expect("sent body");
+        assert_eq!(sent["action"], "intake.apply");
+        assert_eq!(sent["id"], "r1");
+        assert_eq!(sent["expectedVersion"], 2);
+        assert_eq!(sent["formId"], "form1");
+        assert_eq!(sent["answers"]["vendor"], "Acme");
+        assert_eq!(sent["answers"]["amount"], "1250.50");
+        assert!(sent.get("escalationOwner").is_none());
+        let gov = Gov::new(GOV_REQ_ACT, GOV_BODY, GOV_REQ_RECEIPT);
+        let err = run(gov_port(gov.clone()).intake_apply_exact(
+            "request",
+            "r1",
+            "form2",
+            &gov_answers(),
+            "",
+            "Apply vendor intake.",
+            2,
+            "draft",
+            &held_intake_key(),
+        ))
+        .expect_err("draft form");
+        assert_eq!(
+            err,
+            LegalError::Invalid("choose an approved intake form".into())
+        );
+        assert!(gov.posts().is_empty());
+        let blank = BTreeMap::from([("vendor".to_owned(), " ".to_owned())]);
+        let gov = Gov::new(GOV_REQ_ACT, GOV_BODY, GOV_REQ_RECEIPT);
+        let err = run(gov_port(gov.clone()).intake_apply_exact(
+            "request",
+            "r1",
+            "form1",
+            &blank,
+            "",
+            "Apply vendor intake.",
+            2,
+            "draft",
+            &held_intake_key(),
+        ))
+        .expect_err("required answer blank");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "complete the required intake fields with valid values".into()
+            )
+        );
+        assert!(gov.posts().is_empty());
+        let stale = GOV_REQ_ACT.replace(r#""state":"draft""#, r#""state":"submitted""#);
+        let gov = Gov::new(&stale, GOV_BODY, GOV_REQ_RECEIPT);
+        let err = run(gov_port(gov.clone()).intake_apply_exact(
+            "request",
+            "r1",
+            "form1",
+            &gov_answers(),
+            "",
+            "Apply vendor intake.",
+            2,
+            "draft",
+            &held_intake_key(),
+        ))
+        .expect_err("stale pin");
+        assert_eq!(
+            err,
+            LegalError::Invalid("check this record before trying again".into())
+        );
+        assert!(gov.posts().is_empty());
+    }
+
+    #[test]
+    fn http_authority_create_and_decide_exact_round_trips() {
+        let gov = Gov::new(GOV_CON_ACT, GOV_BODY, GOV_CON_RECEIPT);
+        let receipt = run(gov_port(gov.clone()).authority_create_exact(
+            "contract",
+            "c1",
+            "u3",
+            "doc1",
+            "THB",
+            500000,
+            "2026-01-01",
+            "2027-01-01",
+            "Record signing authority.",
+            3,
+            "approved",
+            &held_authority_key(),
+        ))
+        .expect("authority receipt");
+        assert_eq!(receipt.id, "c1");
+        assert_eq!(receipt.version, 4);
+        let posts = gov.posts();
+        assert_eq!(posts.len(), 1);
+        let sent: Value = serde_json::from_str(&posts[0].3).expect("sent body");
+        assert_eq!(sent["action"], "authority.create");
+        assert_eq!(sent["userId"], "u3");
+        assert_eq!(sent["documentId"], "doc1");
+        assert_eq!(sent["currency"], "THB");
+        assert_eq!(sent["limitMinor"], 500000);
+        assert_eq!(sent["validFrom"], "2026-01-01");
+        assert_eq!(sent["validUntil"], "2027-01-01");
+        let decide_key = authority_decide_key(
+            "c1",
+            3,
+            "auth1",
+            1,
+            "approve",
+            "Reviewed the authority evidence.",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("decide key");
+        let gov = Gov::new(GOV_CON_ACT, GOV_BODY, GOV_CON_RECEIPT);
+        let receipt = run(gov_port(gov.clone()).authority_decide_exact(
+            "contract",
+            "c1",
+            "auth1",
+            1,
+            "approve",
+            "Reviewed the authority evidence.",
+            3,
+            "approved",
+            &decide_key,
+        ))
+        .expect("approve receipt");
+        assert_eq!(receipt.version, 4);
+        let posts = gov.posts();
+        assert_eq!(posts.len(), 1);
+        let sent: Value = serde_json::from_str(&posts[0].3).expect("sent body");
+        assert_eq!(sent["action"], "authority.approve");
+        assert_eq!(sent["authorityId"], "auth1");
+        assert_eq!(sent["authorityVersion"], 1);
+        let revoke_key = authority_decide_key(
+            "c1",
+            3,
+            "auth2",
+            2,
+            "revoke",
+            "Authority holder has left.",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("revoke key");
+        let gov = Gov::new(GOV_CON_ACT, GOV_BODY, GOV_CON_RECEIPT);
+        let receipt = run(gov_port(gov.clone()).authority_decide_exact(
+            "contract",
+            "c1",
+            "auth2",
+            2,
+            "revoke",
+            "Authority holder has left.",
+            3,
+            "approved",
+            &revoke_key,
+        ))
+        .expect("revoke receipt");
+        assert_eq!(receipt.version, 4);
+        let sent: Value = serde_json::from_str(&gov.posts()[0].3).expect("sent body");
+        assert_eq!(sent["action"], "authority.revoke");
+        let gov = Gov::new(GOV_CON_ACT, GOV_BODY, GOV_CON_RECEIPT);
+        let err = run(gov_port(gov.clone()).authority_decide_exact(
+            "contract",
+            "c1",
+            "auth1",
+            7,
+            "approve",
+            "Reviewed the authority evidence.",
+            3,
+            "approved",
+            &decide_key,
+        ))
+        .expect_err("stale authority version");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "the signing authority has changed; check it before trying again".into()
+            )
+        );
+        assert!(gov.posts().is_empty());
+        let gov = Gov::new(GOV_CON_ACT, GOV_BODY, GOV_CON_RECEIPT);
+        let err = run(gov_port(gov.clone()).authority_create_exact(
+            "contract",
+            "c1",
+            "u3",
+            "doc9",
+            "THB",
+            500000,
+            "2026-01-01",
+            "2027-01-01",
+            "Record signing authority.",
+            3,
+            "approved",
+            &held_authority_key(),
+        ))
+        .expect_err("document not on record");
+        assert_eq!(
+            err,
+            LegalError::Invalid("attach the authority evidence to this record first".into())
+        );
+        assert!(gov.posts().is_empty());
+    }
+
+    #[test]
+    fn http_governance_denied_and_unexpected_receipts() {
+        let denied = Gov::denied();
+        let err = run(gov_port(denied.clone()).intake_apply_exact(
+            "request",
+            "r1",
+            "form1",
+            &gov_answers(),
+            "",
+            "Apply vendor intake.",
+            2,
+            "draft",
+            &held_intake_key(),
+        ))
+        .expect_err("denied role");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "Your selected role cannot run this Legal governance command.".into()
+            )
+        );
+        assert_eq!(denied.posts().len(), 1);
+        let unexpected = Gov::new(GOV_REQ_ACT, GOV_BODY, r#"{"data":{"id":"r1","version":9}}"#);
+        let err = run(gov_port(unexpected.clone()).intake_apply_exact(
+            "request",
+            "r1",
+            "form1",
+            &gov_answers(),
+            "",
+            "Apply vendor intake.",
+            2,
+            "draft",
+            &held_intake_key(),
+        ))
+        .expect_err("unexpected receipt");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("unexpected Legal governance response".into())
+        );
+        assert_eq!(unexpected.posts().len(), 1);
+    }
+
+    #[test]
+    fn http_governance_kind_round_trips_and_gates() {
+        let gov = Gov::new(GOV_REQ_ACT, GOV_BODY, GOV_REQ_RECEIPT);
+        let receipt = run(gov_port(gov.clone()).intake_apply_kind(
+            "request",
+            "r1",
+            "form1",
+            &gov_answers(),
+            "",
+            "Apply vendor intake.",
+        ))
+        .expect("intake kind receipt");
+        assert_eq!(receipt.version, 3);
+        assert_eq!(gov.posts().len(), 1);
+        let readonly = GOV_REQ_ACT.replace(r#""can_edit":true"#, r#""can_edit":false"#);
+        let gov = Gov::new(&readonly, GOV_BODY, GOV_REQ_RECEIPT);
+        let err = run(gov_port(gov.clone()).intake_apply_kind(
+            "request",
+            "r1",
+            "form1",
+            &gov_answers(),
+            "",
+            "Apply vendor intake.",
+        ))
+        .expect_err("read-only role");
+        assert_eq!(
+            err,
+            LegalError::Invalid("your role cannot change this record".into())
+        );
+        assert!(gov.posts().is_empty());
+        let gov = Gov::new(GOV_CON_ACT, GOV_BODY, GOV_CON_RECEIPT);
+        let receipt = run(gov_port(gov.clone()).authority_create_kind(
+            "contract",
+            "c1",
+            "u3",
+            "doc1",
+            "THB",
+            500000,
+            "2026-01-01",
+            "2027-01-01",
+            "Record signing authority.",
+        ))
+        .expect("authority kind receipt");
+        assert_eq!(receipt.version, 4);
+        assert_eq!(gov.posts().len(), 1);
+        let gov = Gov::new(GOV_REQ_ACT, GOV_BODY, GOV_REQ_RECEIPT);
+        let err = run(gov_port(gov.clone()).authority_create_kind(
+            "request",
+            "r1",
+            "u3",
+            "doc1",
+            "THB",
+            500000,
+            "2026-01-01",
+            "2027-01-01",
+            "Record signing authority.",
+        ))
+        .expect_err("wrong kind for authority");
+        assert_eq!(
+            err,
+            LegalError::Invalid("record authority on a contract or corporate record".into())
+        );
+        assert!(gov.posts().is_empty());
+    }
+
+    #[test]
+    fn mock_default_governance_fails_closed() {
+        struct Stub;
+        impl LegalPort for Stub {
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Unavailable("stub".into())) })
+            }
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = Stub;
+        let err = run(stub.governance_state("r1")).expect_err("default governance");
+        assert_eq!(
+            err,
+            LegalError::Invalid("legal governance is unavailable".into())
+        );
+        let err = run(stub.form_create_kind("Vendor intake", 5, &gov_fields(), "Onboard vendor requests."))
+            .expect_err("default form create");
+        assert_eq!(
+            err,
+            LegalError::Invalid("intake form creation is unavailable".into())
+        );
+        let err = run(stub.form_approve_exact("form2", 1, "Reviewed the draft form.", "k"))
+            .expect_err("default form approve");
+        assert_eq!(
+            err,
+            LegalError::Invalid("intake form approval is unavailable".into())
+        );
+        let err = run(stub.intake_apply_kind("request", "r1", "form1", &gov_answers(), "", "Apply vendor intake."))
+            .expect_err("default intake");
+        assert_eq!(
+            err,
+            LegalError::Invalid("intake applications are unavailable".into())
+        );
+        let err = run(stub.authority_create_kind(
+            "contract",
+            "c1",
+            "u3",
+            "doc1",
+            "THB",
+            500000,
+            "2026-01-01",
+            "2027-01-01",
+            "Record signing authority.",
+        ))
+        .expect_err("default authority create");
+        assert_eq!(
+            err,
+            LegalError::Invalid("signing authority creation is unavailable".into())
+        );
+        let err = run(stub.authority_decide_kind("contract", "c1", "auth1", 1, "approve", "Reviewed it."))
+            .expect_err("default authority decide");
+        assert_eq!(
+            err,
+            LegalError::Invalid("signing authority decisions are unavailable".into())
+        );
+    }
+
+    #[derive(Clone)]
+    struct RefGate {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        facts: Arc<String>,
+        refs: Arc<String>,
+        post_body: Arc<String>,
+        post_status: Arc<u16>,
+    }
+
+    impl RefGate {
+        fn new(facts: &str, refs: &str, post_body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                facts: Arc::new(facts.to_owned()),
+                refs: Arc::new(refs.to_owned()),
+                post_body: Arc::new(post_body.to_owned()),
+                post_status: Arc::new(200),
+            }
+        }
+
+        fn denied_people() -> Self {
+            let mut gate = Self::new(REF_FACTS, REF_ROWS, "{}");
+            gate.post_status = Arc::new(403);
+            gate.post_body = Arc::new(
+                r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role cannot read people records."}}"#
+                    .to_owned(),
+            );
+            gate
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+
+        fn posts(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.calls()
+                .into_iter()
+                .filter(|call| call.0 == "POST")
+                .collect()
+        }
+    }
+
+    impl Transport for RefGate {
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            let body = if url.contains("/references/") {
+                (*self.refs).clone()
+            } else {
+                (*self.facts).clone()
+            };
+            Ok(TransportResponse { status: 200, body })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            Ok(TransportResponse {
+                status: *self.post_status,
+                body: (*self.post_body).clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("references do not patch".to_owned())
+        }
+    }
+
+    fn ref_port(gate: RefGate) -> HttpLegalPort<RefGate> {
+        HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], gate)
+    }
+
+    const REF_FACTS: &str = r#"{"data":{"item":{"id":"r1","kind":"request","title":"Review NDA","description":"d","classification":"confidential","jurisdiction":"Thailand","priority":"normal","due_date":"","owner_id":"u1","state":"active","version":4},"documents":[],"events":[],"members":[],"holds":[],"links":[],"comments":[],"can_edit":true,"can_hold":true,"can_release_hold":true,"can_share":false},"context":{}}"#;
+
+    const REF_ROWS: &str = r#"[{"target_module":"person","target_id":"p1"},{"target_module":"expense","target_id":"e9"}]"#;
+
+    const REF_RECEIPT: &str = r#"{"data":{"id":"r1","version":5}}"#;
+
+    fn held_reference_key() -> String {
+        reference_key(
+            "r1",
+            4,
+            "person",
+            "p1",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("held reference key")
+    }
+
+    #[test]
+    fn reference_kinds_labels_and_key_bounds() {
+        assert_eq!(
+            REFERENCE_TARGET_KINDS,
+            ["person", "commerce_order", "employee_request", "expense"]
+        );
+        for kind in REFERENCE_TARGET_KINDS {
+            assert!(valid_reference_kind(kind), "{kind}");
+        }
+        assert!(!valid_reference_kind("record"));
+        assert!(!valid_reference_kind(""));
+        assert_eq!(reference_target_label("person"), "Person");
+        assert_eq!(reference_target_label("commerce_order"), "Commerce order");
+        assert_eq!(reference_target_label("employee_request"), "Employee request");
+        assert_eq!(reference_target_label("expense"), "Expense");
+        assert!(reference_people_required("person"));
+        assert!(!reference_people_required("expense"));
+        assert_eq!(checked_reference_target_id(" p1 ").as_deref(), Some("p1"));
+        assert!(checked_reference_target_id("").is_none());
+        assert!(checked_reference_target_id("   ").is_none());
+        assert!(checked_reference_target_id(&"x".repeat(201)).is_none());
+        assert!(checked_reference_target_id("p\u{0001}1").is_none());
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let key = reference_key("r1", 4, "person", "p1", nonce).expect("reference key");
+        let other = reference_key("r1", 4, "expense", "p1", nonce).expect("other key");
+        assert!(valid_command_key(&key));
+        assert_ne!(key, other);
+        assert!(reference_key("r1", 4, "person", "p1", "short").is_none());
+        assert!(reference_key("r1", 4, "record", "p1", nonce).is_none());
+    }
+
+    #[test]
+    fn http_references_list_parses_and_stays_local_on_bad_input() {
+        let gate = RefGate::new(REF_FACTS, REF_ROWS, REF_RECEIPT);
+        let rows = run(ref_port(gate.clone()).references_kind("request", "r1"))
+            .expect("references list");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].target_module, "person");
+        assert_eq!(rows[0].target_id, "p1");
+        assert_eq!(rows[1].target_module, "expense");
+        assert_eq!(rows[1].target_id, "e9");
+        let calls = gate.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/references/r1"
+        );
+        let gate = RefGate::new(REF_FACTS, "{}", REF_RECEIPT);
+        let err = run(ref_port(gate).references_kind("request", "r1"))
+            .expect_err("missing rows array");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed record references in Legal response".into())
+        );
+        let gate = RefGate::new(REF_FACTS, r#"[{"target_module":"person"}]"#, REF_RECEIPT);
+        let err = run(ref_port(gate).references_kind("request", "r1"))
+            .expect_err("missing target id");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed record references in Legal response".into())
+        );
+        let gate = RefGate::new(REF_FACTS, REF_ROWS, REF_RECEIPT);
+        let err = run(ref_port(gate.clone()).references_kind("record", "r1"))
+            .expect_err("bad kind");
+        assert_eq!(
+            err,
+            LegalError::Invalid("unsupported legal kind: record".into())
+        );
+        assert_eq!(gate.calls().len(), 0);
+        let err = run(ref_port(gate.clone()).references_kind("request", ""))
+            .expect_err("empty id");
+        assert_eq!(err, LegalError::Invalid("record id is required".into()));
+        assert_eq!(gate.calls().len(), 0);
+    }
+
+    #[test]
+    fn http_reference_exact_posts_receipt_and_replays() {
+        let gate = RefGate::new(REF_FACTS, REF_ROWS, REF_RECEIPT);
+        let port = ref_port(gate.clone());
+        let done = run(port.reference_exact(
+            "request",
+            "r1",
+            "person",
+            "p1",
+            4,
+            &held_reference_key(),
+        ))
+        .expect("reference receipt");
+        assert_eq!(done.id, "r1");
+        assert_eq!(done.version, 5);
+        assert_eq!(done.target_kind, "person");
+        assert_eq!(done.target_id, "p1");
+        let posts = gate.posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            posts[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/references/commands"
+        );
+        let sent: Value = serde_json::from_str(&posts[0].3).expect("sent body");
+        assert_eq!(sent["id"], "r1");
+        assert_eq!(sent["expectedVersion"], 4);
+        assert_eq!(sent["targetKind"], "person");
+        assert_eq!(sent["targetId"], "p1");
+        let key_header = posts[0]
+            .2
+            .iter()
+            .find(|(name, _)| name == "idempotency-key")
+            .map(|(_, value)| value.as_str());
+        assert_eq!(key_header, Some(held_reference_key().as_str()));
+        let replay = run(port.reference_exact(
+            "request",
+            "r1",
+            "person",
+            "p1",
+            4,
+            &held_reference_key(),
+        ))
+        .expect("reference replay");
+        assert_eq!(replay, done);
+        assert_eq!(gate.posts().len(), 2);
+    }
+
+    #[test]
+    fn http_reference_exact_validation_unexpected_and_people_denial() {
+        let gate = RefGate::new(REF_FACTS, REF_ROWS, REF_RECEIPT);
+        let err = run(ref_port(gate.clone()).reference_exact(
+            "request",
+            "r1",
+            "record",
+            "p1",
+            4,
+            &held_reference_key(),
+        ))
+        .expect_err("bad target kind");
+        assert_eq!(err, LegalError::Invalid("choose a reference type".into()));
+        assert_eq!(gate.calls().len(), 0);
+        let err = run(ref_port(gate.clone()).reference_exact(
+            "request",
+            "r1",
+            "person",
+            " ",
+            4,
+            &held_reference_key(),
+        ))
+        .expect_err("empty target");
+        assert_eq!(
+            err,
+            LegalError::Invalid("enter the referenced record ID".into())
+        );
+        assert_eq!(gate.calls().len(), 0);
+        let err = run(ref_port(gate.clone()).reference_exact(
+            "request",
+            "r1",
+            "person",
+            "p1",
+            0,
+            &held_reference_key(),
+        ))
+        .expect_err("bad version");
+        assert_eq!(
+            err,
+            LegalError::Invalid("check this record before trying again".into())
+        );
+        assert_eq!(gate.calls().len(), 0);
+        let err = run(ref_port(gate.clone()).reference_exact(
+            "request",
+            "r1",
+            "person",
+            "p1",
+            4,
+            "short",
+        ))
+        .expect_err("bad key");
+        assert_eq!(err, LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        assert_eq!(gate.calls().len(), 0);
+        let gate = RefGate::new(
+            REF_FACTS,
+            REF_ROWS,
+            r#"{"data":{"id":"r1","version":9}}"#,
+        );
+        let err = run(ref_port(gate).reference_exact(
+            "request",
+            "r1",
+            "person",
+            "p1",
+            4,
+            &held_reference_key(),
+        ))
+        .expect_err("unexpected version");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("unexpected Legal reference response".into())
+        );
+        let gate = RefGate::denied_people();
+        let err = run(ref_port(gate.clone()).reference_exact(
+            "request",
+            "r1",
+            "person",
+            "p1",
+            4,
+            &held_reference_key(),
+        ))
+        .expect_err("people denied");
+        assert_eq!(
+            err,
+            LegalError::Invalid("Your selected role cannot read people records.".into())
+        );
+        assert_eq!(gate.posts().len(), 1);
+    }
+
+    #[test]
+    fn http_reference_kind_facts_then_post_and_edit_denial() {
+        let gate = RefGate::new(REF_FACTS, REF_ROWS, REF_RECEIPT);
+        let done = run(ref_port(gate.clone()).reference_kind("request", "r1", "expense", "e9"))
+            .expect("reference kind receipt");
+        assert_eq!(done.version, 5);
+        assert_eq!(done.target_kind, "expense");
+        let calls = gate.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/legal/records/r1"));
+        assert_eq!(calls[1].0, "POST");
+        assert!(calls[1].1.ends_with("/legal/references/commands"));
+        let denied_facts = REF_FACTS.replace(r#""can_edit":true"#, r#""can_edit":false"#);
+        let gate = RefGate::new(&denied_facts, REF_ROWS, REF_RECEIPT);
+        let err = run(ref_port(gate.clone()).reference_kind("request", "r1", "expense", "e9"))
+            .expect_err("edit denied");
+        assert_eq!(
+            err,
+            LegalError::Invalid("your role cannot add a reference to this record".into())
+        );
+        assert_eq!(gate.posts().len(), 0);
+        assert_eq!(gate.calls().len(), 1);
+    }
+
+    #[test]
+    fn mock_default_reference_fails_closed() {
+        struct Stub;
+        impl LegalPort for Stub {
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Unavailable("stub".into())) })
+            }
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = Stub;
+        let err = run(stub.references_kind("request", "r1")).expect_err("default references");
+        assert_eq!(
+            err,
+            LegalError::Invalid("record references are unavailable".into())
+        );
+        let err = run(stub.reference_kind("request", "r1", "person", "p1"))
+            .expect_err("default reference");
+        assert_eq!(
+            err,
+            LegalError::Invalid("record references are unavailable".into())
+        );
+        let err = run(stub.reference_exact("request", "r1", "person", "p1", 4, "held"))
+            .expect_err("default exact reference");
+        assert_eq!(
+            err,
+            LegalError::Invalid("record references are unavailable".into())
+        );
+    }
+
+    fn approval_body() -> String {
+        r#"{"data":{"instance":{"id":"ap1","state":"pending","current_step":0},"steps":[{"ordinal":0,"approver_user_id":"u9","state":"pending"},{"ordinal":1,"approver_user_id":"u8","state":"waiting"}],"history":[{"action":"reroute","actor_user_id":"u1","approver_user_id":"u9","previous_approver_user_id":"u7","reason":"Reviewer unavailable","reviewed_version":3}]}}"#
+            .to_owned()
+    }
+
+    #[test]
+    fn approval_keys_people_and_decisions_mirror_server_rules() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let reason = "Open an independent approval route.";
+        let signers = vec!["s1".to_owned(), "s2".to_owned()];
+        let approvers = vec!["a1".to_owned()];
+        assert_eq!(
+            checked_approval_people(&[" s1 ".to_owned()], 20),
+            Some(vec!["s1".to_owned()])
+        );
+        assert!(checked_approval_people(&[], 20).is_none());
+        assert!(checked_approval_people(&["s1".to_owned(), "s1".to_owned()], 20).is_none());
+        assert!(checked_approval_people(&vec!["s1".to_owned(); 21], 20).is_none());
+        assert!(checked_approval_people(&vec!["a1".to_owned(); 11], 10).is_none());
+        assert!(checked_approval_people(&["x".repeat(201)], 20).is_none());
+        assert!(checked_approval_people(&["s\u{0001}1".to_owned()], 20).is_none());
+        assert!(approval_openable_state("draft"));
+        assert!(approval_openable_state("review"));
+        assert!(approval_openable_state("approval"));
+        assert!(!approval_openable_state("active"));
+        assert!(valid_approval_decision("approve"));
+        assert!(valid_approval_decision("revise"));
+        assert!(valid_approval_decision("reject"));
+        assert!(!valid_approval_decision("accept"));
+        assert!(approval_decision_state("approve", "approval"));
+        assert!(approval_decision_state("approve", "approved"));
+        assert!(!approval_decision_state("approve", "draft"));
+        assert!(approval_decision_state("revise", "draft"));
+        assert!(approval_decision_state("reject", "rejected"));
+        let open = approval_open_key("c1", 2, "doc1", &signers, &approvers, reason, nonce)
+            .expect("open key");
+        let decide = approval_decide_key("c1", 2, "approve", reason, nonce).expect("decide key");
+        let reroute =
+            approval_reroute_key("c1", 2, "a2", reason, nonce).expect("reroute key");
+        assert!(valid_command_key(&open));
+        assert!(valid_command_key(&decide));
+        assert!(valid_command_key(&reroute));
+        assert_ne!(open, decide);
+        assert_ne!(decide, reroute);
+        let other = approval_open_key(
+            "c1",
+            2,
+            "doc1",
+            &signers,
+            &approvers,
+            reason,
+            "fedcba9876543210fedcba9876543210",
+        )
+        .expect("other open key");
+        assert_ne!(open, other);
+        assert!(approval_open_key("c1", 2, "doc1", &signers, &approvers, reason, "short").is_none());
+        assert!(approval_open_key("c1", 2, "doc1", &[], &approvers, reason, nonce).is_none());
+        assert!(approval_decide_key("c1", 2, "accept", reason, nonce).is_none());
+        assert!(approval_decide_key("c1", 2, "approve", "ab", nonce).is_none());
+        assert!(approval_reroute_key("c1", 2, " ", reason, nonce).is_none());
+    }
+
+    #[test]
+    fn http_approval_read_parses_and_rejects_malformed() {
+        let dual = Dual::new(&approval_body(), "{}");
+        let state = run(dual_port(dual.clone()).approval_kind("contract", "c1"))
+            .expect("approval state")
+            .expect("route present");
+        assert_eq!(state.instance_id, "ap1");
+        assert_eq!(state.instance_state, "pending");
+        assert!(state.pending());
+        assert_eq!(state.current_step, 0);
+        assert_eq!(state.steps.len(), 2);
+        assert_eq!(state.steps[0].approver_id, "u9");
+        assert_eq!(state.steps[1].ordinal, 1);
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.history[0].action, "reroute");
+        assert_eq!(state.history[0].previous_approver_id, "u7");
+        let calls = dual.calls();
+        assert!(calls[0].1.ends_with("/legal/approval/c1"));
+        let empty = Dual::new(
+            r#"{"data":{"instance":null,"steps":[],"history":[]}}"#,
+            "{}",
+        );
+        let none = run(dual_port(empty).approval_kind("contract", "c1"))
+            .expect("empty route")
+            .expect("empty state");
+        assert_eq!(none.instance_id, "");
+        assert_eq!(none.instance_state, "");
+        assert!(!none.pending());
+        let malformed = approval_body().replace("\"current_step\":0", "\"currentStep\":0");
+        let dual = Dual::new(&malformed, "{}");
+        let err = run(dual_port(dual).approval_kind("contract", "c1"))
+            .expect_err("malformed route");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed approval route in Legal response".into())
+        );
+        let dual = Dual::new(&approval_body(), "{}");
+        let err = run(dual_port(dual.clone()).approval_kind("matter", "c1"))
+            .expect_err("contract kind required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("approvals belong to contracts".into())
+        );
+        assert!(dual.calls().is_empty());
+    }
+
+    #[test]
+    fn http_approval_open_exact_posts_and_reads_receipt() {
+        let reason = "Open an independent approval route.";
+        let signers = vec!["s1".to_owned()];
+        let approvers = vec!["a1".to_owned()];
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let key = approval_open_key("c1", 2, "doc1", &signers, &approvers, reason, nonce)
+            .expect("open key");
+        let receipt = r#"{"data":{"id":"c1","version":3,"state":"approval"}}"#;
+        let rec = Rec::new(200, receipt);
+        let done = run(port(rec.clone()).approval_open_exact(
+            "contract", "c1", "doc1", &signers, &approvers, reason, 2, "draft", &key,
+        ))
+        .expect("open receipt");
+        assert_eq!(done.version, 3);
+        assert_eq!(done.state, "approval");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/legal/commands"));
+        assert!(calls[0].3.contains(r#""action":"approval.open""#));
+        assert!(calls[0].3.contains(r#""documentId":"doc1""#));
+        assert!(calls[0].3.contains(r#""signerIds":["s1"]"#));
+        assert!(calls[0].3.contains(r#""approverIds":["a1"]"#));
+        let http = port(rec.clone());
+        let err = run(http.approval_open_exact(
+            "matter", "c1", "doc1", &signers, &approvers, reason, 2, "draft", &key,
+        ))
+        .expect_err("contract kind required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("approvals belong to contracts".into())
+        );
+        let err = run(http.approval_open_exact(
+            "contract", "c1", " ", &signers, &approvers, reason, 2, "draft", &key,
+        ))
+        .expect_err("document required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("select a document from this contract".into())
+        );
+        let dup = vec!["s1".to_owned(), "s1".to_owned()];
+        let err = run(http.approval_open_exact(
+            "contract", "c1", "doc1", &dup, &approvers, reason, 2, "draft", &key,
+        ))
+        .expect_err("unique signers required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("choose between 1 and 20 unique current signers".into())
+        );
+        let many = vec!["a1".to_owned(); 11];
+        let err = run(http.approval_open_exact(
+            "contract", "c1", "doc1", &signers, &many, reason, 2, "draft", &key,
+        ))
+        .expect_err("bounded approvers required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("choose between 1 and 10 unique current approvers".into())
+        );
+        let err = run(http.approval_open_exact(
+            "contract", "c1", "doc1", &signers, &approvers, "ab", 2, "draft", &key,
+        ))
+        .expect_err("reason required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        );
+        let err = run(http.approval_open_exact(
+            "contract", "c1", "doc1", &signers, &approvers, reason, 2, "active", &key,
+        ))
+        .expect_err("stale state");
+        assert_eq!(
+            err,
+            LegalError::Invalid("check this record before trying again".into())
+        );
+        let err = run(http.approval_open_exact(
+            "contract", "c1", "doc1", &signers, &approvers, reason, 2, "draft", "held",
+        ))
+        .expect_err("bad key");
+        assert_eq!(
+            err,
+            LegalError::Unavailable(
+                "secure request key is unavailable; reload the page, then try again".into()
+            )
+        );
+        assert_eq!(rec.calls().len(), 1);
+        let bad = Rec::new(
+            200,
+            r#"{"data":{"id":"c1","version":9,"state":"approval"}}"#,
+        );
+        let err = run(port(bad).approval_open_exact(
+            "contract", "c1", "doc1", &signers, &approvers, reason, 2, "draft", &key,
+        ))
+        .expect_err("unexpected receipt");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("unexpected Legal approval response".into())
+        );
+        let denied = Rec::new(
+            403,
+            r#"{"error":{"code":"LEGAL_APPROVAL_STATE","message":"Return this contract to draft before opening a new approval."}}"#,
+        );
+        let err = run(port(denied).approval_open_exact(
+            "contract", "c1", "doc1", &signers, &approvers, reason, 2, "draft", &key,
+        ))
+        .expect_err("state denied");
+        assert_eq!(err, LegalError::Forbidden);
+    }
+
+    #[test]
+    fn http_approval_decide_and_reroute_exact_receipts() {
+        let reason = "Current reviewer approves this locked version.";
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let decide_key = approval_decide_key("c1", 2, "approve", reason, nonce).expect("decide key");
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"c1","version":3,"state":"approval"}}"#,
+        );
+        let done = run(port(rec.clone()).approval_decide_exact(
+            "contract", "c1", "approve", reason, 2, "approval", &decide_key,
+        ))
+        .expect("decide receipt");
+        assert_eq!(done.state, "approval");
+        let calls = rec.calls();
+        assert!(calls[0].3.contains(r#""action":"approval.decide""#));
+        assert!(calls[0].3.contains(r#""decision":"approve""#));
+        let revise_key = approval_decide_key("c1", 2, "revise", reason, nonce).expect("revise key");
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"c1","version":3,"state":"draft"}}"#,
+        );
+        let done = run(port(rec).approval_decide_exact(
+            "contract", "c1", "revise", reason, 2, "approval", &revise_key,
+        ))
+        .expect("revise receipt");
+        assert_eq!(done.state, "draft");
+        let http = port(Rec::new(200, "{}"));
+        let err = run(http.approval_decide_exact(
+            "contract", "c1", "accept", reason, 2, "approval", &decide_key,
+        ))
+        .expect_err("decision required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("choose approve, revise or reject".into())
+        );
+        let err = run(http.approval_decide_exact(
+            "contract", "c1", "approve", reason, 2, "draft", &decide_key,
+        ))
+        .expect_err("pending state required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("check this record before trying again".into())
+        );
+        let wrong = Rec::new(
+            200,
+            r#"{"data":{"id":"c1","version":3,"state":"draft"}}"#,
+        );
+        let err = run(port(wrong).approval_decide_exact(
+            "contract", "c1", "approve", reason, 2, "approval", &decide_key,
+        ))
+        .expect_err("unexpected decide receipt");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("unexpected Legal approval response".into())
+        );
+        let denied = Rec::new(
+            403,
+            r#"{"error":{"code":"LEGAL_APPROVER","message":"This decision is assigned to another reviewer."}}"#,
+        );
+        let err = run(port(denied).approval_decide_exact(
+            "contract", "c1", "approve", reason, 2, "approval", &decide_key,
+        ))
+        .expect_err("assigned reviewer only");
+        assert_eq!(err, LegalError::Forbidden);
+        let reroute_key =
+            approval_reroute_key("c1", 2, "a2", reason, nonce).expect("reroute key");
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"c1","version":3,"state":"approval"}}"#,
+        );
+        let done = run(port(rec.clone()).approval_reroute_exact(
+            "contract", "c1", "a2", reason, 2, "approval", &reroute_key,
+        ))
+        .expect("reroute receipt");
+        assert_eq!(done.state, "approval");
+        let calls = rec.calls();
+        assert!(calls[0].3.contains(r#""action":"approval.reroute""#));
+        assert!(calls[0].3.contains(r#""approverId":"a2""#));
+        let err = run(port(Rec::new(200, "{}")).approval_reroute_exact(
+            "contract", "c1", " ", reason, 2, "approval", &reroute_key,
+        ))
+        .expect_err("replacement required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("choose a replacement reviewer".into())
+        );
+    }
+
+    #[test]
+    fn http_approval_kind_round_trips_and_state_gates() {
+        let reason = "Open an independent approval route.";
+        let signers = vec!["s1".to_owned()];
+        let approvers = vec!["a1".to_owned()];
+        let draft = activity_body("active")
+            .replace("\"kind\":\"matter\"", "\"kind\":\"contract\"")
+            .replace(
+                "\"owner_id\":\"u1\",\"state\":\"active\"",
+                "\"owner_id\":\"u1\",\"state\":\"draft\"",
+            );
+        let receipt = r#"{"data":{"id":"m1","version":5,"state":"approval"}}"#;
+        let dual = Dual::new(&draft, receipt);
+        let done = run(dual_port(dual.clone()).approval_open_kind(
+            "contract", "m1", "doc1", &signers, &approvers, reason,
+        ))
+        .expect("open kind receipt");
+        assert_eq!(done.version, 5);
+        assert_eq!(done.state, "approval");
+        let calls = dual.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2].0, "POST");
+        let dual = Dual::new(&draft, receipt);
+        let err = run(dual_port(dual.clone()).approval_open_kind(
+            "contract", "m1", "docX", &signers, &approvers, reason,
+        ))
+        .expect_err("document must belong to contract");
+        assert_eq!(
+            err,
+            LegalError::Invalid("select a document from this contract".into())
+        );
+        assert_eq!(dual.calls().iter().filter(|call| call.0 == "POST").count(), 0);
+        let active = activity_body("active").replace(
+            "\"kind\":\"matter\"",
+            "\"kind\":\"contract\"",
+        );
+        let dual = Dual::new(&active, receipt);
+        let err = run(dual_port(dual.clone()).approval_open_kind(
+            "contract", "m1", "doc1", &signers, &approvers, reason,
+        ))
+        .expect_err("openable state required");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "return this contract to draft, review or approval before opening an approval route"
+                    .into()
+            )
+        );
+        assert_eq!(dual.calls().iter().filter(|call| call.0 == "POST").count(), 0);
+        let pending = activity_body("active")
+            .replace("\"kind\":\"matter\"", "\"kind\":\"contract\"")
+            .replace(
+                "\"owner_id\":\"u1\",\"state\":\"active\"",
+                "\"owner_id\":\"u1\",\"state\":\"approval\"",
+            );
+        let dual = Dual::new(
+            &pending,
+            r#"{"data":{"id":"m1","version":5,"state":"draft"}}"#,
+        );
+        let done = run(dual_port(dual.clone()).approval_decide_kind(
+            "contract", "m1", "revise", reason,
+        ))
+        .expect("revise kind receipt");
+        assert_eq!(done.state, "draft");
+        let dual = Dual::new(&pending, receipt);
+        let done = run(dual_port(dual.clone()).approval_reroute_kind(
+            "contract", "m1", "a2", reason,
+        ))
+        .expect("reroute kind receipt");
+        assert_eq!(done.state, "approval");
+        let dual = Dual::new(&draft, receipt);
+        let err = run(dual_port(dual.clone()).approval_decide_kind(
+            "contract", "m1", "approve", reason,
+        ))
+        .expect_err("pending decision required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("this contract has no pending approval decision".into())
+        );
+        assert_eq!(dual.calls().iter().filter(|call| call.0 == "POST").count(), 0);
+    }
+
+    #[test]
+    fn mock_default_approval_fails_closed() {
+        struct Stub;
+        impl LegalPort for Stub {
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Unavailable("stub".into())) })
+            }
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = Stub;
+        let signers = vec!["s1".to_owned()];
+        let approvers = vec!["a1".to_owned()];
+        let reason = "Open an independent approval route.";
+        let err = run(stub.approval_kind("contract", "c1")).expect_err("default route read");
+        assert_eq!(
+            err,
+            LegalError::Invalid("contract approvals are unavailable".into())
+        );
+        let err = run(stub.approval_open_kind("contract", "c1", "doc1", &signers, &approvers, reason))
+            .expect_err("default open");
+        assert_eq!(
+            err,
+            LegalError::Invalid("contract approvals are unavailable".into())
+        );
+        let err = run(stub.approval_open_exact(
+            "contract", "c1", "doc1", &signers, &approvers, reason, 2, "draft", "held",
+        ))
+        .expect_err("default open exact");
+        assert_eq!(
+            err,
+            LegalError::Invalid("contract approvals are unavailable".into())
+        );
+        let err = run(stub.approval_decide_kind("contract", "c1", "approve", reason))
+            .expect_err("default decide");
+        assert_eq!(
+            err,
+            LegalError::Invalid("contract approvals are unavailable".into())
+        );
+        let err = run(stub.approval_reroute_exact(
+            "contract", "c1", "a2", reason, 2, "approval", "held",
+        ))
+        .expect_err("default reroute exact");
+        assert_eq!(
+            err,
+            LegalError::Invalid("contract approvals are unavailable".into())
+        );
     }
 }
