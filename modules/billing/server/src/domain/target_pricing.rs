@@ -1,7 +1,7 @@
 //! Pure integer-only Billing target rating math. This mirrors the installed
 //! TypeScript pricing port; it performs no provider, purchase, invoice or
 //! assignment action and is not a target-period authority.
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
 pub const MAX_SAFE_INTEGER: i128 = 9_007_199_254_740_991;
 const GB: i128 = 1_000_000_000;
@@ -39,7 +39,14 @@ pub struct SeatRating {
 }
 
 fn error(code: &'static str) -> BusinessError {
-    BusinessError::invalid(code, "The target billing source is invalid.")
+    if matches!(code, "INVALID_BILLING_MONTH" | "INVALID_TARGET_RATE") {
+        return BusinessError::invalid(code, "The target billing source is invalid.");
+    }
+    BusinessError::new(
+        FailureKind::Unavailable,
+        code,
+        "The target billing source is invalid.",
+    )
 }
 
 fn integer(value: i64, code: &'static str) -> Result<i128, BusinessError> {
@@ -433,5 +440,18 @@ mod tests {
             format!("BIG:{}", seats.active_seat_milliseconds)
         );
         assert_eq!(ts["seats"]["amountSatang"], seats.amount_satang);
+    }
+
+    #[test]
+    fn pricing_client_input_errors_are_invalid_and_source_errors_are_unavailable() {
+        let error = month_bounds("2026-13").unwrap_err();
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "INVALID_BILLING_MONTH");
+        let error = round_satang(-1, 1).unwrap_err();
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "INVALID_TARGET_RATE");
+        let error = round_satang(i64::MAX as i128, 1).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "TARGET_CHARGE_OUT_OF_RANGE");
     }
 }

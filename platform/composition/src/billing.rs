@@ -55,7 +55,7 @@ use erpx_billing_server::public::retry_job_http::{
     BillingRetryJobHttpBackend, BillingRetryJobHttpFuture, BillingRetryJobHttpRequest,
     BillingRetryJobHttpResponse,
 };
-use erpx_billing_server::public::target::read_target_billing_period;
+use erpx_billing_server::public::target::{PgTargetBillingRepository, read_target_billing_period};
 use erpx_billing_server::public::target_approve_http::{
     BillingApproveTargetHttpBackend, BillingApproveTargetHttpFuture,
     BillingApproveTargetHttpRequest, BillingApproveTargetHttpResponse,
@@ -74,7 +74,7 @@ use erpx_billing_server::public::target_provider_http::{
     BillingTargetProviderHttpBackend, BillingTargetProviderHttpFuture,
     BillingTargetProviderHttpRequest, BillingTargetProviderHttpResponse,
 };
-use erpx_billing_server::public::target_rate_command::{RateTarget, execute_rate_target};
+use erpx_billing_server::public::target_rate_command::{RateTarget, execute_rate_target_with};
 use erpx_billing_server::public::target_rate_http::{
     BillingRateTargetHttpBackend, BillingRateTargetHttpFuture, BillingRateTargetHttpRequest,
     BillingRateTargetHttpResponse,
@@ -728,7 +728,18 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                         current.require_permission("records.read")?;
                         let now = clock.now();
                         let actor = billing_actor(current, connection, now).await?;
-                        execute_rate_target(connection, &actor, &holding, &command, now).await?;
+                        let entitled = !actor.platform
+                            && actor.role == "holding_owner"
+                            && actor.holding_id.as_ref() == Some(&holding);
+                        let proof = PgTargetBillingRepository::license_proof(
+                            actor.user_id.clone(),
+                            holding.clone(),
+                            entitled,
+                        );
+                        let mut repository =
+                            PgTargetBillingRepository::new_with_license_proof(connection, proof);
+                        execute_rate_target_with(&actor, &holding, &command, &mut repository, now)
+                            .await?;
                         Ok(BillingHttpResponse {
                             data: serde_json::json!({"ok": true}),
                             context: actor_context(&actor, &holding)?,

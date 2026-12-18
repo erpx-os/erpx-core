@@ -12,7 +12,7 @@ use crate::domain::target::{
     TargetBillingPeriodView,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis, UserId};
 use sqlx::{Connection, PgConnection, Row};
 use std::future::Future;
 
@@ -123,13 +123,45 @@ fn statement(
     })
 }
 
+pub struct LicenseProof {
+    actor_user_id: UserId,
+    holding_id: HoldingId,
+    entitled: bool,
+}
+
 pub struct PgTargetBillingRepository<'c> {
     connection: &'c mut PgConnection,
+    license_proof: Option<LicenseProof>,
 }
 
 impl<'c> PgTargetBillingRepository<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            license_proof: None,
+        }
+    }
+
+    pub fn license_proof(
+        actor_user_id: UserId,
+        holding_id: HoldingId,
+        entitled: bool,
+    ) -> LicenseProof {
+        LicenseProof {
+            actor_user_id,
+            holding_id,
+            entitled,
+        }
+    }
+
+    pub fn new_with_license_proof(
+        connection: &'c mut PgConnection,
+        proof: LicenseProof,
+    ) -> Self {
+        Self {
+            connection,
+            license_proof: Some(proof),
+        }
     }
 }
 
@@ -645,6 +677,25 @@ async fn serializable(
 impl crate::application::target_rate_command::RateTargetRepository
     for PgTargetBillingRepository<'_>
 {
+    fn license_entitled<'a>(
+        &'a mut self,
+        actor: &'a crate::domain::actor::BillingActor,
+        target: &'a HoldingId,
+    ) -> crate::application::BillingFuture<'a, bool, Self::Error> {
+        Box::pin(async move {
+            serializable(&mut *self.connection).await?;
+            Ok(match &self.license_proof {
+                Some(proof) => {
+                    proof.entitled
+                        && proof.actor_user_id == actor.user_id
+                        && proof.holding_id == *target
+                        && actor.holding_id.as_ref() == Some(target)
+                }
+                None => false,
+            })
+        })
+    }
+
     fn record_rating_run<'a>(
         &'a mut self,
         draft: &'a crate::application::target_rate_command::RateTargetDraft,

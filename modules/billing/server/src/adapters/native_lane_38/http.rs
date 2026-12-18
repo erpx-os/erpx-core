@@ -9,7 +9,8 @@ use super::application::{
 };
 use super::domain::{
     CommercialPointInput, CommercialSearchInput, MetricProjectionInput, OverduePointInput,
-    OverdueSearchInput, invalid,
+    OverdueSearchInput, invalid, validate_commercial_point, validate_commercial_search,
+    validate_metric_projection, validate_overdue_point, validate_overdue_search,
 };
 use super::postgres::{PgBillingEvidenceRead, PgBillingMetricRead, PgBillingWatermarkRead};
 use erpx_platform_runtime_server::public::http_support::{
@@ -354,6 +355,7 @@ async fn commercial_subscriptions(
             .ok_or_else(invalid)?
             .to_owned();
         let input: CommercialSearchInput = parse_body(request).await?;
+        validate_commercial_search(&input)?;
         let _ = (reader, &company, &input);
         Err(proof_required())
     }
@@ -382,6 +384,7 @@ async fn commercial_subscription(
             .ok_or_else(invalid)?
             .to_owned();
         let input: CommercialPointInput = parse_body(request).await?;
+        validate_commercial_point(&input)?;
         let _ = (reader, &company, &input);
         Err(proof_required())
     }
@@ -410,6 +413,7 @@ async fn overdue_invoices(
             .ok_or_else(invalid)?
             .to_owned();
         let input: OverdueSearchInput = parse_body(request).await?;
+        validate_overdue_search(&input)?;
         let _ = (reader, &company, &input);
         Err(proof_required())
     }
@@ -438,6 +442,7 @@ async fn overdue_invoice(
             .ok_or_else(invalid)?
             .to_owned();
         let input: OverduePointInput = parse_body(request).await?;
+        validate_overdue_point(&input)?;
         let _ = (reader, &company, &input);
         Err(proof_required())
     }
@@ -466,6 +471,7 @@ async fn metric_projection(
             .ok_or_else(invalid)?
             .to_owned();
         let input: MetricProjectionInput = parse_body(request).await?;
+        validate_metric_projection(&input)?;
         let _ = (reader, &company, &input);
         Err(proof_required())
     }

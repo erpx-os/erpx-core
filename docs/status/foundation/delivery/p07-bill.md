@@ -157,3 +157,88 @@ not run. Without `ERPX_BUN_BIN` set, the two oracle tests panic with
 "pinned Bun required: NotPresent" before any assertion; with it set they pass.
 No other billing or commercial test changed expectation for the new `local`
 arm, because no pre-existing fixture carried a `local` meter.
+
+## License gate fix (P07-BILL follow-up)
+
+Independent review found the `rate-target` license gate correctly placed but
+wired to nothing, and a blanket Invalid-to-Unavailable reclassification. Lead
+decisions and their current state:
+
+- **License-before-replay ordering stays.** The gate runs in
+  `execute_rate_target` before digest, locks and receipt replay
+  (`modules/billing/server/src/application/target_rate_command.rs:160`), so a
+  revoked actor cannot replay a stored receipt. This ordering is kept even
+  though the entitlement source below is an administrator derivation, not a
+  separate license record.
+- **Approve-target gets no license gate in this slice.** Approval already
+  requires the platform-admin cost-command gate and refuses every assignment
+  whose mode is not `sandbox_invoice`
+  (`modules/billing/server/src/application/approve_target.rs:461`), so only a
+  sandbox-labelled month can be approved. Residual risk: if a production
+  (non-sandbox) assignment mode is ever approved through this path, no license
+  check stands in front of it; the gate must be revisited before any
+  production mode is enabled here.
+- **Entitlement source: administrator derivation (lead decision 2026-12-19).**
+  The gate message requires an "automation creator or administrator license
+  entitlement" (`modules/billing/server/src/domain/target_rate_command.rs:93`),
+  but no record, port or catalogue entry defines a separate license: the
+  Commercial catalogue (`modules/commercial/server/resources/packages.v1.json`)
+  has no billing product and no automation/license capability, and the Billing
+  actor has no Company dimension (`modules/billing/server/src/domain/actor.rs:11`).
+  Per the lead decision, entitlement is derived NOW from the administrator
+  actor: composition issues the proof only after the existing session
+  Holding+Company scope check (`platform/composition/src/billing.rs:723`) and
+  derives `entitled` from the actor's real role at
+  `platform/composition/src/billing.rs:731` (non-platform `holding_owner` with
+  `actor.holding_id` equal to the target Holding). The role source is
+  `WorkAssignmentFact.role`
+  (`modules/identity-access/server/src/domain/work_context.rs:85`) via
+  `CurrentWorkSelection.assignment()` (`work_context.rs:136-138`), copied onto
+  `BillingActor.role` by `billing_actor`
+  (`platform/composition/src/billing.rs:304`; the platform branch reads
+  `platform_assignments.role` at `platform/composition/src/billing.rs:287`).
+  No first-admin flag exists on the work context: the first administrator is a
+  bootstrap-CLI identity (`products/account/ui/src/port.rs:1121-1128`), not a
+  role on the actor, so it is not used. Composition passes a proof value
+  `LicenseProof { actor_user_id, holding_id, entitled }`
+  (`modules/billing/server/src/adapters/target.rs:126`) built by
+  `PgTargetBillingRepository::license_proof` (`target.rs:145`) into the renamed
+  constructor `new_with_license_proof` (`target.rs:153`);
+  `license_entitled` (`target.rs:680`, match at `target.rs:687`) returns true
+  only when the serializable transaction holds, a proof is present, `entitled`
+  is set, and the proof actor and Holding match the presented actor and target
+  — absent or mismatched proof stays fail-closed with `LICENSE_REQUIRED`. The
+  bare-bool constructor `new_with_license_entitlement` stays removed; the
+  proof-less `new` constructor is retained for the period read and approve
+  wrappers and remains denied at the gate. The automation-creator capability
+  is the recorded future source: no capability code exists yet (Commercial has
+  generic package-grant machinery reading `company_package_grants` at
+  `modules/commercial/server/src/adapters/capability_decision_postgres.rs:221`,
+  but no capability code names this license), so no capability is mapped now.
+  Integration: the allowed/replay/held/stale/cross expectations in
+  `rate_target_appends_runs_and_replaces_only_unapproved_periods` now run
+  through the administrator proof (`run_rate_administrator`,
+  `tests/integration/billing/rust-billing-postgres.test.rs:182`) with every
+  expectation verbatim; the platform case still fails `FORBIDDEN` from
+  `require_target_command` before the license gate; the unentitled case
+  (`rate_target_without_license_entitlement_is_denied_without_run_or_receipt`,
+  `tests/integration/billing/rust-billing-postgres.test.rs:2500`) stays on the
+  proof-less path and proves zero rating-run/receipt rows and no version
+  change. Residual risk: a Holding owner who passes `require_target_command`
+  (`modules/billing/server/src/domain/actor.rs:146`) is entitled by this
+  derivation, so the gate currently separates proof-bearing composition calls
+  from proof-less ones rather than consulting a license record; re-point the
+  derivation at the automation-creator capability when that code lands.
+- **Error narrowing.** `INVALID_BILLING_MONTH` and `INVALID_TARGET_RATE`
+  (client input) now return Invalid/422 consistently
+  (`modules/billing/server/src/domain/target_pricing.rs:41`); source-invalid
+  errors stay Unavailable/503, and the approve HTTP test expectation is back
+  to 422. The `number()` 2^53 tightening in
+  `modules/billing/server/src/domain/target.rs` is kept unchanged.
+
+Next action for the lead: verify with cargo (billing server and composition
+checks/tests, plus the PostgreSQL integration suite under
+`ERPX_TEST_ADMIN_URL`) that the administrator-proof path passes the retained
+expectations, then re-point the derivation at the automation-creator
+capability when capability code exists, and revisit the approve-target gate
+before any production assignment mode is approved through that path.

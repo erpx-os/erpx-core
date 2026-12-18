@@ -9,20 +9,22 @@ use crate::domain::target_pricing::{
     MAX_SAFE_INTEGER, TargetPrice, month_bounds, rate_target_ai, rate_target_base,
     rate_target_seats, rate_target_storage, target_service_window, union_seat_intervals,
 };
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn source_invalid() -> BusinessError {
-    BusinessError::invalid(
+    BusinessError::new(
+        FailureKind::Unavailable,
         "BILLING_TARGET_SOURCE_INVALID",
         "The Billing target source is invalid.",
     )
 }
 
 fn invalid_number() -> BusinessError {
-    BusinessError::invalid(
+    BusinessError::new(
+        FailureKind::Unavailable,
         "INVALID_TARGET_NUMBER",
         "The Billing target number is not a safe integer.",
     )
@@ -38,7 +40,7 @@ fn number(value: &str) -> Result<i64, BusinessError> {
     if !parsed.is_finite()
         || parsed.fract() != 0.0
         || parsed < 0.0
-        || parsed > MAX_SAFE_INTEGER as f64
+        || parsed >= 9_007_199_254_740_992.0
     {
         return Err(invalid_number());
     }
@@ -2089,5 +2091,23 @@ process.stdout.write(JSON.stringify(outputs));"#;
             ]
         );
         assert_eq!(line.provider_units, Some(json!({"input": 100, "output": 50})));
+    }
+
+    #[test]
+    fn number_rejects_two_pow_53_and_source_errors_are_unavailable() {
+        assert_eq!(number("9007199254740991").unwrap(), 9_007_199_254_740_991);
+        let error = number("9007199254740992").unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "INVALID_TARGET_NUMBER");
+        let error = source_invalid();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "BILLING_TARGET_SOURCE_INVALID");
+        let mut source = ready_source();
+        source.rating_meters[2].quantity = "9007199254740992".into();
+        source.measured_meters[2].meter.quantity = "9007199254740992".into();
+        let (_, end) = month_bounds("2026-10").unwrap();
+        let error = calculate_target_period("h001", "2026-10", end, &source).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "INVALID_TARGET_NUMBER");
     }
 }

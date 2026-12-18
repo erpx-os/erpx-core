@@ -10,6 +10,8 @@ use erpx_billing_server::public::forecast_read::{
     billing_month, next_billing_month, read_seat_forecast_baseline, target_holding,
 };
 use erpx_billing_server::public::target_assignment::read_target_assignment;
+use erpx_billing_server::public::target::PgTargetBillingRepository;
+use erpx_billing_server::public::target_rate_command::execute_rate_target_with;
 use erpx_billing_server::public::workspace::{BillingActor, PgBillingWorkspace, billing_workspace};
 use erpx_platform_runtime_server::public::postgres::{
     DatabaseConfig, DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, PoolLimits,
@@ -177,6 +179,39 @@ async fn run_rate(
         .await
 }
 
+async fn run_rate_administrator(
+    pool: &DatabasePool,
+    actor: &BillingActor,
+    target: &HoldingId,
+    command: &erpx_billing_server::public::target_rate_command::RateTarget,
+    now: TimestampMillis,
+) -> Result<erpx_billing_server::public::cost::CommandReceipt, PgTransactionError<BusinessError>> {
+    let pool = pool.clone();
+    let actor = actor.clone();
+    let target = target.clone();
+    let command = command.clone();
+    PgUnitOfWork::new(pool)
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
+            let target = target.clone();
+            let command = command.clone();
+            Box::pin(async move {
+                let entitled = !actor.platform
+                    && actor.role == "holding_owner"
+                    && actor.holding_id.as_ref() == Some(&target);
+                let proof = PgTargetBillingRepository::license_proof(
+                    actor.user_id.clone(),
+                    target.clone(),
+                    entitled,
+                );
+                let mut repository =
+                    PgTargetBillingRepository::new_with_license_proof(connection, proof);
+                execute_rate_target_with(&actor, &target, &command, &mut repository, now).await
+            })
+        })
+        .await
+}
+
 fn record(key_value: &str, version: i64) -> BillingCostCommand {
     BillingCostCommand::Record(RecordCost {
         key: key(key_value),
@@ -196,7 +231,8 @@ fn record(key_value: &str, version: i64) -> BillingCostCommand {
 }
 
 async fn migrate(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::Control)
         .await
         .unwrap();
@@ -2324,7 +2360,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
             target_month: month.into(),
         };
         let h001 = HoldingId::new("h001").unwrap();
-        let first = run_rate(
+        let first = run_rate_administrator(
             &pool,
             &owner("h001"),
             &h001,
@@ -2364,7 +2400,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
                 .await
                 .unwrap();
         assert_eq!(version, 3);
-        let replay = run_rate(
+        let replay = run_rate_administrator(
             &pool,
             &owner("h001"),
             &h001,
@@ -2380,7 +2416,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
             .unwrap();
         assert_eq!(runs, 1);
 
-        let held = run_rate(
+        let held = run_rate_administrator(
             &pool,
             &owner("h001"),
             &h001,
@@ -2425,7 +2461,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
         .err()
         .expect("rate-target is a Holding-owner command");
         assert_eq!(business(denied).code, "FORBIDDEN");
-        let stale = run_rate(
+        let stale = run_rate_administrator(
             &pool,
             &owner("h001"),
             &h001,
@@ -2436,7 +2472,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
         .err()
         .expect("stale account version conflicts");
         assert_eq!(business(stale).code, "VERSION_CONFLICT");
-        let cross = run_rate(
+        let cross = run_rate_administrator(
             &pool,
             &owner("h002"),
             &HoldingId::new("h002").unwrap(),
@@ -2457,6 +2493,74 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
             .await
             .unwrap();
         assert_eq!(receipts, 2);
+    });
+}
+
+#[test]
+fn rate_target_without_license_entitlement_is_denied_without_run_or_receipt() {
+    with_database(|pool| async move {
+        migrate(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES \
+             ('h001','acme','Acme','write-h001','read-h001','files-h001','active');\
+             INSERT INTO billing_accounts(holding_id,version,customer_id,payment_mode,created_at) VALUES \
+             ('h001',2,'customer-1','manual',100);\
+             INSERT INTO billing_target_prices\
+             (id,effective_month,base_monthly_satang,included_original_bytes,storage_satang_per_gb_month,ai_markup_percent,created_at,created_by,seat_terms_status,included_seats,seat_monthly_satang,storage_allowance_mode,rating_enabled) VALUES \
+             ('price-1','2026-12',149000,20000000000,500,10,0,'fixture','defined',0,49900,'per_paid_seat_time',TRUE);\
+             INSERT INTO billing_target_assignments\
+             (holding_id,effective_month,price_id,mode,service_started_at,assigned_by,reason,created_at) VALUES \
+             ('h001','2027-01','price-1','shadow',1798736400000,'fixture','fixture',0);\
+             INSERT INTO billing_usage_snapshots\
+             (holding_id,month,snapshot_id,refreshed_at,source_count,ai_coverage,storage_coverage,unreconciled_originals,seat_coverage,seat_source_count) VALUES \
+             ('h001','2027-01','snap-1',100,0,'measured','measured',0,'measured',0);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        use erpx_billing_server::public::target_rate_command::RateTarget;
+        let owner = BillingActor {
+            user_id: UserId::new("owner").unwrap(),
+            assignment_id: AssignmentId::new("assignment").unwrap(),
+            holding_id: Some(HoldingId::new("h001").unwrap()),
+            platform: false,
+            role: "holding_owner".into(),
+            expires_at: None,
+        };
+        let command = RateTarget {
+            key: key("target:rate:unentitled"),
+            expected_version: 2,
+            reason: "Rated from reviewed target evidence".into(),
+            target_month: "2027-01".into(),
+        };
+        let denied = run_rate(
+            &pool,
+            &owner,
+            &HoldingId::new("h001").unwrap(),
+            &command,
+            TimestampMillis::new(1_802_667_600_000),
+        )
+        .await
+        .err()
+        .expect("rate-target without a license entitlement is denied");
+        assert_eq!(business(denied).code, "LICENSE_REQUIRED");
+        assert_eq!(
+            count(
+                &pool,
+                "billing_target_rating_runs",
+                "id='rating-target:rate:unentitled'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_receipts", "id='target:rate:unentitled'").await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=2").await,
+            1
+        );
     });
 }
 

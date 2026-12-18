@@ -4,7 +4,9 @@ use erpx_billing_server::public::workspace::{
     BillingFuture, BillingInvoiceView, BillingJobView, BillingLegacyView, BillingPeriodView,
     BillingPlanView, BillingWorkspaceRepository, WorkspaceRows, billing_workspace,
 };
-use erpx_platform_shared_server::public::{AssignmentId, BusinessError, HoldingId, TimestampMillis, UserId};
+use erpx_platform_shared_server::public::{
+    AssignmentId, BusinessError, HoldingId, TimestampMillis, UserId,
+};
 use sqlx::test_block_on;
 
 const NOW: TimestampMillis = TimestampMillis::new(1_800_000_000_000);
