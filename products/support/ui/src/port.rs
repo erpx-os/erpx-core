@@ -107,6 +107,28 @@ pub struct TicketDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketIncidentLink {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketClock {
+    pub state: String,
+    pub due_at: Option<i64>,
+    pub breached_at: Option<i64>,
+    pub timezone: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketContext {
+    pub incidents: Vec<TicketIncidentLink>,
+    pub clock: Option<TicketClock>,
+    pub now: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlaPolicyChoice {
     pub id: String,
     pub name: String,
@@ -1146,6 +1168,13 @@ pub trait SupportPort: Send + Sync {
         Box::pin(async move {
             Err(SupportError::Unavailable(
                 "ticket event history is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn ticket_context<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TicketContext>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "ticket context is unavailable in this port".into(),
             ))
         })
     }
@@ -2365,6 +2394,88 @@ fn detail_of(data: &Value) -> Result<TicketDetail, SupportError> {
         sla_policies,
         recipients,
         notes,
+    })
+}
+
+fn opt_num(row: &Value, key: &str, kind: &str) -> Result<Option<i64>, SupportError> {
+    match row.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(value)) => value
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| malformed(kind)),
+        Some(_) => Err(malformed(kind)),
+    }
+}
+
+fn ticket_incident_link_of(row: &Value) -> Result<TicketIncidentLink, SupportError> {
+    let id = req_text(row, "id", "ticket incident")?;
+    if id.is_empty() {
+        return Err(malformed("ticket incident"));
+    }
+    Ok(TicketIncidentLink {
+        id,
+        title: req_text(row, "title", "ticket incident")?,
+        status: req_text(row, "status", "ticket incident")?,
+    })
+}
+
+fn ticket_clock_of(row: &Value) -> Result<TicketClock, SupportError> {
+    let state = req_text(row, "state", "ticket clock")?;
+    if !matches!(state.as_str(), "running" | "paused" | "stopped") {
+        return Err(malformed("ticket clock"));
+    }
+    let snapshot = row
+        .get("snapshot")
+        .and_then(Value::as_object)
+        .ok_or_else(|| malformed("ticket clock"))?;
+    let calendar = snapshot
+        .get("calendar")
+        .and_then(Value::as_object)
+        .ok_or_else(|| malformed("ticket clock"))?;
+    let timezone = calendar
+        .get("timezone")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| malformed("ticket clock"))?
+        .to_owned();
+    Ok(TicketClock {
+        state,
+        due_at: opt_num(row, "dueAt", "ticket clock")?,
+        breached_at: opt_num(row, "breachedAt", "ticket clock")?,
+        timezone,
+    })
+}
+
+fn ticket_context_of(data: &Value, want_id: &str) -> Result<TicketContext, SupportError> {
+    if let Some(row) = data.get("row").and_then(Value::as_object) {
+        let id = row
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| malformed("ticket context"))?;
+        if id != want_id {
+            return Err(malformed("ticket context"));
+        }
+    }
+    let now = req_num(data, "now", "ticket context")?;
+    let mut incidents = Vec::new();
+    match data.get("incidents") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(rows)) => {
+            for row in rows {
+                incidents.push(ticket_incident_link_of(row)?);
+            }
+        }
+        Some(_) => return Err(malformed("ticket context")),
+    }
+    let clock = match data.get("slaClock") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(ticket_clock_of(value)?),
+    };
+    Ok(TicketContext {
+        incidents,
+        clock,
+        now,
     })
 }
 
@@ -4178,6 +4289,18 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
         })
     }
 
+    fn ticket_context<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketContext>> {
+        Box::pin(async move {
+            history_id(id, "ticket")?;
+            let suffix = by_id(id);
+            let Some(reply) = self.get_opt(&suffix, &["SUPPORT_TICKET_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(ticket_context_of(&data, id)?))
+        })
+    }
+
     fn list_order_recipients<'a>(&'a self, order_id: &'a str) -> Fut<'a, Vec<Recipient>> {
         Box::pin(async move {
             if order_id.is_empty() {
@@ -5415,6 +5538,94 @@ mod tests {
         assert_eq!(
             bare.evidence_download_url(&evidence_item("attachment-1", None, false)),
             None
+        );
+    }
+
+    const CONTEXT_BODY: &str = r#"{"data":{"row":{"id":"t1"},"now":1793757600000,"incidents":[{"id":"inc-1","title":"Printer outage","status":"investigating"}],"slaClock":{"snapshot":{"calendar":{"timezone":"Asia/Bangkok","weekdays":[1,2,3,4,5],"opensAtMinute":540,"closesAtMinute":1020,"holidays":[]},"targetMinutes":60,"pauseWhileWaiting":true},"remainingMs":600000,"startedAt":1793757000000,"dueAt":1793758200000,"state":"running","breachedAt":null}}}"#;
+
+    #[test]
+    fn http_ticket_context_request_and_result() {
+        let rec = Rec::new(200, CONTEXT_BODY);
+        let port = http(rec.clone());
+        let context = run(port.ticket_context("t1"))
+            .expect("context")
+            .expect("ticket present");
+        assert_eq!(context.now, 1793757600000);
+        assert_eq!(context.incidents.len(), 1);
+        assert_eq!(context.incidents[0].id, "inc-1");
+        assert_eq!(context.incidents[0].title, "Printer outage");
+        assert_eq!(context.incidents[0].status, "investigating");
+        let clock = context.clock.expect("clock present");
+        assert_eq!(clock.state, "running");
+        assert_eq!(clock.due_at, Some(1793758200000));
+        assert_eq!(clock.breached_at, None);
+        assert_eq!(clock.timezone, "Asia/Bangkok");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/support?id=t1"
+        );
+    }
+
+    #[test]
+    fn http_ticket_context_without_clock_or_incidents_is_empty() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"row":{"id":"t1"},"now":42,"incidents":[],"slaClock":null}}"#,
+        );
+        let port = http(rec);
+        let context = run(port.ticket_context("t1"))
+            .expect("context")
+            .expect("ticket present");
+        assert_eq!(context.now, 42);
+        assert!(context.incidents.is_empty());
+        assert_eq!(context.clock, None);
+    }
+
+    #[test]
+    fn http_ticket_context_rejects_mismatched_and_malformed_rows() {
+        let wrong = Rec::new(
+            200,
+            r#"{"data":{"row":{"id":"t2"},"now":42,"incidents":[],"slaClock":null}}"#,
+        );
+        let err = run(http(wrong).ticket_context("t1")).expect_err("row mismatch must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let bad_clock = Rec::new(
+            200,
+            r#"{"data":{"row":{"id":"t1"},"now":42,"incidents":[],"slaClock":{"state":"flying"}}}"#,
+        );
+        let err = run(http(bad_clock).ticket_context("t1")).expect_err("bad clock must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let bad_incident = Rec::new(
+            200,
+            r#"{"data":{"row":{"id":"t1"},"now":42,"incidents":[{"id":"inc-1"}],"slaClock":null}}"#,
+        );
+        let err =
+            run(http(bad_incident).ticket_context("t1")).expect_err("bad incident must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
+    #[test]
+    fn http_ticket_context_validation_stays_local() {
+        let rec = Rec::new(200, CONTEXT_BODY);
+        let port = http(rec.clone());
+        let err = run(port.ticket_context("")).expect_err("empty id must fail");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+        let long = "a".repeat(201);
+        let err = run(port.ticket_context(&long)).expect_err("long id must fail");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn ticket_context_fails_closed_without_http_port() {
+        let bare = Bare;
+        let err = run(bare.ticket_context("t1")).expect_err("context must fail closed");
+        assert_eq!(
+            err,
+            SupportError::Unavailable("ticket context is unavailable in this port".to_owned())
         );
     }
 

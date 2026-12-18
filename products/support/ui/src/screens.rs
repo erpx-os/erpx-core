@@ -14,7 +14,8 @@ use crate::port::{
     SlaClockItem, SlaPolicyChangeInput, SlaPolicyDetail, SlaPolicyRecord, SlaPolicySpec,
     SlaPolicyWorkItem, SlaWorkspace,
     SupportError, SupportPort, SupportSession, TeamCoverageRow, TeamHandler, Ticket,
-    TicketChangeInput, TicketDetail, TicketEvent, TicketPage, TicketResult, TicketWorkspace,
+    TicketChangeInput, TicketClock, TicketContext, TicketDetail, TicketEvent,
+    TicketIncidentLink, TicketPage, TicketResult, TicketWorkspace,
 };
 
 const CSS: &str = include_str!("support.css");
@@ -528,6 +529,43 @@ pub fn ticket_rows(page: &TicketPage) -> Vec<Row> {
 
 pub fn incident_rows(page: &IncidentPage) -> Vec<Row> {
     page.items.iter().map(incident_row).collect()
+}
+
+pub fn ticket_incident_row(link: &TicketIncidentLink) -> Row {
+    Row {
+        id: link.id.clone(),
+        title: link.title.clone(),
+        sub: link.status.clone(),
+        tag: String::new(),
+    }
+}
+
+pub fn ticket_clock_breached(clock: &TicketClock, now: i64) -> bool {
+    clock.breached_at.is_some()
+        || (clock.state == "running" && clock.due_at.is_some_and(|due| due < now))
+}
+
+pub fn ticket_clock_line(clock: &TicketClock, now: i64) -> String {
+    let due_line = match clock.due_at {
+        Some(due) => expiry_label(due),
+        None if clock.state == "paused" => "Paused while waiting for customer".to_owned(),
+        None => "Clock stopped".to_owned(),
+    };
+    let breached = if ticket_clock_breached(clock, now) {
+        " · Target breached"
+    } else {
+        ""
+    };
+    format!("{} · {} · {due_line}{breached}", clock.state, clock.timezone)
+}
+
+pub fn ticket_context_rows(context: &TicketContext) -> (Vec<Row>, Option<String>) {
+    let rows = context.incidents.iter().map(ticket_incident_row).collect();
+    let clock = context
+        .clock
+        .as_ref()
+        .map(|item| ticket_clock_line(item, context.now));
+    (rows, clock)
 }
 
 pub const QUEUE_PAGE_SIZE: usize = 25;
@@ -2764,6 +2802,61 @@ fn ticket_detail(ticket: &Ticket) -> Element {
 }
 
 #[component]
+fn TicketContextPanel(port: TicketPort, ticket_id: String) -> Element {
+    ticket_context_panel(port.0, ticket_id)
+}
+
+fn ticket_context_panel(port: Arc<dyn SupportPort>, ticket_id: String) -> Element {
+    let first = port.clone();
+    let load_id = ticket_id.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        let load_id = load_id.clone();
+        async move { p.ticket_context(&load_id).await }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    let got = load.read();
+    rsx! {
+        match view((*got).as_ref()) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => rsx! {
+                p { class: "sup-empty-title", "Shared incidents and resolution-time target" }
+                {fail_block(error, retry)}
+            },
+            View::Ready(None) => rsx! {},
+            View::Ready(Some(context)) => {
+                let (rows, clock_line) = ticket_context_rows(context);
+                rsx! {
+                    if !rows.is_empty() {
+                        p { class: "sup-empty-title", "Shared incidents" }
+                        div { class: "sup-rows",
+                            for row in rows.clone() {
+                                div {
+                                    key: "{row.id}",
+                                    class: "sup-row",
+                                    span {
+                                        span { class: "sup-row-title", "{row.title}" }
+                                        span { class: "sup-row-sub", "{row.sub}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(line) = &clock_line {
+                        p { class: "sup-empty-title", "Resolution-time target" }
+                        p { class: "sup-muted", "{line}" }
+                        p { class: "sup-muted", "The approved policy snapshot remains attached to this case." }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn TicketHistoryPanel(port: TicketPort, ticket_id: String) -> Element {
     ticket_history_panel(port.0, ticket_id)
 }
@@ -2874,6 +2967,10 @@ impl PartialEq for TicketPort {
 fn TicketDetailBlock(port: TicketPort, detail: TicketDetail, on_refresh: Callback<()>) -> Element {
     rsx! {
         {ticket_detail(&detail.ticket)}
+        TicketContextPanel {
+            port: port.clone(),
+            ticket_id: detail.ticket.id.clone(),
+        }
         TicketHistoryPanel {
             port: port.clone(),
             ticket_id: detail.ticket.id.clone(),
@@ -11071,5 +11168,77 @@ mod tests {
             evidence_download(&held, Some("http://x/attachment-1/content".to_owned())),
             Some("http://x/attachment-1/content".to_owned())
         );
+    }
+
+    fn ticket_clock(state: &str, due_at: Option<i64>, breached_at: Option<i64>) -> TicketClock {
+        TicketClock {
+            state: state.to_owned(),
+            due_at,
+            breached_at,
+            timezone: "Asia/Bangkok".to_owned(),
+        }
+    }
+
+    #[test]
+    fn ticket_clock_line_follows_state_due_and_breach() {
+        let now = 1_793_757_600_000;
+        let running = ticket_clock("running", Some(now + 3_600_000), None);
+        assert!(!ticket_clock_breached(&running, now));
+        assert_eq!(
+            ticket_clock_line(&running, now),
+            format!("running · Asia/Bangkok · {}", expiry_label(now + 3_600_000))
+        );
+        let overdue = ticket_clock("running", Some(now - 1), None);
+        assert!(ticket_clock_breached(&overdue, now));
+        assert!(ticket_clock_line(&overdue, now).ends_with("· Target breached"));
+        let paused = ticket_clock("paused", None, None);
+        assert!(!ticket_clock_breached(&paused, now));
+        assert_eq!(
+            ticket_clock_line(&paused, now),
+            "paused · Asia/Bangkok · Paused while waiting for customer"
+        );
+        let breached = ticket_clock("paused", Some(now + 3_600_000), Some(now - 60_000));
+        assert!(ticket_clock_breached(&breached, now));
+        assert!(ticket_clock_line(&breached, now).ends_with("· Target breached"));
+        let stopped = ticket_clock("stopped", None, None);
+        assert_eq!(
+            ticket_clock_line(&stopped, now),
+            "stopped · Asia/Bangkok · Clock stopped"
+        );
+    }
+
+    #[test]
+    fn ticket_context_rows_map_incidents_and_clock() {
+        let now = 1_793_757_600_000;
+        let context = TicketContext {
+            incidents: vec![TicketIncidentLink {
+                id: "inc-1".to_owned(),
+                title: "Printer outage".to_owned(),
+                status: "investigating".to_owned(),
+            }],
+            clock: Some(ticket_clock("running", Some(now + 3_600_000), None)),
+            now,
+        };
+        let (rows, clock_line) = ticket_context_rows(&context);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "inc-1");
+        assert_eq!(rows[0].title, "Printer outage");
+        assert_eq!(rows[0].sub, "investigating");
+        assert_eq!(rows[0].tag, "");
+        assert_eq!(
+            clock_line,
+            Some(format!(
+                "running · Asia/Bangkok · {}",
+                expiry_label(now + 3_600_000)
+            ))
+        );
+        let empty = TicketContext {
+            incidents: Vec::new(),
+            clock: None,
+            now,
+        };
+        let (rows, clock_line) = ticket_context_rows(&empty);
+        assert!(rows.is_empty());
+        assert_eq!(clock_line, None);
     }
 }
