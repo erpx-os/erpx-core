@@ -295,6 +295,56 @@ pub fn activity_work_counts(entries: &[WorkEntry]) -> (usize, usize, usize) {
     (todo, waiting, completed)
 }
 
+pub fn build_work_queue_filter(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if matches!(value, "all" | "todo" | "waiting" | "completed") {
+        Ok(value.to_owned())
+    } else {
+        Err("Choose All queues, To do, Waiting or Completed for CRM work.".to_owned())
+    }
+}
+
+pub fn work_entries_for_queue(entries: &[WorkEntry], queue: &str) -> Vec<WorkEntry> {
+    if queue == "all" {
+        entries.to_vec()
+    } else {
+        entries
+            .iter()
+            .filter(|entry| entry.queue == queue)
+            .cloned()
+            .collect()
+    }
+}
+
+fn work_terminal(status: &str) -> bool {
+    matches!(status, "won" | "lost" | "disqualified" | "completed" | "closed")
+}
+
+pub fn work_can_review(entry: &WorkEntry) -> bool {
+    entry.queue == "todo" && entry.can_act != Some(false) && !work_terminal(&entry.status)
+}
+
+pub fn work_review_block(entry: &WorkEntry) -> Option<String> {
+    if work_can_review(entry) {
+        return None;
+    }
+    if entry.queue == "completed" || work_terminal(&entry.status) {
+        return Some("This item is completed, so there is no action to take.".to_owned());
+    }
+    if entry.can_act == Some(false) {
+        return Some(format!(
+            "You cannot act on this item in your current role or purchase scope. It stays in the {} queue until eligibility changes.",
+            work_queue_label(&entry.queue).to_lowercase()
+        ));
+    }
+    if entry.queue == "waiting" {
+        return Some(
+            "Waiting for its responsible owner before action is available.".to_owned(),
+        );
+    }
+    Some("Action is not available for this item in its current queue.".to_owned())
+}
+
 pub fn calendar_mode_label(mode: &str) -> String {
     match mode {
         "mine" => "Mine".to_owned(),
@@ -6526,6 +6576,11 @@ pub fn CaseHistoryPanel(
     }
 }
 
+#[component]
+fn WorkLeadRecord(port: ActPort, holding_slug: String, id: String) -> Element {
+    LeadRecord(port.0, holding_slug, id)
+}
+
 #[allow(non_snake_case)]
 pub fn WorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -6533,6 +6588,10 @@ pub fn WorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
         let p = first.clone();
         async move { p.list_work().await }
     });
+    let mut picked_lead = use_signal(|| None::<String>);
+    let mut picked_activity = use_signal(|| None::<String>);
+    let mut queue = use_signal(|| "all".to_owned());
+    let mut queue_error = use_signal(|| None::<String>);
     let retry = Callback::new(move |_: ()| {
         let mut r = work;
         r.restart();
@@ -6544,19 +6603,22 @@ pub fn WorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
         View::Wait => (Vec::new(), None),
     };
     let waiting = (*got).is_none();
-    let todo = entries.iter().filter(|entry| entry.queue == "todo").count();
-    let waiting_count = entries
-        .iter()
-        .filter(|entry| entry.queue == "waiting")
-        .count();
-    let completed = entries
-        .iter()
-        .filter(|entry| entry.queue == "completed")
-        .count();
-    let rows: Vec<(WorkEntry, Row)> = entries
+    let (todo, waiting_count, completed) = activity_work_counts(&entries);
+    let queue_now = queue.read().clone();
+    let queue_error_now = queue_error.read().clone();
+    let shown = work_entries_for_queue(&entries, &queue_now);
+    let queue_label = if queue_now == "all" {
+        "all queues".to_owned()
+    } else {
+        work_queue_label(&queue_now).to_lowercase()
+    };
+    let rows: Vec<(WorkEntry, Row)> = shown
         .iter()
         .map(|entry| (entry.clone(), work_row(entry)))
         .collect();
+    let picked_lead_now = picked_lead.read().clone();
+    let picked_activity_now = picked_activity.read().clone();
+    let has_picked = picked_lead_now.is_some() || picked_activity_now.is_some();
     rsx! {
         div { class: "crm-root",
             style { "{CSS}" }
@@ -6578,6 +6640,39 @@ pub fn WorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                 }
                 if !entries.is_empty() {
                     p { class: "crm-muted", "{todo} to do · {waiting_count} waiting · {completed} completed" }
+                    label { class: "crm-form-label", r#for: "crm-work-queue",
+                        "Queue"
+                        select {
+                            id: "crm-work-queue",
+                            class: "crm-input",
+                            value: "{queue_now}",
+                            disabled: waiting,
+                            onchange: move |event| {
+                                match build_work_queue_filter(&event.value()) {
+                                    Ok(found) => {
+                                        queue_error.set(None);
+                                        queue.set(found);
+                                        picked_lead.set(None);
+                                        picked_activity.set(None);
+                                    }
+                                    Err(message) => queue_error.set(Some(message)),
+                                }
+                            },
+                            option { value: "all", "All queues" }
+                            option { value: "todo", "To do" }
+                            option { value: "waiting", "Waiting" }
+                            option { value: "completed", "Completed" }
+                        }
+                    }
+                }
+                if let Some(message) = &queue_error_now {
+                    p { class: "crm-error", role: "alert", "{message}" }
+                }
+                if !waiting && error.is_none() && !entries.is_empty() && shown.is_empty() {
+                    div { class: "crm-empty",
+                        p { class: "crm-empty-title", "No work in this queue" }
+                        p { class: "crm-muted", "No leads or activities are in {queue_label} right now. Choose another queue to see the rest." }
+                    }
                 }
                 div { class: "crm-rows",
                     for (entry, row) in rows.clone() {
@@ -6592,8 +6687,58 @@ pub fn WorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                                 span { class: "crm-row-sub", "{row.sub}" }
                             }
                             span { class: "crm-row-amount", "{row.amount}" }
+                            if work_can_review(&entry) && entry.kind == "crm_lead" {
+                                button {
+                                    class: "crm-btn crm-btn-ghost",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        picked_activity.set(None);
+                                        picked_lead.set(Some(row.id.clone()));
+                                    },
+                                    "Review lead"
+                                }
+                            } else if work_can_review(&entry) && entry.kind == "crm_activity" {
+                                button {
+                                    class: "crm-btn crm-btn-ghost",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        picked_lead.set(None);
+                                        picked_activity.set(Some(row.id.clone()));
+                                    },
+                                    "Review activity"
+                                }
+                            } else if let Some(block) = work_review_block(&entry) {
+                                span { class: "crm-action-note", "{block}" }
+                            }
                         }
                     }
+                }
+                if has_picked {
+                    button {
+                        class: "crm-btn crm-btn-ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            picked_lead.set(None);
+                            picked_activity.set(None);
+                        },
+                        "Close review"
+                    }
+                }
+            }
+            if let Some(lead_id) = picked_lead_now.clone() {
+                WorkLeadRecord {
+                    key: "work-lead-{lead_id}",
+                    port: ActPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    id: lead_id.clone(),
+                }
+            }
+            if let Some(activity_id) = picked_activity_now.clone() {
+                LeadActivityChange {
+                    key: "work-act-change-{activity_id}",
+                    port: ActPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    activity_id: activity_id.clone(),
                 }
             }
         }
@@ -6608,6 +6753,8 @@ pub fn ActivityWorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Elemen
         async move { p.list_activity_work().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut queue = use_signal(|| "all".to_owned());
+    let mut queue_error = use_signal(|| None::<String>);
     let retry = Callback::new(move |_: ()| {
         let mut r = work;
         r.restart();
@@ -6620,7 +6767,15 @@ pub fn ActivityWorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Elemen
     };
     let waiting = (*got).is_none();
     let (todo, waiting_count, completed) = activity_work_counts(&entries);
-    let rows: Vec<(WorkEntry, Row)> = entries
+    let queue_now = queue.read().clone();
+    let queue_error_now = queue_error.read().clone();
+    let shown = work_entries_for_queue(&entries, &queue_now);
+    let queue_label = if queue_now == "all" {
+        "all queues".to_owned()
+    } else {
+        work_queue_label(&queue_now).to_lowercase()
+    };
+    let rows: Vec<(WorkEntry, Row)> = shown
         .iter()
         .map(|entry| (entry.clone(), work_row(entry)))
         .collect();
@@ -6646,6 +6801,38 @@ pub fn ActivityWorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Elemen
                 }
                 if !entries.is_empty() {
                     p { class: "crm-muted", "{todo} to do · {waiting_count} waiting · {completed} completed" }
+                    label { class: "crm-form-label", r#for: "crm-act-work-queue",
+                        "Queue"
+                        select {
+                            id: "crm-act-work-queue",
+                            class: "crm-input",
+                            value: "{queue_now}",
+                            disabled: waiting,
+                            onchange: move |event| {
+                                match build_work_queue_filter(&event.value()) {
+                                    Ok(found) => {
+                                        queue_error.set(None);
+                                        queue.set(found);
+                                        picked.set(None);
+                                    }
+                                    Err(message) => queue_error.set(Some(message)),
+                                }
+                            },
+                            option { value: "all", "All queues" }
+                            option { value: "todo", "To do" }
+                            option { value: "waiting", "Waiting" }
+                            option { value: "completed", "Completed" }
+                        }
+                    }
+                }
+                if let Some(message) = &queue_error_now {
+                    p { class: "crm-error", role: "alert", "{message}" }
+                }
+                if !waiting && error.is_none() && !entries.is_empty() && shown.is_empty() {
+                    div { class: "crm-empty",
+                        p { class: "crm-empty-title", "No activity work in this queue" }
+                        p { class: "crm-muted", "No activities are in {queue_label} right now. Choose another queue to see the rest." }
+                    }
                 }
                 div { class: "crm-rows",
                     for (entry, row) in rows.clone() {
@@ -6660,15 +6847,25 @@ pub fn ActivityWorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Elemen
                                 span { class: "crm-row-sub", "{row.sub}" }
                             }
                             span { class: "crm-row-amount", "{row.amount}" }
-                            if entry.status == "open" {
+                            if work_can_review(&entry) {
                                 button {
                                     class: "crm-btn crm-btn-ghost",
                                     r#type: "button",
                                     onclick: move |_| picked.set(Some(row.id.clone())),
                                     "Review activity"
                                 }
+                            } else if let Some(block) = work_review_block(&entry) {
+                                span { class: "crm-action-note", "{block}" }
                             }
                         }
+                    }
+                }
+                if picked_now.is_some() {
+                    button {
+                        class: "crm-btn crm-btn-ghost",
+                        r#type: "button",
+                        onclick: move |_| picked.set(None),
+                        "Close review"
                     }
                 }
             }
@@ -7884,6 +8081,7 @@ mod tests {
         report_break_row, report_count_text,
         case_event_date, case_event_label, case_event_row, case_event_rows, report_outcome_row,
         work_kind_label, work_queue_label, work_row, work_rows, activity_work_counts,
+        build_work_queue_filter, work_can_review, work_entries_for_queue, work_review_block,
         build_calendar_query,
         calendar_mode_label, calendar_row, calendar_rows, CALENDAR_LIMIT,
         attachment_account_block, attachment_account_row, attachment_opportunity_block,
@@ -9021,6 +9219,77 @@ mod tests {
             (2, 1, 1)
         );
         assert_eq!(activity_work_counts(&[]), (0, 0, 0));
+    }
+
+    #[test]
+    fn work_queue_filter_accepts_server_queues_only() {
+        assert_eq!(build_work_queue_filter(" all ").unwrap(), "all");
+        assert_eq!(build_work_queue_filter("todo").unwrap(), "todo");
+        assert_eq!(build_work_queue_filter("waiting").unwrap(), "waiting");
+        assert_eq!(build_work_queue_filter("completed").unwrap(), "completed");
+        assert!(build_work_queue_filter("").is_err());
+        assert!(build_work_queue_filter("open").is_err());
+        assert!(build_work_queue_filter("TODO").is_err());
+    }
+
+    #[test]
+    fn work_entries_for_queue_filters_without_reordering() {
+        let mut waiting = work_entry();
+        waiting.id = "lead-2".to_owned();
+        waiting.queue = "waiting".to_owned();
+        let mut activity = work_entry();
+        activity.id = "act-1".to_owned();
+        activity.kind = "crm_activity".to_owned();
+        let entries = vec![work_entry(), waiting, activity];
+        let todo = work_entries_for_queue(&entries, "todo");
+        assert_eq!(todo.len(), 2);
+        assert_eq!(todo[0].id, "lead-1");
+        assert_eq!(todo[1].id, "act-1");
+        assert_eq!(work_entries_for_queue(&entries, "all").len(), 3);
+        assert_eq!(work_entries_for_queue(&entries, "completed").len(), 0);
+    }
+
+    #[test]
+    fn work_can_review_matches_server_can_act_and_queue() {
+        assert!(work_can_review(&work_entry()));
+        let mut activity = work_entry();
+        activity.kind = "crm_activity".to_owned();
+        activity.can_act = None;
+        assert!(work_can_review(&activity));
+        let mut drained = work_entry();
+        drained.can_act = Some(false);
+        assert!(!work_can_review(&drained));
+        let mut waiting = work_entry();
+        waiting.queue = "waiting".to_owned();
+        waiting.can_act = Some(false);
+        assert!(!work_can_review(&waiting));
+        let mut completed = work_entry();
+        completed.queue = "completed".to_owned();
+        completed.status = "won".to_owned();
+        assert!(!work_can_review(&completed));
+        let mut won = work_entry();
+        won.status = "won".to_owned();
+        assert!(!work_can_review(&won));
+    }
+
+    #[test]
+    fn work_review_block_names_denied_completed_and_waiting() {
+        assert_eq!(work_review_block(&work_entry()), None);
+        let mut drained = work_entry();
+        drained.can_act = Some(false);
+        let block = work_review_block(&drained).unwrap();
+        assert!(block.contains("cannot act"));
+        assert!(block.contains("to do"));
+        let mut completed = work_entry();
+        completed.queue = "completed".to_owned();
+        completed.status = "completed".to_owned();
+        assert!(work_review_block(&completed)
+            .unwrap()
+            .contains("completed"));
+        let mut waiting = work_entry();
+        waiting.queue = "waiting".to_owned();
+        waiting.can_act = None;
+        assert!(work_review_block(&waiting).unwrap().contains("responsible owner"));
     }
 
     fn calendar_fact() -> CalendarLeadFact {
