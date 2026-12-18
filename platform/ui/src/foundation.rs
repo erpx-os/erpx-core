@@ -3462,6 +3462,7 @@ enum SalesScreen {
     InitialStockRecord,
     Customers,
     Returns,
+    Settlement,
 }
 
 fn sales_id(text: &str) -> Option<String> {
@@ -3580,6 +3581,11 @@ fn SalesCustomersView(port: SalesPort, slug: String) -> Element {
 #[component]
 fn SalesReturnsView(port: SalesPort, slug: String) -> Element {
     erpx_sales_product_ui::SalesReturns(port.0, slug)
+}
+
+#[component]
+fn InvoiceSettlementView(port: SalesPort, slug: String) -> Element {
+    erpx_sales_product_ui::InvoiceSettlement(port.0, slug)
 }
 
 #[component]
@@ -3783,6 +3789,14 @@ fn SalesPanel(port: SalesPort, slug: String) -> Element {
                     aria_label: "Open returns",
                     onclick: move |_| screen.set(SalesScreen::Returns),
                     span { class: "fx-tile-label", "Returns" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SalesScreen::Settlement { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::Settlement { "true" } else { "false" },
+                    aria_label: "Open invoice settlement",
+                    onclick: move |_| screen.set(SalesScreen::Settlement),
+                    span { class: "fx-tile-label", "Invoice settlement" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
             }
@@ -4010,6 +4024,9 @@ fn SalesPanel(port: SalesPort, slug: String) -> Element {
                 },
                 SalesScreen::Returns => rsx! {
                     SalesReturnsView { port: port.clone(), slug: slug.clone() }
+                },
+                SalesScreen::Settlement => rsx! {
+                    InvoiceSettlementView { port: port.clone(), slug: slug.clone() }
                 },
             }
         }
