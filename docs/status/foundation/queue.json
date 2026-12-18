@@ -235,6 +235,7 @@
       "title": "Test single-database transaction rollback and automated cross-server result verification",
       "status": "review",
       "worker": "muse-lead",
+      "integrated": true,
       "evidence": "delivery/p06-retry.md",
       "resources": [
         "tests/integration/pos",
