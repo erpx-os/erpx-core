@@ -30,6 +30,7 @@ erpx-learn-product-ui = { path = "../../products/learn/ui-dioxus" }
 erpx-recruit-product-ui = { path = "../../products/recruit/ui-dioxus" }
 erpx-service-product-ui = { path = "../../products/service/ui-dioxus" }
 erpx-apps-product-ui = { path = "../../products/apps/ui-dioxus" }
+erpx-agent-product-ui = { path = "../../products/agent/ui-dioxus" }
 erpx-portal-product-ui = { path = "../../products/portal/ui-dioxus" }
 erpx-booking-product-ui = { path = "../../products/booking/ui" }
 

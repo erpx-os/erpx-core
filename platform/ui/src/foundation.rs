@@ -586,6 +586,12 @@ fn booking_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: 
             || tiles.iter().any(|tile| area_term(tile) == "booking"))
 }
 
+fn agent_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
+    area == Some("agent")
+        && (sections.iter().any(|section| section.id() == "agent")
+            || tiles.iter().any(|tile| area_term(tile) == "agent"))
+}
+
 fn toks(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
@@ -15010,6 +15016,54 @@ fn BookingPanel(port: BookPort, slug: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct AgentPort(Arc<dyn erpx_agent_product_ui::MenuEditorPort>);
+
+impl PartialEq for AgentPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_agent_port() -> AgentPort {
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    AgentPort(Arc::new(erpx_agent_product_ui::HttpMenuEditorPort::new(
+        base, slug, headers, transport,
+    )))
+}
+
+#[component]
+fn AgentPanel(port: AgentPort, slug: String) -> Element {
+    erpx_agent_product_ui::MenuEditor(port.0, slug)
+}
+
 #[component]
 pub fn FoundationScreen() -> Element {
     let state = use_signal(live_inbox);
@@ -15091,6 +15145,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut svc_bound = use_signal(|| None::<String>);
     let apps_port = use_signal(live_apps_port);
     let booking_port = use_signal(live_booking_port);
+    let agent_port = use_signal(live_agent_port);
     use_effect(move || {
         let current_filter = *filter.read();
         let current_query = query.read().clone();
@@ -15403,6 +15458,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let apps = apps_port.read().clone();
     let booking_on = booking_active(area_now.as_deref(), &sections, &tiles);
     let booking = booking_port.read().clone();
+    let agent_on = agent_active(area_now.as_deref(), &sections, &tiles);
+    let agent = agent_port.read().clone();
     let draft_choice = visible_draft(
         draft.read().as_deref(),
         work.as_ref(),
@@ -15807,7 +15864,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if booking_on {
                     BookingPanel { port: booking.clone(), slug: panel_slug.clone() }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on {
+                if agent_on {
+                    AgentPanel { port: agent.clone(), slug: panel_slug.clone() }
+                }
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -16006,7 +16066,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -16075,7 +16135,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on {
+            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -17137,6 +17197,28 @@ mod tests {
         let tiles = area_tiles(Some(&work));
         assert!(!booking_active(Some("booking"), &[], &tiles));
         assert!(!booking_active(Some("booking"), &[], &[]));
+    }
+
+    #[test]
+    fn agent_active_requires_the_agent_area_and_an_entitlement() {
+        let work = work_context(true, &["agent.menu.publish"]).with_sections(vec![
+            erpx_client::Section::new("agent", "Agent", Some("agent.menu.publish".to_owned())),
+        ]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(agent_active(Some("agent"), &sections, &tiles));
+        assert!(!agent_active(Some("finance"), &sections, &tiles));
+        assert!(!agent_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn agent_active_holds_for_a_permission_tile_without_a_server_section() {
+        let work = work_context(true, &["agent.menu.publish"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(agent_active(Some("agent"), &[], &tiles));
+        assert!(!agent_active(Some("agent"), &[], &[]));
     }
 
     #[test]
