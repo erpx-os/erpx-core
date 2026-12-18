@@ -41,8 +41,9 @@ pub use attachments::{
     upload_file_ok, upload_media_type, upload_view_for,
 };
 pub use booking::{
-    BookingPanel, BookingPort, GuestInput, Hotel, HttpBookingPort, ManagedBooking, OfferGroup,
-    Quote, Quoted, Receipt, RoomSelection, SearchInput,
+    BookingPanel, BookingPaymentRecord, BookingPort, GuestInput, Hotel, HttpBookingPort,
+    ManagedBooking, OfferGroup, PaymentStatus, Quote, Quoted, Receipt, RoomSelection, SearchInput,
+    manage_href, payment_of, pin_ok, polls,
 };
 pub use duplicates::{
     CustomerDuplicates, DupChangeInput, DupChangeIntent, DupChangeView, DupCustomer, DupDetail,

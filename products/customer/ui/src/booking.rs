@@ -159,6 +159,40 @@ impl std::fmt::Debug for Receipt {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct PaymentStatus {
+    pub number: String,
+    pub state: String,
+    pub payment_state: String,
+    pub hotel_id: String,
+    pub hotel_name: String,
+    pub checkout_url: Option<String>,
+    pub management_token: Option<String>,
+    pub refund_state: Option<String>,
+    pub attempt_token: String,
+    pub expires_at: i64,
+}
+
+impl std::fmt::Debug for PaymentStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaymentStatus")
+            .field("number", &self.number)
+            .field("state", &self.state)
+            .field("payment_state", &self.payment_state)
+            .field("hotel_id", &self.hotel_id)
+            .field("hotel_name", &self.hotel_name)
+            .field("checkout_url", &self.checkout_url)
+            .field(
+                "management_token",
+                &self.management_token.as_ref().map(|_| "***"),
+            )
+            .field("refund_state", &self.refund_state)
+            .field("attempt_token", &"***")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagedRoom {
     pub id: String,
@@ -660,6 +694,83 @@ pub fn receipt_of(
     })
 }
 
+pub fn payment_of(
+    data: &Value,
+    attempt: &str,
+    property_id: Option<&str>,
+) -> Result<Option<PaymentStatus>, CustomerError> {
+    let bad = bad_response;
+    let hotel = data.get("hotel").ok_or_else(bad)?;
+    let hotel_id = present_text(hotel, "id", 200).ok_or_else(bad)?;
+    if property_id.is_some_and(|want| want != hotel_id) {
+        return Ok(None);
+    }
+    let attempt_token = text_of(data, "attemptToken").ok_or_else(bad)?;
+    if attempt_token != attempt {
+        return Err(bad());
+    }
+    let state = text_of(data, "state").ok_or_else(bad)?;
+    if ![
+        "confirmed",
+        "payment_pending",
+        "expired",
+        "refund_review",
+        "cancelled",
+    ]
+    .contains(&state)
+    {
+        return Err(bad());
+    }
+    let payment_state = text_of(data, "paymentState").ok_or_else(bad)?;
+    if !["received", "pay_at_hotel"].contains(&payment_state) {
+        return Err(bad());
+    }
+    let checkout_url = match data.get("checkoutUrl") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(url)) if checkout_url_ok(url) => Some(url.clone()),
+        Some(_) => return Err(bad()),
+    };
+    let management_token = match data.get("managementToken") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text))
+            if !text.is_empty()
+                && text.len() <= 2048
+                && !text.chars().any(|ch| ch.is_whitespace() || ch.is_control()) =>
+        {
+            Some(text.clone())
+        }
+        Some(_) => return Err(bad()),
+    };
+    let refund_state = match data.get("refundState") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text))
+            if !text.is_empty()
+                && text.len() <= 64
+                && !text.chars().any(char::is_control) =>
+        {
+            Some(text.clone())
+        }
+        Some(_) => return Err(bad()),
+    };
+    let expires_at = data
+        .get("expiresAt")
+        .and_then(Value::as_i64)
+        .filter(|value| (1..=MAX_SAFE).contains(value))
+        .ok_or_else(bad)?;
+    Ok(Some(PaymentStatus {
+        number: present_text(data, "number", 200).ok_or_else(bad)?,
+        state: state.to_owned(),
+        payment_state: payment_state.to_owned(),
+        hotel_id,
+        hotel_name: present_text(hotel, "name", 500).ok_or_else(bad)?,
+        checkout_url,
+        management_token,
+        refund_state,
+        attempt_token: attempt_token.to_owned(),
+        expires_at,
+    }))
+}
+
 pub fn managed_of(data: &Value) -> Result<ManagedBooking, CustomerError> {
     let bad = bad_response;
     let hotel = data.get("hotel").ok_or_else(bad)?;
@@ -717,6 +828,18 @@ pub trait BookingPort: Send + Sync {
     ) -> Fut<'a, Receipt>;
     fn manage<'a>(&'a self, token: &'a str) -> Fut<'a, ManagedBooking>;
     fn recover<'a>(&'a self, number: &'a str, email: &'a str) -> Fut<'a, ()>;
+    fn payment_status<'a>(
+        &'a self,
+        attempt: &'a str,
+        property_id: Option<&'a str>,
+    ) -> Fut<'a, Option<PaymentStatus>> {
+        let _ = (attempt, property_id);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Booking payment status is not available for this booking.".into(),
+            ))
+        })
+    }
 }
 
 fn valid_origin(origin: &str) -> bool {
@@ -1037,6 +1160,35 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
             Ok(())
         })
     }
+
+    fn payment_status<'a>(
+        &'a self,
+        attempt: &'a str,
+        property_id: Option<&'a str>,
+    ) -> Fut<'a, Option<PaymentStatus>> {
+        Box::pin(async move {
+            if !valid_token(attempt) {
+                return Err(invalid("invalid booking payment link"));
+            }
+            if let Some(property_id) = property_id {
+                if !valid_property_id(property_id) {
+                    return Err(invalid("property id is required"));
+                }
+            }
+            let action = format!("reservations?attempt={}", escape(attempt));
+            let reply = self
+                .transport
+                .get(&self.url(&action), &self.public_headers())
+                .map_err(CustomerError::Unavailable)?;
+            if reply.status == 404 {
+                return Ok(None);
+            }
+            if !(200..300).contains(&reply.status) {
+                return Err(map_status(reply.status, &reply.body));
+            }
+            payment_of(&data_of(&reply.body)?, attempt, property_id)
+        })
+    }
 }
 
 pub fn mint_reservation_key() -> Option<String> {
@@ -1112,6 +1264,255 @@ fn receipt_note(receipt: &Receipt) -> String {
         }
         "confirmed" => "Your room is reserved. Pay the balance at the hotel.".to_owned(),
         _ => "The reservation is no longer held. Contact the hotel for help.".to_owned(),
+    }
+}
+
+pub fn polls(status: &PaymentStatus) -> bool {
+    let pending_payment = matches!(status.state.as_str(), "payment_pending" | "expired");
+    let pending_refund = (status.state == "refund_review" || status.refund_state.is_some())
+        && status.refund_state.as_deref() != Some("succeeded");
+    pending_payment || pending_refund
+}
+
+pub fn pin_ok(first: &PaymentStatus, next: &PaymentStatus) -> bool {
+    first.number == next.number
+        && first.hotel_id == next.hotel_id
+        && first.attempt_token == next.attempt_token
+}
+
+pub fn manage_href(slug: &str, token: &str) -> String {
+    format!("/book/{}/manage#token={}", escape(slug), escape(token))
+}
+
+fn pay_note(status: &PaymentStatus) -> &'static str {
+    match status.state.as_str() {
+        "payment_pending" => {
+            "Your room is held for 30 minutes. Complete payment in Stripe Checkout."
+        }
+        "confirmed" if status.payment_state == "received" => {
+            "Payment confirmed. A confirmation email and private management link are on the way."
+        }
+        "confirmed" => "Your room is reserved. Pay the balance at the hotel.",
+        "refund_review" => {
+            "The hold expired before payment confirmation. Finance will review a refund."
+        }
+        _ => "The reservation is no longer held.",
+    }
+}
+
+async fn wait_ms(ms: u64) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = document::eval(&format!("await new Promise(r => setTimeout(r, {ms}))"))
+            .join::<serde_json::Value>()
+            .await;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let flag = Arc::new((
+            std::sync::Mutex::new(false),
+            std::sync::Mutex::new(None::<std::task::Waker>),
+        ));
+        let wake_done = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            *wake_done.0.lock().expect("wait flag") = true;
+            if let Some(waker) = wake_done.1.lock().expect("wait waker").as_ref() {
+                waker.wake_by_ref();
+            }
+        });
+        std::future::poll_fn(move |cx| {
+            *flag.1.lock().expect("wait waker") = Some(cx.waker().clone());
+            if *flag.0.lock().expect("wait flag") {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BookingPaymentRecord(
+    port: Arc<dyn BookingPort>,
+    holding_slug: String,
+    attempt: String,
+    property_id: Option<String>,
+) -> Element {
+    let first = port.clone();
+    let want = attempt.clone();
+    let prop = property_id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        let prop = prop.clone();
+        async move { p.payment_status(&want, prop.as_deref()).await }
+    });
+    let mut shown = use_signal(|| None::<PaymentStatus>);
+    let mut poll_err = use_signal(|| None::<CustomerError>);
+    let mut step = use_signal(|| 0u64);
+    let mut done = use_signal(|| 0u64);
+    let poll_port = port.clone();
+    let poll_attempt = attempt.clone();
+    let poll_prop = property_id.clone();
+    let poll = use_resource(move || {
+        let p = poll_port.clone();
+        let poll_attempt = poll_attempt.clone();
+        let poll_prop = poll_prop.clone();
+        async move {
+            if step.read().clone() == 0 {
+                None
+            } else {
+                wait_ms(5000).await;
+                Some(p.payment_status(&poll_attempt, poll_prop.as_deref()).await)
+            }
+        }
+    });
+    use_effect(move || {
+        let got_record = record.read();
+        if shown.read().is_none() {
+            if let Some(Ok(Some(found))) = (*got_record).as_ref() {
+                shown.set(Some(found.clone()));
+            }
+        }
+        let Some(cur) = shown.read().clone() else {
+            return;
+        };
+        let now = step.read().clone();
+        let got_poll = poll.read();
+        match (*got_poll).as_ref() {
+            Some(Some(Ok(Some(next)))) if now != 0 && done.read().clone() != now => {
+                done.set(now);
+                if pin_ok(&cur, next) {
+                    shown.set(Some(next.clone()));
+                    poll_err.set(None);
+                } else {
+                    poll_err.set(Some(CustomerError::Unavailable(
+                        "Payment status unavailable".to_owned(),
+                    )));
+                }
+                let latest = shown.read().clone().unwrap_or(cur);
+                if polls(&latest) {
+                    step.set(now + 1);
+                    let mut r = poll;
+                    r.restart();
+                }
+            }
+            Some(Some(Ok(None))) if now != 0 && done.read().clone() != now => {
+                done.set(now);
+                let error = CustomerError::Unavailable("Payment status unavailable".to_owned());
+                poll_err.set(Some(error));
+                if polls(&cur) {
+                    step.set(now + 1);
+                    let mut r = poll;
+                    r.restart();
+                }
+            }
+            Some(Some(Err(error))) if now != 0 && done.read().clone() != now => {
+                done.set(now);
+                let error = error.clone();
+                let retry = !matches!(error, CustomerError::Unauthorized);
+                poll_err.set(Some(error));
+                if polls(&cur) && retry {
+                    step.set(now + 1);
+                    let mut r = poll;
+                    r.restart();
+                }
+            }
+            _ => {
+                if now == 0 && polls(&cur) {
+                    step.set(1);
+                    let mut r = poll;
+                    r.restart();
+                }
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let retry_poll = Callback::new(move |_: ()| {
+        poll_err.set(None);
+        let now = step.read().clone();
+        step.set(now + 1);
+        let mut r = poll;
+        r.restart();
+    });
+    let shown_now = shown.read().clone();
+    let poll_err_now = poll_err.read().clone();
+    rsx! {
+        div { class: "cus-root",
+            style { "{CSS}" }
+            div { class: "cus-head",
+                p { class: "cus-eyebrow", "Customer · {holding_slug}" }
+                h1 { class: "cus-title", "Booking payment" }
+            }
+            section { class: "cus-card", aria_label: "Booking payment",
+                match (*got).as_ref() {
+                    None => rsx! { p { class: "cus-muted", role: "status", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        div { class: "cus-load-error", role: "alert",
+                            p { class: "cus-error", "{booking_error_line(error)}" }
+                            button {
+                                class: "cus-btn cus-btn-ghost",
+                                onclick: move |_| retry.call(()),
+                                "Try again"
+                            }
+                        }
+                    },
+                    Some(Ok(None)) => rsx! {
+                        div { class: "cus-empty",
+                            p { class: "cus-empty-title", "Booking payment not found" }
+                            p { class: "cus-muted", "It may belong to another workspace, or it may no longer exist." }
+                        }
+                    },
+                    Some(Ok(Some(_))) => rsx! {
+                        if let Some(status) = &shown_now {
+                            h2 { class: "cus-h2", "{receipt_title(&status.state)} · {status.number}" }
+                            p { class: "cus-muted", "{pay_note(status)}" }
+                            dl { class: "cus-fields",
+                                div { class: "cus-field", dt { "Booking" } dd { "{status.number}" } }
+                                div { class: "cus-field", dt { "Hotel" } dd { "{status.hotel_name}" } }
+                                div { class: "cus-field", dt { "Payment" } dd { "{status.state} · {status.payment_state}" } }
+                                if let Some(refund) = &status.refund_state {
+                                    div { class: "cus-field", dt { "Refund" } dd { "{refund}" } }
+                                }
+                            }
+                            if status.state == "payment_pending" {
+                                if let Some(url) = &status.checkout_url {
+                                    if checkout_url_ok(url) {
+                                        a { class: "cus-btn", href: "{url}", "Continue to secure payment" }
+                                    }
+                                }
+                            }
+                            if let Some(token) = &status.management_token {
+                                if !token.is_empty() {
+                                    a { class: "cus-btn cus-btn-ghost", href: "{manage_href(&holding_slug, token)}", "Manage booking" }
+                                }
+                            }
+                            if polls(status) && !matches!(poll_err_now, Some(CustomerError::Unauthorized)) {
+                                p { class: "cus-muted", role: "status", "Checking again automatically…" }
+                            }
+                        } else {
+                            p { class: "cus-muted", role: "status", "Loading…" }
+                        }
+                        if let Some(error) = &poll_err_now {
+                            p { class: "cus-error", role: "alert", "{booking_error_line(error)}" }
+                            if matches!(error, CustomerError::Unauthorized) {
+                                button {
+                                    class: "cus-btn cus-btn-ghost",
+                                    onclick: move |_| retry_poll.call(()),
+                                    "Try again"
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
     }
 }
 
@@ -2361,5 +2762,188 @@ mod tests {
         assert_eq!(calls.len(), 1);
         let body: serde_json::Value = serde_json::from_str(&calls[0].2).unwrap();
         assert_eq!(body["rooms"][0]["quantity"], serde_json::json!(3));
+    }
+
+    fn payment_json() -> serde_json::Value {
+        serde_json::json!({
+            "number": "BK-1",
+            "state": "payment_pending",
+            "paymentState": "received",
+            "hotel": {"id": "hotel-1", "name": "Hotel One"},
+            "checkoutUrl": "https://checkout.stripe.com/c/pay/cs_1",
+            "managementToken": "manage-secret",
+            "refundState": null,
+            "attemptToken": "pay-1.sig",
+            "expiresAt": 1799999999000_i64
+        })
+    }
+
+    #[test]
+    fn payment_of_pins_attempt_and_property() {
+        let data = payment_json();
+        let found = payment_of(&data, "pay-1.sig", Some("hotel-1"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.number, "BK-1");
+        assert_eq!(found.hotel_id, "hotel-1");
+        assert_eq!(found.attempt_token, "pay-1.sig");
+        assert_eq!(found.management_token.as_deref(), Some("manage-secret"));
+        assert!(polls(&found));
+        assert!(pin_ok(&found, &found));
+        assert_eq!(
+            payment_of(&data, "pay-1.sig", Some("hotel-2")).unwrap(),
+            None
+        );
+        assert!(payment_of(&data, "pay-2.sig", Some("hotel-1")).is_err());
+        let mut confirmed = data.clone();
+        confirmed["state"] = serde_json::json!("confirmed");
+        confirmed["refundState"] = serde_json::json!("succeeded");
+        let done = payment_of(&confirmed, "pay-1.sig", None).unwrap().unwrap();
+        assert!(!polls(&done));
+        assert!(pin_ok(&found, &done));
+        let mut other_number = confirmed.clone();
+        other_number["number"] = serde_json::json!("BK-2");
+        let other = payment_of(&other_number, "pay-1.sig", None)
+            .unwrap()
+            .unwrap();
+        assert!(!pin_ok(&found, &other));
+    }
+
+    #[test]
+    fn payment_status_gets_attempt_without_credentials() {
+        let fake = Fake::default();
+        fake.respond(
+            200,
+            &serde_json::json!({"data": payment_json()}).to_string(),
+        );
+        let port = port(fake);
+        let found = futures_block(port.payment_status("pay-1.sig", Some("hotel-1")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.number, "BK-1");
+        let calls = port.transport.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].0,
+            "https://api.example.test/api/public/booking/acme/reservations?attempt=pay-1.sig"
+        );
+        assert!(
+            !calls[0]
+                .1
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        );
+        assert!(
+            !calls[0]
+                .1
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+        );
+        assert!(
+            !calls[0]
+                .1
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+        );
+    }
+
+    #[test]
+    fn payment_status_validation_makes_no_call() {
+        for (attempt, property) in [
+            ("", Some("hotel-1")),
+            ("pay 1.sig", Some("hotel-1")),
+            ("pay\t1", Some("hotel-1")),
+            ("pay-1.sig", Some("")),
+            ("pay-1.sig", Some("hotel 1")),
+        ] {
+            let fake = Fake::default();
+            fake.respond(
+                200,
+                &serde_json::json!({"data": payment_json()}).to_string(),
+            );
+            let port = port(fake);
+            let err = futures_block(port.payment_status(attempt, property)).unwrap_err();
+            assert!(
+                matches!(err, CustomerError::Invalid(_)),
+                "{attempt:?} {property:?}: {err:?}"
+            );
+            assert!(
+                port.transport.calls().is_empty(),
+                "{attempt:?} must not reach transport"
+            );
+        }
+        let long = "a".repeat(201);
+        let fake = Fake::default();
+        fake.respond(
+            200,
+            &serde_json::json!({"data": payment_json()}).to_string(),
+        );
+        let port = port(fake);
+        let err = futures_block(port.payment_status(&long, None)).unwrap_err();
+        assert!(matches!(err, CustomerError::Invalid(_)));
+        assert!(port.transport.calls().is_empty());
+    }
+
+    #[test]
+    fn payment_status_not_found_none_and_errors_map() {
+        let fake = Fake::default();
+        fake.respond(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        );
+        let p = port(fake);
+        assert_eq!(
+            futures_block(p.payment_status("pay-1.sig", Some("hotel-1"))).unwrap(),
+            None
+        );
+        for (status, check) in [
+            (401, "unauthorized"),
+            (403, "unauthorized"),
+            (503, "unavailable"),
+            (500, "unavailable"),
+        ] {
+            let fake = Fake::default();
+            fake.respond(status, r#"{"error":{"message":"nope"}}"#);
+            let p = port(fake);
+            let err = futures_block(p.payment_status("pay-1.sig", None)).unwrap_err();
+            let label = match &err {
+                CustomerError::Unauthorized => "unauthorized",
+                CustomerError::Unavailable(_) => "unavailable",
+                other => panic!("{status}: {other:?}"),
+            };
+            assert_eq!(label, check, "{status}");
+        }
+        let fake = Fake::default();
+        fake.respond(
+            200,
+            &serde_json::json!({"data": payment_json()}).to_string(),
+        );
+        let p = port(fake);
+        assert_eq!(
+            futures_block(p.payment_status("pay-1.sig", Some("hotel-2"))).unwrap(),
+            None
+        );
+        let fake = Fake::default();
+        fake.respond(
+            200,
+            &serde_json::json!({"data": payment_json()}).to_string(),
+        );
+        let p = port(fake);
+        let err = futures_block(p.payment_status("pay-2.sig", None)).unwrap_err();
+        assert!(matches!(err, CustomerError::Unavailable(_)), "{err:?}");
+    }
+
+    #[test]
+    fn payment_credentials_stay_out_of_debug() {
+        let status = payment_of(&payment_json(), "pay-1.sig", None)
+            .unwrap()
+            .unwrap();
+        let rendered = format!("{status:?}");
+        assert!(!rendered.contains("manage-secret"), "{rendered}");
+        assert!(!rendered.contains("pay-1.sig"), "{rendered}");
+        assert_eq!(
+            manage_href("acme", "tok/en"),
+            "/book/acme/manage#token=tok%2Fen"
+        );
     }
 }

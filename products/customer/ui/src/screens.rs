@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use crate::access::CustomerAccessFor;
 use crate::activity::CustomerActivity;
 use crate::attachments::EvidenceUploadForm;
-use crate::booking::{BookingPanel, BookingPort};
+use crate::booking::{BookingPanel, BookingPaymentRecord, BookingPort};
 use crate::forms::{PublicCustomerForm, PublicFormConfig, PublicFormPort};
 use crate::identity::CustomerIdentityFor;
 use crate::legal_portal::{
@@ -1561,15 +1561,22 @@ pub fn CustomerPublicRoute(
             }
         }
         PublicRoute::BookingCatalog { holding_slug: slug } => {
-            booking_route(&port, &ports, slug, None, &stamp)
+            booking_route(&port, &ports, slug, None, None, &stamp)
         }
         PublicRoute::BookingProperty {
             holding_slug: slug,
             property_id,
-            ..
-        } => booking_route(&port, &ports, slug, Some(property_id.clone()), &stamp),
+            attempt,
+        } => booking_route(
+            &port,
+            &ports,
+            slug,
+            Some(property_id.clone()),
+            attempt.as_ref().map(|token| token.as_str().to_owned()),
+            &stamp,
+        ),
         PublicRoute::BookingManage { holding_slug: slug } => {
-            booking_route(&port, &ports, slug, None, &stamp)
+            booking_route(&port, &ports, slug, None, None, &stamp)
         }
         PublicRoute::TicketList { holding_slug: slug } => {
             let tickets = ports.tickets.clone().or_else(|| port.ticket_port());
@@ -1695,6 +1702,7 @@ fn booking_route(
     ports: &HomePorts,
     slug: &str,
     property_id: Option<String>,
+    attempt: Option<String>,
     stamp: &str,
 ) -> Element {
     let booking = ports.booking.clone().or_else(|| port.booking_port());
@@ -1706,7 +1714,11 @@ fn booking_route(
                 section { id: "customer-booking", class: "cus-home-section", aria_label: "Hotel booking",
                     h2 { class: "cus-h2", "Book a stay" }
                     div { key: "booking-{stamp}",
-                        { BookingPanel(booking, slug.to_owned(), property_id) }
+                        if let Some(attempt) = attempt {
+                            { BookingPaymentRecord(booking, slug.to_owned(), attempt, property_id) }
+                        } else {
+                            { BookingPanel(booking, slug.to_owned(), property_id) }
+                        }
                     }
                 }
             }
