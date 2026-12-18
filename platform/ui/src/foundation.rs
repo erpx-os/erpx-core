@@ -2857,18 +2857,421 @@ fn live_finance_port() -> FinPort {
     FinPort(Arc::new(http))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FinanceScreen {
+    Home,
+    Invoices,
+    Invoice,
+    Journals,
+    NewJournal,
+    Journal,
+    Bank,
+    Payments,
+    Payment,
+    Refunds,
+    Refund,
+    Books,
+    DueDrafts,
+    BookAdjustments,
+    Accruals,
+    App,
+}
+
+fn finance_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn finance_id_trims_and_rejects_empty() {
+    assert_eq!(finance_id("  inv-1  "), Some("inv-1".to_owned()));
+    assert_eq!(finance_id(""), None);
+    assert_eq!(finance_id("   "), None);
+}
+
+#[component]
+fn FinanceHomeView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::FinanceHome(port.0, slug)
+}
+
+#[component]
+fn InvoiceListView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::InvoiceList(port.0, slug)
+}
+
+#[component]
+fn InvoiceRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::InvoiceRecord(port.0, slug, id)
+}
+
+#[component]
+fn JournalListView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::JournalList(port.0, slug)
+}
+
+#[component]
+fn NewJournalView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::JournalCreate(port.0, slug)
+}
+
+#[component]
+fn JournalRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::JournalRecord(port.0, slug, id)
+}
+
+#[component]
+fn BankReconciliationView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::BankReconciliation(port.0, slug)
+}
+
+#[component]
+fn PaymentListView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::PaymentList(port.0, slug)
+}
+
+#[component]
+fn PaymentRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::PaymentRecord(port.0, slug, id)
+}
+
+#[component]
+fn RefundListView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::RefundList(port.0, slug)
+}
+
+#[component]
+fn RefundRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::RefundRecord(port.0, slug, id)
+}
+
+#[component]
+fn BookMappingsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::BookMappings(port.0, slug)
+}
+
+#[component]
+fn DueDraftsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::DueDrafts(port.0, slug)
+}
+
+#[component]
+fn BookAdjustmentsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::BookAdjustments(port.0, slug)
+}
+
+#[component]
+fn AccrualsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::Accruals(port.0, slug)
+}
+
+#[component]
+fn FinanceAppView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::FinanceApp(port.0, slug)
+}
+
 #[component]
 fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> Element {
-    let port = port.0.clone();
+    let mut screen = use_signal(|| FinanceScreen::Home);
+    let mut invoice_text = use_signal(String::new);
+    let mut invoice_id = use_signal(|| None::<String>);
+    let mut journal_text = use_signal(String::new);
+    let mut journal_id = use_signal(|| None::<String>);
+    let mut payment_text = use_signal(String::new);
+    let mut payment_id = use_signal(|| None::<String>);
+    let mut refund_text = use_signal(String::new);
+    let mut refund_id = use_signal(|| None::<String>);
+    let now = *screen.read();
+    let invoice_value = invoice_text.read().clone();
+    let journal_value = journal_text.read().clone();
+    let payment_value = payment_text.read().clone();
+    let refund_value = refund_text.read().clone();
+    let invoice = invoice_id.read().clone();
+    let journal = journal_id.read().clone();
+    let payment = payment_id.read().clone();
+    let refund = refund_id.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Finance",
-            { erpx_finance_product_ui::FinanceHome(port.clone(), slug.clone()) }
-            { erpx_finance_product_ui::InvoiceList(port.clone(), slug.clone()) }
-            { erpx_finance_product_ui::JournalList(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "Finance screens",
+                button {
+                    class: if now == FinanceScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Home { "true" } else { "false" },
+                    aria_label: "Open finance home",
+                    onclick: move |_| screen.set(FinanceScreen::Home),
+                    span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::Invoices { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Invoices { "true" } else { "false" },
+                    aria_label: "Open invoices",
+                    onclick: move |_| screen.set(FinanceScreen::Invoices),
+                    span { class: "fx-tile-label", "Invoices" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::Invoice { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Invoice { "true" } else { "false" },
+                    aria_label: "Open invoice",
+                    onclick: move |_| screen.set(FinanceScreen::Invoice),
+                    span { class: "fx-tile-label", "Invoice" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::Journals { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Journals { "true" } else { "false" },
+                    aria_label: "Open journals",
+                    onclick: move |_| screen.set(FinanceScreen::Journals),
+                    span { class: "fx-tile-label", "Journals" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::NewJournal { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::NewJournal { "true" } else { "false" },
+                    aria_label: "Open new journal",
+                    onclick: move |_| screen.set(FinanceScreen::NewJournal),
+                    span { class: "fx-tile-label", "New journal" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::Journal { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Journal { "true" } else { "false" },
+                    aria_label: "Open journal",
+                    onclick: move |_| screen.set(FinanceScreen::Journal),
+                    span { class: "fx-tile-label", "Journal" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::Bank { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Bank { "true" } else { "false" },
+                    aria_label: "Open bank reconciliation",
+                    onclick: move |_| screen.set(FinanceScreen::Bank),
+                    span { class: "fx-tile-label", "Bank reconciliation" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::Payments { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Payments { "true" } else { "false" },
+                    aria_label: "Open payments",
+                    onclick: move |_| screen.set(FinanceScreen::Payments),
+                    span { class: "fx-tile-label", "Payments" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::Payment { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Payment { "true" } else { "false" },
+                    aria_label: "Open payment",
+                    onclick: move |_| screen.set(FinanceScreen::Payment),
+                    span { class: "fx-tile-label", "Payment" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::Refunds { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Refunds { "true" } else { "false" },
+                    aria_label: "Open refunds",
+                    onclick: move |_| screen.set(FinanceScreen::Refunds),
+                    span { class: "fx-tile-label", "Refunds" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::Refund { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Refund { "true" } else { "false" },
+                    aria_label: "Open refund",
+                    onclick: move |_| screen.set(FinanceScreen::Refund),
+                    span { class: "fx-tile-label", "Refund" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::Books { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Books { "true" } else { "false" },
+                    aria_label: "Open books",
+                    onclick: move |_| screen.set(FinanceScreen::Books),
+                    span { class: "fx-tile-label", "Books" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::DueDrafts { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::DueDrafts { "true" } else { "false" },
+                    aria_label: "Open due drafts",
+                    onclick: move |_| screen.set(FinanceScreen::DueDrafts),
+                    span { class: "fx-tile-label", "Due drafts" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::BookAdjustments { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::BookAdjustments { "true" } else { "false" },
+                    aria_label: "Open book adjustments",
+                    onclick: move |_| screen.set(FinanceScreen::BookAdjustments),
+                    span { class: "fx-tile-label", "Book adjustments" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::Accruals { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Accruals { "true" } else { "false" },
+                    aria_label: "Open accruals",
+                    onclick: move |_| screen.set(FinanceScreen::Accruals),
+                    span { class: "fx-tile-label", "Accruals" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::App { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::App { "true" } else { "false" },
+                    aria_label: "Open finance app",
+                    onclick: move |_| screen.set(FinanceScreen::App),
+                    span { class: "fx-tile-label", "Finance app" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            match now {
+                FinanceScreen::Home => rsx! {
+                    FinanceHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Invoices => rsx! {
+                    InvoiceListView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Invoice => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{invoice_value}",
+                            placeholder: "Invoice number or ID",
+                            aria_label: "Invoice number or ID",
+                            oninput: move |evt| invoice_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: finance_id(&invoice_value).is_none(),
+                            onclick: move |_| invoice_id.set(finance_id(&invoice_text.read())),
+                            "Open invoice"
+                        }
+                    }
+                    if let Some(id) = &invoice {
+                        div { key: "{id}",
+                            InvoiceRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an invoice number or ID to open the invoice." }
+                    }
+                },
+                FinanceScreen::Journals => rsx! {
+                    JournalListView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::NewJournal => rsx! {
+                    NewJournalView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Journal => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{journal_value}",
+                            placeholder: "Journal number or ID",
+                            aria_label: "Journal number or ID",
+                            oninput: move |evt| journal_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: finance_id(&journal_value).is_none(),
+                            onclick: move |_| journal_id.set(finance_id(&journal_text.read())),
+                            "Open journal"
+                        }
+                    }
+                    if let Some(id) = &journal {
+                        div { key: "{id}",
+                            JournalRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a journal number or ID to open the journal." }
+                    }
+                },
+                FinanceScreen::Bank => rsx! {
+                    BankReconciliationView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Payments => rsx! {
+                    PaymentListView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Payment => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{payment_value}",
+                            placeholder: "Payment number or ID",
+                            aria_label: "Payment number or ID",
+                            oninput: move |evt| payment_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: finance_id(&payment_value).is_none(),
+                            onclick: move |_| payment_id.set(finance_id(&payment_text.read())),
+                            "Open payment"
+                        }
+                    }
+                    if let Some(id) = &payment {
+                        div { key: "{id}",
+                            PaymentRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a payment number or ID to open the payment." }
+                    }
+                },
+                FinanceScreen::Refunds => rsx! {
+                    RefundListView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Refund => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{refund_value}",
+                            placeholder: "Refund number or ID",
+                            aria_label: "Refund number or ID",
+                            oninput: move |evt| refund_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: finance_id(&refund_value).is_none(),
+                            onclick: move |_| refund_id.set(finance_id(&refund_text.read())),
+                            "Open refund"
+                        }
+                    }
+                    if let Some(id) = &refund {
+                        div { key: "{id}",
+                            RefundRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a refund number or ID to open the refund." }
+                    }
+                },
+                FinanceScreen::Books => rsx! {
+                    BookMappingsView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::DueDrafts => rsx! {
+                    DueDraftsView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::BookAdjustments => rsx! {
+                    BookAdjustmentsView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Accruals => rsx! {
+                    AccrualsView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::App => rsx! {
+                    FinanceAppView { port: port.clone(), slug: slug.clone() }
+                },
+            }
             match &record {
-                Some(FinanceRecord::Invoice(id)) => rsx! { { erpx_finance_product_ui::InvoiceRecord(port.clone(), slug.clone(), id.clone()) } },
-                Some(FinanceRecord::Journal(id)) => rsx! { { erpx_finance_product_ui::JournalRecord(port.clone(), slug.clone(), id.clone()) } },
-                None => rsx! {},
+                Some(FinanceRecord::Invoice(id)) if !(now == FinanceScreen::Invoice && invoice.as_ref() == Some(id)) => rsx! {
+                    InvoiceRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::Journal(id)) if !(now == FinanceScreen::Journal && journal.as_ref() == Some(id)) => rsx! {
+                    JournalRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                _ => rsx! {},
             }
         }
     }
@@ -2919,14 +3322,311 @@ fn live_sales_port() -> SalesPort {
     SalesPort(Arc::new(http))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SalesScreen {
+    Home,
+    Quotes,
+    Quote,
+    Orders,
+    Order,
+    Pricing,
+    Price,
+    Services,
+    Followups,
+    Followup,
+}
+
+fn sales_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn sales_id_trims_and_rejects_empty() {
+    assert_eq!(sales_id("  QT-1  "), Some("QT-1".to_owned()));
+    assert_eq!(sales_id(""), None);
+    assert_eq!(sales_id("   "), None);
+}
+
+#[component]
+fn SalesHomeView(port: SalesPort, slug: String) -> Element {
+    erpx_sales_product_ui::SalesHome(port.0, slug)
+}
+
+#[component]
+fn QuoteListView(port: SalesPort, slug: String) -> Element {
+    erpx_sales_product_ui::QuoteList(port.0, slug)
+}
+
+#[component]
+fn QuoteRecordView(port: SalesPort, slug: String, id: String) -> Element {
+    erpx_sales_product_ui::QuoteRecord(port.0, slug, id)
+}
+
+#[component]
+fn OrderListView(port: SalesPort, slug: String) -> Element {
+    erpx_sales_product_ui::OrderList(port.0, slug)
+}
+
+#[component]
+fn OrderRecordView(port: SalesPort, slug: String, id: String) -> Element {
+    erpx_sales_product_ui::OrderRecord(port.0, slug, id)
+}
+
+#[component]
+fn PricingListView(port: SalesPort, slug: String) -> Element {
+    erpx_sales_product_ui::PricingList(port.0, slug)
+}
+
+#[component]
+fn PricingRecordView(port: SalesPort, slug: String, id: String) -> Element {
+    erpx_sales_product_ui::PricingRecord(port.0, slug, id)
+}
+
+#[component]
+fn ServiceCatalogueView(port: SalesPort, slug: String) -> Element {
+    erpx_sales_product_ui::ServiceCatalogue(port.0, slug)
+}
+
+#[component]
+fn FollowupListView(port: SalesPort, slug: String) -> Element {
+    erpx_sales_product_ui::FollowupList(port.0, slug)
+}
+
+#[component]
+fn FollowupRecordView(port: SalesPort, slug: String, id: String) -> Element {
+    erpx_sales_product_ui::FollowupRecord(port.0, slug, id)
+}
+
 #[component]
 fn SalesPanel(port: SalesPort, slug: String) -> Element {
-    let port = port.0.clone();
+    let mut screen = use_signal(|| SalesScreen::Home);
+    let mut quote_text = use_signal(String::new);
+    let mut quote_id = use_signal(|| None::<String>);
+    let mut order_text = use_signal(String::new);
+    let mut order_id = use_signal(|| None::<String>);
+    let mut price_text = use_signal(String::new);
+    let mut price_id = use_signal(|| None::<String>);
+    let mut followup_text = use_signal(String::new);
+    let mut followup_id = use_signal(|| None::<String>);
+    let now = *screen.read();
+    let quote_value = quote_text.read().clone();
+    let order_value = order_text.read().clone();
+    let price_value = price_text.read().clone();
+    let followup_value = followup_text.read().clone();
+    let quote = quote_id.read().clone();
+    let order = order_id.read().clone();
+    let price = price_id.read().clone();
+    let followup = followup_id.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Sales",
-            { erpx_sales_product_ui::SalesHome(port.clone(), slug.clone()) }
-            { erpx_sales_product_ui::QuoteList(port.clone(), slug.clone()) }
-            { erpx_sales_product_ui::OrderList(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "Sales screens",
+                button {
+                    class: if now == SalesScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::Home { "true" } else { "false" },
+                    aria_label: "Open sales home",
+                    onclick: move |_| screen.set(SalesScreen::Home),
+                    span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SalesScreen::Quotes { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::Quotes { "true" } else { "false" },
+                    aria_label: "Open quotations",
+                    onclick: move |_| screen.set(SalesScreen::Quotes),
+                    span { class: "fx-tile-label", "Quotations" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SalesScreen::Quote { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::Quote { "true" } else { "false" },
+                    aria_label: "Open quotation",
+                    onclick: move |_| screen.set(SalesScreen::Quote),
+                    span { class: "fx-tile-label", "Quotation" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SalesScreen::Orders { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::Orders { "true" } else { "false" },
+                    aria_label: "Open sales orders",
+                    onclick: move |_| screen.set(SalesScreen::Orders),
+                    span { class: "fx-tile-label", "Sales orders" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SalesScreen::Order { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::Order { "true" } else { "false" },
+                    aria_label: "Open sales order",
+                    onclick: move |_| screen.set(SalesScreen::Order),
+                    span { class: "fx-tile-label", "Sales order" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SalesScreen::Pricing { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::Pricing { "true" } else { "false" },
+                    aria_label: "Open pricing",
+                    onclick: move |_| screen.set(SalesScreen::Pricing),
+                    span { class: "fx-tile-label", "Pricing" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SalesScreen::Price { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::Price { "true" } else { "false" },
+                    aria_label: "Open price list",
+                    onclick: move |_| screen.set(SalesScreen::Price),
+                    span { class: "fx-tile-label", "Price list" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SalesScreen::Services { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::Services { "true" } else { "false" },
+                    aria_label: "Open services",
+                    onclick: move |_| screen.set(SalesScreen::Services),
+                    span { class: "fx-tile-label", "Services" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SalesScreen::Followups { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::Followups { "true" } else { "false" },
+                    aria_label: "Open follow-ups",
+                    onclick: move |_| screen.set(SalesScreen::Followups),
+                    span { class: "fx-tile-label", "Follow-ups" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SalesScreen::Followup { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::Followup { "true" } else { "false" },
+                    aria_label: "Open follow-up",
+                    onclick: move |_| screen.set(SalesScreen::Followup),
+                    span { class: "fx-tile-label", "Follow-up" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            match now {
+                SalesScreen::Home => rsx! {
+                    SalesHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                SalesScreen::Quotes => rsx! {
+                    QuoteListView { port: port.clone(), slug: slug.clone() }
+                },
+                SalesScreen::Quote => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{quote_value}",
+                            placeholder: "Quotation number or ID",
+                            aria_label: "Quotation number or ID",
+                            oninput: move |evt| quote_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: sales_id(&quote_value).is_none(),
+                            onclick: move |_| quote_id.set(sales_id(&quote_text.read())),
+                            "Open quotation"
+                        }
+                    }
+                    if let Some(id) = &quote {
+                        div { key: "{id}",
+                            QuoteRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a quotation number or ID to open the quotation." }
+                    }
+                },
+                SalesScreen::Orders => rsx! {
+                    OrderListView { port: port.clone(), slug: slug.clone() }
+                },
+                SalesScreen::Order => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{order_value}",
+                            placeholder: "Sales order number or ID",
+                            aria_label: "Sales order number or ID",
+                            oninput: move |evt| order_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: sales_id(&order_value).is_none(),
+                            onclick: move |_| order_id.set(sales_id(&order_text.read())),
+                            "Open sales order"
+                        }
+                    }
+                    if let Some(id) = &order {
+                        div { key: "{id}",
+                            OrderRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a sales order number or ID to open the sales order." }
+                    }
+                },
+                SalesScreen::Pricing => rsx! {
+                    PricingListView { port: port.clone(), slug: slug.clone() }
+                },
+                SalesScreen::Price => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{price_value}",
+                            placeholder: "Price list number or ID",
+                            aria_label: "Price list number or ID",
+                            oninput: move |evt| price_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: sales_id(&price_value).is_none(),
+                            onclick: move |_| price_id.set(sales_id(&price_text.read())),
+                            "Open price list"
+                        }
+                    }
+                    if let Some(id) = &price {
+                        div { key: "{id}",
+                            PricingRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a price list number or ID to open the price list." }
+                    }
+                },
+                SalesScreen::Services => rsx! {
+                    ServiceCatalogueView { port: port.clone(), slug: slug.clone() }
+                },
+                SalesScreen::Followups => rsx! {
+                    FollowupListView { port: port.clone(), slug: slug.clone() }
+                },
+                SalesScreen::Followup => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{followup_value}",
+                            placeholder: "Follow-up number or ID",
+                            aria_label: "Follow-up number or ID",
+                            oninput: move |evt| followup_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: sales_id(&followup_value).is_none(),
+                            onclick: move |_| followup_id.set(sales_id(&followup_text.read())),
+                            "Open follow-up"
+                        }
+                    }
+                    if let Some(id) = &followup {
+                        div { key: "{id}",
+                            FollowupRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a follow-up number or ID to open the follow-up." }
+                    }
+                },
+            }
         }
     }
 }
@@ -2976,14 +3676,311 @@ fn live_assets_port() -> AssetPort {
     AssetPort(Arc::new(http))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AssetsScreen {
+    Home,
+    Assets,
+    Asset,
+    WorkOrders,
+    WorkOrder,
+    Plans,
+    Plan,
+    FinancialAssets,
+    FinancialAsset,
+    App,
+}
+
+fn assets_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn assets_id_trims_and_rejects_empty() {
+    assert_eq!(assets_id("  a1  "), Some("a1".to_owned()));
+    assert_eq!(assets_id(""), None);
+    assert_eq!(assets_id("   "), None);
+}
+
+#[component]
+fn AssetsHomeView(port: AssetPort, slug: String) -> Element {
+    erpx_assets_product_ui::AssetsHome(port.0, slug)
+}
+
+#[component]
+fn AssetListView(port: AssetPort, slug: String) -> Element {
+    erpx_assets_product_ui::AssetList(port.0, slug)
+}
+
+#[component]
+fn AssetRecordView(port: AssetPort, slug: String, id: String) -> Element {
+    erpx_assets_product_ui::AssetRecord(port.0, slug, id)
+}
+
+#[component]
+fn WorkListView(port: AssetPort, slug: String) -> Element {
+    erpx_assets_product_ui::WorkList(port.0, slug)
+}
+
+#[component]
+fn WorkRecordView(port: AssetPort, slug: String, id: String) -> Element {
+    erpx_assets_product_ui::WorkRecord(port.0, slug, id)
+}
+
+#[component]
+fn PlanListView(port: AssetPort, slug: String) -> Element {
+    erpx_assets_product_ui::PlanList(port.0, slug)
+}
+
+#[component]
+fn PlanRecordView(port: AssetPort, slug: String, id: String) -> Element {
+    erpx_assets_product_ui::PlanRecord(port.0, slug, id)
+}
+
+#[component]
+fn FinancialListView(port: AssetPort, slug: String) -> Element {
+    erpx_assets_product_ui::FinancialList(port.0, slug)
+}
+
+#[component]
+fn FinancialRecordView(port: AssetPort, slug: String, id: String) -> Element {
+    erpx_assets_product_ui::FinancialRecord(port.0, slug, id)
+}
+
+#[component]
+fn AssetsAppView(port: AssetPort, slug: String) -> Element {
+    erpx_assets_product_ui::AssetsStandalone(port.0, slug)
+}
+
 #[component]
 fn AssetsPanel(port: AssetPort, slug: String) -> Element {
-    let port = port.0.clone();
+    let mut screen = use_signal(|| AssetsScreen::Home);
+    let mut asset_text = use_signal(String::new);
+    let mut asset_pick = use_signal(|| None::<String>);
+    let mut work_text = use_signal(String::new);
+    let mut work_pick = use_signal(|| None::<String>);
+    let mut plan_text = use_signal(String::new);
+    let mut plan_pick = use_signal(|| None::<String>);
+    let mut finance_text = use_signal(String::new);
+    let mut finance_pick = use_signal(|| None::<String>);
+    let now = *screen.read();
+    let asset_value = asset_text.read().clone();
+    let work_value = work_text.read().clone();
+    let plan_value = plan_text.read().clone();
+    let finance_value = finance_text.read().clone();
+    let asset = asset_pick.read().clone();
+    let work = work_pick.read().clone();
+    let plan = plan_pick.read().clone();
+    let finance = finance_pick.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Assets",
-            { erpx_assets_product_ui::AssetsHome(port.clone(), slug.clone()) }
-            { erpx_assets_product_ui::AssetList(port.clone(), slug.clone()) }
-            { erpx_assets_product_ui::WorkList(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "Assets screens",
+                button {
+                    class: if now == AssetsScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AssetsScreen::Home { "true" } else { "false" },
+                    aria_label: "Open assets home",
+                    onclick: move |_| screen.set(AssetsScreen::Home),
+                    span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == AssetsScreen::Assets { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AssetsScreen::Assets { "true" } else { "false" },
+                    aria_label: "Open assets",
+                    onclick: move |_| screen.set(AssetsScreen::Assets),
+                    span { class: "fx-tile-label", "Assets" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == AssetsScreen::Asset { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AssetsScreen::Asset { "true" } else { "false" },
+                    aria_label: "Open asset",
+                    onclick: move |_| screen.set(AssetsScreen::Asset),
+                    span { class: "fx-tile-label", "Asset" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == AssetsScreen::WorkOrders { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AssetsScreen::WorkOrders { "true" } else { "false" },
+                    aria_label: "Open work orders",
+                    onclick: move |_| screen.set(AssetsScreen::WorkOrders),
+                    span { class: "fx-tile-label", "Work orders" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == AssetsScreen::WorkOrder { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AssetsScreen::WorkOrder { "true" } else { "false" },
+                    aria_label: "Open work order",
+                    onclick: move |_| screen.set(AssetsScreen::WorkOrder),
+                    span { class: "fx-tile-label", "Work order" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == AssetsScreen::Plans { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AssetsScreen::Plans { "true" } else { "false" },
+                    aria_label: "Open preventive plans",
+                    onclick: move |_| screen.set(AssetsScreen::Plans),
+                    span { class: "fx-tile-label", "Preventive plans" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == AssetsScreen::Plan { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AssetsScreen::Plan { "true" } else { "false" },
+                    aria_label: "Open preventive plan",
+                    onclick: move |_| screen.set(AssetsScreen::Plan),
+                    span { class: "fx-tile-label", "Preventive plan" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == AssetsScreen::FinancialAssets { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AssetsScreen::FinancialAssets { "true" } else { "false" },
+                    aria_label: "Open financial assets",
+                    onclick: move |_| screen.set(AssetsScreen::FinancialAssets),
+                    span { class: "fx-tile-label", "Financial assets" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == AssetsScreen::FinancialAsset { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AssetsScreen::FinancialAsset { "true" } else { "false" },
+                    aria_label: "Open financial asset",
+                    onclick: move |_| screen.set(AssetsScreen::FinancialAsset),
+                    span { class: "fx-tile-label", "Financial asset" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == AssetsScreen::App { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AssetsScreen::App { "true" } else { "false" },
+                    aria_label: "Open assets app",
+                    onclick: move |_| screen.set(AssetsScreen::App),
+                    span { class: "fx-tile-label", "Assets app" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            match now {
+                AssetsScreen::Home => rsx! {
+                    AssetsHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                AssetsScreen::Assets => rsx! {
+                    AssetListView { port: port.clone(), slug: slug.clone() }
+                },
+                AssetsScreen::Asset => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{asset_value}",
+                            placeholder: "Asset ID",
+                            aria_label: "Asset ID",
+                            oninput: move |evt| asset_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: assets_id(&asset_value).is_none(),
+                            onclick: move |_| asset_pick.set(assets_id(&asset_text.read())),
+                            "Open asset"
+                        }
+                    }
+                    if let Some(id) = &asset {
+                        div { key: "{id}",
+                            AssetRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an asset ID to open the asset." }
+                    }
+                },
+                AssetsScreen::WorkOrders => rsx! {
+                    WorkListView { port: port.clone(), slug: slug.clone() }
+                },
+                AssetsScreen::WorkOrder => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{work_value}",
+                            placeholder: "Work ID",
+                            aria_label: "Work ID",
+                            oninput: move |evt| work_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: assets_id(&work_value).is_none(),
+                            onclick: move |_| work_pick.set(assets_id(&work_text.read())),
+                            "Open work order"
+                        }
+                    }
+                    if let Some(id) = &work {
+                        div { key: "{id}",
+                            WorkRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a work ID to open the work order." }
+                    }
+                },
+                AssetsScreen::Plans => rsx! {
+                    PlanListView { port: port.clone(), slug: slug.clone() }
+                },
+                AssetsScreen::Plan => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{plan_value}",
+                            placeholder: "Plan ID",
+                            aria_label: "Plan ID",
+                            oninput: move |evt| plan_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: assets_id(&plan_value).is_none(),
+                            onclick: move |_| plan_pick.set(assets_id(&plan_text.read())),
+                            "Open preventive plan"
+                        }
+                    }
+                    if let Some(id) = &plan {
+                        div { key: "{id}",
+                            PlanRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a plan ID to open the preventive plan." }
+                    }
+                },
+                AssetsScreen::FinancialAssets => rsx! {
+                    FinancialListView { port: port.clone(), slug: slug.clone() }
+                },
+                AssetsScreen::FinancialAsset => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{finance_value}",
+                            placeholder: "Financial asset ID",
+                            aria_label: "Financial asset ID",
+                            oninput: move |evt| finance_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: assets_id(&finance_value).is_none(),
+                            onclick: move |_| finance_pick.set(assets_id(&finance_text.read())),
+                            "Open financial asset"
+                        }
+                    }
+                    if let Some(id) = &finance {
+                        div { key: "{id}",
+                            FinancialRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a financial asset ID to open the financial asset." }
+                    }
+                },
+                AssetsScreen::App => rsx! {
+                    AssetsAppView { port: port.clone(), slug: slug.clone() }
+                },
+            }
         }
     }
 }
@@ -3050,14 +4047,246 @@ fn live_pos_context_carries_pos_stamp() {
     assert_eq!(context.destination(), Some("pos"));
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PosScreen {
+    Home,
+    Sales,
+    Ticket,
+    Shifts,
+    SaleRecord,
+    ShiftRecord,
+    Kitchen,
+    History,
+}
+
+fn pos_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn pos_id_trims_and_rejects_empty() {
+    assert_eq!(pos_id("  s1  "), Some("s1".to_owned()));
+    assert_eq!(pos_id(""), None);
+    assert_eq!(pos_id("   "), None);
+}
+
+#[component]
+fn PosHomeView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::PosHome(port.0, slug)
+}
+
+#[component]
+fn PosSaleListView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::SaleList(port.0, slug)
+}
+
+#[component]
+fn PosTicketView(port: PosPort, id: String) -> Element {
+    erpx_pos_product_ui::CashTicket(port.0, id)
+}
+
+#[component]
+fn PosShiftListView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::ShiftList(port.0, slug)
+}
+
+#[component]
+fn PosSaleRecordView(port: PosPort, slug: String, id: String) -> Element {
+    erpx_pos_product_ui::SaleRecord(port.0, slug, id)
+}
+
+#[component]
+fn PosShiftRecordView(port: PosPort, slug: String, id: String) -> Element {
+    erpx_pos_product_ui::ShiftRecord(port.0, slug, id)
+}
+
+#[component]
+fn PosKitchenListView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::KitchenList(port.0, slug)
+}
+
+#[component]
+fn PosHistoryListView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::HistoryList(port.0, slug)
+}
+
 #[component]
 fn PosPanel(port: PosPort, slug: String) -> Element {
-    let port = port.0.clone();
+    let mut screen = use_signal(|| PosScreen::Home);
+    let mut sale_text = use_signal(String::new);
+    let mut sale_id = use_signal(|| None::<String>);
+    let mut shift_text = use_signal(String::new);
+    let mut shift_id = use_signal(|| None::<String>);
+    let now = *screen.read();
+    let sale_value = sale_text.read().clone();
+    let shift_value = shift_text.read().clone();
+    let sale = sale_id.read().clone();
+    let shift = shift_id.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Point of sale",
-            { erpx_pos_product_ui::PosHome(port.clone(), slug.clone()) }
-            { erpx_pos_product_ui::SaleList(port.clone(), slug.clone()) }
-            { erpx_pos_product_ui::ShiftList(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "Point of sale screens",
+                button {
+                    class: if now == PosScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::Home { "true" } else { "false" },
+                    aria_label: "Open point of sale home",
+                    onclick: move |_| screen.set(PosScreen::Home),
+                    span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::Sales { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::Sales { "true" } else { "false" },
+                    aria_label: "Open sales",
+                    onclick: move |_| screen.set(PosScreen::Sales),
+                    span { class: "fx-tile-label", "Sales" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::Ticket { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::Ticket { "true" } else { "false" },
+                    aria_label: "Open cash ticket",
+                    onclick: move |_| screen.set(PosScreen::Ticket),
+                    span { class: "fx-tile-label", "Ticket" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::Shifts { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::Shifts { "true" } else { "false" },
+                    aria_label: "Open shifts",
+                    onclick: move |_| screen.set(PosScreen::Shifts),
+                    span { class: "fx-tile-label", "Shifts" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::SaleRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::SaleRecord { "true" } else { "false" },
+                    aria_label: "Open sale record",
+                    onclick: move |_| screen.set(PosScreen::SaleRecord),
+                    span { class: "fx-tile-label", "Sale record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::ShiftRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::ShiftRecord { "true" } else { "false" },
+                    aria_label: "Open shift record",
+                    onclick: move |_| screen.set(PosScreen::ShiftRecord),
+                    span { class: "fx-tile-label", "Shift record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::Kitchen { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::Kitchen { "true" } else { "false" },
+                    aria_label: "Open kitchen",
+                    onclick: move |_| screen.set(PosScreen::Kitchen),
+                    span { class: "fx-tile-label", "Kitchen" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::History { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::History { "true" } else { "false" },
+                    aria_label: "Open history",
+                    onclick: move |_| screen.set(PosScreen::History),
+                    span { class: "fx-tile-label", "History" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            match now {
+                PosScreen::Home => rsx! {
+                    PosHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                PosScreen::Sales => rsx! {
+                    PosSaleListView { port: port.clone(), slug: slug.clone() }
+                },
+                PosScreen::Ticket => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{sale_value}",
+                            placeholder: "Sale id",
+                            aria_label: "Sale id",
+                            oninput: move |evt| sale_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: pos_id(&sale_value).is_none(),
+                            onclick: move |_| sale_id.set(pos_id(&sale_text.read())),
+                            "Open ticket"
+                        }
+                    }
+                    if let Some(id) = &sale {
+                        div { key: "{id}",
+                            PosTicketView { port: port.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a sale id to open the ticket." }
+                    }
+                },
+                PosScreen::Shifts => rsx! {
+                    PosShiftListView { port: port.clone(), slug: slug.clone() }
+                },
+                PosScreen::SaleRecord => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{sale_value}",
+                            placeholder: "Sale id",
+                            aria_label: "Sale id",
+                            oninput: move |evt| sale_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: pos_id(&sale_value).is_none(),
+                            onclick: move |_| sale_id.set(pos_id(&sale_text.read())),
+                            "Open sale record"
+                        }
+                    }
+                    if let Some(id) = &sale {
+                        div { key: "{id}",
+                            PosSaleRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a sale id to open the sale record." }
+                    }
+                },
+                PosScreen::ShiftRecord => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{shift_value}",
+                            placeholder: "Shift id",
+                            aria_label: "Shift id",
+                            oninput: move |evt| shift_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: pos_id(&shift_value).is_none(),
+                            onclick: move |_| shift_id.set(pos_id(&shift_text.read())),
+                            "Open shift record"
+                        }
+                    }
+                    if let Some(id) = &shift {
+                        div { key: "{id}",
+                            PosShiftRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a shift id to open the shift record." }
+                    }
+                },
+                PosScreen::Kitchen => rsx! {
+                    PosKitchenListView { port: port.clone(), slug: slug.clone() }
+                },
+                PosScreen::History => rsx! {
+                    PosHistoryListView { port: port.clone(), slug: slug.clone() }
+                },
+            }
         }
     }
 }
@@ -3107,13 +4336,273 @@ fn live_projects_port() -> ProjectsPort {
     ProjectsPort(Arc::new(http))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectsScreen {
+    Home,
+    Projects,
+    Record,
+    Milestones,
+    Members,
+    Wbs,
+    Actuals,
+}
+
+fn projects_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty() && id.chars().count() <= 100).then(|| id.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn projects_id_trims_and_rejects_empty_and_long() {
+    assert_eq!(projects_id("  p1  "), Some("p1".to_owned()));
+    assert_eq!(projects_id(""), None);
+    assert_eq!(projects_id("   "), None);
+    assert_eq!(projects_id(&"x".repeat(100)), Some("x".repeat(100)));
+    assert_eq!(projects_id(&"x".repeat(101)), None);
+}
+
+#[component]
+fn ProjectsHomeView(port: ProjectsPort, slug: String) -> Element {
+    erpx_projects_product_ui::ProjectsHome(port.0, slug)
+}
+
+#[component]
+fn ProjectListView(port: ProjectsPort, slug: String) -> Element {
+    erpx_projects_product_ui::ProjectList(port.0, slug)
+}
+
+#[component]
+fn ProjectRecordView(port: ProjectsPort, slug: String, id: String) -> Element {
+    erpx_projects_product_ui::ProjectRecord(port.0, slug, id)
+}
+
+#[component]
+fn MilestoneListView(port: ProjectsPort, slug: String, id: String) -> Element {
+    erpx_projects_product_ui::MilestoneList(port.0, slug, id)
+}
+
+#[component]
+fn ProjectMembersView(port: ProjectsPort, slug: String, id: String) -> Element {
+    erpx_projects_product_ui::ProjectMembers(port.0, slug, id)
+}
+
+#[component]
+fn WbsRecordView(port: ProjectsPort, slug: String, id: String) -> Element {
+    erpx_projects_product_ui::WbsRecord(port.0, slug, id)
+}
+
+#[component]
+fn ProjectActualsView(port: ProjectsPort, slug: String, id: String) -> Element {
+    erpx_projects_product_ui::ProjectActuals(port.0, slug, id)
+}
+
 #[component]
 fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
-    let port = port.0.clone();
+    let mut screen = use_signal(|| ProjectsScreen::Home);
+    let mut text = use_signal(String::new);
+    let mut picked = use_signal(|| None::<String>);
+    let now = *screen.read();
+    let value = text.read().clone();
+    let picked_id = picked.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Projects",
-            { erpx_projects_product_ui::ProjectsHome(port.clone(), slug.clone()) }
-            { erpx_projects_product_ui::ProjectList(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "Projects screens",
+                button {
+                    class: if now == ProjectsScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ProjectsScreen::Home { "true" } else { "false" },
+                    aria_label: "Open home",
+                    onclick: move |_| screen.set(ProjectsScreen::Home),
+                    span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ProjectsScreen::Projects { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ProjectsScreen::Projects { "true" } else { "false" },
+                    aria_label: "Open projects",
+                    onclick: move |_| screen.set(ProjectsScreen::Projects),
+                    span { class: "fx-tile-label", "Projects" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ProjectsScreen::Record { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ProjectsScreen::Record { "true" } else { "false" },
+                    aria_label: "Open project record",
+                    onclick: move |_| screen.set(ProjectsScreen::Record),
+                    span { class: "fx-tile-label", "Project record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ProjectsScreen::Milestones { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ProjectsScreen::Milestones { "true" } else { "false" },
+                    aria_label: "Open milestones",
+                    onclick: move |_| screen.set(ProjectsScreen::Milestones),
+                    span { class: "fx-tile-label", "Milestones" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ProjectsScreen::Members { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ProjectsScreen::Members { "true" } else { "false" },
+                    aria_label: "Open members",
+                    onclick: move |_| screen.set(ProjectsScreen::Members),
+                    span { class: "fx-tile-label", "Members" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ProjectsScreen::Wbs { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ProjectsScreen::Wbs { "true" } else { "false" },
+                    aria_label: "Open work breakdown",
+                    onclick: move |_| screen.set(ProjectsScreen::Wbs),
+                    span { class: "fx-tile-label", "Work breakdown" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ProjectsScreen::Actuals { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ProjectsScreen::Actuals { "true" } else { "false" },
+                    aria_label: "Open actuals",
+                    onclick: move |_| screen.set(ProjectsScreen::Actuals),
+                    span { class: "fx-tile-label", "Actuals" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            match now {
+                ProjectsScreen::Home => rsx! {
+                    ProjectsHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                ProjectsScreen::Projects => rsx! {
+                    ProjectListView { port: port.clone(), slug: slug.clone() }
+                },
+                ProjectsScreen::Record => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{value}",
+                            placeholder: "Project ID",
+                            aria_label: "Project ID",
+                            oninput: move |evt| text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: projects_id(&value).is_none(),
+                            onclick: move |_| picked.set(projects_id(&text.read())),
+                            "Open project"
+                        }
+                    }
+                    if let Some(id) = &picked_id {
+                        div { key: "{id}",
+                            ProjectRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a project ID to open the project record." }
+                    }
+                },
+                ProjectsScreen::Milestones => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{value}",
+                            placeholder: "Project ID",
+                            aria_label: "Project ID",
+                            oninput: move |evt| text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: projects_id(&value).is_none(),
+                            onclick: move |_| picked.set(projects_id(&text.read())),
+                            "Open milestones"
+                        }
+                    }
+                    if let Some(id) = &picked_id {
+                        div { key: "{id}",
+                            MilestoneListView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a project ID to open the milestones." }
+                    }
+                },
+                ProjectsScreen::Members => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{value}",
+                            placeholder: "Project ID",
+                            aria_label: "Project ID",
+                            oninput: move |evt| text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: projects_id(&value).is_none(),
+                            onclick: move |_| picked.set(projects_id(&text.read())),
+                            "Open members"
+                        }
+                    }
+                    if let Some(id) = &picked_id {
+                        div { key: "{id}",
+                            ProjectMembersView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a project ID to open the members." }
+                    }
+                },
+                ProjectsScreen::Wbs => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{value}",
+                            placeholder: "Project ID",
+                            aria_label: "Project ID",
+                            oninput: move |evt| text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: projects_id(&value).is_none(),
+                            onclick: move |_| picked.set(projects_id(&text.read())),
+                            "Open work breakdown"
+                        }
+                    }
+                    if let Some(id) = &picked_id {
+                        div { key: "{id}",
+                            WbsRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a project ID to open the work breakdown." }
+                    }
+                },
+                ProjectsScreen::Actuals => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{value}",
+                            placeholder: "Project ID",
+                            aria_label: "Project ID",
+                            oninput: move |evt| text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: projects_id(&value).is_none(),
+                            onclick: move |_| picked.set(projects_id(&text.read())),
+                            "Open actuals"
+                        }
+                    }
+                    if let Some(id) = &picked_id {
+                        div { key: "{id}",
+                            ProjectActualsView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a project ID to open the actuals." }
+                    }
+                },
+            }
         }
     }
 }
@@ -3163,14 +4652,328 @@ fn live_support_port() -> SupportPort {
     SupportPort(Arc::new(http))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SupportScreen {
+    Home,
+    Tickets,
+    Ticket,
+    Incidents,
+    Incident,
+    Sessions,
+    Session,
+    Sla,
+    Portal,
+    PortalRecord,
+    ServiceTeams,
+}
+
+fn support_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn support_id_trims_and_rejects_empty() {
+    assert_eq!(support_id("  T-1  "), Some("T-1".to_owned()));
+    assert_eq!(support_id(""), None);
+    assert_eq!(support_id("   "), None);
+}
+
+#[component]
+fn SupportHomeView(port: SupportPort, slug: String) -> Element {
+    erpx_support_product_ui::SupportHome(port.0, slug)
+}
+
+#[component]
+fn TicketListView(port: SupportPort, slug: String) -> Element {
+    erpx_support_product_ui::TicketList(port.0, slug)
+}
+
+#[component]
+fn TicketRecordView(port: SupportPort, slug: String, id: String) -> Element {
+    erpx_support_product_ui::TicketRecord(port.0, slug, id)
+}
+
+#[component]
+fn IncidentListView(port: SupportPort, slug: String) -> Element {
+    erpx_support_product_ui::IncidentList(port.0, slug)
+}
+
+#[component]
+fn IncidentRecordView(port: SupportPort, slug: String, id: String) -> Element {
+    erpx_support_product_ui::IncidentRecord(port.0, slug, id)
+}
+
+#[component]
+fn SessionListView(port: SupportPort, slug: String) -> Element {
+    erpx_support_product_ui::SessionList(port.0, slug)
+}
+
+#[component]
+fn SessionRecordView(port: SupportPort, slug: String, id: String) -> Element {
+    erpx_support_product_ui::SessionRecord(port.0, slug, id)
+}
+
+#[component]
+fn SlaListView(port: SupportPort, slug: String) -> Element {
+    erpx_support_product_ui::SlaList(port.0, slug)
+}
+
+#[component]
+fn PortalListView(port: SupportPort, slug: String) -> Element {
+    erpx_support_product_ui::PortalList(port.0, slug)
+}
+
+#[component]
+fn PortalRecordView(port: SupportPort, slug: String, id: String) -> Element {
+    erpx_support_product_ui::PortalRecord(port.0, slug, id)
+}
+
+#[component]
+fn ServiceTeamListView(port: SupportPort, slug: String) -> Element {
+    erpx_support_product_ui::ServiceTeamList(port.0, slug)
+}
+
 #[component]
 fn SupportPanel(port: SupportPort, slug: String) -> Element {
-    let port = port.0.clone();
+    let mut screen = use_signal(|| SupportScreen::Home);
+    let mut ticket_text = use_signal(String::new);
+    let mut ticket_id = use_signal(|| None::<String>);
+    let mut incident_text = use_signal(String::new);
+    let mut incident_id = use_signal(|| None::<String>);
+    let mut session_text = use_signal(String::new);
+    let mut session_id = use_signal(|| None::<String>);
+    let mut portal_text = use_signal(String::new);
+    let mut portal_id = use_signal(|| None::<String>);
+    let now = *screen.read();
+    let ticket_value = ticket_text.read().clone();
+    let incident_value = incident_text.read().clone();
+    let session_value = session_text.read().clone();
+    let portal_value = portal_text.read().clone();
+    let ticket = ticket_id.read().clone();
+    let incident = incident_id.read().clone();
+    let session = session_id.read().clone();
+    let portal = portal_id.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Support",
-            { erpx_support_product_ui::SupportHome(port.clone(), slug.clone()) }
-            { erpx_support_product_ui::TicketList(port.clone(), slug.clone()) }
-            { erpx_support_product_ui::IncidentList(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "Support screens",
+                button {
+                    class: if now == SupportScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupportScreen::Home { "true" } else { "false" },
+                    aria_label: "Open support home",
+                    onclick: move |_| screen.set(SupportScreen::Home),
+                    span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupportScreen::Tickets { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupportScreen::Tickets { "true" } else { "false" },
+                    aria_label: "Open tickets",
+                    onclick: move |_| screen.set(SupportScreen::Tickets),
+                    span { class: "fx-tile-label", "Tickets" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupportScreen::Ticket { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupportScreen::Ticket { "true" } else { "false" },
+                    aria_label: "Open ticket",
+                    onclick: move |_| screen.set(SupportScreen::Ticket),
+                    span { class: "fx-tile-label", "Ticket" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupportScreen::Incidents { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupportScreen::Incidents { "true" } else { "false" },
+                    aria_label: "Open incidents",
+                    onclick: move |_| screen.set(SupportScreen::Incidents),
+                    span { class: "fx-tile-label", "Incidents" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupportScreen::Incident { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupportScreen::Incident { "true" } else { "false" },
+                    aria_label: "Open incident",
+                    onclick: move |_| screen.set(SupportScreen::Incident),
+                    span { class: "fx-tile-label", "Incident" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupportScreen::Sessions { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupportScreen::Sessions { "true" } else { "false" },
+                    aria_label: "Open sessions",
+                    onclick: move |_| screen.set(SupportScreen::Sessions),
+                    span { class: "fx-tile-label", "Sessions" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupportScreen::Session { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupportScreen::Session { "true" } else { "false" },
+                    aria_label: "Open session",
+                    onclick: move |_| screen.set(SupportScreen::Session),
+                    span { class: "fx-tile-label", "Session" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupportScreen::Sla { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupportScreen::Sla { "true" } else { "false" },
+                    aria_label: "Open SLA",
+                    onclick: move |_| screen.set(SupportScreen::Sla),
+                    span { class: "fx-tile-label", "SLA" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupportScreen::Portal { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupportScreen::Portal { "true" } else { "false" },
+                    aria_label: "Open portal",
+                    onclick: move |_| screen.set(SupportScreen::Portal),
+                    span { class: "fx-tile-label", "Portal" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupportScreen::PortalRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupportScreen::PortalRecord { "true" } else { "false" },
+                    aria_label: "Open portal record",
+                    onclick: move |_| screen.set(SupportScreen::PortalRecord),
+                    span { class: "fx-tile-label", "Portal record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupportScreen::ServiceTeams { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupportScreen::ServiceTeams { "true" } else { "false" },
+                    aria_label: "Open service teams",
+                    onclick: move |_| screen.set(SupportScreen::ServiceTeams),
+                    span { class: "fx-tile-label", "Service teams" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            match now {
+                SupportScreen::Home => rsx! {
+                    SupportHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                SupportScreen::Tickets => rsx! {
+                    TicketListView { port: port.clone(), slug: slug.clone() }
+                },
+                SupportScreen::Ticket => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{ticket_value}",
+                            placeholder: "Ticket ID",
+                            aria_label: "Ticket ID",
+                            oninput: move |evt| ticket_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: support_id(&ticket_value).is_none(),
+                            onclick: move |_| ticket_id.set(support_id(&ticket_text.read())),
+                            "Open ticket"
+                        }
+                    }
+                    if let Some(id) = &ticket {
+                        div { key: "{id}",
+                            TicketRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a ticket ID to open the ticket." }
+                    }
+                },
+                SupportScreen::Incidents => rsx! {
+                    IncidentListView { port: port.clone(), slug: slug.clone() }
+                },
+                SupportScreen::Incident => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{incident_value}",
+                            placeholder: "Incident ID",
+                            aria_label: "Incident ID",
+                            oninput: move |evt| incident_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: support_id(&incident_value).is_none(),
+                            onclick: move |_| incident_id.set(support_id(&incident_text.read())),
+                            "Open incident"
+                        }
+                    }
+                    if let Some(id) = &incident {
+                        div { key: "{id}",
+                            IncidentRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an incident ID to open the incident." }
+                    }
+                },
+                SupportScreen::Sessions => rsx! {
+                    SessionListView { port: port.clone(), slug: slug.clone() }
+                },
+                SupportScreen::Session => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{session_value}",
+                            placeholder: "Session ID",
+                            aria_label: "Session ID",
+                            oninput: move |evt| session_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: support_id(&session_value).is_none(),
+                            onclick: move |_| session_id.set(support_id(&session_text.read())),
+                            "Open session"
+                        }
+                    }
+                    if let Some(id) = &session {
+                        div { key: "{id}",
+                            SessionRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a session ID to open the session." }
+                    }
+                },
+                SupportScreen::Sla => rsx! {
+                    SlaListView { port: port.clone(), slug: slug.clone() }
+                },
+                SupportScreen::Portal => rsx! {
+                    PortalListView { port: port.clone(), slug: slug.clone() }
+                },
+                SupportScreen::PortalRecord => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{portal_value}",
+                            placeholder: "Portal binding ID",
+                            aria_label: "Portal binding ID",
+                            oninput: move |evt| portal_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: support_id(&portal_value).is_none(),
+                            onclick: move |_| portal_id.set(support_id(&portal_text.read())),
+                            "Open portal record"
+                        }
+                    }
+                    if let Some(id) = &portal {
+                        div { key: "{id}",
+                            PortalRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a portal binding ID to open the portal record." }
+                    }
+                },
+                SupportScreen::ServiceTeams => rsx! {
+                    ServiceTeamListView { port: port.clone(), slug: slug.clone() }
+                },
+            }
         }
     }
 }
@@ -3221,14 +5024,266 @@ fn live_manufacturing_port() -> ManufacturingPort {
     ManufacturingPort(Arc::new(http))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MfgScreen {
+    Home,
+    Specs,
+    Spec,
+    Scenarios,
+    Scenario,
+    Orders,
+    Order,
+}
+
+fn mfg_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn mfg_id_trims_and_rejects_empty() {
+    assert_eq!(mfg_id("  s1  "), Some("s1".to_owned()));
+    assert_eq!(mfg_id(""), None);
+    assert_eq!(mfg_id("   "), None);
+}
+
+#[component]
+fn MfgHomeView(port: ManufacturingPort, slug: String) -> Element {
+    erpx_manufacturing_product_ui::ManufacturingHome(port.0, slug)
+}
+
+#[component]
+fn MfgSpecListView(port: ManufacturingPort, slug: String) -> Element {
+    erpx_manufacturing_product_ui::SpecList(port.0, slug)
+}
+
+#[component]
+fn MfgSpecRecordView(port: ManufacturingPort, slug: String, id: String) -> Element {
+    erpx_manufacturing_product_ui::SpecRecord(port.0, slug, id)
+}
+
+#[component]
+fn MfgScenarioListView(port: ManufacturingPort, slug: String) -> Element {
+    erpx_manufacturing_product_ui::ScenarioList(port.0, slug)
+}
+
+#[component]
+fn MfgScenarioRecordView(port: ManufacturingPort, slug: String, id: String) -> Element {
+    erpx_manufacturing_product_ui::ScenarioRecord(port.0, slug, id)
+}
+
+#[component]
+fn MfgOrderPanelView(port: ManufacturingPort, id: String) -> Element {
+    erpx_manufacturing_product_ui::OrderPanel(
+        port.0,
+        Some(id),
+        None,
+        false,
+        erpx_manufacturing_product_ui::Access::none(),
+    )
+}
+
+#[component]
+fn MfgOrderRecordView(port: ManufacturingPort, slug: String, id: String) -> Element {
+    erpx_manufacturing_product_ui::OrderRecord(port.0, slug, id)
+}
+
 #[component]
 fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
-    let port = port.0.clone();
+    let mut screen = use_signal(|| MfgScreen::Home);
+    let mut spec_text = use_signal(String::new);
+    let mut spec_id = use_signal(|| None::<String>);
+    let mut scenario_text = use_signal(String::new);
+    let mut scenario_id = use_signal(|| None::<String>);
+    let mut order_text = use_signal(String::new);
+    let mut order_id = use_signal(|| None::<String>);
+    let mut orders_text = use_signal(String::new);
+    let mut orders_id = use_signal(|| None::<String>);
+    let now = *screen.read();
+    let spec_value = spec_text.read().clone();
+    let scenario_value = scenario_text.read().clone();
+    let order_value = order_text.read().clone();
+    let orders_value = orders_text.read().clone();
+    let spec = spec_id.read().clone();
+    let scenario = scenario_id.read().clone();
+    let order = order_id.read().clone();
+    let orders = orders_id.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Manufacturing",
-            { erpx_manufacturing_product_ui::ManufacturingHome(port.clone(), slug.clone()) }
-            { erpx_manufacturing_product_ui::SpecList(port.clone(), slug.clone()) }
-            { erpx_manufacturing_product_ui::ScenarioList(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "Manufacturing screens",
+                button {
+                    class: if now == MfgScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::Home { "true" } else { "false" },
+                    aria_label: "Open manufacturing home",
+                    onclick: move |_| screen.set(MfgScreen::Home),
+                    span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::Specs { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::Specs { "true" } else { "false" },
+                    aria_label: "Open specifications",
+                    onclick: move |_| screen.set(MfgScreen::Specs),
+                    span { class: "fx-tile-label", "Specifications" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::Spec { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::Spec { "true" } else { "false" },
+                    aria_label: "Open specification",
+                    onclick: move |_| screen.set(MfgScreen::Spec),
+                    span { class: "fx-tile-label", "Specification" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::Scenarios { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::Scenarios { "true" } else { "false" },
+                    aria_label: "Open scenarios",
+                    onclick: move |_| screen.set(MfgScreen::Scenarios),
+                    span { class: "fx-tile-label", "Scenarios" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::Scenario { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::Scenario { "true" } else { "false" },
+                    aria_label: "Open scenario",
+                    onclick: move |_| screen.set(MfgScreen::Scenario),
+                    span { class: "fx-tile-label", "Scenario" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::Orders { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::Orders { "true" } else { "false" },
+                    aria_label: "Open work orders",
+                    onclick: move |_| screen.set(MfgScreen::Orders),
+                    span { class: "fx-tile-label", "Work orders" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::Order { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::Order { "true" } else { "false" },
+                    aria_label: "Open work order",
+                    onclick: move |_| screen.set(MfgScreen::Order),
+                    span { class: "fx-tile-label", "Work order" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            match now {
+                MfgScreen::Home => rsx! {
+                    MfgHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                MfgScreen::Specs => rsx! {
+                    MfgSpecListView { port: port.clone(), slug: slug.clone() }
+                },
+                MfgScreen::Spec => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{spec_value}",
+                            placeholder: "Specification id",
+                            aria_label: "Specification id",
+                            oninput: move |evt| spec_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: mfg_id(&spec_value).is_none(),
+                            onclick: move |_| spec_id.set(mfg_id(&spec_text.read())),
+                            "Open specification"
+                        }
+                    }
+                    if let Some(id) = &spec {
+                        div { key: "{id}",
+                            MfgSpecRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a specification id to open the specification." }
+                    }
+                },
+                MfgScreen::Scenarios => rsx! {
+                    MfgScenarioListView { port: port.clone(), slug: slug.clone() }
+                },
+                MfgScreen::Scenario => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{scenario_value}",
+                            placeholder: "Scenario id",
+                            aria_label: "Scenario id",
+                            oninput: move |evt| scenario_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: mfg_id(&scenario_value).is_none(),
+                            onclick: move |_| scenario_id.set(mfg_id(&scenario_text.read())),
+                            "Open scenario"
+                        }
+                    }
+                    if let Some(id) = &scenario {
+                        div { key: "{id}",
+                            MfgScenarioRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a scenario id to open the scenario." }
+                    }
+                },
+                MfgScreen::Orders => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{orders_value}",
+                            placeholder: "Work order id",
+                            aria_label: "Work order id",
+                            oninput: move |evt| orders_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: mfg_id(&orders_value).is_none(),
+                            onclick: move |_| orders_id.set(mfg_id(&orders_text.read())),
+                            "Open work orders"
+                        }
+                    }
+                    if let Some(id) = &orders {
+                        div { key: "{id}",
+                            MfgOrderPanelView { port: port.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a work order id to open the work orders." }
+                    }
+                },
+                MfgScreen::Order => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{order_value}",
+                            placeholder: "Work order id",
+                            aria_label: "Work order id",
+                            oninput: move |evt| order_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: mfg_id(&order_value).is_none(),
+                            onclick: move |_| order_id.set(mfg_id(&order_text.read())),
+                            "Open work order"
+                        }
+                    }
+                    if let Some(id) = &order {
+                        div { key: "{id}",
+                            MfgOrderRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a work order id to open the work order." }
+                    }
+                },
+            }
         }
     }
 }
@@ -3278,14 +5333,335 @@ fn live_pms_port() -> PmsPort {
     PmsPort(Arc::new(http))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PmsScreen {
+    Home,
+    Rooms,
+    RoomRecord,
+    Stays,
+    StayRecord,
+    Housekeeping,
+    NightAudit,
+    Cashier,
+    Today,
+    GuestAccounts,
+    Guests,
+    Reservations,
+    ReservationRecord,
+}
+
+fn pms_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn pms_id_trims_and_rejects_empty() {
+    assert_eq!(pms_id("  s1  "), Some("s1".to_owned()));
+    assert_eq!(pms_id(""), None);
+    assert_eq!(pms_id("   "), None);
+}
+
+#[component]
+fn PmsHomeView(port: PmsPort, slug: String) -> Element {
+    erpx_pms_product_ui::PmsHome(port.0, slug)
+}
+
+#[component]
+fn PmsRoomListView(port: PmsPort, slug: String) -> Element {
+    erpx_pms_product_ui::RoomList(port.0, slug)
+}
+
+#[component]
+fn PmsRoomRecordView(port: PmsPort, slug: String, id: String) -> Element {
+    erpx_pms_product_ui::RoomRecord(port.0, slug, id)
+}
+
+#[component]
+fn PmsStayListView(port: PmsPort, slug: String) -> Element {
+    erpx_pms_product_ui::StayList(port.0, slug)
+}
+
+#[component]
+fn PmsStayRecordView(port: PmsPort, slug: String, id: String) -> Element {
+    erpx_pms_product_ui::StayRecord(port.0, slug, id)
+}
+
+#[component]
+fn PmsHousekeepingView(port: PmsPort, slug: String) -> Element {
+    erpx_pms_product_ui::Housekeeping(port.0, slug)
+}
+
+#[component]
+fn PmsNightAuditView(port: PmsPort, slug: String) -> Element {
+    erpx_pms_product_ui::NightAudit(port.0, slug)
+}
+
+#[component]
+fn PmsCashierView(port: PmsPort, slug: String) -> Element {
+    erpx_pms_product_ui::Cashier(port.0, slug)
+}
+
+#[component]
+fn PmsTodayView(port: PmsPort, slug: String) -> Element {
+    erpx_pms_product_ui::Today(port.0, slug)
+}
+
+#[component]
+fn PmsGuestAccountsView(port: PmsPort, slug: String) -> Element {
+    erpx_pms_product_ui::GuestAccounts(port.0, slug)
+}
+
+#[component]
+fn PmsGuestsView(port: PmsPort, slug: String) -> Element {
+    erpx_pms_product_ui::Guests(port.0, slug)
+}
+
+#[component]
+fn PmsReservationsView(port: PmsPort, slug: String) -> Element {
+    erpx_pms_product_ui::Reservations(port.0, slug)
+}
+
+#[component]
+fn PmsReservationRecordView(port: PmsPort, slug: String, id: String) -> Element {
+    erpx_pms_product_ui::ReservationRecord(port.0, slug, id)
+}
+
 #[component]
 fn PmsPanel(port: PmsPort, slug: String) -> Element {
-    let port = port.0.clone();
+    let mut screen = use_signal(|| PmsScreen::Home);
+    let mut room_text = use_signal(String::new);
+    let mut room_id = use_signal(|| None::<String>);
+    let mut stay_text = use_signal(String::new);
+    let mut stay_id = use_signal(|| None::<String>);
+    let mut reservation_text = use_signal(String::new);
+    let mut reservation_id = use_signal(|| None::<String>);
+    let now = *screen.read();
+    let room_value = room_text.read().clone();
+    let stay_value = stay_text.read().clone();
+    let reservation_value = reservation_text.read().clone();
+    let room = room_id.read().clone();
+    let stay = stay_id.read().clone();
+    let reservation = reservation_id.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "PMS",
-            { erpx_pms_product_ui::PmsHome(port.clone(), slug.clone()) }
-            { erpx_pms_product_ui::RoomList(port.clone(), slug.clone()) }
-            { erpx_pms_product_ui::StayList(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "PMS screens",
+                button {
+                    class: if now == PmsScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::Home { "true" } else { "false" },
+                    aria_label: "Open PMS home",
+                    onclick: move |_| screen.set(PmsScreen::Home),
+                    span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PmsScreen::Rooms { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::Rooms { "true" } else { "false" },
+                    aria_label: "Open rooms",
+                    onclick: move |_| screen.set(PmsScreen::Rooms),
+                    span { class: "fx-tile-label", "Rooms" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PmsScreen::RoomRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::RoomRecord { "true" } else { "false" },
+                    aria_label: "Open room record",
+                    onclick: move |_| screen.set(PmsScreen::RoomRecord),
+                    span { class: "fx-tile-label", "Room record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PmsScreen::Stays { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::Stays { "true" } else { "false" },
+                    aria_label: "Open stays",
+                    onclick: move |_| screen.set(PmsScreen::Stays),
+                    span { class: "fx-tile-label", "Stays" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PmsScreen::StayRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::StayRecord { "true" } else { "false" },
+                    aria_label: "Open stay record",
+                    onclick: move |_| screen.set(PmsScreen::StayRecord),
+                    span { class: "fx-tile-label", "Stay record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PmsScreen::Housekeeping { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::Housekeeping { "true" } else { "false" },
+                    aria_label: "Open housekeeping",
+                    onclick: move |_| screen.set(PmsScreen::Housekeeping),
+                    span { class: "fx-tile-label", "Housekeeping" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PmsScreen::NightAudit { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::NightAudit { "true" } else { "false" },
+                    aria_label: "Open night audit",
+                    onclick: move |_| screen.set(PmsScreen::NightAudit),
+                    span { class: "fx-tile-label", "Night audit" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PmsScreen::Cashier { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::Cashier { "true" } else { "false" },
+                    aria_label: "Open cashier",
+                    onclick: move |_| screen.set(PmsScreen::Cashier),
+                    span { class: "fx-tile-label", "Cashier" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PmsScreen::Today { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::Today { "true" } else { "false" },
+                    aria_label: "Open today",
+                    onclick: move |_| screen.set(PmsScreen::Today),
+                    span { class: "fx-tile-label", "Today" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PmsScreen::GuestAccounts { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::GuestAccounts { "true" } else { "false" },
+                    aria_label: "Open guest accounts",
+                    onclick: move |_| screen.set(PmsScreen::GuestAccounts),
+                    span { class: "fx-tile-label", "Guest accounts" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PmsScreen::Guests { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::Guests { "true" } else { "false" },
+                    aria_label: "Open guests",
+                    onclick: move |_| screen.set(PmsScreen::Guests),
+                    span { class: "fx-tile-label", "Guests" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PmsScreen::Reservations { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::Reservations { "true" } else { "false" },
+                    aria_label: "Open reservations",
+                    onclick: move |_| screen.set(PmsScreen::Reservations),
+                    span { class: "fx-tile-label", "Reservations" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PmsScreen::ReservationRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::ReservationRecord { "true" } else { "false" },
+                    aria_label: "Open reservation record",
+                    onclick: move |_| screen.set(PmsScreen::ReservationRecord),
+                    span { class: "fx-tile-label", "Reservation record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            match now {
+                PmsScreen::Home => rsx! {
+                    PmsHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                PmsScreen::Rooms => rsx! {
+                    PmsRoomListView { port: port.clone(), slug: slug.clone() }
+                },
+                PmsScreen::RoomRecord => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{room_value}",
+                            placeholder: "Room id",
+                            aria_label: "Room id",
+                            oninput: move |evt| room_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: pms_id(&room_value).is_none(),
+                            onclick: move |_| room_id.set(pms_id(&room_text.read())),
+                            "Open room record"
+                        }
+                    }
+                    if let Some(id) = &room {
+                        div { key: "{id}",
+                            PmsRoomRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a room id to open the room record." }
+                    }
+                },
+                PmsScreen::Stays => rsx! {
+                    PmsStayListView { port: port.clone(), slug: slug.clone() }
+                },
+                PmsScreen::StayRecord => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{stay_value}",
+                            placeholder: "Stay id",
+                            aria_label: "Stay id",
+                            oninput: move |evt| stay_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: pms_id(&stay_value).is_none(),
+                            onclick: move |_| stay_id.set(pms_id(&stay_text.read())),
+                            "Open stay record"
+                        }
+                    }
+                    if let Some(id) = &stay {
+                        div { key: "{id}",
+                            PmsStayRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a stay id to open the stay record." }
+                    }
+                },
+                PmsScreen::Housekeeping => rsx! {
+                    PmsHousekeepingView { port: port.clone(), slug: slug.clone() }
+                },
+                PmsScreen::NightAudit => rsx! {
+                    PmsNightAuditView { port: port.clone(), slug: slug.clone() }
+                },
+                PmsScreen::Cashier => rsx! {
+                    PmsCashierView { port: port.clone(), slug: slug.clone() }
+                },
+                PmsScreen::Today => rsx! {
+                    PmsTodayView { port: port.clone(), slug: slug.clone() }
+                },
+                PmsScreen::GuestAccounts => rsx! {
+                    PmsGuestAccountsView { port: port.clone(), slug: slug.clone() }
+                },
+                PmsScreen::Guests => rsx! {
+                    PmsGuestsView { port: port.clone(), slug: slug.clone() }
+                },
+                PmsScreen::Reservations => rsx! {
+                    PmsReservationsView { port: port.clone(), slug: slug.clone() }
+                },
+                PmsScreen::ReservationRecord => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{reservation_value}",
+                            placeholder: "Reservation id",
+                            aria_label: "Reservation id",
+                            oninput: move |evt| reservation_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: pms_id(&reservation_value).is_none(),
+                            onclick: move |_| reservation_id.set(pms_id(&reservation_text.read())),
+                            "Open reservation record"
+                        }
+                    }
+                    if let Some(id) = &reservation {
+                        div { key: "{id}",
+                            PmsReservationRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a reservation id to open the reservation record." }
+                    }
+                },
+            }
         }
     }
 }
@@ -3335,13 +5711,297 @@ fn live_crm_port() -> CrmPort {
     CrmPort(Arc::new(http))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CrmScreen {
+    Home,
+    Leads,
+    Capture,
+    Lead,
+    Opportunity,
+    Activities,
+    Activity,
+    ActivityChange,
+}
+
+fn crm_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn crm_id_trims_and_rejects_empty() {
+    assert_eq!(crm_id("  lead-1  "), Some("lead-1".to_owned()));
+    assert_eq!(crm_id(""), None);
+    assert_eq!(crm_id("   "), None);
+}
+
+#[component]
+fn CrmHomeView(port: CrmPort, slug: String) -> Element {
+    erpx_crm_product_ui::CrmHome(port.0, slug)
+}
+
+#[component]
+fn LeadListView(port: CrmPort, slug: String) -> Element {
+    erpx_crm_product_ui::LeadList(port.0, slug)
+}
+
+#[component]
+fn LeadCaptureView(port: CrmPort, slug: String, on_created: Callback<String>) -> Element {
+    erpx_crm_product_ui::LeadCapture(port.0, slug, on_created)
+}
+
+#[component]
+fn LeadRecordView(port: CrmPort, slug: String, id: String) -> Element {
+    erpx_crm_product_ui::LeadRecord(port.0, slug, id)
+}
+
+#[component]
+fn OpportunityView(port: CrmPort, slug: String, lead_id: String) -> Element {
+    erpx_crm_product_ui::OpportunityPanel(port.0, slug, lead_id)
+}
+
+#[component]
+fn ActivityListView(port: CrmPort, slug: String, lead_id: String) -> Element {
+    erpx_crm_product_ui::ActivityList(port.0, slug, lead_id)
+}
+
+#[component]
+fn ActivityRecordView(port: CrmPort, slug: String, id: String) -> Element {
+    erpx_crm_product_ui::ActivityRecord(port.0, slug, id)
+}
+
+#[component]
+fn ActivityChangeView(port: CrmPort, slug: String, activity_id: String) -> Element {
+    erpx_crm_product_ui::ActivityChangePanel(port.0, slug, activity_id)
+}
+
 #[component]
 fn CrmPanel(port: CrmPort, slug: String) -> Element {
-    let port = port.0.clone();
+    let mut screen = use_signal(|| CrmScreen::Home);
+    let mut lead_text = use_signal(String::new);
+    let mut lead_id = use_signal(|| None::<String>);
+    let mut activity_text = use_signal(String::new);
+    let mut activity_id = use_signal(|| None::<String>);
+    let now = *screen.read();
+    let lead_value = lead_text.read().clone();
+    let activity_value = activity_text.read().clone();
+    let lead = lead_id.read().clone();
+    let activity = activity_id.read().clone();
+    let created = Callback::new(move |id: String| {
+        lead_text.set(id.clone());
+        lead_id.set(crm_id(&id));
+        screen.set(CrmScreen::Lead);
+    });
     rsx! {
         section { class: "fx-card", aria_label: "CRM",
-            { erpx_crm_product_ui::CrmHome(port.clone(), slug.clone()) }
-            { erpx_crm_product_ui::LeadList(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "CRM screens",
+                button {
+                    class: if now == CrmScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == CrmScreen::Home { "true" } else { "false" },
+                    aria_label: "Open CRM home",
+                    onclick: move |_| screen.set(CrmScreen::Home),
+                    span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == CrmScreen::Leads { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == CrmScreen::Leads { "true" } else { "false" },
+                    aria_label: "Open leads",
+                    onclick: move |_| screen.set(CrmScreen::Leads),
+                    span { class: "fx-tile-label", "Leads" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == CrmScreen::Capture { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == CrmScreen::Capture { "true" } else { "false" },
+                    aria_label: "Open lead capture",
+                    onclick: move |_| screen.set(CrmScreen::Capture),
+                    span { class: "fx-tile-label", "Capture lead" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == CrmScreen::Lead { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == CrmScreen::Lead { "true" } else { "false" },
+                    aria_label: "Open lead record",
+                    onclick: move |_| screen.set(CrmScreen::Lead),
+                    span { class: "fx-tile-label", "Lead record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == CrmScreen::Opportunity { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == CrmScreen::Opportunity { "true" } else { "false" },
+                    aria_label: "Open opportunity",
+                    onclick: move |_| screen.set(CrmScreen::Opportunity),
+                    span { class: "fx-tile-label", "Opportunity" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == CrmScreen::Activities { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == CrmScreen::Activities { "true" } else { "false" },
+                    aria_label: "Open activities",
+                    onclick: move |_| screen.set(CrmScreen::Activities),
+                    span { class: "fx-tile-label", "Activities" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == CrmScreen::Activity { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == CrmScreen::Activity { "true" } else { "false" },
+                    aria_label: "Open activity record",
+                    onclick: move |_| screen.set(CrmScreen::Activity),
+                    span { class: "fx-tile-label", "Activity record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == CrmScreen::ActivityChange { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == CrmScreen::ActivityChange { "true" } else { "false" },
+                    aria_label: "Open activity change",
+                    onclick: move |_| screen.set(CrmScreen::ActivityChange),
+                    span { class: "fx-tile-label", "Activity change" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            match now {
+                CrmScreen::Home => rsx! {
+                    CrmHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                CrmScreen::Leads => rsx! {
+                    LeadListView { port: port.clone(), slug: slug.clone() }
+                },
+                CrmScreen::Capture => rsx! {
+                    LeadCaptureView { port: port.clone(), slug: slug.clone(), on_created: created }
+                },
+                CrmScreen::Lead => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{lead_value}",
+                            placeholder: "Lead ID",
+                            aria_label: "Lead ID",
+                            oninput: move |evt| lead_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: crm_id(&lead_value).is_none(),
+                            onclick: move |_| lead_id.set(crm_id(&lead_text.read())),
+                            "Open lead"
+                        }
+                    }
+                    if let Some(id) = &lead {
+                        div { key: "crm-lead-{id}",
+                            LeadRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a lead ID to open the lead record." }
+                    }
+                },
+                CrmScreen::Opportunity => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{lead_value}",
+                            placeholder: "Lead ID",
+                            aria_label: "Lead ID",
+                            oninput: move |evt| lead_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: crm_id(&lead_value).is_none(),
+                            onclick: move |_| lead_id.set(crm_id(&lead_text.read())),
+                            "Open lead"
+                        }
+                    }
+                    if let Some(id) = &lead {
+                        div { key: "crm-opportunity-{id}",
+                            OpportunityView { port: port.clone(), slug: slug.clone(), lead_id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a lead ID to open the opportunity." }
+                    }
+                },
+                CrmScreen::Activities => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{lead_value}",
+                            placeholder: "Lead ID",
+                            aria_label: "Lead ID",
+                            oninput: move |evt| lead_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: crm_id(&lead_value).is_none(),
+                            onclick: move |_| lead_id.set(crm_id(&lead_text.read())),
+                            "Open lead"
+                        }
+                    }
+                    if let Some(id) = &lead {
+                        div { key: "crm-activities-{id}",
+                            ActivityListView { port: port.clone(), slug: slug.clone(), lead_id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a lead ID to open the activities." }
+                    }
+                },
+                CrmScreen::Activity => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{activity_value}",
+                            placeholder: "Activity ID",
+                            aria_label: "Activity ID",
+                            oninput: move |evt| activity_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: crm_id(&activity_value).is_none(),
+                            onclick: move |_| activity_id.set(crm_id(&activity_text.read())),
+                            "Open activity"
+                        }
+                    }
+                    if let Some(id) = &activity {
+                        div { key: "crm-activity-{id}",
+                            ActivityRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an activity ID to open the activity record." }
+                    }
+                },
+                CrmScreen::ActivityChange => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{activity_value}",
+                            placeholder: "Activity ID",
+                            aria_label: "Activity ID",
+                            oninput: move |evt| activity_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: crm_id(&activity_value).is_none(),
+                            onclick: move |_| activity_id.set(crm_id(&activity_text.read())),
+                            "Open activity"
+                        }
+                    }
+                    if let Some(id) = &activity {
+                        div { key: "crm-activity-change-{id}",
+                            ActivityChangeView { port: port.clone(), slug: slug.clone(), activity_id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an activity ID to open the activity change." }
+                    }
+                },
+            }
         }
     }
 }
@@ -3448,14 +6108,443 @@ fn live_legal_port() -> LegalPort {
     LegalPort(Arc::new(http))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LegalScreen {
+    Home,
+    Deadlines,
+    Mine,
+    Citations,
+    Citation,
+    Knowledge,
+    Laws,
+    Thailand,
+    Reports,
+    Releases,
+    Requests,
+    Matters,
+    Contracts,
+    Kinds,
+    Create,
+    Record,
+}
+
+fn legal_id(text: &str) -> Option<String> {
+    erpx_legal_product_ui::checked_target(text)
+}
+
+#[cfg(test)]
+#[test]
+fn legal_id_trims_and_rejects_blank_control_or_overlong_text() {
+    assert_eq!(legal_id("  r1  "), Some("r1".to_owned()));
+    assert_eq!(legal_id(""), None);
+    assert_eq!(legal_id("   "), None);
+    assert_eq!(legal_id("r\n1"), None);
+    assert_eq!(legal_id(&"x".repeat(200)), Some("x".repeat(200)));
+    assert_eq!(legal_id(&"x".repeat(201)), None);
+}
+
+#[component]
+fn LegalHomeView(port: LegalPort, slug: String) -> Element {
+    erpx_legal_product_ui::LegalHome(port.0, slug)
+}
+
+#[component]
+fn LegalDeadlineListView(port: LegalPort, slug: String) -> Element {
+    erpx_legal_product_ui::DeadlineList(port.0, slug)
+}
+
+#[component]
+fn LegalMineListView(port: LegalPort, slug: String) -> Element {
+    erpx_legal_product_ui::MineList(port.0, slug)
+}
+
+#[component]
+fn LegalCitationListView(port: LegalPort, slug: String) -> Element {
+    erpx_legal_product_ui::CitationList(port.0, slug)
+}
+
+#[component]
+fn LegalCitationRecordView(port: LegalPort, slug: String, id: String) -> Element {
+    erpx_legal_product_ui::CitationRecord(port.0, slug, id)
+}
+
+#[component]
+fn LegalKnowledgeListView(port: LegalPort, slug: String) -> Element {
+    erpx_legal_product_ui::KnowledgeList(port.0, slug)
+}
+
+#[component]
+fn LegalLawsListView(port: LegalPort, slug: String) -> Element {
+    erpx_legal_product_ui::LawsList(port.0, slug)
+}
+
+#[component]
+fn LegalThailandListView(port: LegalPort, slug: String) -> Element {
+    erpx_legal_product_ui::ThailandList(port.0, slug)
+}
+
+#[component]
+fn LegalReportsListView(port: LegalPort, slug: String) -> Element {
+    erpx_legal_product_ui::ReportsList(port.0, slug)
+}
+
+#[component]
+fn LegalReleasesListView(port: LegalPort, slug: String) -> Element {
+    erpx_legal_product_ui::ReleasesList(port.0, slug)
+}
+
+#[component]
+fn LegalRequestListView(port: LegalPort, slug: String) -> Element {
+    erpx_legal_product_ui::RequestList(port.0, slug)
+}
+
+#[component]
+fn LegalMatterListView(port: LegalPort, slug: String) -> Element {
+    erpx_legal_product_ui::MatterList(port.0, slug)
+}
+
+#[component]
+fn LegalContractListView(port: LegalPort, slug: String) -> Element {
+    erpx_legal_product_ui::ContractList(port.0, slug)
+}
+
+#[component]
+fn LegalKindListView(port: LegalPort, slug: String, kind: &'static str) -> Element {
+    erpx_legal_product_ui::KindList(port.0, slug, kind)
+}
+
+#[component]
+fn LegalKindCreateView(port: LegalPort, slug: String, kind: &'static str) -> Element {
+    erpx_legal_product_ui::KindCreate(port.0, slug, kind)
+}
+
+#[component]
+fn LegalRequestRecordView(port: LegalPort, slug: String, id: String) -> Element {
+    erpx_legal_product_ui::RequestRecord(port.0, slug, id)
+}
+
+#[component]
+fn LegalMatterRecordView(port: LegalPort, slug: String, id: String) -> Element {
+    erpx_legal_product_ui::MatterRecord(port.0, slug, id)
+}
+
+#[component]
+fn LegalContractRecordView(port: LegalPort, slug: String, id: String) -> Element {
+    erpx_legal_product_ui::ContractRecord(port.0, slug, id)
+}
+
+#[component]
+fn LegalKindRecordView(port: LegalPort, slug: String, kind: &'static str, id: String) -> Element {
+    erpx_legal_product_ui::KindRecord(port.0, slug, kind, id)
+}
+
 #[component]
 fn LegalPanel(port: LegalPort, slug: String) -> Element {
-    let port = port.0.clone();
+    let mut screen = use_signal(|| LegalScreen::Home);
+    let mut kind_pick = use_signal(|| "request");
+    let mut record_text = use_signal(String::new);
+    let mut record_pick = use_signal(|| None::<String>);
+    let mut citation_text = use_signal(String::new);
+    let mut citation_pick = use_signal(|| None::<String>);
+    let now = *screen.read();
+    let kind_now = *kind_pick.read();
+    let record_value = record_text.read().clone();
+    let citation_value = citation_text.read().clone();
+    let record = record_pick.read().clone();
+    let citation = citation_pick.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Legal",
-            { erpx_legal_product_ui::LegalHome(port.clone(), slug.clone()) }
-            { erpx_legal_product_ui::RequestList(port.clone(), slug.clone()) }
-            { erpx_legal_product_ui::ContractList(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "Legal screens",
+                button {
+                    class: if now == LegalScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Home { "true" } else { "false" },
+                    aria_label: "Open legal home",
+                    onclick: move |_| screen.set(LegalScreen::Home),
+                    span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Deadlines { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Deadlines { "true" } else { "false" },
+                    aria_label: "Open deadlines",
+                    onclick: move |_| screen.set(LegalScreen::Deadlines),
+                    span { class: "fx-tile-label", "Deadlines" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Mine { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Mine { "true" } else { "false" },
+                    aria_label: "Open my legal work",
+                    onclick: move |_| screen.set(LegalScreen::Mine),
+                    span { class: "fx-tile-label", "Mine" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Citations { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Citations { "true" } else { "false" },
+                    aria_label: "Open citations",
+                    onclick: move |_| screen.set(LegalScreen::Citations),
+                    span { class: "fx-tile-label", "Citations" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Citation { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Citation { "true" } else { "false" },
+                    aria_label: "Open citation record",
+                    onclick: move |_| screen.set(LegalScreen::Citation),
+                    span { class: "fx-tile-label", "Citation" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Knowledge { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Knowledge { "true" } else { "false" },
+                    aria_label: "Open knowledge",
+                    onclick: move |_| screen.set(LegalScreen::Knowledge),
+                    span { class: "fx-tile-label", "Knowledge" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Laws { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Laws { "true" } else { "false" },
+                    aria_label: "Open laws",
+                    onclick: move |_| screen.set(LegalScreen::Laws),
+                    span { class: "fx-tile-label", "Laws" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Thailand { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Thailand { "true" } else { "false" },
+                    aria_label: "Open Thailand",
+                    onclick: move |_| screen.set(LegalScreen::Thailand),
+                    span { class: "fx-tile-label", "Thailand" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Reports { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Reports { "true" } else { "false" },
+                    aria_label: "Open reports",
+                    onclick: move |_| screen.set(LegalScreen::Reports),
+                    span { class: "fx-tile-label", "Reports" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Releases { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Releases { "true" } else { "false" },
+                    aria_label: "Open releases",
+                    onclick: move |_| screen.set(LegalScreen::Releases),
+                    span { class: "fx-tile-label", "Releases" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Requests { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Requests { "true" } else { "false" },
+                    aria_label: "Open requests",
+                    onclick: move |_| screen.set(LegalScreen::Requests),
+                    span { class: "fx-tile-label", "Requests" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Matters { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Matters { "true" } else { "false" },
+                    aria_label: "Open matters",
+                    onclick: move |_| screen.set(LegalScreen::Matters),
+                    span { class: "fx-tile-label", "Matters" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Contracts { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Contracts { "true" } else { "false" },
+                    aria_label: "Open contracts",
+                    onclick: move |_| screen.set(LegalScreen::Contracts),
+                    span { class: "fx-tile-label", "Contracts" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Kinds { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Kinds { "true" } else { "false" },
+                    aria_label: "Open legal kinds",
+                    onclick: move |_| screen.set(LegalScreen::Kinds),
+                    span { class: "fx-tile-label", "Kinds" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Create { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Create { "true" } else { "false" },
+                    aria_label: "Open create record",
+                    onclick: move |_| screen.set(LegalScreen::Create),
+                    span { class: "fx-tile-label", "Create" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LegalScreen::Record { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalScreen::Record { "true" } else { "false" },
+                    aria_label: "Open legal record",
+                    onclick: move |_| screen.set(LegalScreen::Record),
+                    span { class: "fx-tile-label", "Record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            match now {
+                LegalScreen::Home => rsx! {
+                    LegalHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                LegalScreen::Deadlines => rsx! {
+                    LegalDeadlineListView { port: port.clone(), slug: slug.clone() }
+                },
+                LegalScreen::Mine => rsx! {
+                    LegalMineListView { port: port.clone(), slug: slug.clone() }
+                },
+                LegalScreen::Citations => rsx! {
+                    LegalCitationListView { port: port.clone(), slug: slug.clone() }
+                },
+                LegalScreen::Citation => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{citation_value}",
+                            placeholder: "Citation source ID",
+                            aria_label: "Citation source ID",
+                            oninput: move |evt| citation_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: legal_id(&citation_value).is_none(),
+                            onclick: move |_| citation_pick.set(legal_id(&citation_text.read())),
+                            "Open citation"
+                        }
+                    }
+                    if let Some(id) = &citation {
+                        div { key: "legal-citation-{id}",
+                            LegalCitationRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a citation source ID to open the citation." }
+                    }
+                },
+                LegalScreen::Knowledge => rsx! {
+                    LegalKnowledgeListView { port: port.clone(), slug: slug.clone() }
+                },
+                LegalScreen::Laws => rsx! {
+                    LegalLawsListView { port: port.clone(), slug: slug.clone() }
+                },
+                LegalScreen::Thailand => rsx! {
+                    LegalThailandListView { port: port.clone(), slug: slug.clone() }
+                },
+                LegalScreen::Reports => rsx! {
+                    LegalReportsListView { port: port.clone(), slug: slug.clone() }
+                },
+                LegalScreen::Releases => rsx! {
+                    LegalReleasesListView { port: port.clone(), slug: slug.clone() }
+                },
+                LegalScreen::Requests => rsx! {
+                    LegalRequestListView { port: port.clone(), slug: slug.clone() }
+                },
+                LegalScreen::Matters => rsx! {
+                    LegalMatterListView { port: port.clone(), slug: slug.clone() }
+                },
+                LegalScreen::Contracts => rsx! {
+                    LegalContractListView { port: port.clone(), slug: slug.clone() }
+                },
+                LegalScreen::Kinds => rsx! {
+                    div { class: "fx-tiles", role: "group", aria_label: "Legal kinds",
+                        for kind in erpx_legal_product_ui::KINDS {
+                            button {
+                                key: "{kind}",
+                                class: if kind_now == kind { "fx-tile fx-tile-active" } else { "fx-tile" },
+                                aria_pressed: if kind_now == kind { "true" } else { "false" },
+                                aria_label: "Open {erpx_legal_product_ui::kind_title(kind)}",
+                                onclick: move |_| kind_pick.set(kind),
+                                span { class: "fx-tile-label", "{erpx_legal_product_ui::kind_title(kind)}" }
+                                span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                            }
+                        }
+                    }
+                    div { key: "legal-kind-{kind_now}",
+                        LegalKindListView { port: port.clone(), slug: slug.clone(), kind: kind_now }
+                    }
+                },
+                LegalScreen::Create => rsx! {
+                    div { class: "fx-tiles", role: "group", aria_label: "Legal kinds",
+                        for kind in erpx_legal_product_ui::KINDS {
+                            button {
+                                key: "{kind}",
+                                class: if kind_now == kind { "fx-tile fx-tile-active" } else { "fx-tile" },
+                                aria_pressed: if kind_now == kind { "true" } else { "false" },
+                                aria_label: "Open {erpx_legal_product_ui::kind_title(kind)}",
+                                onclick: move |_| kind_pick.set(kind),
+                                span { class: "fx-tile-label", "{erpx_legal_product_ui::kind_title(kind)}" }
+                                span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                            }
+                        }
+                    }
+                    div { key: "legal-create-{kind_now}",
+                        LegalKindCreateView { port: port.clone(), slug: slug.clone(), kind: kind_now }
+                    }
+                },
+                LegalScreen::Record => rsx! {
+                    div { class: "fx-tiles", role: "group", aria_label: "Legal record kinds",
+                        for kind in erpx_legal_product_ui::KINDS {
+                            button {
+                                key: "{kind}",
+                                class: if kind_now == kind { "fx-tile fx-tile-active" } else { "fx-tile" },
+                                aria_pressed: if kind_now == kind { "true" } else { "false" },
+                                aria_label: "Open {erpx_legal_product_ui::kind_title(kind)} record",
+                                onclick: move |_| {
+                                    kind_pick.set(kind);
+                                    record_pick.set(None);
+                                },
+                                span { class: "fx-tile-label", "{erpx_legal_product_ui::kind_title(kind)}" }
+                                span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                            }
+                        }
+                    }
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{record_value}",
+                            placeholder: "Record number",
+                            aria_label: "Record number",
+                            oninput: move |evt| record_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: legal_id(&record_value).is_none(),
+                            onclick: move |_| record_pick.set(legal_id(&record_text.read())),
+                            "Open record"
+                        }
+                    }
+                    if let Some(id) = &record {
+                        match kind_now {
+                            "request" => rsx! {
+                                div { key: "legal-record-request-{id}",
+                                    LegalRequestRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                                }
+                            },
+                            "matter" => rsx! {
+                                div { key: "legal-record-matter-{id}",
+                                    LegalMatterRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                                }
+                            },
+                            "contract" => rsx! {
+                                div { key: "legal-record-contract-{id}",
+                                    LegalContractRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                                }
+                            },
+                            kind => rsx! {
+                                div { key: "legal-record-{kind}-{id}",
+                                    LegalKindRecordView { port: port.clone(), slug: slug.clone(), kind, id: id.clone() }
+                                }
+                            },
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a record number to open the record." }
+                    }
+                },
+            }
         }
     }
 }
@@ -3502,23 +6591,225 @@ fn live_portal_port() -> PortalPort {
     PortalPort(Arc::new(http))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PortalScreen {
+    Home,
+    Tickets,
+    Ticket,
+    Enroll,
+    EnrollNotice,
+}
+
+fn portal_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty() && id.chars().count() <= 200 && !id.chars().any(char::is_control))
+        .then(|| id.to_owned())
+}
+
+fn portal_token(text: &str) -> Option<String> {
+    let token = text.trim();
+    (!token.is_empty() && token.chars().count() <= 2048 && !token.chars().any(char::is_control))
+        .then(|| token.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn portal_id_trims_and_rejects_empty() {
+    assert_eq!(portal_id("  tb-1  "), Some("tb-1".to_owned()));
+    assert_eq!(portal_id(""), None);
+    assert_eq!(portal_id("   "), None);
+    assert_eq!(portal_id("a\nb"), None);
+    assert_eq!(portal_id(&"x".repeat(201)), None);
+    assert_eq!(portal_id(&"x".repeat(200)), Some("x".repeat(200)));
+}
+
+#[cfg(test)]
+#[test]
+fn portal_token_trims_and_bounds_length() {
+    assert_eq!(portal_token("  tok-1  "), Some("tok-1".to_owned()));
+    assert_eq!(portal_token(""), None);
+    assert_eq!(portal_token("   "), None);
+    assert_eq!(portal_token("a\nb"), None);
+    assert_eq!(portal_token(&"x".repeat(2049)), None);
+    assert_eq!(portal_token(&"x".repeat(2048)), Some("x".repeat(2048)));
+}
+
+#[component]
+fn PortalHomeView(port: PortalPort, slug: String) -> Element {
+    erpx_portal_product_ui::PortalHome(port.0, slug)
+}
+
+#[component]
+fn PortalTicketListView(port: PortalPort, slug: String) -> Element {
+    erpx_portal_product_ui::TicketList(port.0, slug)
+}
+
+#[component]
+fn PortalTicketRecordView(port: PortalPort, slug: String, id: String) -> Element {
+    erpx_portal_product_ui::TicketRecord(port.0, slug, id)
+}
+
+#[component]
+fn PortalEnrollView(port: PortalPort, token: String, verified: bool) -> Element {
+    erpx_portal_product_ui::EnrollForm(port.0, token, verified)
+}
+
+#[component]
+fn PortalEnrollNoticeView(verified: bool) -> Element {
+    erpx_portal_product_ui::EnrollNotice(verified)
+}
+
 #[component]
 fn PortalPanel(port: PortalPort, slug: String) -> Element {
-    let port = port.0.clone();
+    let mut screen = use_signal(|| PortalScreen::Home);
+    let mut ticket_text = use_signal(String::new);
+    let mut ticket_pick = use_signal(|| None::<String>);
+    let mut enroll_text = use_signal(String::new);
+    let mut enroll_pick = use_signal(|| None::<String>);
+    let mut verified = use_signal(|| false);
+    let now = *screen.read();
+    let ticket_value = ticket_text.read().clone();
+    let enroll_value = enroll_text.read().clone();
+    let ticket = ticket_pick.read().clone();
+    let enroll = enroll_pick.read().clone();
+    let verified_now = *verified.read();
     rsx! {
         section { class: "fx-card", aria_label: "Customer portal",
-            { erpx_portal_product_ui::PortalHome(port.clone(), slug.clone()) }
-            { erpx_portal_product_ui::TicketList(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "Customer portal screens",
+                button {
+                    class: if now == PortalScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PortalScreen::Home { "true" } else { "false" },
+                    aria_label: "Open customer documents",
+                    onclick: move |_| screen.set(PortalScreen::Home),
+                    span { class: "fx-tile-label", "Documents" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PortalScreen::Tickets { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PortalScreen::Tickets { "true" } else { "false" },
+                    aria_label: "Open support tickets",
+                    onclick: move |_| screen.set(PortalScreen::Tickets),
+                    span { class: "fx-tile-label", "Tickets" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PortalScreen::Ticket { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PortalScreen::Ticket { "true" } else { "false" },
+                    aria_label: "Open support ticket",
+                    onclick: move |_| screen.set(PortalScreen::Ticket),
+                    span { class: "fx-tile-label", "Ticket" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PortalScreen::Enroll { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PortalScreen::Enroll { "true" } else { "false" },
+                    aria_label: "Open portal enrollment",
+                    onclick: move |_| screen.set(PortalScreen::Enroll),
+                    span { class: "fx-tile-label", "Enroll" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PortalScreen::EnrollNotice { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PortalScreen::EnrollNotice { "true" } else { "false" },
+                    aria_label: "Open enrollment notice",
+                    onclick: move |_| screen.set(PortalScreen::EnrollNotice),
+                    span { class: "fx-tile-label", "Enroll notice" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            if now == PortalScreen::Enroll || now == PortalScreen::EnrollNotice {
+                label {
+                    input {
+                        r#type: "checkbox",
+                        checked: verified_now,
+                        aria_label: "Email verified",
+                        onclick: move |_| {
+                            let current = *verified.read();
+                            verified.set(!current);
+                        },
+                    }
+                    " Email verified"
+                }
+            }
+            match now {
+                PortalScreen::Home => rsx! {
+                    PortalHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                PortalScreen::Tickets => rsx! {
+                    PortalTicketListView { port: port.clone(), slug: slug.clone() }
+                },
+                PortalScreen::Ticket => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{ticket_value}",
+                            placeholder: "Ticket ID",
+                            aria_label: "Ticket ID",
+                            oninput: move |evt| ticket_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: portal_id(&ticket_value).is_none(),
+                            onclick: move |_| ticket_pick.set(portal_id(&ticket_text.read())),
+                            "Open ticket"
+                        }
+                    }
+                    if let Some(id) = &ticket {
+                        div { key: "portal-ticket-{id}",
+                            PortalTicketRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a ticket ID to open the ticket." }
+                    }
+                },
+                PortalScreen::Enroll => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "password",
+                            value: "{enroll_value}",
+                            placeholder: "Invitation token",
+                            aria_label: "Invitation token",
+                            autocomplete: "off",
+                            oninput: move |evt| enroll_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: portal_token(&enroll_value).is_none(),
+                            onclick: move |_| enroll_pick.set(portal_token(&enroll_text.read())),
+                            "Open enrollment"
+                        }
+                    }
+                    if let Some(token) = &enroll {
+                        div { key: "portal-enroll-{token}",
+                            PortalEnrollView { port: port.clone(), token: token.clone(), verified: verified_now }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter the invitation token to open enrollment." }
+                    }
+                },
+                PortalScreen::EnrollNotice => rsx! {
+                    PortalEnrollNoticeView { verified: verified_now }
+                },
+            }
         }
     }
 }
 
 #[derive(Clone)]
-struct ItPort(Arc<dyn erpx_it_product_ui::ItPort>);
+struct ItPort {
+    port: Arc<dyn erpx_it_product_ui::ItPort>,
+    approvals: Arc<dyn erpx_it_product_ui::ApprovalPort>,
+    executive: Arc<dyn erpx_it_product_ui::ExecutivePort>,
+    usage: Arc<dyn erpx_it_product_ui::UsagePort>,
+}
 
 impl PartialEq for ItPort {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.port, &other.port)
     }
 }
 
@@ -3555,15 +6846,620 @@ fn live_it_port() -> ItPort {
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
-    ItPort(Arc::new(http))
+    let http = Arc::new(http);
+    ItPort {
+        port: http.clone(),
+        approvals: http.clone(),
+        executive: http.clone(),
+        usage: http,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItScreen {
+    Home,
+    Entries,
+    Entry,
+    Assignments,
+    Assignment,
+    Agents,
+    Agent,
+    AccessSetup,
+    Approvals,
+    ApprovalRecord,
+    AiProviders,
+    Notifications,
+    ExecutiveReports,
+    ExecutiveRecord,
+    Readiness,
+    Usage,
+    UsageRecord,
+    PlatformUsage,
+    Suite,
+}
+
+fn it_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty() && id.chars().count() <= 200 && !id.chars().any(char::is_control)).then(|| id.to_owned())
+}
+
+fn it_agent(kind: &str, id: &str) -> Option<(String, String)> {
+    let kind = kind.trim();
+    let id = it_id(id)?;
+    (erpx_it_product_ui::AgentKind::parse(kind).is_some() && erpx_it_product_ui::agent_id_ok(&id))
+        .then(|| (kind.to_owned(), id))
+}
+
+fn it_approval(kind: &str, id: &str) -> Option<(String, String)> {
+    let kind = kind.trim();
+    let id = id.trim();
+    (erpx_it_product_ui::evidence_query_ok(kind, id)).then(|| (kind.to_owned(), id.to_owned()))
+}
+
+fn it_usage(month: &str, id: &str) -> Option<(String, String)> {
+    let month = month.trim();
+    let id = id.trim();
+    let item_ok = !id.is_empty()
+        && id.chars().count() <= 512
+        && !id.chars().any(char::is_control)
+        && !id.chars().any(char::is_whitespace);
+    (erpx_it_product_ui::usage::usage_month_ok(month) && item_ok)
+        .then(|| (month.to_owned(), id.to_owned()))
+}
+
+fn it_month() -> String {
+    erpx_it_product_ui::screens::bangkok_month_at(now_millis() / 1000)
+}
+
+#[cfg(test)]
+#[test]
+fn it_id_trims_and_rejects_empty() {
+    assert_eq!(it_id("  person:p-1  "), Some("person:p-1".to_owned()));
+    assert_eq!(it_id(""), None);
+    assert_eq!(it_id("   "), None);
+    assert_eq!(it_id("a\nb"), None);
+    assert_eq!(it_id(&"x".repeat(201)), None);
+    assert_eq!(it_id(&"x".repeat(200)), Some("x".repeat(200)));
+}
+
+#[cfg(test)]
+#[test]
+fn it_pair_lookups_need_valid_kind_and_id() {
+    assert_eq!(
+        it_agent(" agent_version ", " av-1 "),
+        Some(("agent_version".to_owned(), "av-1".to_owned()))
+    );
+    assert_eq!(it_agent("bogus", "av-1"), None);
+    assert_eq!(it_agent("agent_version", ""), None);
+    assert_eq!(
+        it_approval(" expense ", "rec-1"),
+        Some(("expense".to_owned(), "rec-1".to_owned()))
+    );
+    assert_eq!(it_approval("bogus", "rec-1"), None);
+    assert_eq!(it_approval("expense", "has space"), None);
+    assert_eq!(
+        it_usage(" 2026-12 ", "item-1"),
+        Some(("2026-12".to_owned(), "item-1".to_owned()))
+    );
+    assert_eq!(it_usage("2026-13", "item-1"), None);
+    assert_eq!(it_usage("2026-12", ""), None);
+    assert_eq!(it_usage("2026-12", "has space"), None);
+}
+
+#[component]
+fn ItHomeView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::ItHome(port.port, slug)
+}
+
+#[component]
+fn ItEntryListView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::EntryList(port.port, slug)
+}
+
+#[component]
+fn ItEntryRecordView(port: ItPort, slug: String, id: String) -> Element {
+    erpx_it_product_ui::EntryRecord(port.port, slug, id)
+}
+
+#[component]
+fn ItAssignmentListView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::AssignmentList(port.port, slug)
+}
+
+#[component]
+fn ItAssignmentRecordView(port: ItPort, slug: String, id: String) -> Element {
+    erpx_it_product_ui::AssignmentRecord(port.port, slug, id)
+}
+
+#[component]
+fn ItAgentListView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::AgentList(port.port, slug)
+}
+
+#[component]
+fn ItAgentRecordView(port: ItPort, slug: String, kind: String, id: String) -> Element {
+    erpx_it_product_ui::AgentRecord(port.port, slug, kind, id)
+}
+
+#[component]
+fn ItAccessSetupView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::AccessSetup(port.port, slug)
+}
+
+#[component]
+fn ItApprovalsView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::ApprovalSection(port.port, slug)
+}
+
+#[component]
+fn ItApprovalRecordView(port: ItPort, slug: String, kind: String, id: String) -> Element {
+    erpx_it_product_ui::ApprovalRecord(port.approvals, slug, kind, id)
+}
+
+#[component]
+fn ItAiProvidersView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::AiAdminSection(port.port, slug)
+}
+
+#[component]
+fn ItNotificationsView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::NotificationsSection(port.port, slug)
+}
+
+#[component]
+fn ItExecutiveReportsView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::ExecutiveSection(port.port, slug)
+}
+
+#[component]
+fn ItExecutiveRecordView(port: ItPort, slug: String, id: String) -> Element {
+    erpx_it_product_ui::ExecutiveRecord(port.executive, slug, id)
+}
+
+#[component]
+fn ItReadinessView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::ReadinessSection(port.port, slug)
+}
+
+#[component]
+fn ItUsageView(port: ItPort, slug: String, month: String) -> Element {
+    erpx_it_product_ui::UsageSection(port.port, slug, month)
+}
+
+#[component]
+fn ItUsageRecordView(port: ItPort, slug: String, month: String, id: String) -> Element {
+    erpx_it_product_ui::UsageRecord(port.usage, slug, month, id)
+}
+
+#[component]
+fn ItPlatformUsageView(port: ItPort, month: String) -> Element {
+    erpx_it_product_ui::PlatformUsageList(port.usage, month)
+}
+
+#[component]
+fn ItSuiteView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::ItSuite(port.port, slug)
 }
 
 #[component]
 fn ItPanel(port: ItPort, slug: String) -> Element {
-    let port = port.0.clone();
+    let mut screen = use_signal(|| ItScreen::Home);
+    let mut entry_text = use_signal(String::new);
+    let mut entry_id = use_signal(|| None::<String>);
+    let mut assignment_text = use_signal(String::new);
+    let mut assignment_id = use_signal(|| None::<String>);
+    let mut agent_kind_text = use_signal(String::new);
+    let mut agent_id_text = use_signal(String::new);
+    let mut agent_pick = use_signal(|| None::<(String, String)>);
+    let mut approval_kind_text = use_signal(String::new);
+    let mut approval_id_text = use_signal(String::new);
+    let mut approval_pick = use_signal(|| None::<(String, String)>);
+    let mut executive_text = use_signal(String::new);
+    let mut executive_id = use_signal(|| None::<String>);
+    let mut record_month_text = use_signal(it_month);
+    let mut usage_item_text = use_signal(String::new);
+    let mut usage_pick = use_signal(|| None::<(String, String)>);
+    let seed_month = use_signal(it_month);
+    let now = *screen.read();
+    let entry_value = entry_text.read().clone();
+    let assignment_value = assignment_text.read().clone();
+    let agent_kind_value = agent_kind_text.read().clone();
+    let agent_id_value = agent_id_text.read().clone();
+    let approval_kind_value = approval_kind_text.read().clone();
+    let approval_id_value = approval_id_text.read().clone();
+    let executive_value = executive_text.read().clone();
+    let record_month_value = record_month_text.read().clone();
+    let usage_item_value = usage_item_text.read().clone();
+    let entry = entry_id.read().clone();
+    let assignment = assignment_id.read().clone();
+    let agent = agent_pick.read().clone();
+    let approval = approval_pick.read().clone();
+    let executive = executive_id.read().clone();
+    let usage = usage_pick.read().clone();
+    let month_seed = seed_month.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Technology",
-            { erpx_it_product_ui::ItHome(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "Technology screens",
+                button {
+                    class: if now == ItScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Home { "true" } else { "false" },
+                    aria_label: "Open technology home",
+                    onclick: move |_| screen.set(ItScreen::Home),
+                    span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::Entries { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Entries { "true" } else { "false" },
+                    aria_label: "Open entries",
+                    onclick: move |_| screen.set(ItScreen::Entries),
+                    span { class: "fx-tile-label", "Entries" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::Entry { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Entry { "true" } else { "false" },
+                    aria_label: "Open entry",
+                    onclick: move |_| screen.set(ItScreen::Entry),
+                    span { class: "fx-tile-label", "Entry" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::Assignments { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Assignments { "true" } else { "false" },
+                    aria_label: "Open assignments",
+                    onclick: move |_| screen.set(ItScreen::Assignments),
+                    span { class: "fx-tile-label", "Assignments" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::Assignment { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Assignment { "true" } else { "false" },
+                    aria_label: "Open assignment",
+                    onclick: move |_| screen.set(ItScreen::Assignment),
+                    span { class: "fx-tile-label", "Assignment" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::Agents { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Agents { "true" } else { "false" },
+                    aria_label: "Open agents",
+                    onclick: move |_| screen.set(ItScreen::Agents),
+                    span { class: "fx-tile-label", "Agents" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::Agent { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Agent { "true" } else { "false" },
+                    aria_label: "Open agent",
+                    onclick: move |_| screen.set(ItScreen::Agent),
+                    span { class: "fx-tile-label", "Agent" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::AccessSetup { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::AccessSetup { "true" } else { "false" },
+                    aria_label: "Open access setup",
+                    onclick: move |_| screen.set(ItScreen::AccessSetup),
+                    span { class: "fx-tile-label", "Access setup" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::Approvals { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Approvals { "true" } else { "false" },
+                    aria_label: "Open approvals",
+                    onclick: move |_| screen.set(ItScreen::Approvals),
+                    span { class: "fx-tile-label", "Approvals" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::ApprovalRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::ApprovalRecord { "true" } else { "false" },
+                    aria_label: "Open approval record",
+                    onclick: move |_| screen.set(ItScreen::ApprovalRecord),
+                    span { class: "fx-tile-label", "Approval record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::AiProviders { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::AiProviders { "true" } else { "false" },
+                    aria_label: "Open AI providers",
+                    onclick: move |_| screen.set(ItScreen::AiProviders),
+                    span { class: "fx-tile-label", "AI providers" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::Notifications { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Notifications { "true" } else { "false" },
+                    aria_label: "Open notifications",
+                    onclick: move |_| screen.set(ItScreen::Notifications),
+                    span { class: "fx-tile-label", "Notifications" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::ExecutiveReports { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::ExecutiveReports { "true" } else { "false" },
+                    aria_label: "Open executive reports",
+                    onclick: move |_| screen.set(ItScreen::ExecutiveReports),
+                    span { class: "fx-tile-label", "Executive reports" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::ExecutiveRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::ExecutiveRecord { "true" } else { "false" },
+                    aria_label: "Open executive record",
+                    onclick: move |_| screen.set(ItScreen::ExecutiveRecord),
+                    span { class: "fx-tile-label", "Executive record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::Readiness { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Readiness { "true" } else { "false" },
+                    aria_label: "Open readiness",
+                    onclick: move |_| screen.set(ItScreen::Readiness),
+                    span { class: "fx-tile-label", "Readiness" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::Usage { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Usage { "true" } else { "false" },
+                    aria_label: "Open usage",
+                    onclick: move |_| screen.set(ItScreen::Usage),
+                    span { class: "fx-tile-label", "Usage" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::UsageRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::UsageRecord { "true" } else { "false" },
+                    aria_label: "Open usage record",
+                    onclick: move |_| screen.set(ItScreen::UsageRecord),
+                    span { class: "fx-tile-label", "Usage record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::PlatformUsage { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::PlatformUsage { "true" } else { "false" },
+                    aria_label: "Open platform usage",
+                    onclick: move |_| screen.set(ItScreen::PlatformUsage),
+                    span { class: "fx-tile-label", "Platform usage" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ItScreen::Suite { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Suite { "true" } else { "false" },
+                    aria_label: "Open suite",
+                    onclick: move |_| screen.set(ItScreen::Suite),
+                    span { class: "fx-tile-label", "Suite" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            match now {
+                ItScreen::Home => rsx! {
+                    ItHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                ItScreen::Entries => rsx! {
+                    ItEntryListView { port: port.clone(), slug: slug.clone() }
+                },
+                ItScreen::Entry => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{entry_value}",
+                            placeholder: "Entry id",
+                            aria_label: "Entry id",
+                            oninput: move |evt| entry_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: it_id(&entry_value).is_none(),
+                            onclick: move |_| entry_id.set(it_id(&entry_text.read())),
+                            "Open entry"
+                        }
+                    }
+                    if let Some(id) = &entry {
+                        div { key: "{id}",
+                            ItEntryRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an entry id to open the entry." }
+                    }
+                },
+                ItScreen::Assignments => rsx! {
+                    ItAssignmentListView { port: port.clone(), slug: slug.clone() }
+                },
+                ItScreen::Assignment => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{assignment_value}",
+                            placeholder: "Assignment id",
+                            aria_label: "Assignment id",
+                            oninput: move |evt| assignment_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: it_id(&assignment_value).is_none(),
+                            onclick: move |_| assignment_id.set(it_id(&assignment_text.read())),
+                            "Open assignment"
+                        }
+                    }
+                    if let Some(id) = &assignment {
+                        div { key: "{id}",
+                            ItAssignmentRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an assignment id to open the assignment." }
+                    }
+                },
+                ItScreen::Agents => rsx! {
+                    ItAgentListView { port: port.clone(), slug: slug.clone() }
+                },
+                ItScreen::Agent => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{agent_kind_value}",
+                            placeholder: "Agent kind",
+                            aria_label: "Agent kind",
+                            oninput: move |evt| agent_kind_text.set(evt.value()),
+                        }
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{agent_id_value}",
+                            placeholder: "Agent id",
+                            aria_label: "Agent id",
+                            oninput: move |evt| agent_id_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: it_agent(&agent_kind_value, &agent_id_value).is_none(),
+                            onclick: move |_| {
+                                agent_pick.set(it_agent(&agent_kind_text.read(), &agent_id_text.read()))
+                            },
+                            "Open agent"
+                        }
+                    }
+                    if let Some((kind, id)) = &agent {
+                        div { key: "{kind}-{id}",
+                            ItAgentRecordView { port: port.clone(), slug: slug.clone(), kind: kind.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an agent kind and id to open the agent." }
+                    }
+                },
+                ItScreen::AccessSetup => rsx! {
+                    ItAccessSetupView { port: port.clone(), slug: slug.clone() }
+                },
+                ItScreen::Approvals => rsx! {
+                    ItApprovalsView { port: port.clone(), slug: slug.clone() }
+                },
+                ItScreen::ApprovalRecord => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{approval_kind_value}",
+                            placeholder: "Approval kind",
+                            aria_label: "Approval kind",
+                            oninput: move |evt| approval_kind_text.set(evt.value()),
+                        }
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{approval_id_value}",
+                            placeholder: "Record id",
+                            aria_label: "Record id",
+                            oninput: move |evt| approval_id_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: it_approval(&approval_kind_value, &approval_id_value).is_none(),
+                            onclick: move |_| {
+                                approval_pick.set(it_approval(&approval_kind_text.read(), &approval_id_text.read()))
+                            },
+                            "Open approval record"
+                        }
+                    }
+                    if let Some((kind, id)) = &approval {
+                        div { key: "{kind}-{id}",
+                            ItApprovalRecordView { port: port.clone(), slug: slug.clone(), kind: kind.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an approval kind and record id to open the approval record." }
+                    }
+                },
+                ItScreen::AiProviders => rsx! {
+                    ItAiProvidersView { port: port.clone(), slug: slug.clone() }
+                },
+                ItScreen::Notifications => rsx! {
+                    ItNotificationsView { port: port.clone(), slug: slug.clone() }
+                },
+                ItScreen::ExecutiveReports => rsx! {
+                    ItExecutiveReportsView { port: port.clone(), slug: slug.clone() }
+                },
+                ItScreen::ExecutiveRecord => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{executive_value}",
+                            placeholder: "Executive record id",
+                            aria_label: "Executive record id",
+                            oninput: move |evt| executive_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: it_id(&executive_value).is_none(),
+                            onclick: move |_| executive_id.set(it_id(&executive_text.read())),
+                            "Open executive record"
+                        }
+                    }
+                    if let Some(id) = &executive {
+                        div { key: "{id}",
+                            ItExecutiveRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an executive record id to open the executive record." }
+                    }
+                },
+                ItScreen::Readiness => rsx! {
+                    ItReadinessView { port: port.clone(), slug: slug.clone() }
+                },
+                ItScreen::Usage => rsx! {
+                    ItUsageView { port: port.clone(), slug: slug.clone(), month: month_seed.clone() }
+                },
+                ItScreen::UsageRecord => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{record_month_value}",
+                            placeholder: "Month (YYYY-MM)",
+                            aria_label: "Month (YYYY-MM)",
+                            oninput: move |evt| record_month_text.set(evt.value()),
+                        }
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{usage_item_value}",
+                            placeholder: "Item id",
+                            aria_label: "Item id",
+                            oninput: move |evt| usage_item_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: it_usage(&record_month_value, &usage_item_value).is_none(),
+                            onclick: move |_| {
+                                usage_pick.set(it_usage(&record_month_text.read(), &usage_item_text.read()))
+                            },
+                            "Open usage record"
+                        }
+                    }
+                    if let Some((month, id)) = &usage {
+                        div { key: "{month}-{id}",
+                            ItUsageRecordView { port: port.clone(), slug: slug.clone(), month: month.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a month and item id to open the usage record." }
+                    }
+                },
+                ItScreen::PlatformUsage => rsx! {
+                    ItPlatformUsageView { port: port.clone(), month: month_seed.clone() }
+                },
+                ItScreen::Suite => rsx! {
+                    ItSuiteView { port: port.clone(), slug: slug.clone() }
+                },
+            }
         }
     }
 }
@@ -3670,14 +7566,1073 @@ fn live_supply_port() -> SupplyPort {
     SupplyPort(Arc::new(http))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SupplyScreen {
+    Home,
+    Stock,
+    Rfqs,
+    NewRfq,
+    Rfq,
+    RfqAct,
+    Bills,
+    Bill,
+    BillCapture,
+    BillDecision,
+    Transfers,
+    TransferJourney,
+    NewTransfer,
+    Transfer,
+    TransferTransition,
+    Counts,
+    CountJourney,
+    NewCount,
+    Count,
+    CountRevise,
+    CountTransition,
+    Promise,
+    Transits,
+    TransitJourney,
+    Transit,
+    TransitDispatch,
+    TransitCancel,
+    TransitReceive,
+    TransitLoss,
+}
+
+fn supply_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn supply_id_trims_and_rejects_empty() {
+    assert_eq!(supply_id("  rfq-1  "), Some("rfq-1".to_owned()));
+    assert_eq!(supply_id(""), None);
+    assert_eq!(supply_id("   "), None);
+}
+
+#[component]
+fn SupplyRfqActView(port: SupplyPort, id: String, on_done: Callback<String>) -> Element {
+    let first = port.0.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_rfq_detail(&want).await }
+    });
+    let got = record.read();
+    let done_id = id.clone();
+    let acted = Callback::new(move |_: String| on_done.call(done_id.clone()));
+    rsx! {
+        div {
+            match (*got).as_ref() {
+                None => rsx! { p { class: "fx-muted", "Loading…" } },
+                Some(Err(error)) => rsx! {
+                    p { class: "fx-error", role: "alert", "{erpx_supply_product_ui::screens::error_line(error)}" }
+                },
+                Some(Ok(Some(detail))) => rsx! {
+                    { erpx_supply_product_ui::RfqActJourney(port.0.clone(), detail.clone(), acted) }
+                },
+                Some(Ok(None)) => rsx! { p { class: "fx-muted", "Request not found" } },
+            }
+        }
+    }
+}
+
+#[component]
+fn SupplyBillDecisionView(port: SupplyPort, id: String, on_done: Callback<String>) -> Element {
+    let first = port.0.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_bill_detail(&want).await }
+    });
+    let got = record.read();
+    let done_id = id.clone();
+    let decided = Callback::new(move |_: String| on_done.call(done_id.clone()));
+    rsx! {
+        div {
+            match (*got).as_ref() {
+                None => rsx! { p { class: "fx-muted", "Loading…" } },
+                Some(Err(error)) => rsx! {
+                    p { class: "fx-error", role: "alert", "{erpx_supply_product_ui::screens::error_line(error)}" }
+                },
+                Some(Ok(Some(detail))) => rsx! {
+                    { erpx_supply_product_ui::BillDecisionJourney(port.0.clone(), detail.clone(), decided) }
+                },
+                Some(Ok(None)) => rsx! { p { class: "fx-muted", "Bill not found" } },
+            }
+        }
+    }
+}
+
+#[component]
+fn SupplyTransferTransitionView(port: SupplyPort, id: String, on_done: Callback<String>) -> Element {
+    let first = port.0.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_transfer(&want).await }
+    });
+    let got = record.read();
+    let done_id = id.clone();
+    let transitioned = Callback::new(move |_: String| on_done.call(done_id.clone()));
+    rsx! {
+        div {
+            match (*got).as_ref() {
+                None => rsx! { p { class: "fx-muted", "Loading…" } },
+                Some(Err(error)) => rsx! {
+                    p { class: "fx-error", role: "alert", "{erpx_supply_product_ui::screens::error_line(error)}" }
+                },
+                Some(Ok(Some(transfer))) => rsx! {
+                    { erpx_supply_product_ui::TransferTransitionJourney(port.0.clone(), transfer.clone(), transitioned) }
+                },
+                Some(Ok(None)) => rsx! { p { class: "fx-muted", "Warehouse transfer not found" } },
+            }
+        }
+    }
+}
+
+#[component]
+fn SupplyCountReviseView(port: SupplyPort, id: String, on_done: Callback<String>) -> Element {
+    let first = port.0.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_stock_count_detail(&want).await }
+    });
+    let got = record.read();
+    let done_id = id.clone();
+    let saved = Callback::new(move |_: String| on_done.call(done_id.clone()));
+    rsx! {
+        div {
+            match (*got).as_ref() {
+                None => rsx! { p { class: "fx-muted", "Loading…" } },
+                Some(Err(error)) => rsx! {
+                    p { class: "fx-error", role: "alert", "{erpx_supply_product_ui::screens::error_line(error)}" }
+                },
+                Some(Ok(Some(detail))) => rsx! {
+                    { erpx_supply_product_ui::StockCountReviseJourney(port.0.clone(), detail.clone(), saved) }
+                },
+                Some(Ok(None)) => rsx! { p { class: "fx-muted", "Stock count not found" } },
+            }
+        }
+    }
+}
+
+#[component]
+fn SupplyCountTransitionView(port: SupplyPort, id: String, on_done: Callback<String>) -> Element {
+    let first = port.0.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_stock_count_detail(&want).await }
+    });
+    let got = record.read();
+    let done_id = id.clone();
+    let transitioned = Callback::new(move |_: String| on_done.call(done_id.clone()));
+    rsx! {
+        div {
+            match (*got).as_ref() {
+                None => rsx! { p { class: "fx-muted", "Loading…" } },
+                Some(Err(error)) => rsx! {
+                    p { class: "fx-error", role: "alert", "{erpx_supply_product_ui::screens::error_line(error)}" }
+                },
+                Some(Ok(Some(detail))) => rsx! {
+                    { erpx_supply_product_ui::StockCountTransitionJourney(port.0.clone(), detail.clone(), transitioned) }
+                },
+                Some(Ok(None)) => rsx! { p { class: "fx-muted", "Stock count not found" } },
+            }
+        }
+    }
+}
+
+#[component]
+fn SupplyTransitDispatchView(port: SupplyPort, id: String, on_done: Callback<String>) -> Element {
+    let first = port.0.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_transit_detail(&want).await }
+    });
+    let got = record.read();
+    let done_id = id.clone();
+    let acted = Callback::new(move |_: String| on_done.call(done_id.clone()));
+    rsx! {
+        div {
+            match (*got).as_ref() {
+                None => rsx! { p { class: "fx-muted", "Loading…" } },
+                Some(Err(error)) => rsx! {
+                    p { class: "fx-error", role: "alert", "{erpx_supply_product_ui::screens::error_line(error)}" }
+                },
+                Some(Ok(Some(detail))) => rsx! {
+                    { erpx_supply_product_ui::TransitDispatchJourney(port.0.clone(), detail.clone(), acted) }
+                },
+                Some(Ok(None)) => rsx! { p { class: "fx-muted", "Transport record not found" } },
+            }
+        }
+    }
+}
+
+#[component]
+fn SupplyTransitCancelView(port: SupplyPort, id: String, on_done: Callback<String>) -> Element {
+    let first = port.0.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_transit_detail(&want).await }
+    });
+    let got = record.read();
+    let done_id = id.clone();
+    let acted = Callback::new(move |_: String| on_done.call(done_id.clone()));
+    rsx! {
+        div {
+            match (*got).as_ref() {
+                None => rsx! { p { class: "fx-muted", "Loading…" } },
+                Some(Err(error)) => rsx! {
+                    p { class: "fx-error", role: "alert", "{erpx_supply_product_ui::screens::error_line(error)}" }
+                },
+                Some(Ok(Some(detail))) => rsx! {
+                    { erpx_supply_product_ui::TransitCancelJourney(port.0.clone(), detail.clone(), acted) }
+                },
+                Some(Ok(None)) => rsx! { p { class: "fx-muted", "Transport record not found" } },
+            }
+        }
+    }
+}
+
+#[component]
+fn SupplyTransitReceiveView(port: SupplyPort, id: String, on_done: Callback<String>) -> Element {
+    let first = port.0.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_transit_detail(&want).await }
+    });
+    let got = record.read();
+    let done_id = id.clone();
+    let acted = Callback::new(move |_: String| on_done.call(done_id.clone()));
+    rsx! {
+        div {
+            match (*got).as_ref() {
+                None => rsx! { p { class: "fx-muted", "Loading…" } },
+                Some(Err(error)) => rsx! {
+                    p { class: "fx-error", role: "alert", "{erpx_supply_product_ui::screens::error_line(error)}" }
+                },
+                Some(Ok(Some(detail))) => rsx! {
+                    { erpx_supply_product_ui::TransitReceiveJourney(port.0.clone(), detail.clone(), acted) }
+                },
+                Some(Ok(None)) => rsx! { p { class: "fx-muted", "Transport record not found" } },
+            }
+        }
+    }
+}
+
+#[component]
+fn SupplyTransitLossView(port: SupplyPort, id: String, on_done: Callback<String>) -> Element {
+    let first = port.0.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_transit_detail(&want).await }
+    });
+    let got = record.read();
+    let loss_event = match (*got).as_ref() {
+        Some(Ok(Some(detail))) => {
+            erpx_supply_product_ui::screens::transit_pending_losses(detail)
+                .into_iter()
+                .next()
+        }
+        _ => None,
+    };
+    let done_id = id.clone();
+    let acted = Callback::new(move |_: String| on_done.call(done_id.clone()));
+    rsx! {
+        div {
+            match (*got).as_ref() {
+                None => rsx! { p { class: "fx-muted", "Loading…" } },
+                Some(Err(error)) => rsx! {
+                    p { class: "fx-error", role: "alert", "{erpx_supply_product_ui::screens::error_line(error)}" }
+                },
+                Some(Ok(Some(detail))) => rsx! {
+                    if let Some(event) = &loss_event {
+                        { erpx_supply_product_ui::TransitLossDecideJourney(port.0.clone(), detail.clone(), event.clone(), acted) }
+                    } else {
+                        p { class: "fx-muted", "No pending loss to decide for this transport." }
+                    }
+                },
+                Some(Ok(None)) => rsx! { p { class: "fx-muted", "Transport record not found" } },
+            }
+        }
+    }
+}
+
 #[component]
 fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
-    let port = port.0.clone();
+    let mut screen = use_signal(|| SupplyScreen::Home);
+    let mut rfq_text = use_signal(String::new);
+    let mut rfq_id = use_signal(|| None::<String>);
+    let mut rfq_act_text = use_signal(String::new);
+    let mut rfq_act_id = use_signal(|| None::<String>);
+    let mut bill_text = use_signal(String::new);
+    let mut bill_id = use_signal(|| None::<String>);
+    let mut bill_decision_text = use_signal(String::new);
+    let mut bill_decision_id = use_signal(|| None::<String>);
+    let mut transfer_text = use_signal(String::new);
+    let mut transfer_id = use_signal(|| None::<String>);
+    let mut transfer_transition_text = use_signal(String::new);
+    let mut transfer_transition_id = use_signal(|| None::<String>);
+    let mut count_text = use_signal(String::new);
+    let mut count_id = use_signal(|| None::<String>);
+    let mut count_revise_text = use_signal(String::new);
+    let mut count_revise_id = use_signal(|| None::<String>);
+    let mut count_transition_text = use_signal(String::new);
+    let mut count_transition_id = use_signal(|| None::<String>);
+    let mut transit_text = use_signal(String::new);
+    let mut transit_id = use_signal(|| None::<String>);
+    let mut transit_dispatch_text = use_signal(String::new);
+    let mut transit_dispatch_id = use_signal(|| None::<String>);
+    let mut transit_cancel_text = use_signal(String::new);
+    let mut transit_cancel_id = use_signal(|| None::<String>);
+    let mut transit_receive_text = use_signal(String::new);
+    let mut transit_receive_id = use_signal(|| None::<String>);
+    let mut transit_loss_text = use_signal(String::new);
+    let mut transit_loss_id = use_signal(|| None::<String>);
+    let now = *screen.read();
+    let rfq_value = rfq_text.read().clone();
+    let rfq_act_value = rfq_act_text.read().clone();
+    let bill_value = bill_text.read().clone();
+    let bill_decision_value = bill_decision_text.read().clone();
+    let transfer_value = transfer_text.read().clone();
+    let transfer_transition_value = transfer_transition_text.read().clone();
+    let count_value = count_text.read().clone();
+    let count_revise_value = count_revise_text.read().clone();
+    let count_transition_value = count_transition_text.read().clone();
+    let transit_value = transit_text.read().clone();
+    let transit_dispatch_value = transit_dispatch_text.read().clone();
+    let transit_cancel_value = transit_cancel_text.read().clone();
+    let transit_receive_value = transit_receive_text.read().clone();
+    let transit_loss_value = transit_loss_text.read().clone();
+    let rfq = rfq_id.read().clone();
+    let rfq_act = rfq_act_id.read().clone();
+    let bill = bill_id.read().clone();
+    let bill_decision = bill_decision_id.read().clone();
+    let transfer = transfer_id.read().clone();
+    let transfer_transition = transfer_transition_id.read().clone();
+    let count = count_id.read().clone();
+    let count_revise = count_revise_id.read().clone();
+    let count_transition = count_transition_id.read().clone();
+    let transit = transit_id.read().clone();
+    let transit_dispatch = transit_dispatch_id.read().clone();
+    let transit_cancel = transit_cancel_id.read().clone();
+    let transit_receive = transit_receive_id.read().clone();
+    let transit_loss = transit_loss_id.read().clone();
+    let rfq_created = Callback::new(move |id: String| {
+        rfq_text.set(id.clone());
+        rfq_id.set(supply_id(&id));
+        screen.set(SupplyScreen::Rfq);
+    });
+    let rfq_acted = Callback::new(move |id: String| {
+        rfq_text.set(id.clone());
+        rfq_id.set(supply_id(&id));
+        screen.set(SupplyScreen::Rfq);
+    });
+    let bill_captured = Callback::new(move |id: String| {
+        bill_text.set(id.clone());
+        bill_id.set(supply_id(&id));
+        screen.set(SupplyScreen::Bill);
+    });
+    let bill_decided = Callback::new(move |id: String| {
+        bill_text.set(id.clone());
+        bill_id.set(supply_id(&id));
+        screen.set(SupplyScreen::Bill);
+    });
+    let transfer_created = Callback::new(move |id: String| {
+        transfer_text.set(id.clone());
+        transfer_id.set(supply_id(&id));
+        screen.set(SupplyScreen::Transfer);
+    });
+    let transfer_transitioned = Callback::new(move |id: String| {
+        transfer_text.set(id.clone());
+        transfer_id.set(supply_id(&id));
+        screen.set(SupplyScreen::Transfer);
+    });
+    let count_saved = Callback::new(move |id: String| {
+        count_text.set(id.clone());
+        count_id.set(supply_id(&id));
+        screen.set(SupplyScreen::Count);
+    });
+    let count_revised = Callback::new(move |id: String| {
+        count_text.set(id.clone());
+        count_id.set(supply_id(&id));
+        screen.set(SupplyScreen::Count);
+    });
+    let count_transitioned = Callback::new(move |id: String| {
+        count_text.set(id.clone());
+        count_id.set(supply_id(&id));
+        screen.set(SupplyScreen::Count);
+    });
+    let transit_done = Callback::new(move |id: String| {
+        transit_text.set(id.clone());
+        transit_id.set(supply_id(&id));
+        screen.set(SupplyScreen::Transit);
+    });
     rsx! {
         section { class: "fx-card", aria_label: "Supply",
-            { erpx_supply_product_ui::SupplyHome(port.clone(), slug.clone()) }
-            { erpx_supply_product_ui::RfqList(port.clone(), slug.clone()) }
-            { erpx_supply_product_ui::BillList(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "Supply screens",
+                button {
+                    class: if now == SupplyScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Home { "true" } else { "false" },
+                    aria_label: "Open supply home",
+                    onclick: move |_| screen.set(SupplyScreen::Home),
+                    span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Stock { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Stock { "true" } else { "false" },
+                    aria_label: "Open stock movements",
+                    onclick: move |_| screen.set(SupplyScreen::Stock),
+                    span { class: "fx-tile-label", "Stock movements" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Rfqs { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Rfqs { "true" } else { "false" },
+                    aria_label: "Open RFQs",
+                    onclick: move |_| screen.set(SupplyScreen::Rfqs),
+                    span { class: "fx-tile-label", "RFQs" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::NewRfq { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::NewRfq { "true" } else { "false" },
+                    aria_label: "Open new RFQ",
+                    onclick: move |_| screen.set(SupplyScreen::NewRfq),
+                    span { class: "fx-tile-label", "New RFQ" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Rfq { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Rfq { "true" } else { "false" },
+                    aria_label: "Open RFQ record",
+                    onclick: move |_| screen.set(SupplyScreen::Rfq),
+                    span { class: "fx-tile-label", "RFQ record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::RfqAct { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::RfqAct { "true" } else { "false" },
+                    aria_label: "Open RFQ act",
+                    onclick: move |_| screen.set(SupplyScreen::RfqAct),
+                    span { class: "fx-tile-label", "RFQ act" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Bills { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Bills { "true" } else { "false" },
+                    aria_label: "Open supplier bills",
+                    onclick: move |_| screen.set(SupplyScreen::Bills),
+                    span { class: "fx-tile-label", "Supplier bills" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Bill { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Bill { "true" } else { "false" },
+                    aria_label: "Open bill record",
+                    onclick: move |_| screen.set(SupplyScreen::Bill),
+                    span { class: "fx-tile-label", "Bill record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::BillCapture { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::BillCapture { "true" } else { "false" },
+                    aria_label: "Open capture bill",
+                    onclick: move |_| screen.set(SupplyScreen::BillCapture),
+                    span { class: "fx-tile-label", "Capture bill" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::BillDecision { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::BillDecision { "true" } else { "false" },
+                    aria_label: "Open bill decision",
+                    onclick: move |_| screen.set(SupplyScreen::BillDecision),
+                    span { class: "fx-tile-label", "Bill decision" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Transfers { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Transfers { "true" } else { "false" },
+                    aria_label: "Open transfers",
+                    onclick: move |_| screen.set(SupplyScreen::Transfers),
+                    span { class: "fx-tile-label", "Transfers" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::TransferJourney { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::TransferJourney { "true" } else { "false" },
+                    aria_label: "Open transfer journey",
+                    onclick: move |_| screen.set(SupplyScreen::TransferJourney),
+                    span { class: "fx-tile-label", "Transfer journey" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::NewTransfer { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::NewTransfer { "true" } else { "false" },
+                    aria_label: "Open new transfer",
+                    onclick: move |_| screen.set(SupplyScreen::NewTransfer),
+                    span { class: "fx-tile-label", "New transfer" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Transfer { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Transfer { "true" } else { "false" },
+                    aria_label: "Open transfer record",
+                    onclick: move |_| screen.set(SupplyScreen::Transfer),
+                    span { class: "fx-tile-label", "Transfer record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::TransferTransition { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::TransferTransition { "true" } else { "false" },
+                    aria_label: "Open transfer transition",
+                    onclick: move |_| screen.set(SupplyScreen::TransferTransition),
+                    span { class: "fx-tile-label", "Transfer transition" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Counts { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Counts { "true" } else { "false" },
+                    aria_label: "Open stock counts",
+                    onclick: move |_| screen.set(SupplyScreen::Counts),
+                    span { class: "fx-tile-label", "Stock counts" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::CountJourney { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::CountJourney { "true" } else { "false" },
+                    aria_label: "Open stock count journey",
+                    onclick: move |_| screen.set(SupplyScreen::CountJourney),
+                    span { class: "fx-tile-label", "Stock count journey" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::NewCount { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::NewCount { "true" } else { "false" },
+                    aria_label: "Open new stock count",
+                    onclick: move |_| screen.set(SupplyScreen::NewCount),
+                    span { class: "fx-tile-label", "New stock count" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Count { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Count { "true" } else { "false" },
+                    aria_label: "Open stock count record",
+                    onclick: move |_| screen.set(SupplyScreen::Count),
+                    span { class: "fx-tile-label", "Stock count record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::CountRevise { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::CountRevise { "true" } else { "false" },
+                    aria_label: "Open revise count",
+                    onclick: move |_| screen.set(SupplyScreen::CountRevise),
+                    span { class: "fx-tile-label", "Revise count" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::CountTransition { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::CountTransition { "true" } else { "false" },
+                    aria_label: "Open count transition",
+                    onclick: move |_| screen.set(SupplyScreen::CountTransition),
+                    span { class: "fx-tile-label", "Count transition" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Promise { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Promise { "true" } else { "false" },
+                    aria_label: "Open supplier promise",
+                    onclick: move |_| screen.set(SupplyScreen::Promise),
+                    span { class: "fx-tile-label", "Supplier promise" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Transits { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Transits { "true" } else { "false" },
+                    aria_label: "Open stock in transit",
+                    onclick: move |_| screen.set(SupplyScreen::Transits),
+                    span { class: "fx-tile-label", "Stock in transit" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::TransitJourney { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::TransitJourney { "true" } else { "false" },
+                    aria_label: "Open transit journey",
+                    onclick: move |_| screen.set(SupplyScreen::TransitJourney),
+                    span { class: "fx-tile-label", "Transit journey" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Transit { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Transit { "true" } else { "false" },
+                    aria_label: "Open transit record",
+                    onclick: move |_| screen.set(SupplyScreen::Transit),
+                    span { class: "fx-tile-label", "Transit record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::TransitDispatch { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::TransitDispatch { "true" } else { "false" },
+                    aria_label: "Open transit dispatch",
+                    onclick: move |_| screen.set(SupplyScreen::TransitDispatch),
+                    span { class: "fx-tile-label", "Transit dispatch" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::TransitCancel { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::TransitCancel { "true" } else { "false" },
+                    aria_label: "Open transit cancel",
+                    onclick: move |_| screen.set(SupplyScreen::TransitCancel),
+                    span { class: "fx-tile-label", "Transit cancel" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::TransitReceive { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::TransitReceive { "true" } else { "false" },
+                    aria_label: "Open transit receive",
+                    onclick: move |_| screen.set(SupplyScreen::TransitReceive),
+                    span { class: "fx-tile-label", "Transit receive" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::TransitLoss { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::TransitLoss { "true" } else { "false" },
+                    aria_label: "Open transit loss decision",
+                    onclick: move |_| screen.set(SupplyScreen::TransitLoss),
+                    span { class: "fx-tile-label", "Transit loss decision" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            match now {
+                SupplyScreen::Home => rsx! {
+                    { erpx_supply_product_ui::SupplyHome(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::Stock => rsx! {
+                    { erpx_supply_product_ui::StockMovementJourney(port.0.clone()) }
+                },
+                SupplyScreen::Rfqs => rsx! {
+                    { erpx_supply_product_ui::RfqList(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::NewRfq => rsx! {
+                    { erpx_supply_product_ui::RfqCreateJourney(port.0.clone(), rfq_created) }
+                },
+                SupplyScreen::Rfq => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{rfq_value}",
+                            placeholder: "Request for quotation number or ID",
+                            aria_label: "Request for quotation number or ID",
+                            oninput: move |evt| rfq_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&rfq_value).is_none(),
+                            onclick: move |_| rfq_id.set(supply_id(&rfq_text.read())),
+                            "Open RFQ"
+                        }
+                    }
+                    if let Some(id) = &rfq {
+                        div { key: "sup-rfq-{id}",
+                            { erpx_supply_product_ui::RfqRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a request for quotation number or ID to open the RFQ record." }
+                    }
+                },
+                SupplyScreen::RfqAct => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{rfq_act_value}",
+                            placeholder: "Request for quotation number or ID",
+                            aria_label: "Request for quotation number or ID",
+                            oninput: move |evt| rfq_act_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&rfq_act_value).is_none(),
+                            onclick: move |_| rfq_act_id.set(supply_id(&rfq_act_text.read())),
+                            "Open RFQ"
+                        }
+                    }
+                    if let Some(id) = &rfq_act {
+                        div { key: "sup-rfq-act-{id}",
+                            SupplyRfqActView { port: port.clone(), id: id.clone(), on_done: rfq_acted }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a request for quotation number or ID to act on the RFQ." }
+                    }
+                },
+                SupplyScreen::Bills => rsx! {
+                    { erpx_supply_product_ui::BillList(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::Bill => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{bill_value}",
+                            placeholder: "Supplier bill number or ID",
+                            aria_label: "Supplier bill number or ID",
+                            oninput: move |evt| bill_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&bill_value).is_none(),
+                            onclick: move |_| bill_id.set(supply_id(&bill_text.read())),
+                            "Open bill"
+                        }
+                    }
+                    if let Some(id) = &bill {
+                        div { key: "sup-bill-{id}",
+                            { erpx_supply_product_ui::BillRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a supplier bill number or ID to open the bill record." }
+                    }
+                },
+                SupplyScreen::BillCapture => rsx! {
+                    { erpx_supply_product_ui::BillCaptureJourney(port.0.clone(), bill_captured) }
+                },
+                SupplyScreen::BillDecision => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{bill_decision_value}",
+                            placeholder: "Supplier bill number or ID",
+                            aria_label: "Supplier bill number or ID",
+                            oninput: move |evt| bill_decision_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&bill_decision_value).is_none(),
+                            onclick: move |_| bill_decision_id.set(supply_id(&bill_decision_text.read())),
+                            "Open bill"
+                        }
+                    }
+                    if let Some(id) = &bill_decision {
+                        div { key: "sup-bill-decision-{id}",
+                            SupplyBillDecisionView { port: port.clone(), id: id.clone(), on_done: bill_decided }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a supplier bill number or ID to decide the bill." }
+                    }
+                },
+                SupplyScreen::Transfers => rsx! {
+                    { erpx_supply_product_ui::TransferList(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::TransferJourney => rsx! {
+                    { erpx_supply_product_ui::TransferJourney(port.0.clone()) }
+                },
+                SupplyScreen::NewTransfer => rsx! {
+                    { erpx_supply_product_ui::TransferCreateJourney(port.0.clone(), transfer_created) }
+                },
+                SupplyScreen::Transfer => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{transfer_value}",
+                            placeholder: "Warehouse transfer number or ID",
+                            aria_label: "Warehouse transfer number or ID",
+                            oninput: move |evt| transfer_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&transfer_value).is_none(),
+                            onclick: move |_| transfer_id.set(supply_id(&transfer_text.read())),
+                            "Open transfer"
+                        }
+                    }
+                    if let Some(id) = &transfer {
+                        div { key: "sup-transfer-{id}",
+                            { erpx_supply_product_ui::TransferRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a warehouse transfer number or ID to open the transfer record." }
+                    }
+                },
+                SupplyScreen::TransferTransition => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{transfer_transition_value}",
+                            placeholder: "Warehouse transfer number or ID",
+                            aria_label: "Warehouse transfer number or ID",
+                            oninput: move |evt| transfer_transition_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&transfer_transition_value).is_none(),
+                            onclick: move |_| transfer_transition_id.set(supply_id(&transfer_transition_text.read())),
+                            "Open transfer"
+                        }
+                    }
+                    if let Some(id) = &transfer_transition {
+                        div { key: "sup-transfer-transition-{id}",
+                            SupplyTransferTransitionView { port: port.clone(), id: id.clone(), on_done: transfer_transitioned }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a warehouse transfer number or ID to transition the transfer." }
+                    }
+                },
+                SupplyScreen::Counts => rsx! {
+                    { erpx_supply_product_ui::StockCountList(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::CountJourney => rsx! {
+                    { erpx_supply_product_ui::StockCountJourney(port.0.clone()) }
+                },
+                SupplyScreen::NewCount => rsx! {
+                    { erpx_supply_product_ui::StockCountSaveJourney(port.0.clone(), count_saved) }
+                },
+                SupplyScreen::Count => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{count_value}",
+                            placeholder: "Stock count number or ID",
+                            aria_label: "Stock count number or ID",
+                            oninput: move |evt| count_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&count_value).is_none(),
+                            onclick: move |_| count_id.set(supply_id(&count_text.read())),
+                            "Open count"
+                        }
+                    }
+                    if let Some(id) = &count {
+                        div { key: "sup-count-{id}",
+                            { erpx_supply_product_ui::StockCountRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a stock count number or ID to open the stock count record." }
+                    }
+                },
+                SupplyScreen::CountRevise => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{count_revise_value}",
+                            placeholder: "Stock count number or ID",
+                            aria_label: "Stock count number or ID",
+                            oninput: move |evt| count_revise_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&count_revise_value).is_none(),
+                            onclick: move |_| count_revise_id.set(supply_id(&count_revise_text.read())),
+                            "Open count"
+                        }
+                    }
+                    if let Some(id) = &count_revise {
+                        div { key: "sup-count-revise-{id}",
+                            SupplyCountReviseView { port: port.clone(), id: id.clone(), on_done: count_revised }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a stock count number or ID to revise the count." }
+                    }
+                },
+                SupplyScreen::CountTransition => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{count_transition_value}",
+                            placeholder: "Stock count number or ID",
+                            aria_label: "Stock count number or ID",
+                            oninput: move |evt| count_transition_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&count_transition_value).is_none(),
+                            onclick: move |_| count_transition_id.set(supply_id(&count_transition_text.read())),
+                            "Open count"
+                        }
+                    }
+                    if let Some(id) = &count_transition {
+                        div { key: "sup-count-transition-{id}",
+                            SupplyCountTransitionView { port: port.clone(), id: id.clone(), on_done: count_transitioned }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a stock count number or ID to transition the count." }
+                    }
+                },
+                SupplyScreen::Promise => rsx! {
+                    { erpx_supply_product_ui::SupplierPromiseJourney(port.0.clone()) }
+                },
+                SupplyScreen::Transits => rsx! {
+                    { erpx_supply_product_ui::TransitList(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::TransitJourney => rsx! {
+                    { erpx_supply_product_ui::TransitJourney(port.0.clone()) }
+                },
+                SupplyScreen::Transit => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{transit_value}",
+                            placeholder: "Stock in transit number or ID",
+                            aria_label: "Stock in transit number or ID",
+                            oninput: move |evt| transit_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&transit_value).is_none(),
+                            onclick: move |_| transit_id.set(supply_id(&transit_text.read())),
+                            "Open transit"
+                        }
+                    }
+                    if let Some(id) = &transit {
+                        div { key: "sup-transit-{id}",
+                            { erpx_supply_product_ui::TransitRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a stock in transit number or ID to open the transit record." }
+                    }
+                },
+                SupplyScreen::TransitDispatch => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{transit_dispatch_value}",
+                            placeholder: "Stock in transit number or ID",
+                            aria_label: "Stock in transit number or ID",
+                            oninput: move |evt| transit_dispatch_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&transit_dispatch_value).is_none(),
+                            onclick: move |_| transit_dispatch_id.set(supply_id(&transit_dispatch_text.read())),
+                            "Open transit"
+                        }
+                    }
+                    if let Some(id) = &transit_dispatch {
+                        div { key: "sup-transit-dispatch-{id}",
+                            SupplyTransitDispatchView { port: port.clone(), id: id.clone(), on_done: transit_done.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a stock in transit number or ID to dispatch the transit." }
+                    }
+                },
+                SupplyScreen::TransitCancel => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{transit_cancel_value}",
+                            placeholder: "Stock in transit number or ID",
+                            aria_label: "Stock in transit number or ID",
+                            oninput: move |evt| transit_cancel_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&transit_cancel_value).is_none(),
+                            onclick: move |_| transit_cancel_id.set(supply_id(&transit_cancel_text.read())),
+                            "Open transit"
+                        }
+                    }
+                    if let Some(id) = &transit_cancel {
+                        div { key: "sup-transit-cancel-{id}",
+                            SupplyTransitCancelView { port: port.clone(), id: id.clone(), on_done: transit_done.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a stock in transit number or ID to cancel the transit." }
+                    }
+                },
+                SupplyScreen::TransitReceive => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{transit_receive_value}",
+                            placeholder: "Stock in transit number or ID",
+                            aria_label: "Stock in transit number or ID",
+                            oninput: move |evt| transit_receive_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&transit_receive_value).is_none(),
+                            onclick: move |_| transit_receive_id.set(supply_id(&transit_receive_text.read())),
+                            "Open transit"
+                        }
+                    }
+                    if let Some(id) = &transit_receive {
+                        div { key: "sup-transit-receive-{id}",
+                            SupplyTransitReceiveView { port: port.clone(), id: id.clone(), on_done: transit_done.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a stock in transit number or ID to receive the transit." }
+                    }
+                },
+                SupplyScreen::TransitLoss => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{transit_loss_value}",
+                            placeholder: "Stock in transit number or ID",
+                            aria_label: "Stock in transit number or ID",
+                            oninput: move |evt| transit_loss_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&transit_loss_value).is_none(),
+                            onclick: move |_| transit_loss_id.set(supply_id(&transit_loss_text.read())),
+                            "Open transit"
+                        }
+                    }
+                    if let Some(id) = &transit_loss {
+                        div { key: "sup-transit-loss-{id}",
+                            SupplyTransitLossView { port: port.clone(), id: id.clone(), on_done: transit_done }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a stock in transit number or ID to decide a transit loss." }
+                    }
+                },
+            }
         }
     }
 }
