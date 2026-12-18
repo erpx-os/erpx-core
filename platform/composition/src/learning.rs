@@ -787,6 +787,26 @@ impl<C: Clock + Send + Sync + 'static> LearningBackend<C> {
             },
         ))
     }
+
+    fn expected(headers: &HeaderMap) -> Result<ExpectedWorkSelection, BusinessError> {
+        Ok(ExpectedWorkSelection {
+            revision: unique_request_header(headers, "x-erpx-context-revision")?
+                .ok_or_else(scope)?
+                .parse()
+                .map_err(|_| scope())?,
+            assignment_id: AssignmentId::new(
+                unique_request_header(headers, "x-erpx-context-assignment")?
+                    .ok_or_else(scope)?,
+            )?,
+            assignment_version: unique_request_header(
+                headers,
+                "x-erpx-context-assignment-version",
+            )?
+            .ok_or_else(scope)?
+            .parse()
+            .map_err(|_| scope())?,
+        })
+    }
 }
 
 impl<C: Clock + Send + Sync + 'static> LearningHttpBackend for LearningBackend<C> {
@@ -795,7 +815,18 @@ impl<C: Clock + Send + Sync + 'static> LearningHttpBackend for LearningBackend<C
         request: LearningHttpRequest<'a>,
     ) -> LearningHttpFuture<'a, LearningHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, mut selection) = self.context(request.headers)?;
+            if matches!(
+                request.command,
+                LearningHttpCommand::ConsumeBenefit { .. }
+                    | LearningHttpCommand::CreateCourse { .. }
+                    | LearningHttpCommand::ChangeCourse { .. }
+                    | LearningHttpCommand::CreateAssignment { .. }
+                    | LearningHttpCommand::ChangeAssignment { .. }
+                    | LearningHttpCommand::RevokeCertificate { .. }
+            ) {
+                selection.expected = Some(Self::expected(request.headers)?);
+            }
             match request.command {
                 LearningHttpCommand::ExecutiveMetric { projection, source, access_only } => {
                     let mut selection = selection;
@@ -805,23 +836,7 @@ impl<C: Clock + Send + Sync + 'static> LearningHttpBackend for LearningBackend<C
                     {
                         return Err(scope());
                     }
-                    selection.expected = Some(ExpectedWorkSelection {
-                        revision: unique_request_header(headers, "x-erpx-context-revision")?
-                            .ok_or_else(scope)?
-                            .parse()
-                            .map_err(|_| scope())?,
-                        assignment_id: AssignmentId::new(
-                            unique_request_header(headers, "x-erpx-context-assignment")?
-                                .ok_or_else(scope)?,
-                        )?,
-                        assignment_version: unique_request_header(
-                            headers,
-                            "x-erpx-context-assignment-version",
-                        )?
-                        .ok_or_else(scope)?
-                        .parse()
-                        .map_err(|_| scope())?,
-                    });
+                    selection.expected = Some(Self::expected(headers)?);
                     self.service
                         .executive_metric(
                             request.host,

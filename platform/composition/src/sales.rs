@@ -4,7 +4,7 @@
 use crate::business_http::BusinessScopeSlugs;
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
@@ -421,7 +421,7 @@ impl<C: Clock + Send + Sync + 'static> SalesBackend<C> {
     fn context(
         &self,
         headers: &HeaderMap,
-    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+    ) -> Result<(DeviceProof, CapturedHoldingMutation), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
@@ -429,13 +429,7 @@ impl<C: Clock + Send + Sync + 'static> SalesBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            CapturedHoldingMutation::capture(headers, branch, department),
         ))
     }
 }
@@ -446,7 +440,8 @@ impl<C: Clock + Send + Sync + 'static> SalesDocumentsHttpBackend for SalesBacken
         request: SalesDocumentsHttpRequest<'a>,
     ) -> SalesDocumentsHttpFuture<'a, SalesDocumentsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
             let kind = request.kind.to_owned();
             let search = request.search.to_owned();
             let status = request.status.map(str::to_owned);
@@ -455,7 +450,7 @@ impl<C: Clock + Send + Sync + 'static> SalesDocumentsHttpBackend for SalesBacken
                 .documents(
                     request.host,
                     proof,
-                    move || Ok(selection),
+                    move || captured.resolve_read(company.clone()),
                     SalesDocumentsRequest {
                         kind,
                         search,
@@ -475,10 +470,10 @@ impl<C: Clock + Send + Sync + 'static> PriceListHttpBackend for SalesBackend<C> 
         request: PriceListHttpRequest<'a>,
     ) -> PriceListHttpFuture<'a, PriceListHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
             let command = request.command.clone();
             self.service
-                .price_list(request.host, proof, move || Ok(selection), command)
+                .price_list(request.host, proof, move || captured.resolve(), command)
                 .await
                 .map_err(business)
         })
