@@ -358,6 +358,27 @@ pub struct IdentityReceipt {
     pub version: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestStay {
+    pub guest_id: String,
+    pub reservation_id: String,
+    pub reservation_state: Option<String>,
+    pub stay_id: Option<String>,
+    pub stay_state: Option<String>,
+    pub arrival: Option<String>,
+    pub departure: Option<String>,
+    pub property_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestHistory {
+    pub contact_id: String,
+    pub contact_name: String,
+    pub account_id: String,
+    pub stays: Vec<GuestStay>,
+    pub has_more: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReportFilters {
     pub from: Option<String>,
@@ -656,6 +677,13 @@ pub trait CrmPort: Send + Sync {
         Box::pin(async move {
             Err(CrmError::Unavailable(
                 "Identity changes are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_guest_history<'a>(&'a self, _contact_id: &'a str) -> Fut<'a, GuestHistory> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "CRM guest history is unavailable in this port".into(),
             ))
         })
     }
@@ -2644,6 +2672,110 @@ fn case_events_of(data: &Value, lead_id: &str) -> Result<Vec<CaseEvent>, CrmErro
     Ok(out)
 }
 
+pub fn valid_guest_contact_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= 200
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_history_text(value: &str) -> bool {
+    value.encode_utf16().count() <= 2_000 && !value.chars().any(char::is_control)
+}
+
+fn history_opt_text(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key)? {
+        Value::Null => Some(None),
+        Value::String(text) if valid_history_text(text) => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn guest_stay_of(row: &Value) -> Option<GuestStay> {
+    if !exact_keys(
+        row,
+        &[
+            "guest_id",
+            "reservation_id",
+            "reservation_state",
+            "stay_id",
+            "stay_state",
+            "arrival",
+            "departure",
+            "property_id",
+        ],
+    ) {
+        return None;
+    }
+    let guest_id = row.get("guest_id")?.as_str()?;
+    let reservation_id = row.get("reservation_id")?.as_str()?;
+    let property_id = row.get("property_id")?.as_str()?;
+    if !valid_guest_contact_id(guest_id)
+        || !valid_guest_contact_id(reservation_id)
+        || !valid_guest_contact_id(property_id)
+    {
+        return None;
+    }
+    Some(GuestStay {
+        guest_id: guest_id.to_owned(),
+        reservation_id: reservation_id.to_owned(),
+        reservation_state: history_opt_text(row, "reservation_state")?,
+        stay_id: history_opt_text(row, "stay_id")?,
+        stay_state: history_opt_text(row, "stay_state")?,
+        arrival: history_opt_text(row, "arrival")?,
+        departure: history_opt_text(row, "departure")?,
+        property_id: property_id.to_owned(),
+    })
+}
+
+fn guest_history_of(data: &Value, contact_id: &str) -> Result<GuestHistory, CrmError> {
+    let bad = || CrmError::Unavailable("malformed CRM guest history in CRM response".into());
+    if !exact_keys(data, &["contact", "stays", "hasMore"]) {
+        return Err(bad());
+    }
+    let contact = data.get("contact").ok_or_else(bad)?;
+    if !exact_keys(contact, &["id", "name", "account_id"]) {
+        return Err(bad());
+    }
+    let id = contact.get("id").and_then(Value::as_str).ok_or_else(bad)?;
+    let name = contact.get("name").and_then(Value::as_str).ok_or_else(bad)?;
+    let account_id = contact
+        .get("account_id")
+        .and_then(Value::as_str)
+        .ok_or_else(bad)?;
+    if id != contact_id
+        || !valid_guest_contact_id(id)
+        || !valid_guest_contact_id(account_id)
+        || !valid_history_text(name)
+    {
+        return Err(bad());
+    }
+    let rows = data
+        .get("stays")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    if rows.len() > 200 {
+        return Err(bad());
+    }
+    let has_more = data
+        .get("hasMore")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    if has_more && rows.len() < 200 {
+        return Err(bad());
+    }
+    let mut stays = Vec::with_capacity(rows.len());
+    for row in rows {
+        stays.push(guest_stay_of(row).ok_or_else(bad)?);
+    }
+    Ok(GuestHistory {
+        contact_id: id.to_owned(),
+        contact_name: name.to_owned(),
+        account_id: account_id.to_owned(),
+        stays,
+        has_more,
+    })
+}
+
 fn minor_of(row: &Value) -> Option<i64> {
     row.get("expected_minor").and_then(Value::as_i64).or_else(|| {
         row.get("expected_minor")
@@ -3366,6 +3498,18 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
         })
     }
 
+    fn get_guest_history<'a>(&'a self, contact_id: &'a str) -> Fut<'a, GuestHistory> {
+        Box::pin(async move {
+            if !valid_guest_contact_id(contact_id) {
+                return Err(CrmError::Invalid("Use a valid contact id.".into()));
+            }
+            let suffix = format!("?view=guest-history&id={}", escape(contact_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            guest_history_of(&data, contact_id)
+        })
+    }
+
     fn get_report<'a>(&'a self, filters: &'a ReportFilters) -> Fut<'a, ReportView> {
         Box::pin(async move {
             let wanted = report_normalized(filters)?;
@@ -3414,7 +3558,8 @@ mod tests {
         identity_link_guest_receipt_matches, lead_create_key, lead_create_receipt_matches,
         lead_state_key, lead_state_receipt_matches, opportunity_receipt_matches, qualify_key,
         qualify_receipt_matches, reassign_key, reassign_receipt_matches, valid_command_key,
-        case_events_of, valid_case_event_id, valid_expected_value, validate_activity,
+        case_events_of, valid_case_event_id, valid_expected_value, valid_guest_contact_id,
+        validate_activity,
         validate_activity_change, validate_change,
         validate_guest_sharing, validate_lead_state,
         ReportFilters, report_normalized, report_suffix_of, validate_identity_account,
@@ -4508,6 +4653,186 @@ mod tests {
             run(port.list_case_events("lead-1")),
             Err(CrmError::Unavailable("down".to_owned()))
         );
+    }
+
+    fn stay_json(n: usize) -> Value {
+        serde_json::json!({
+            "guest_id": format!("guest-{n}"),
+            "reservation_id": format!("reservation-{n}"),
+            "reservation_state": "confirmed",
+            "stay_id": format!("stay-{n}"),
+            "stay_state": "checked_out",
+            "arrival": "2026-11-01",
+            "departure": "2026-11-03",
+            "property_id": "property-1",
+        })
+    }
+
+    fn history_body(stays: Vec<Value>, has_more: bool) -> String {
+        serde_json::json!({
+            "data": {
+                "contact": {"id": "contact-1", "name": "Ada Lovelace", "account_id": "account-1"},
+                "stays": stays,
+                "hasMore": has_more,
+            },
+            "context": {"companyId": "company"},
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn guest_contact_id_mirrors_server_bounds() {
+        assert!(valid_guest_contact_id("contact-1"));
+        assert!(!valid_guest_contact_id(""));
+        assert!(!valid_guest_contact_id("a\u{0001}b"));
+        assert!(!valid_guest_contact_id(&"a".repeat(201)));
+        assert!(valid_guest_contact_id(&"\u{1F600}".repeat(100)));
+        assert!(!valid_guest_contact_id(&"\u{1F600}".repeat(101)));
+    }
+
+    #[test]
+    fn http_guest_history_request_shape_and_parse() {
+        let (port, log) = hist_http(Ok((200, history_body(vec![stay_json(1)], false))));
+        let history = run(port.get_guest_history("contact-1")).expect("guest history");
+        assert_eq!(history.contact_id, "contact-1");
+        assert_eq!(history.contact_name, "Ada Lovelace");
+        assert_eq!(history.account_id, "account-1");
+        assert!(!history.has_more);
+        assert_eq!(history.stays.len(), 1);
+        let stay = &history.stays[0];
+        assert_eq!(stay.reservation_id, "reservation-1");
+        assert_eq!(stay.stay_id.as_deref(), Some("stay-1"));
+        assert_eq!(stay.arrival.as_deref(), Some("2026-11-01"));
+        assert_eq!(stay.property_id, "property-1");
+        let seen = log.lock().expect("log lock");
+        assert_eq!(
+            seen.as_slice(),
+            ["https://host.test/api/v1/holdings/acme/crm?view=guest-history&id=contact-1"]
+        );
+        let (port, _) = hist_http(Ok((200, history_body(Vec::new(), false))));
+        assert_eq!(run(port.get_guest_history("contact-1")).expect("empty").stays.len(), 0);
+    }
+
+    #[test]
+    fn http_guest_history_has_more_requires_full_page() {
+        let full: Vec<Value> = (0..200).map(stay_json).collect();
+        let (port, _) = hist_http(Ok((200, history_body(full.clone(), true))));
+        let history = run(port.get_guest_history("contact-1")).expect("full page");
+        assert_eq!(history.stays.len(), 200);
+        assert!(history.has_more);
+        let (port, _) = hist_http(Ok((200, history_body(vec![stay_json(1)], true))));
+        assert!(matches!(
+            run(port.get_guest_history("contact-1")),
+            Err(CrmError::Unavailable(_))
+        ));
+        let mut over = full;
+        over.push(stay_json(200));
+        let (port, _) = hist_http(Ok((200, history_body(over, true))));
+        assert!(matches!(
+            run(port.get_guest_history("contact-1")),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn http_guest_history_malformed_replies_are_unavailable() {
+        let bad = |data: Value| {
+            let body = serde_json::json!({"data": data, "context": {}}).to_string();
+            let (port, _) = hist_http(Ok((200, body)));
+            matches!(
+                run(port.get_guest_history("contact-1")),
+                Err(CrmError::Unavailable(_))
+            )
+        };
+        let base = || {
+            serde_json::json!({
+                "contact": {"id": "contact-1", "name": "Ada Lovelace", "account_id": "account-1"},
+                "stays": [stay_json(1)],
+                "hasMore": false,
+            })
+        };
+        let mut wrong_contact = base();
+        wrong_contact["contact"]["id"] = Value::String("contact-2".to_owned());
+        assert!(bad(wrong_contact));
+        let mut no_more = base();
+        no_more.as_object_mut().expect("object").remove("hasMore");
+        assert!(bad(no_more));
+        let mut extra = base();
+        extra["other"] = Value::Bool(true);
+        assert!(bad(extra));
+        let mut no_property = base();
+        no_property["stays"][0]
+            .as_object_mut()
+            .expect("stay object")
+            .remove("property_id");
+        assert!(bad(no_property));
+        let mut numeric_arrival = base();
+        numeric_arrival["stays"][0]["arrival"] = serde_json::json!(7);
+        assert!(bad(numeric_arrival));
+        let mut control_name = base();
+        control_name["contact"]["name"] = Value::String("Ada\u{0001}".to_owned());
+        assert!(bad(control_name));
+        let mut extra_contact_key = base();
+        extra_contact_key["contact"]["detail"] = Value::String("ada@example.com".to_owned());
+        assert!(bad(extra_contact_key));
+    }
+
+    #[test]
+    fn http_guest_history_validation_never_calls_transport() {
+        for id in ["", "a\u{0001}b"] {
+            let (port, log) = hist_http(Ok((200, history_body(Vec::new(), false))));
+            assert!(matches!(
+                run(port.get_guest_history(id)),
+                Err(CrmError::Invalid(_))
+            ));
+            assert!(log.lock().expect("log lock").is_empty());
+        }
+        let (port, log) = hist_http(Ok((200, history_body(Vec::new(), false))));
+        assert!(matches!(
+            run(port.get_guest_history(&"a".repeat(201))),
+            Err(CrmError::Invalid(_))
+        ));
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn http_guest_history_status_map() {
+        let denied = |status: u16, code: &str, message: &str| {
+            let body = serde_json::json!({"error": {"code": code, "message": message}}).to_string();
+            let (port, _) = hist_http(Ok((status, body)));
+            run(port.get_guest_history("contact-1"))
+        };
+        assert_eq!(
+            denied(403, "PACKAGE_REQUIRED", "Sales CRM or retained history is required."),
+            Err(CrmError::Denied(
+                "Sales CRM or retained history is required.".to_owned()
+            ))
+        );
+        assert_eq!(
+            denied(403, "CRM_PERMISSION_REQUIRED", "No guest-history access."),
+            Err(CrmError::Denied("No guest-history access.".to_owned()))
+        );
+        assert!(matches!(
+            denied(404, "CRM_CONTACT_NOT_FOUND", "Contact not found."),
+            Err(CrmError::NotFound)
+        ));
+        assert!(matches!(
+            denied(409, "WORK_CONTEXT_CHANGED", "Context changed."),
+            Err(CrmError::Conflict(_))
+        ));
+        let (port, _) = hist_http(Err("down".to_owned()));
+        assert_eq!(
+            run(port.get_guest_history("contact-1")),
+            Err(CrmError::Unavailable("down".to_owned()))
+        );
+    }
+
+    #[test]
+    fn default_port_guest_history_is_unavailable() {
+        assert!(matches!(
+            run(BarePort.get_guest_history("contact-1")),
+            Err(CrmError::Unavailable(_))
+        ));
     }
 
     struct BarePort;

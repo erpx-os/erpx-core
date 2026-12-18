@@ -4,6 +4,7 @@ pub mod screens;
 pub use port::{
     Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
     ActivityPage, ActivityReceipt, ActivityRecipient, CaptureBranch, CaptureCampaign,
+    GuestHistory, GuestStay,
     CaptureContext, CaseEvent, CrmError, CrmPort, Fut, HttpCrmPort, Identities, IdentityAccount,
     IdentityAccountCreate, IdentityContact, IdentityContactCreate, IdentityGuestLink,
     IdentityGuestSharing, IdentityLinkFinance, IdentityLinkGuest, IdentityReceipt, Lead,
@@ -15,6 +16,7 @@ pub use port::{
     identity_contact_key,
     identity_link_finance_key, identity_link_guest_key, lead_create_key, reassign_key,
     lead_state_key, valid_activity_date, valid_case_event_id, valid_expected_value,
+    valid_guest_contact_id,
     valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
 };
 pub use screens::{
@@ -31,4 +33,5 @@ pub use screens::{
     contact_row, guest_link_label, identity_account_name, identity_create_block,
     identity_guest_block, identity_review_block, qualify_block, reassign_block,
     reviewed_customers, sale_label, unlinked_accounts, valid_close_reference,
+    guest_history_block, guest_stay_rows, stay_row,
 };

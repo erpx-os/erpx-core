@@ -6,7 +6,8 @@ use crate::port::{
     Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
     ActivityPage, ActivityRecipient, CaptureCampaign, CaptureContext, CaseEvent, CrmError,
     CrmPort,
-    Identities, IdentityAccount, IdentityAccountCreate, IdentityContact,
+    GuestHistory, GuestStay, Identities, IdentityAccount, IdentityAccountCreate,
+    IdentityContact,
     IdentityContactCreate, IdentityGuestLink, IdentityGuestSharing, IdentityLinkFinance,
     IdentityLinkGuest, Lead, LeadCreate, LeadPage, LeadQualify, LeadReassign, LeadStateChange,
     LinkedSales,
@@ -14,7 +15,8 @@ use crate::port::{
     ReportMetric, ReportOutcome, ReportValue, ReportView, activity_change_receipt_matches,
     activity_create_receipt_matches, command_key, identity_account_key, identity_contact_key,
     lead_create_key, lead_create_receipt_matches, lead_state_key, qualify_key, reassign_key,
-    valid_activity_date, valid_expected_value, valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
+    valid_activity_date, valid_expected_value, valid_guest_contact_id, valid_lead_stage_filter,
+    LEAD_SEARCH_LIMIT,
 };
 
 const CSS: &str = include_str!("crm.css");
@@ -1507,6 +1509,81 @@ pub fn build_identity_guest_sharing(
         evidence: evidence.trim().to_owned(),
         intent,
     })
+}
+
+const HISTORY_SHARING_BLOCKED: &str =
+    "Hotel service history needs granted guest sharing for this link. Authorize sharing before requesting history.";
+const HISTORY_CONTACT_BLOCKED: &str =
+    "This guest link has no usable contact reference — reload the identities before requesting history.";
+
+pub fn guest_history_block(link: &IdentityGuestLink) -> Option<String> {
+    if link.sharing_state.trim() != "granted" {
+        return Some(HISTORY_SHARING_BLOCKED.to_owned());
+    }
+    if !valid_guest_contact_id(&link.contact_id) {
+        return Some(HISTORY_CONTACT_BLOCKED.to_owned());
+    }
+    None
+}
+
+fn stay_property_name(ids: &Identities, property_id: &str) -> String {
+    ids.guest_links
+        .iter()
+        .find(|link| link.property_id == property_id)
+        .and_then(|link| link.property_name.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| "Hotel property".to_owned())
+}
+
+pub fn stay_row(ids: &Identities, stay: &GuestStay) -> Row {
+    let state = stay
+        .stay_state
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| stay.reservation_state.as_deref().filter(|text| !text.trim().is_empty()))
+        .unwrap_or("");
+    let arrival = stay.arrival.as_deref().unwrap_or("");
+    let departure = stay
+        .departure
+        .as_deref()
+        .map(|date| format!("Departure {date}"))
+        .unwrap_or_default();
+    Row {
+        id: format!(
+            "{}:{}:{}",
+            stay.property_id,
+            stay.reservation_id,
+            stay.stay_id.as_deref().unwrap_or("")
+        ),
+        title: stay_property_name(ids, &stay.property_id),
+        sub: join_bits(&[state, &departure]),
+        amount: arrival.to_owned(),
+    }
+}
+
+pub fn guest_stay_rows(ids: &Identities, history: &GuestHistory) -> Vec<Row> {
+    history.stays.iter().map(|stay| stay_row(ids, stay)).collect()
+}
+
+fn guest_history_state(
+    result: Option<&Result<Option<GuestHistory>, CrmError>>,
+    contact_id: &str,
+) -> (Option<GuestHistory>, Option<CrmError>) {
+    match result {
+        None => (None, None),
+        Some(Ok(Some(found))) if found.contact_id == contact_id => (Some(found.clone()), None),
+        Some(Ok(Some(_))) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The guest history response did not match this contact. Reload the identities."
+                    .to_owned(),
+            )),
+        ),
+        Some(Ok(None)) => (None, None),
+        Some(Err(error)) => (None, Some(error.clone())),
+    }
 }
 
 pub fn report_count_text(value: i64) -> String {
@@ -3465,6 +3542,17 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
             }
         }
     });
+    let mut hist_for = use_signal(|| None::<String>);
+    let seventh = port.clone();
+    let hist_res = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            match hist_for.read().clone() {
+                Some(contact_id) => p.get_guest_history(&contact_id).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let got_ids = ids_res.read();
     let (identities, ids_error) = match (*got_ids).as_ref() {
         None => (None, None),
@@ -3581,6 +3669,14 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
     let shr_submitting = shr_intent_now.is_some() && (*shr_got).is_none();
     let shr_held = matches!(&shr_error, Some(CrmError::Unavailable(_)));
     let shr_locked = shr_submitting || shr_held;
+    let hist_for_now = hist_for.read().clone();
+    let hist_got = hist_res.read();
+    let (hist, hist_error) = match hist_for_now.as_deref() {
+        Some(contact_id) => guest_history_state((*hist_got).as_ref(), contact_id),
+        None => (None, None),
+    };
+    let hist_loading = hist_for_now.is_some() && (*hist_got).is_none();
+    let any_locked = acc_locked || con_locked || fin_locked || gst_locked || shr_locked;
     let create_note = identities.as_ref().and_then(identity_create_block);
     let review_note = identities.as_ref().and_then(identity_review_block);
     let guest_note = identities.as_ref().and_then(identity_guest_block);
@@ -3678,6 +3774,10 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         }
         let mut s = shr_submit;
         s.restart();
+    });
+    let retry_hist = Callback::new(move |_: ()| {
+        let mut r = hist_res;
+        r.restart();
     });
     rsx! {
         div { class: "crm-root",
@@ -4022,6 +4122,60 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                             div { class: "crm-row", key: "{link.id}",
                                 span { class: "crm-row-title", "{guest_link_label(found, &link)}" }
                                 span { class: "crm-row-sub", "{link.sharing_state}" }
+                                button {
+                                    class: "crm-btn crm-btn-ghost",
+                                    type: "button",
+                                    disabled: guest_history_block(&link).is_some() || hist_loading || any_locked,
+                                    onclick: move |_| {
+                                        hist_for.set(Some(link.contact_id.clone()));
+                                        let mut r = hist_res;
+                                        r.restart();
+                                    },
+                                    "Hotel service history"
+                                }
+                            }
+                        }
+                    }
+                }
+                if hist_for_now.is_some() {
+                    section { class: "crm-card", "aria-label": "Authorized hotel service history",
+                        h2 { class: "crm-h2", "Authorized hotel service history" }
+                        p { class: "crm-muted", "Latest 200 stays in the authorized Company/Branch scope. Revocation is applied on every history request." }
+                        if hist_loading {
+                            p { class: "crm-muted", "Loading hotel service history…" }
+                        }
+                        if let Some(error) = &hist_error {
+                            {fail_block(error, retry_hist)}
+                        }
+                        if let Some(shown) = &hist {
+                            div { class: "crm-row",
+                                span { class: "crm-row-title", "{shown.contact_name}" }
+                                span { class: "crm-row-sub", "{identity_account_name(found, &shown.account_id)}" }
+                            }
+                            if shown.stays.is_empty() {
+                                p { class: "crm-empty", "No authorized stays in this scope." }
+                            }
+                            div { class: "crm-rows",
+                                for row in guest_stay_rows(found, shown) {
+                                    div { class: "crm-row", key: "{row.id}",
+                                        span { class: "crm-row-title", "{row.title}" }
+                                        span { class: "crm-row-sub", "{row.sub}" }
+                                        span { class: "crm-row-amount", "{row.amount}" }
+                                    }
+                                }
+                            }
+                            if shown.has_more {
+                                p { class: "crm-muted", "Showing the latest 200 stays." }
+                            }
+                            button {
+                                class: "crm-btn crm-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    hist_for.set(None);
+                                    let mut r = hist_res;
+                                    r.restart();
+                                },
+                                "Close history"
                             }
                         }
                     }
@@ -4246,6 +4400,7 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                             }
                                         }
                                         shr_intent.set(Some(change));
+                                        hist_for.set(None);
                                         let mut s = shr_submit;
                                         s.restart();
                                     }
@@ -5776,11 +5931,13 @@ mod tests {
         IDENTITY_REVIEW_UNKNOWN_BLOCKED, IDENTITY_VERSIONS_BLOCKED, OWNER_BLOCKED, OWNER_UNKNOWN,
         QUALIFY_CUSTOMER_BLOCKED, QUALIFY_LINK_BLOCKED, QUALIFY_STATUS_BLOCKED,
         DISQUALIFY_OWNER_BLOCKED, DISQUALIFY_UNKNOWN_BLOCKED, DISQUALIFY_VERSIONS_BLOCKED,
+        HISTORY_CONTACT_BLOCKED, HISTORY_SHARING_BLOCKED,
         QUALIFY_VERSIONS_BLOCKED, REASSIGN_MANAGER_BLOCKED, REASSIGN_RECIPIENTS_BLOCKED,
         REASSIGN_UNKNOWN_BLOCKED, REASSIGN_VERSIONS_BLOCKED, REOPEN_MANAGER_BLOCKED,
         REOPEN_UNKNOWN_BLOCKED, REOPEN_VERSIONS_BLOCKED, StageAction,
         STAGE_FILTERS, activity_change_actions, append_leads, build_close_change,
         build_disqualify, build_identity_account, build_identity_contact, build_identity_guest_link,
+        guest_history_block, guest_history_state, guest_stay_rows, stay_row,
         build_identity_guest_sharing, build_identity_link_finance, build_lead_filter,
         build_qualify, build_reassign, build_reopen, build_report_filters, change_context_state,
         disqualify_block, identity_create_block, identity_guest_block, identity_review_block,
@@ -5792,7 +5949,8 @@ mod tests {
         remember_intent, restore_intent, stored_intent,
     };
     use crate::port::{
-        ActivityChangeContext, ActivityRecipient, CaseEvent, CrmError, Identities,
+        ActivityChangeContext, ActivityRecipient, CaseEvent, CrmError, GuestHistory, GuestStay,
+        Identities,
         IdentityAccount,
         IdentityContact, IdentityGuestLink, Lead, LeadPage, Opportunity, OpportunityChange,
         QualifyCustomer,
@@ -6734,5 +6892,102 @@ mod tests {
                 .expect_err("versionless link"),
             IDENTITY_VERSIONS_BLOCKED
         );
+    }
+
+    fn stay(property_id: &str) -> GuestStay {
+        GuestStay {
+            guest_id: "guest-1".to_owned(),
+            reservation_id: "reservation-1".to_owned(),
+            reservation_state: Some("confirmed".to_owned()),
+            stay_id: Some("stay-1".to_owned()),
+            stay_state: Some("checked_out".to_owned()),
+            arrival: Some("2026-11-01".to_owned()),
+            departure: Some("2026-11-03".to_owned()),
+            property_id: property_id.to_owned(),
+        }
+    }
+
+    #[test]
+    fn guest_history_block_gates_ungranted_and_unusable_links() {
+        let found = identities(Some(true));
+        let granted = &found.guest_links[0];
+        assert_eq!(guest_history_block(granted), None);
+        let mut revoked = granted.clone();
+        revoked.sharing_state = "revoked".to_owned();
+        assert_eq!(
+            guest_history_block(&revoked).as_deref(),
+            Some(HISTORY_SHARING_BLOCKED)
+        );
+        let mut unusable = granted.clone();
+        unusable.contact_id = String::new();
+        assert_eq!(
+            guest_history_block(&unusable).as_deref(),
+            Some(HISTORY_CONTACT_BLOCKED)
+        );
+        let mut both = granted.clone();
+        both.sharing_state = "pending".to_owned();
+        both.contact_id = "a\u{0001}b".to_owned();
+        assert_eq!(
+            guest_history_block(&both).as_deref(),
+            Some(HISTORY_SHARING_BLOCKED)
+        );
+    }
+
+    #[test]
+    fn stay_rows_show_property_name_state_and_dates() {
+        let found = identities(Some(true));
+        let row = stay_row(&found, &stay("property-1"));
+        assert_eq!(row.title, "Hotel One");
+        assert_eq!(row.sub, "checked_out · Departure 2026-11-03");
+        assert_eq!(row.amount, "2026-11-01");
+        let unknown = stay_row(&found, &stay("property-9"));
+        assert_eq!(unknown.title, "Hotel property");
+        let mut bare = stay("property-1");
+        bare.stay_state = None;
+        bare.arrival = None;
+        bare.departure = None;
+        let bare_row = stay_row(&found, &bare);
+        assert_eq!(bare_row.title, "Hotel One");
+        assert_eq!(bare_row.sub, "confirmed");
+        assert_eq!(bare_row.amount, "");
+        let history = GuestHistory {
+            contact_id: "contact-1".to_owned(),
+            contact_name: "Ada Lovelace".to_owned(),
+            account_id: "account-1".to_owned(),
+            stays: vec![stay("property-1"), stay("property-9")],
+            has_more: false,
+        };
+        let rows = guest_stay_rows(&found, &history);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].title, "Hotel property");
+    }
+
+    #[test]
+    fn guest_history_state_matches_only_the_requested_contact() {
+        let found = GuestHistory {
+            contact_id: "contact-1".to_owned(),
+            contact_name: "Ada Lovelace".to_owned(),
+            account_id: "account-1".to_owned(),
+            stays: Vec::new(),
+            has_more: false,
+        };
+        let ready = Ok(Some(found.clone()));
+        let (history, error) = guest_history_state(Some(&ready), "contact-1");
+        assert_eq!(history, Some(found));
+        assert_eq!(error, None);
+        let (history, error) = guest_history_state(Some(&ready), "contact-2");
+        assert_eq!(history, None);
+        assert!(matches!(error, Some(CrmError::Unavailable(_))));
+        let absent = Ok(None);
+        let (history, error) = guest_history_state(Some(&absent), "contact-1");
+        assert_eq!(history, None);
+        assert_eq!(error, None);
+        let failed = Err(CrmError::Denied("denied".to_owned()));
+        let (history, error) = guest_history_state(Some(&failed), "contact-1");
+        assert_eq!(history, None);
+        assert_eq!(error, Some(CrmError::Denied("denied".to_owned())));
+        let (history, error) = guest_history_state(None, "contact-1");
+        assert_eq!(history, None);
+        assert_eq!(error, None);
     }
 }
