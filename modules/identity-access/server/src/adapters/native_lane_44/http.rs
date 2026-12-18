@@ -197,7 +197,7 @@ fn target<'a>(
     state: &'a LaneState,
     headers: &HeaderMap,
     slug: &str,
-    family: RouteFamily,
+    _family: RouteFamily,
     method: RouteMethod,
 ) -> Result<&'a (LaneTarget, Arc<dyn NativeRouteBackend>), BusinessError> {
     let host = unique_header(headers, header::HOST)?
@@ -216,12 +216,7 @@ fn target<'a>(
                 "Use the registered Holding origin.",
             ));
         }
-    } else if method == RouteMethod::Post
-        && matches!(
-            family,
-            RouteFamily::AssignmentsActive | RouteFamily::CompaniesActive
-        )
-    {
+    } else if method == RouteMethod::Post {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
             "ORIGIN_FORBIDDEN",

@@ -16,6 +16,8 @@ use sqlx::Row;
 
 /// Executed statement (`$1` placeholder).
 pub const SQL_SESSION_LIST: &str = "SELECT id,\"createdAt\",\"expiresAt\",\"userAgent\" FROM session WHERE \"userId\"=$1 ORDER BY \"createdAt\" DESC";
+pub const SQL_SESSION_OWNER: &str =
+    "SELECT EXISTS(SELECT 1 FROM session WHERE id=$1 AND \"userId\"=$2)";
 
 /// Pre-migration TypeScript statement (`?` placeholder), pinned only as the
 /// parity oracle for the retired authority.
@@ -69,6 +71,33 @@ impl SessionListRead for PgSessionListRead {
                         })
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(PgTransactionError::Business)
+                })
+            })
+            .await
+            .map_err(persistence)
+        })
+    }
+
+    fn session_owner<'a>(
+        &'a self,
+        session_id: &'a str,
+        user_id: &'a str,
+    ) -> SessionListFuture<'a, bool> {
+        let unit = PgUnitOfWork::new(self.control.clone());
+        let session_id = session_id.to_owned();
+        let user_id = user_id.to_owned();
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let session_id = session_id.clone();
+                let user_id = user_id.clone();
+                Box::pin(async move {
+                    let row = sqlx::query_scalar::<_, bool>(SQL_SESSION_OWNER)
+                        .bind(session_id.as_str())
+                        .bind(user_id.as_str())
+                        .fetch_one(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    Ok(row)
                 })
             })
             .await

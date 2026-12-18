@@ -60,8 +60,11 @@ const MAX_DIRECTORY_ROWS: usize = 500;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DirectoryConfigRequest {
-    #[serde(default)]
+pub struct DirectoryConfigRequest {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ActorScope {
+    pub active: bool,
     pub can_manage: bool,
 }
 
@@ -92,6 +95,14 @@ impl DirectoryConfigResponse {
         }
         Ok(self)
     }
+}
+
+pub fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "IDENTITY_ACCESS_NATIVE_LANE_11_ACTOR_FORBIDDEN",
+        "The actor is not an active member of this company.",
+    )
 }
 
 pub fn invalid() -> BusinessError {

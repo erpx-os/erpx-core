@@ -150,6 +150,14 @@ pub fn invalid() -> BusinessError {
     )
 }
 
+pub fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ACCOUNT_ACCESS_READ_ACTOR_FORBIDDEN",
+        "The actor is not a known account.",
+    )
+}
+
 pub fn invalid_result() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,

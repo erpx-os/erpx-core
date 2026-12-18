@@ -65,6 +65,14 @@ pub fn invalid() -> BusinessError {
     )
 }
 
+pub fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "IAM_SESSION_READ_ACTOR_FORBIDDEN",
+        "The session does not belong to this account.",
+    )
+}
+
 pub fn invalid_result() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,

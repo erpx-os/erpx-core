@@ -285,7 +285,7 @@ pub mod control_read_plan {
         SQL_WORKER_STARTUP_EVIDENCE, SQL_WORKER_STARTUP_LINKAGE,
         SQL_WORKER_STARTUP_MEMBERS, SQL_WORKER_STARTUP_RETAINED, SQL_WORKFLOW_ACTIVE_CONTEXT,
         SQL_WORKFLOW_ASSIGNMENT_GUARD,
-        SQL_WORKSPACE_PREFERENCE, list_employee_request_candidate_ids, plan,
+        SQL_WORKSPACE_PREFERENCE, list_employee_request_candidate_ids, plan, plan_ref,
         queued_assignment_version, require_queued_account_authority,
         require_queued_account_authority_pre_version, require_queued_permission_authority,
         require_queued_permission_authority_pre_version, router_for_holdings,

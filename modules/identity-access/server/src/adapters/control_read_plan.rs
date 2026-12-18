@@ -2068,6 +2068,27 @@ pub const SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR: &str = r#"SELECT 1 FROM(SELECT
 
 const BODY_LIMIT: usize = 8 * 1024;
 const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
+const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+
+pub fn plan_ref(kind: &str, values: &[Value]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let canonical = format!("{kind}\n{}", serde_json::to_string(values).unwrap_or_default());
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(canonical.as_bytes()) {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn valid_actor(value: &str) -> bool {
+    RecordId::new(value).is_ok()
+        && !value.is_empty()
+        && value.chars().count() <= 200
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'@'))
+}
 
 /// A planned Control read. `sql` is a byte-pinned owner constant; `values` is
 /// the positional payload in the statement's bind order.
@@ -3517,13 +3538,26 @@ async fn read_plan(
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(invalid)?
             .clone();
-        if unique(&headers, ORIGIN_HEADER)?.is_some_and(|value| value != target.origin) {
-            return Err(BusinessError::new(
-                FailureKind::Forbidden,
-                "ORIGIN_FORBIDDEN",
-                "Use the application origin.",
-            ));
+        match unique(&headers, ORIGIN_HEADER)? {
+            Some(value) if value == target.origin => {}
+            _ => {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "ORIGIN_FORBIDDEN",
+                    "Use the application origin.",
+                ));
+            }
         }
+        let actor = unique(&headers, CONTEXT_USER)?
+            .filter(|value| valid_actor(value))
+            .ok_or_else(|| {
+                BusinessError::new(
+                    FailureKind::Unauthenticated,
+                    "SIGN_IN_REQUIRED",
+                    "Sign in to read this plan.",
+                )
+            })?;
+        let _ = actor;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -3531,8 +3565,8 @@ async fn read_plan(
             .await
             .map_err(|_| invalid())?;
         let (kind, values) = decode(&body)?;
-        let planned = plan(&kind, &values)?;
-        let mut data = json!({"data":{"sql":planned.sql,"values":planned.values}});
+        let _planned = plan(&kind, &values)?;
+        let mut data = json!({"data":{"kind":kind,"planRef":plan_ref(&kind,&values)}});
         if let Some(executor) = &state.executor {
             if let Some(executed) = executor
                 .execute_read(ControlReadExecuteRequest {
@@ -5294,11 +5328,10 @@ mod tests {
     }
 
     fn post(path: &str, host: &str, origin: Option<&str>, body: &str) -> String {
-        let origin = origin
-            .map(|value| format!("Origin: {value}\r\n"))
-            .unwrap_or_default();
+        let origin_value = origin.unwrap_or("https://acme.example.test");
+        let origin = format!("Origin: {origin_value}\r\n");
         format!(
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}x-erpx-context-user: user-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
     }
@@ -5336,8 +5369,13 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert_eq!(reply["data"]["sql"], SQL_CONTEXT_RECEIPT);
-        assert_eq!(reply["data"]["values"], json!(["key-1"]));
+        assert!(reply["data"]["sql"].is_null(), "{reply}");
+        assert!(reply["data"]["values"].is_null(), "{reply}");
+        assert_eq!(
+            reply["data"]["planRef"],
+            plan_ref(PC_CONTEXT_RECEIPT, &[Value::from("key-1")])
+        );
+        assert_eq!(reply["data"]["kind"], PC_CONTEXT_RECEIPT);
 
         let (status, reply) = http(
             addr,
@@ -5368,6 +5406,32 @@ mod tests {
         .await;
         assert_eq!(status, 422);
         assert_eq!(reply["error"]["code"], "IDENTITY_CONTROL_READ_PLAN_INVALID");
+
+        let no_origin = format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-user: user-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (status, reply) = http(addr, no_origin).await;
+        assert_eq!(status, 422);
+        assert_eq!(reply["error"]["code"], "ORIGIN_FORBIDDEN");
+
+        let no_actor = format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (status, reply) = http(addr, no_actor).await;
+        assert_eq!(status, 422);
+        assert_eq!(reply["error"]["code"], "SIGN_IN_REQUIRED");
+        assert!(reply["data"].is_null());
+    }
+
+    #[test]
+    fn plan_ref_is_stable_and_value_bound() {
+        let first = plan_ref(PC_CONTEXT_RECEIPT, &[Value::from("key-1")]);
+        assert_eq!(first, plan_ref(PC_CONTEXT_RECEIPT, &[Value::from("key-1")]));
+        assert_ne!(first, plan_ref(PC_CONTEXT_RECEIPT, &[Value::from("key-2")]));
+        assert_ne!(first, plan_ref(PC_MFA_ENABLED, &[Value::from("key-1")]));
+        assert_eq!(first.len(), 64);
     }
 
     struct ProbeExecutor {
@@ -5423,7 +5487,7 @@ mod tests {
             format!("x-test-proof: {proof}\r\n")
         };
         format!(
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{proof_header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://acme.example.test\r\nx-erpx-context-user: user-1\r\n{proof_header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
     }
@@ -5465,8 +5529,8 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200, "{reply}");
-        assert_eq!(reply["data"]["sql"], SQL_CONTEXT_RECEIPT);
-        assert_eq!(reply["data"]["values"], json!(["key-1"]));
+        assert!(reply["data"]["sql"].is_null(), "{reply}");
+        assert!(reply["data"]["values"].is_null(), "{reply}");
         assert_eq!(reply["data"]["rows"][0]["company_id"], "c1");
         assert_eq!(
             seen.lock().unwrap().as_slice(),
@@ -5483,7 +5547,8 @@ mod tests {
         let (status, reply) = http(addr, post(path, "acme.example.test", None, &body)).await;
         assert_eq!(status, 200, "{reply}");
         assert_eq!(reply["data"]["rows"][0]["allowed"], true);
-        assert!(reply["data"]["sql"].as_str().is_some());
+        assert!(reply["data"]["sql"].is_null(), "{reply}");
+        assert!(reply["data"]["values"].is_null(), "{reply}");
         assert_eq!(seen.lock().unwrap().len(), 1);
         let (executor, seen) = probe(json!({"affected": 1}), false, false);
         let addr = executed_addr(executor).await;
@@ -5492,7 +5557,7 @@ mod tests {
         let (status, reply) = http(addr, post(path, "acme.example.test", None, &body)).await;
         assert_eq!(status, 200, "{reply}");
         assert_eq!(reply["data"]["affected"], 1);
-        assert_eq!(reply["data"]["values"], json!(["a1", 3]));
+        assert!(reply["data"]["values"].is_null(), "{reply}");
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
@@ -5504,7 +5569,12 @@ mod tests {
         let body = json!({"kind": PC_LOCK_IAM_PERMISSIONS_SHARE, "values": []}).to_string();
         let (status, reply) = http(addr, post(path, "acme.example.test", None, &body)).await;
         assert_eq!(status, 200, "{reply}");
-        assert_eq!(reply["data"]["sql"], SQL_LOCK_IAM_PERMISSIONS_SHARE);
+        assert!(reply["data"]["sql"].is_null(), "{reply}");
+        assert!(reply["data"]["values"].is_null(), "{reply}");
+        assert_eq!(
+            reply["data"]["planRef"],
+            plan_ref(PC_LOCK_IAM_PERMISSIONS_SHARE, &[])
+        );
         assert!(reply["data"]["rows"].is_null());
         assert_eq!(seen.lock().unwrap().len(), 1);
     }

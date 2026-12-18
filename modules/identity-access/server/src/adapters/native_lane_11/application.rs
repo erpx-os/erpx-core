@@ -5,9 +5,9 @@
 //! invariants before the transport serialises the response.
 
 use crate::adapters::native_lane_11::domain::{
-    DirectoryConfigResponse, IdentityIdsResponse, PrincipalsResponse, RoleIdsResponse,
-    RoleResponse, RoleRevision, RolesResponse, SuccessorRow, identity_ids, invalid, principals,
-    valid_company, valid_directory_kind, valid_id, validate_ids,
+    ActorScope, DirectoryConfigResponse, IdentityIdsResponse, PrincipalsResponse, RoleIdsResponse,
+    RoleResponse, RoleRevision, RolesResponse, SuccessorRow, forbidden, identity_ids, invalid,
+    principals, valid_company, valid_directory_kind, valid_id, validate_ids,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
@@ -57,16 +57,36 @@ pub trait PersonIdentityQuery: Send + Sync {
     ) -> PersonIdentityFuture<'a, Vec<RoleRevision>>;
 
     fn role_ids<'a>(&'a self, company: &'a str) -> PersonIdentityFuture<'a, Vec<String>>;
+
+    fn actor_scope<'a>(
+        &'a self,
+        company: &'a str,
+        actor: &'a str,
+    ) -> PersonIdentityFuture<'a, ActorScope>;
+}
+
+async fn require_active(
+    query: &dyn PersonIdentityQuery,
+    company: &str,
+    actor: &str,
+) -> Result<ActorScope, BusinessError> {
+    if !valid_company(company) || !valid_id(actor) {
+        return Err(invalid());
+    }
+    let scope = query.actor_scope(company, actor).await?;
+    if !scope.active {
+        return Err(forbidden());
+    }
+    Ok(scope)
 }
 
 pub async fn load_identity_ids(
     query: &dyn PersonIdentityQuery,
     company: &str,
+    actor: &str,
     ids: &[String],
 ) -> Result<IdentityIdsResponse, BusinessError> {
-    if !valid_company(company) {
-        return Err(invalid());
-    }
+    require_active(query, company, actor).await?;
     validate_ids(ids)?;
     let aliases = query.aliases(company, ids).await?;
     identity_ids(ids, aliases).validated(ids)
@@ -75,12 +95,11 @@ pub async fn load_identity_ids(
 pub async fn load_principals(
     query: &dyn PersonIdentityQuery,
     company: &str,
+    actor: &str,
     ids: &[String],
     snapshot: bool,
 ) -> Result<PrincipalsResponse, BusinessError> {
-    if !valid_company(company) {
-        return Err(invalid());
-    }
+    require_active(query, company, actor).await?;
     validate_ids(ids)?;
     let rows = query
         .successors(company, if snapshot { None } else { Some(ids) })
@@ -92,13 +111,16 @@ pub async fn load_principals(
 pub async fn load_directory_config(
     query: &dyn PersonIdentityQuery,
     company: &str,
+    actor: &str,
     kind: &str,
-    can_manage: bool,
 ) -> Result<DirectoryConfigResponse, BusinessError> {
-    if !valid_company(company) || !valid_directory_kind(kind) {
+    if !valid_directory_kind(kind) {
         return Err(invalid());
     }
-    let rows = query.directory_rows(company, kind, can_manage).await?;
+    let scope = require_active(query, company, actor).await?;
+    let rows = query
+        .directory_rows(company, kind, scope.can_manage)
+        .await?;
     DirectoryConfigResponse { rows }.validated()
 }
 
@@ -106,11 +128,13 @@ pub async fn load_directory_config(
 pub async fn load_role(
     query: &dyn PersonIdentityQuery,
     company: &str,
+    actor: &str,
     id: &str,
 ) -> Result<RoleResponse, BusinessError> {
-    if !valid_company(company) || !valid_id(id) {
+    if !valid_id(id) {
         return Err(invalid());
     }
+    require_active(query, company, actor).await?;
     let role = query
         .role_one(company, id)
         .await?
@@ -124,11 +148,10 @@ pub async fn load_role(
 pub async fn load_roles(
     query: &dyn PersonIdentityQuery,
     company: &str,
+    actor: &str,
     ids: &[String],
 ) -> Result<RolesResponse, BusinessError> {
-    if !valid_company(company) {
-        return Err(invalid());
-    }
+    require_active(query, company, actor).await?;
     validate_ids(ids)?;
     let rows = query.role_list(company, ids).await?;
     let mut seen = Vec::new();
@@ -146,10 +169,9 @@ pub async fn load_roles(
 pub async fn load_role_ids(
     query: &dyn PersonIdentityQuery,
     company: &str,
+    actor: &str,
 ) -> Result<RoleIdsResponse, BusinessError> {
-    if !valid_company(company) {
-        return Err(invalid());
-    }
+    require_active(query, company, actor).await?;
     let ids = query.role_ids(company).await?;
     if ids.len() > 200 || ids.iter().any(|id| !valid_id(id)) {
         return Err(invalid());
@@ -264,6 +286,24 @@ mod tests {
                 Ok(vec!["employee".into()])
             })
         }
+
+        fn actor_scope<'a>(
+            &'a self,
+            company: &'a str,
+            actor: &'a str,
+        ) -> PersonIdentityFuture<'a, ActorScope> {
+            let fail = self.fail;
+            let local = (company.to_owned(), actor.to_owned());
+            Box::pin(async move {
+                if fail {
+                    return Err(unavailable());
+                }
+                Ok(ActorScope {
+                    active: local.0 == "acme:co" && local.1 == "user-1",
+                    can_manage: false,
+                })
+            })
+        }
     }
 
     fn role(id: String) -> RoleRevision {
@@ -287,7 +327,7 @@ mod tests {
             aliases: vec!["alias".into()],
             successors: vec![],
         };
-        let result = load_identity_ids(&stub, "acme:co", &["user".into()])
+        let result = load_identity_ids(&stub, "acme:co", "user-1", &["user".into()])
             .await
             .expect("identity ids");
         assert_eq!(
@@ -307,11 +347,11 @@ mod tests {
             }],
         };
         let ids = vec!["old".to_owned()];
-        let result = load_principals(&stub, "acme:co", &ids, false)
+        let result = load_principals(&stub, "acme:co", "user-1", &ids, false)
             .await
             .expect("principals");
         assert_eq!(result.principals[0].current, "new");
-        assert!(load_principals(&stub, "acme:co", &ids, true).await.is_ok());
+        assert!(load_principals(&stub, "acme:co", "user-1", &ids, true).await.is_ok());
     }
 
     #[tokio::test]
@@ -321,7 +361,7 @@ mod tests {
             aliases: vec![],
             successors: vec![],
         };
-        let result = load_directory_config(&stub, "acme:co", "connections", true)
+        let result = load_directory_config(&stub, "acme:co", "user-1", "connections")
             .await
             .expect("directory");
         assert_eq!(
@@ -329,7 +369,7 @@ mod tests {
             vec![json!({"id": "conn-1", "name": "Directory"})]
         );
         assert!(
-            load_directory_config(&stub, "acme:co", "not-a-kind", false)
+            load_directory_config(&stub, "acme:co", "user-1", "not-a-kind")
                 .await
                 .is_err()
         );
@@ -342,22 +382,22 @@ mod tests {
             aliases: vec![],
             successors: vec![],
         };
-        let one = load_role(&stub, "acme:co", "employee").await.expect("role");
+        let one = load_role(&stub, "acme:co", "user-1", "employee").await.expect("role");
         assert_eq!(one.role, Some(role("employee".into())));
         assert_eq!(
-            load_role(&stub, "acme:co", "missing")
+            load_role(&stub, "acme:co", "user-1", "missing")
                 .await
                 .expect("role")
                 .role,
             None
         );
-        let many = load_roles(&stub, "acme:co", &["employee".into()])
+        let many = load_roles(&stub, "acme:co", "user-1", &["employee".into()])
             .await
             .expect("roles");
         assert_eq!(many.roles.len(), 1);
-        let ids = load_role_ids(&stub, "acme:co").await.expect("ids");
+        let ids = load_role_ids(&stub, "acme:co", "user-1").await.expect("ids");
         assert_eq!(ids.ids, vec!["employee".to_owned()]);
-        assert!(load_role(&stub, "bad/id", "employee").await.is_err());
+        assert!(load_role(&stub, "bad/id", "user-1", "employee").await.is_err());
     }
 
     #[tokio::test]
@@ -368,7 +408,7 @@ mod tests {
             successors: vec![],
         };
         assert_eq!(
-            load_identity_ids(&stub, "bad/id", &["user".into()])
+            load_identity_ids(&stub, "bad/id", "user-1", &["user".into()])
                 .await
                 .unwrap_err(),
             invalid()
@@ -379,7 +419,7 @@ mod tests {
             successors: vec![],
         };
         assert_eq!(
-            load_identity_ids(&broken, "acme:co", &["user".into()])
+            load_identity_ids(&broken, "acme:co", "user-1", &["user".into()])
                 .await
                 .unwrap_err(),
             unavailable()

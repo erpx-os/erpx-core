@@ -15,11 +15,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::application::{AccountAccessRead, AccountAccessReadRequest, execute};
-use super::domain::invalid;
+use super::domain::{forbidden, invalid, valid_id as domain_valid_id};
 use super::postgres::PgAccountAccessRead;
 
 const BODY_LIMIT: usize = 8 * 1024;
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 
 pub const READ_PATH: &str = "/api/v1/holdings/{holding_slug}/identity-access/account-access-read";
 
@@ -190,6 +191,13 @@ async fn read(
             .filter(|value| valid_company(value))
             .ok_or_else(invalid)?
             .to_owned();
+        let actor = unique_header(request.headers(), CONTEXT_USER)?
+            .filter(|value| domain_valid_id(value))
+            .ok_or_else(invalid)?
+            .to_owned();
+        if !reader.actor_exists(&actor).await? {
+            return Err(forbidden());
+        }
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -198,6 +206,14 @@ async fn read(
             .map_err(|_| invalid())?;
         let request: AccountAccessReadRequest =
             serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        let recovery_user = match &request {
+            AccountAccessReadRequest::RecoveryAccountEmail { user_id }
+            | AccountAccessReadRequest::RecoveryLatestJob { user_id } => Some(user_id.as_str()),
+            _ => None,
+        };
+        if recovery_user.is_some_and(|user_id| user_id != actor) {
+            return Err(forbidden());
+        }
         let kind = request.kind().as_str();
         let value = execute(reader.as_ref(), &company, request).await?;
         Ok::<_, BusinessError>(serde_json::json!({"kind":kind,"value":value.into_json()}))
@@ -271,6 +287,13 @@ mod tests {
             assert_eq!(user_id, "u1");
             Box::pin(async move { Ok(Some("job_1".into())) })
         }
+        fn actor_exists<'a>(&'a self, user_id: &'a str) -> AccountAccessReadFuture<'a, bool> {
+            if self.fail {
+                return Box::pin(async { Err(unavailable()) });
+            }
+            let known = user_id == "u1";
+            Box::pin(async move { Ok(known) })
+        }
     }
 
     fn probe(fail: bool) -> Arc<Probe> {
@@ -301,7 +324,9 @@ mod tests {
             .header("host", host)
             .header("content-type", "application/json");
         if let Some(company) = company {
-            builder = builder.header("x-erpx-context-company", company);
+            builder = builder
+                .header("x-erpx-context-company", company)
+                .header("x-erpx-context-user", "u1");
         }
         builder.body(Body::from(body.to_owned())).expect("request")
     }

@@ -274,10 +274,18 @@ async fn write(
         let target = target(&state, &headers, &slug)?;
         let key = mutation_key(&headers)?;
         let command = bounded_body(request).await?;
+        let header_company = unique_header(
+            &headers,
+            HeaderName::from_static("x-erpx-context-company"),
+        )?
+        .filter(|value| !value.is_empty());
+        if let (Some(header), false) = (header_company, command.company_id.is_empty()) {
+            if header != command.company_id {
+                return Err(invalid());
+            }
+        }
         let company = if command.company_id.is_empty() {
-            unique_header(&headers, HeaderName::from_static("x-erpx-context-company"))?
-                .filter(|value| !value.is_empty())
-                .ok_or_else(invalid)?
+            header_company.ok_or_else(invalid)?
         } else {
             command.company_id.as_str()
         };
@@ -300,6 +308,36 @@ async fn write(
     }
 }
 
+fn origin_host(origin: &str) -> Option<&str> {
+    let rest = origin.strip_prefix("https://")?;
+    let host = rest.rsplit_once(':').map_or(rest, |(host, _)| host);
+    if host.is_empty() {
+        None
+    } else {
+        Some(host)
+    }
+}
+
+fn company_context(headers: &HeaderMap, company: &str) -> Result<(), BusinessError> {
+    let host = host_of(headers)?;
+    if host.chars().count() > 255 {
+        return Err(missing());
+    }
+    let origin = unique_header(headers, header::ORIGIN)?.ok_or_else(forbidden)?;
+    if !valid_origin(origin) || origin_host(origin) != Some(host.as_str()) {
+        return Err(forbidden());
+    }
+    let context = unique_header(
+        headers,
+        HeaderName::from_static("x-erpx-context-company"),
+    )?
+    .ok_or_else(invalid)?;
+    if context != company {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 async fn company_write(
     State(state): State<Arc<AppState>>,
     Path(company): Path<String>,
@@ -308,8 +346,12 @@ async fn company_write(
     let headers = request.headers().clone();
     let result = async {
         let backend = state.company_targets.get(&company).ok_or_else(missing)?;
+        company_context(&headers, &company)?;
         let key = mutation_key(&headers)?;
         let command = bounded_body(request).await?;
+        if !command.company_id.is_empty() && command.company_id != company {
+            return Err(invalid());
+        }
         backend
             .execute(IdentityWriteRequest {
                 host: "",
@@ -408,6 +450,63 @@ mod tests {
         assert_eq!(
             seen.lock().unwrap().as_slice(),
             &["identity-key-1:iam_throttle_increment".to_owned()]
+        );
+        let _ = server.abort();
+    }
+
+    #[tokio::test]
+    async fn company_router_requires_host_origin_and_matching_context() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let router = identity_write_company_router(vec![(
+            "c1".into(),
+            Arc::new(Probe { seen: seen.clone() }),
+        )])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        async fn raw(addr: std::net::SocketAddr, text: String) -> String {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            stream.write_all(text.as_bytes()).await.unwrap();
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).await.unwrap();
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+        let body = r#"{"kind":"iam_throttle_increment","values":["key",1,0,0]}"#;
+        let good = format!("POST /api/v1/companies/c1/identity/owner-write HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: company-key-1\r\nx-erpx-context-company: c1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let text = raw(addr, good).await;
+        assert!(text.contains("200 OK"), "{text}");
+        for (label, request) in [
+            (
+                "missing origin",
+                format!("POST /api/v1/companies/c1/identity/owner-write HTTP/1.1\r\nHost: acme.example.test\r\nIdempotency-Key: company-key-2\r\nx-erpx-context-company: c1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
+            ),
+            (
+                "foreign origin",
+                format!("POST /api/v1/companies/c1/identity/owner-write HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://other.example.test\r\nIdempotency-Key: company-key-3\r\nx-erpx-context-company: c1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
+            ),
+            (
+                "context mismatch",
+                format!("POST /api/v1/companies/c1/identity/owner-write HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: company-key-4\r\nx-erpx-context-company: c2\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
+            ),
+            (
+                "body company mismatch",
+                format!("POST /api/v1/companies/c1/identity/owner-write HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: company-key-5\r\nx-erpx-context-company: c1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{{\"kind\":\"iam_throttle_increment\",\"values\":[\"key\",1,0,0],\"companyId\":\"c2\"}}", r#"{"kind":"iam_throttle_increment","values":["key",1,0,0],"companyId":"c2"}"#.len()),
+            ),
+        ] {
+            let text = raw(addr, request).await;
+            assert!(
+                text.contains("403 Forbidden") || text.contains("422 Unprocessable"),
+                "{label}: {text}"
+            );
+        }
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &["company-key-1:iam_throttle_increment".to_owned()]
         );
         let _ = server.abort();
     }

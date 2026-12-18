@@ -122,13 +122,92 @@ pub fn placeholder_count(sql: &str) -> usize {
     convert(sql).1
 }
 
+fn declared_casts(sql: &str, count: usize) -> Vec<Option<String>> {
+    let mut casts: Vec<Option<String>> = vec![None; count];
+    let bytes = sql.as_bytes();
+    let mut ordinal = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let position = match bytes[index] {
+            b'?' => {
+                ordinal += 1;
+                Some(ordinal)
+            }
+            b'$' => {
+                let start = index + 1;
+                let mut end = start;
+                while end < bytes.len() && bytes[end].is_ascii_digit() {
+                    end += 1;
+                }
+                if end > start {
+                    ordinal = ordinal.max(sql[start..end].parse().unwrap_or(0));
+                }
+                sql[start..end].parse::<usize>().ok()
+            }
+            _ => None,
+        };
+        if let Some(position) = position {
+            let after = if bytes[index] == b'$' {
+                let mut end = index + 1;
+                while end < bytes.len() && bytes[end].is_ascii_digit() {
+                    end += 1;
+                }
+                end
+            } else {
+                index + 1
+            };
+            if bytes.get(after) == Some(&b':') && bytes.get(after + 1) == Some(&b':') {
+                let type_start = after + 2;
+                let mut type_end = type_start;
+                while type_end < bytes.len()
+                    && (bytes[type_end].is_ascii_alphanumeric()
+                        || matches!(bytes[type_end], b'_' | b'[' | b']'))
+                {
+                    type_end += 1;
+                }
+                if type_end > type_start && (1..=count).contains(&position) {
+                    casts[position - 1] =
+                        Some(sql[type_start..type_end].to_ascii_lowercase());
+                }
+                index = type_end;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    casts
+}
+
 pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
+    bind_typed(&[], values)
+}
+
+pub fn bind_values_typed(sql: &str, values: &[Value]) -> Result<PgArguments, BusinessError> {
+    bind_typed(&declared_casts(sql, values.len()), values)
+}
+
+fn bind_typed(casts: &[Option<String>], values: &[Value]) -> Result<PgArguments, BusinessError> {
     let mut arguments = PgArguments::default();
-    for value in values {
+    for (index, value) in values.iter().enumerate() {
+        let cast = casts.get(index).and_then(Option::as_deref);
         match value {
-            Value::Null => arguments
-                .add(Option::<String>::None)
-                .map_err(|_| invalid())?,
+            Value::Null => match cast {
+                Some(kind) if kind.ends_with("[]") => arguments
+                    .add(Option::<Vec<String>>::None)
+                    .map_err(|_| invalid())?,
+                Some("bigint" | "integer" | "int" | "int4" | "int8" | "smallint" | "int2") => {
+                    arguments.add(Option::<i64>::None).map_err(|_| invalid())?
+                }
+                Some("boolean" | "bool") => arguments
+                    .add(Option::<bool>::None)
+                    .map_err(|_| invalid())?,
+                Some("jsonb" | "json") => arguments
+                    .add(Option::<Value>::None)
+                    .map_err(|_| invalid())?,
+                _ => arguments
+                    .add(Option::<String>::None)
+                    .map_err(|_| invalid())?,
+            },
             Value::Bool(flag) => arguments.add(*flag).map_err(|_| invalid())?,
             Value::Number(number) => {
                 if let Some(integer) = number.as_i64() {
@@ -313,7 +392,7 @@ pub async fn execute_statement(
     if placeholder_count(planned.sql) != planned.values.len() {
         return Err(invalid());
     }
-    let arguments = bind_values(&planned.values)?;
+    let arguments = bind_values_typed(planned.sql, &planned.values)?;
     let converted = pg_sql(planned.sql);
     let effective = if class == PlanClass::Guard {
         format!("SELECT ({converted}) AS allowed")
@@ -421,6 +500,20 @@ mod tests {
         assert!(bind_values(&[json!(vec!["\u{1f600}".repeat(MAX_TEXT)])]).is_ok());
         assert!(bind_values(&[json!(vec!["\u{00e9}".repeat(MAX_TEXT + 1)])]).is_err());
         assert!(bind_values(&[json!(vec![1, 2]), json!(true), Value::Null]).is_ok());
+        assert!(bind_values_typed(
+            "SELECT $1::bigint,$2::text[],$3::jsonb,$4",
+            &[Value::Null, Value::Null, Value::Null, Value::Null]
+        )
+        .is_ok());
+        assert!(bind_values_typed(
+            "SELECT ?::bigint,?::text[]",
+            &[Value::Null, json!(["a", "b"])]
+        )
+        .is_ok());
+        let casts = declared_casts("SELECT ?::bigint,?,$2::text[]", 3);
+        assert_eq!(casts[0].as_deref(), Some("bigint"));
+        assert_eq!(casts[1], None);
+        assert_eq!(casts[2].as_deref(), Some("text[]"));
         assert!(bind_values(&[json!({"k": "\u{00e9}".repeat(MAX_TEXT)})]).is_err());
     }
 

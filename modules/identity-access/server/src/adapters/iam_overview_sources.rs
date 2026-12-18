@@ -380,51 +380,61 @@ impl<Q: PersonIdentityQuery> Lane11ConsoleShaping<Q> {
     pub async fn connections(
         &self,
         company: &str,
-        can_manage: bool,
+        actor: &str,
     ) -> Result<DirectoryConfigResponse, BusinessError> {
-        load_directory_config(&self.query, company, "connections", can_manage).await
+        load_directory_config(&self.query, company, actor, "connections").await
     }
     pub async fn groups(
         &self,
         company: &str,
-        can_manage: bool,
+        actor: &str,
     ) -> Result<DirectoryConfigResponse, BusinessError> {
-        load_directory_config(&self.query, company, "groups", can_manage).await
+        load_directory_config(&self.query, company, actor, "groups").await
     }
     pub async fn previews(
         &self,
         company: &str,
-        can_manage: bool,
+        actor: &str,
     ) -> Result<DirectoryConfigResponse, BusinessError> {
-        load_directory_config(&self.query, company, "previews", can_manage).await
+        load_directory_config(&self.query, company, actor, "previews").await
     }
     pub async fn identities(
         &self,
         company: &str,
-        can_manage: bool,
+        actor: &str,
     ) -> Result<DirectoryConfigResponse, BusinessError> {
-        load_directory_config(&self.query, company, "identities", can_manage).await
+        load_directory_config(&self.query, company, actor, "identities").await
     }
     pub async fn directory(
         &self,
         company: &str,
+        actor: &str,
         kind: &str,
-        can_manage: bool,
     ) -> Result<DirectoryConfigResponse, BusinessError> {
-        load_directory_config(&self.query, company, kind, can_manage).await
+        load_directory_config(&self.query, company, actor, kind).await
     }
-    pub async fn role(&self, company: &str, id: &str) -> Result<RoleResponse, BusinessError> {
-        load_role(&self.query, company, id).await
+    pub async fn role(
+        &self,
+        company: &str,
+        actor: &str,
+        id: &str,
+    ) -> Result<RoleResponse, BusinessError> {
+        load_role(&self.query, company, actor, id).await
     }
     pub async fn roles(
         &self,
         company: &str,
+        actor: &str,
         ids: &[String],
     ) -> Result<RolesResponse, BusinessError> {
-        load_roles(&self.query, company, ids).await
+        load_roles(&self.query, company, actor, ids).await
     }
-    pub async fn role_ids(&self, company: &str) -> Result<RoleIdsResponse, BusinessError> {
-        load_role_ids(&self.query, company).await
+    pub async fn role_ids(
+        &self,
+        company: &str,
+        actor: &str,
+    ) -> Result<RoleIdsResponse, BusinessError> {
+        load_role_ids(&self.query, company, actor).await
     }
 }
 

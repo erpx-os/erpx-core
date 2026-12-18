@@ -103,6 +103,14 @@ pub fn invalid() -> BusinessError {
     )
 }
 
+pub fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "IDENTITY_CONNECTION_READ_ACTOR_FORBIDDEN",
+        "The actor is not an active member of this company.",
+    )
+}
+
 pub fn invalid_result() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,

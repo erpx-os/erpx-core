@@ -15,11 +15,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::application::{SessionListRead, SessionListRequest, execute};
-use super::domain::{SessionRow, invalid, valid_id};
+use super::domain::{SessionRow, forbidden, invalid, valid_id};
 use super::postgres::PgSessionListRead;
 
 const BODY_LIMIT: usize = 4 * 1024;
 const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+const CONTEXT_SESSION: HeaderName = HeaderName::from_static("x-erpx-context-session");
 
 pub const READ_PATH: &str = "/api/v1/holdings/{holding_slug}/identity-access/session-list-read";
 
@@ -189,6 +190,13 @@ async fn read(
             .filter(|value| valid_user(value))
             .ok_or_else(invalid)?
             .to_owned();
+        let session = unique_header(request.headers(), CONTEXT_SESSION)?
+            .filter(|value| valid_id(value))
+            .ok_or_else(invalid)?
+            .to_owned();
+        if !reader.session_owner(&session, &user).await? {
+            return Err(forbidden());
+        }
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -244,6 +252,17 @@ mod tests {
                 }])
             })
         }
+        fn session_owner<'a>(
+            &'a self,
+            session_id: &'a str,
+            _user_id: &'a str,
+        ) -> crate::adapters::native_lane_45::application::SessionListFuture<'a, bool> {
+            if self.fail {
+                return Box::pin(async { Err(invalid()) });
+            }
+            let owned = session_id == "session-1";
+            Box::pin(async move { Ok(owned) })
+        }
     }
 
     fn probe(fail: bool) -> Arc<Probe> {
@@ -273,7 +292,9 @@ mod tests {
             .header("host", host)
             .header("content-type", "application/json");
         if let Some(user) = user {
-            builder = builder.header("x-erpx-context-user", user);
+            builder = builder
+                .header("x-erpx-context-user", user)
+                .header("x-erpx-context-session", "session-1");
         }
         builder.body(Body::from(body.to_owned())).expect("request")
     }
