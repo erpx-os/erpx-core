@@ -9318,6 +9318,8 @@ enum PeopleScreen {
     UsersAccessTeams,
     UsersAccessOrganizations,
     MoveReview,
+    EngagementSetup,
+    PayrollMappings,
 }
 
 fn people_id(text: &str) -> Option<String> {
@@ -9828,6 +9830,22 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open move review",
                     onclick: move |_| screen.set(PeopleScreen::MoveReview),
                     span { class: "fx-tile-label", "Move review" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::EngagementSetup { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::EngagementSetup { "true" } else { "false" },
+                    aria_label: "Open engagement setup",
+                    onclick: move |_| screen.set(PeopleScreen::EngagementSetup),
+                    span { class: "fx-tile-label", "Engagement setup" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::PayrollMappings { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::PayrollMappings { "true" } else { "false" },
+                    aria_label: "Open payroll mappings",
+                    onclick: move |_| screen.set(PeopleScreen::PayrollMappings),
+                    span { class: "fx-tile-label", "Payroll mappings" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
             }
@@ -10386,6 +10404,12 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     } else {
                         p { class: "fx-muted", "Enter a move kind, ID, target kind, and target ID to open the move review." }
                     }
+                },
+                PeopleScreen::EngagementSetup => rsx! {
+                    { erpx_people_product_ui::EngagementSetup(port.0.clone(), slug.clone()) }
+                },
+                PeopleScreen::PayrollMappings => rsx! {
+                    { erpx_people_product_ui::PayrollMappings(port.0.clone(), slug.clone()) }
                 },
             }
         }
