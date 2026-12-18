@@ -167,6 +167,33 @@ fn selection_cookie(name: &str, value: &str, max_age: u32) -> Result<HeaderValue
         "{name}={value}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Lax; Priority=High"
     )).map_err(|_| input())
 }
+fn cookie_company(headers: &HeaderMap, holding_id: &str) -> Option<CompanyId> {
+    let name = format!("erpx_company_{holding_id}");
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .find_map(|part| {
+            let (cookie_name, value) = part.trim().split_once('=')?;
+            (cookie_name == name && !value.is_empty() && value.len() <= 128)
+                .then(|| value.to_owned())
+        })
+        .and_then(|value| CompanyId::new(value).ok())
+}
+fn workspace_company(
+    held: Option<CompanyId>,
+    headers: &HeaderMap,
+    holding_id: &str,
+) -> Result<Option<CompanyId>, BusinessError> {
+    if let Some(company) = held {
+        return Ok(Some(company));
+    }
+    if let Some(requested) = unique_request_header(headers, "x-erpx-requested-company")? {
+        return CompanyId::new(requested).map(Some);
+    }
+    Ok(cookie_company(headers, holding_id))
+}
 type RoleResult<T> = Result<T, PgTransactionError<BusinessError>>;
 
 fn option_href(option: &native_work_roles::NativeWorkRoleOption) -> String {
@@ -723,7 +750,7 @@ async fn read_workspace<C: Clock + Send + Sync + 'static>(
 ) -> Response {
     let result: Result<_, PgTransactionError<BusinessError>> = async {
         let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
-        let target = s.targets.get(&(host.into(), slug)).ok_or_else(missing)?;
+        let target = s.targets.get(&(host.into(), slug.clone())).ok_or_else(missing)?;
         let inbound = parse_inbound_account_request(&s.policy, &headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(missing().into());
@@ -738,9 +765,6 @@ async fn read_workspace<C: Clock + Send + Sync + 'static>(
             )
             .into());
         }
-        let company = unique_request_header(&headers, "x-erpx-requested-company")?
-            .map(CompanyId::new)
-            .transpose()?;
         let front_company_slug =
             unique_request_header(&headers, "x-erpx-front-company")?.map(str::to_owned);
         let (branch_slug, department_slug) = s.scopes.slugs(&headers)?;
@@ -767,6 +791,12 @@ async fn read_workspace<C: Clock + Send + Sync + 'static>(
         } else {
             None
         };
+        let held = captured.as_ref().map(|r| r.company_id.clone());
+        let binding = s.registry.expected_for_audience(inbound.audience())?;
+        if binding.slug != slug {
+            return Err(missing().into());
+        }
+        let company = workspace_company(held, &headers, binding.holding_id.as_str())?;
         let input = native_work_roles::WorkRoleWorkspace {
             company,
             front_company_slug,
@@ -1017,7 +1047,23 @@ fn respond<T: serde::Serialize>(result: Result<T, PgTransactionError<BusinessErr
 }
 #[cfg(test)]
 mod tests {
-    use super::{section_body, section_shape};
+    use super::{CompanyId, HeaderMap, HeaderValue, section_body, section_shape, workspace_company};
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(*name, HeaderValue::from_str(value).expect("valid header value"));
+        }
+        headers
+    }
+    fn resolved(
+        held: Option<CompanyId>,
+        pairs: &[(&'static str, &str)],
+        holding_id: &str,
+    ) -> Option<String> {
+        workspace_company(held, &headers(pairs), holding_id)
+            .unwrap()
+            .map(|c| c.as_str().to_owned())
+    }
     #[test]
     fn section_body_reads_the_client_cas_shape() {
         let raw = serde_json::json!({"sectionId": "finance", "expectedRevision": 3});
@@ -1047,5 +1093,79 @@ mod tests {
         assert!(section_shape(
             &serde_json::json!({"sectionId": "finance", "expectedRevision": 3})
         ));
+    }
+    #[test]
+    fn cookie_only_resolves_the_cookie_company() {
+        assert_eq!(
+            resolved(
+                None,
+                &[("cookie", "other=1; erpx_company_h001=co-cookie; theme=dark")],
+                "h001",
+            ),
+            Some("co-cookie".to_owned())
+        );
+        assert_eq!(resolved(None, &[], "h001"), None);
+    }
+    #[test]
+    fn requested_company_beats_cookie() {
+        assert_eq!(
+            resolved(
+                None,
+                &[
+                    ("x-erpx-requested-company", "co-requested"),
+                    ("cookie", "erpx_company_h001=co-cookie"),
+                ],
+                "h001",
+            ),
+            Some("co-requested".to_owned())
+        );
+    }
+    #[test]
+    fn invalid_requested_never_falls_back_to_cookie() {
+        let long = "x".repeat(201);
+        for requested in ["", long.as_str()] {
+            assert!(workspace_company(
+                None,
+                &headers(&[
+                    ("x-erpx-requested-company", requested),
+                    ("cookie", "erpx_company_h001=co-cookie"),
+                ]),
+                "h001",
+            )
+            .is_err());
+        }
+    }
+    #[test]
+    fn held_company_beats_requested_and_cookie() {
+        assert_eq!(
+            resolved(
+                Some(CompanyId::new("co-held").unwrap()),
+                &[
+                    ("x-erpx-requested-company", "co-requested"),
+                    ("cookie", "erpx_company_h001=co-cookie"),
+                ],
+                "h001",
+            ),
+            Some("co-held".to_owned())
+        );
+    }
+    #[test]
+    fn invalid_or_foreign_cookie_resolves_none() {
+        let long = format!("erpx_company_h001={}", "x".repeat(129));
+        for cookie in [
+            "erpx_company_h001=",
+            long.as_str(),
+            "erpx_company_h002=co-cookie",
+            "erpx_company_h0010=co-cookie",
+        ] {
+            assert_eq!(resolved(None, &[("cookie", cookie)], "h001"), None);
+        }
+    }
+    #[test]
+    fn cookie_matches_the_exact_holding_among_many() {
+        let pairs = [("cookie", "erpx_company_h001=co-one; erpx_company_h002=co-two")];
+        assert_eq!(resolved(None, &pairs, "h001"), Some("co-one".to_owned()));
+        assert_eq!(resolved(None, &pairs, "h002"), Some("co-two".to_owned()));
+        assert_eq!(resolved(None, &pairs, "h003"), None);
     }
 }
