@@ -568,6 +568,53 @@ pub struct PropertySummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookingImage {
+    pub publication_id: String,
+    pub alt: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BookingRoomContent {
+    pub type_id: String,
+    pub description: String,
+    pub images: Vec<BookingImage>,
+    pub beds: Option<String>,
+    pub size_sqm: Option<f64>,
+    pub amenities: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BookingSettings {
+    pub published: bool,
+    pub description: String,
+    pub address: String,
+    pub contact_email: String,
+    pub contact_phone: String,
+    pub cancellation_days: i64,
+    pub cancellation_time: String,
+    pub images: Vec<BookingImage>,
+    pub room_content: Vec<BookingRoomContent>,
+    pub rate_ids: Vec<String>,
+}
+
+impl Default for BookingSettings {
+    fn default() -> Self {
+        Self {
+            published: false,
+            description: String::new(),
+            address: String::new(),
+            contact_email: String::new(),
+            contact_phone: String::new(),
+            cancellation_days: 1,
+            cancellation_time: "18:00".to_owned(),
+            images: Vec::new(),
+            room_content: Vec::new(),
+            rate_ids: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PropertySettings {
     pub id: String,
     pub branch_id: String,
@@ -593,6 +640,12 @@ pub struct PropertySettings {
     pub booking_fees_prepared_by: String,
     pub online_prepared: bool,
     pub online_prepared_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BookingSettingsPage {
+    pub booking: BookingSettings,
+    pub rate_markets: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1338,6 +1391,10 @@ pub fn can_property_enable(permissions: &[String], property_state: &str) -> bool
     can_configure(permissions) && property_state == "setup"
 }
 
+pub fn can_booking_save(permissions: &[String], property_state: &str) -> bool {
+    can_configure(permissions) && (property_state == "open" || property_state == "setup")
+}
+
 pub fn can_accounting_prepare(permissions: &[String], property_state: &str) -> bool {
     has_perm(permissions, "pms.accounting.prepare")
         && (property_state == "open" || property_state == "setup")
@@ -1591,7 +1648,7 @@ pub struct ReservationLineInput {
     pub quantity: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SectionAction {
     TaskCreate { room_id: String, kind: String, date: String },
     TaskAssign { task_id: String, assignee_id: String, priority: String },
@@ -1818,6 +1875,18 @@ pub enum SectionAction {
         unallocated: String,
     },
     OnlineAccountingApprove,
+    BookingSave {
+        published: bool,
+        description: String,
+        address: String,
+        contact_email: String,
+        contact_phone: String,
+        cancellation_days: i64,
+        cancellation_time: String,
+        images: Vec<BookingImage>,
+        room_content: Vec<BookingRoomContent>,
+        rate_ids: Vec<String>,
+    },
 }
 
 impl SectionAction {
@@ -1884,6 +1953,7 @@ impl SectionAction {
             SectionAction::BookingFeesApprove => "booking_fees.approve",
             SectionAction::OnlineAccountingPrepare { .. } => "online_accounting.prepare",
             SectionAction::OnlineAccountingApprove => "online_accounting.approve",
+            SectionAction::BookingSave { .. } => "booking.save",
         }
     }
 
@@ -1949,7 +2019,8 @@ impl SectionAction {
             | SectionAction::BookingFeesPrepare { .. }
             | SectionAction::BookingFeesApprove
             | SectionAction::OnlineAccountingPrepare { .. }
-            | SectionAction::OnlineAccountingApprove => None,
+            | SectionAction::OnlineAccountingApprove
+            | SectionAction::BookingSave { .. } => None,
         }
     }
 
@@ -2022,12 +2093,13 @@ impl SectionAction {
             | SectionAction::BookingFeesPrepare { .. }
             | SectionAction::BookingFeesApprove
             | SectionAction::OnlineAccountingPrepare { .. }
-            | SectionAction::OnlineAccountingApprove => None,
+            | SectionAction::OnlineAccountingApprove
+            | SectionAction::BookingSave { .. } => None,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SectionIntent {
     pub target_id: String,
     pub action: SectionAction,
@@ -2135,6 +2207,40 @@ fn valid_hh_mm(value: &str) -> bool {
         && bytes[2] == b':'
         && bytes[3].is_ascii_digit()
         && bytes[4].is_ascii_digit()
+}
+
+fn valid_cancellation_time(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 5
+        && bytes[2] == b':'
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && bytes[3].is_ascii_digit()
+        && bytes[4].is_ascii_digit()
+        && (bytes[0] - b'0') * 10 + (bytes[1] - b'0') <= 23
+        && bytes[3] - b'0' <= 5
+}
+
+fn booking_images(images: &[BookingImage]) -> Result<Value, PmsError> {
+    if images.len() > 12 {
+        return Err(PmsError::Invalid(
+            "at most 12 images can be saved here".into(),
+        ));
+    }
+    let mut out = Vec::with_capacity(images.len());
+    for image in images {
+        if !valid_id(&image.publication_id) {
+            return Err(PmsError::Invalid("choose an approved image here".into()));
+        }
+        let alt = image.alt.trim();
+        if alt.is_empty() || alt.chars().count() > 500 {
+            return Err(PmsError::Invalid(
+                "describe every image here (up to 500 characters)".into(),
+            ));
+        }
+        out.push(serde_json::json!({"publicationId": image.publication_id, "alt": alt}));
+    }
+    Ok(Value::Array(out))
 }
 
 fn valid_bps(value: i64) -> bool {
@@ -3163,6 +3269,142 @@ pub fn build_section_command(
             })
         }
         SectionAction::OnlineAccountingApprove => serde_json::json!({}),
+        SectionAction::BookingSave {
+            published,
+            description,
+            address,
+            contact_email,
+            contact_phone,
+            cancellation_days,
+            cancellation_time,
+            images,
+            room_content,
+            rate_ids,
+        } => {
+            let description = description.trim();
+            if description.is_empty() || description.chars().count() > 3000 {
+                return Err(PmsError::Invalid(
+                    "enter the hotel introduction (up to 3000 characters)".into(),
+                ));
+            }
+            let description = description.to_owned();
+            let address = req_reason(address, 1, "enter the public address (up to 500 characters)")?;
+            if address.chars().count() > 500 {
+                return Err(PmsError::Invalid(
+                    "the public address is too long (up to 500 characters)".into(),
+                ));
+            }
+            if contact_email.chars().count() > 254 || !valid_email_ui(contact_email) {
+                return Err(PmsError::Invalid(
+                    "enter a valid guest contact email".into(),
+                ));
+            }
+            let contact_phone =
+                req_reason(contact_phone, 1, "enter the guest contact phone (up to 80 characters)")?;
+            if contact_phone.chars().count() > 80 {
+                return Err(PmsError::Invalid(
+                    "the guest contact phone is too long (up to 80 characters)".into(),
+                ));
+            }
+            if !(0..=365).contains(cancellation_days) {
+                return Err(PmsError::Invalid(
+                    "free cancellation days must be between 0 and 365".into(),
+                ));
+            }
+            if !valid_cancellation_time(cancellation_time) {
+                return Err(PmsError::Invalid(
+                    "enter the cancellation deadline like 18:00".into(),
+                ));
+            }
+            if room_content.len() > 200 {
+                return Err(PmsError::Invalid(
+                    "at most 200 room descriptions can be saved here".into(),
+                ));
+            }
+            let mut rooms = Vec::with_capacity(room_content.len());
+            for room in room_content {
+                if !valid_id(&room.type_id) {
+                    return Err(PmsError::Invalid(
+                        "choose a room type for every room description".into(),
+                    ));
+                }
+                let room_description = req_reason(
+                    &room.description,
+                    1,
+                    "describe every saved room for guests (up to 2000 characters)",
+                )?;
+                if room_description.chars().count() > 2000 {
+                    return Err(PmsError::Invalid(
+                        "a room description is too long (up to 2000 characters)".into(),
+                    ));
+                }
+                let beds = match &room.beds {
+                    None => None,
+                    Some(value) => {
+                        let value = value.trim();
+                        if value.chars().count() > 200 {
+                            return Err(PmsError::Invalid(
+                                "bed configuration is too long (up to 200 characters)".into(),
+                            ));
+                        }
+                        Some(value.to_owned())
+                    }
+                };
+                if let Some(size) = room.size_sqm {
+                    if !size.is_finite() || size <= 0.0 || size > 10_000.0 {
+                        return Err(PmsError::Invalid(
+                            "room size must be above zero and at most 10000 square metres".into(),
+                        ));
+                    }
+                }
+                let amenities = match &room.amenities {
+                    None => None,
+                    Some(value) => {
+                        let value = value.trim();
+                        if value.chars().count() > 2000 {
+                            return Err(PmsError::Invalid(
+                                "amenities are too long (up to 2000 characters)".into(),
+                            ));
+                        }
+                        Some(value.to_owned())
+                    }
+                };
+                let mut entry = serde_json::json!({
+                    "typeId": room.type_id,
+                    "description": room_description,
+                    "images": booking_images(&room.images)?,
+                });
+                if let Some(beds) = beds {
+                    entry["beds"] = Value::from(beds.as_str());
+                }
+                if let Some(size) = room.size_sqm {
+                    entry["sizeSqm"] = serde_json::Number::from_f64(size)
+                        .map(Value::Number)
+                        .unwrap_or(Value::Null);
+                }
+                if let Some(amenities) = amenities {
+                    entry["amenities"] = Value::from(amenities.as_str());
+                }
+                rooms.push(entry);
+            }
+            if rate_ids.len() > 200 || rate_ids.iter().any(|id| !valid_id(id)) {
+                return Err(PmsError::Invalid(
+                    "choose public rates from this hotel".into(),
+                ));
+            }
+            serde_json::json!({
+                "published": published,
+                "description": description,
+                "address": address,
+                "contactEmail": contact_email,
+                "contactPhone": contact_phone,
+                "cancellationDays": cancellation_days,
+                "cancellationTime": cancellation_time,
+                "images": booking_images(images)?,
+                "roomContent": rooms,
+                "rateIds": rate_ids,
+            })
+        }
     };
     Ok(serde_json::json!({
         "operation": intent.action.operation(),
@@ -3420,6 +3662,16 @@ pub trait PmsPort: Send + Sync {
         Box::pin(async move {
             Err(PmsError::Invalid(
                 "settings are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_booking_settings<'a>(
+        &'a self,
+        _property_id: Option<&'a str>,
+    ) -> Fut<'a, BookingSettingsPage> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "booking settings are not supported by this port".to_owned(),
             ))
         })
     }
@@ -5173,6 +5425,174 @@ fn cfg_nested_prepared(
     }
 }
 
+fn booking_images_of(value: Option<&Value>) -> Result<Vec<BookingImage>, PmsError> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => {
+            if list.len() > 12 {
+                return Err(bad("malformed booking images in PMS response"));
+            }
+            let mut out = Vec::with_capacity(list.len());
+            for image in list {
+                if !image.is_object() {
+                    return Err(bad("malformed booking image in PMS response"));
+                }
+                let publication_id = req_text(image, &["publicationId"], true, "image")?;
+                if !valid_id(publication_id) {
+                    return Err(bad("malformed booking image in PMS response"));
+                }
+                let alt = req_text(image, &["alt"], true, "image description")?;
+                if alt.trim().is_empty() || alt.chars().count() > 500 {
+                    return Err(bad("malformed booking image in PMS response"));
+                }
+                out.push(BookingImage {
+                    publication_id: publication_id.to_owned(),
+                    alt: alt.to_owned(),
+                });
+            }
+            Ok(out)
+        }
+        Some(_) => Err(bad("malformed booking images in PMS response")),
+    }
+}
+
+fn booking_settings_of(config: &Value) -> Result<BookingSettings, PmsError> {
+    let booking = match config.get("booking") {
+        None | Some(Value::Null) => return Ok(BookingSettings::default()),
+        Some(value) if value.is_object() => value,
+        Some(_) => return Err(bad("malformed booking settings in PMS response")),
+    };
+    let cancellation_days = match booking.get("cancellationDays") {
+        None | Some(Value::Null) => 1,
+        Some(Value::Number(value)) => {
+            let days = value
+                .as_i64()
+                .ok_or_else(|| bad("malformed cancellation days in PMS response"))?;
+            if !(0..=365).contains(&days) {
+                return Err(bad("malformed cancellation days in PMS response"));
+            }
+            days
+        }
+        Some(_) => return Err(bad("malformed cancellation days in PMS response")),
+    };
+    let room_content = match booking.get("roomContent") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(list)) => {
+            if list.len() > 200 {
+                return Err(bad("malformed booking room content in PMS response"));
+            }
+            let mut out = Vec::with_capacity(list.len());
+            for entry in list {
+                if !entry.is_object() {
+                    return Err(bad("malformed booking room content in PMS response"));
+                }
+                let type_id = req_text(entry, &["typeId"], true, "room content type")?;
+                if !valid_id(type_id) {
+                    return Err(bad("malformed booking room content in PMS response"));
+                }
+                let size_sqm = match entry.get("sizeSqm") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Number(value)) => {
+                        let size = value
+                            .as_f64()
+                            .ok_or_else(|| bad("malformed booking room size in PMS response"))?;
+                        if !size.is_finite() || size <= 0.0 || size > 10_000.0 {
+                            return Err(bad("malformed booking room size in PMS response"));
+                        }
+                        Some(size)
+                    }
+                    Some(_) => return Err(bad("malformed booking room size in PMS response")),
+                };
+                out.push(BookingRoomContent {
+                    type_id: type_id.to_owned(),
+                    description: cfg_text(entry, "description", "room description")?,
+                    images: booking_images_of(entry.get("images"))?,
+                    beds: cfg_opt_text(entry, "beds", "bed configuration")?,
+                    size_sqm,
+                    amenities: cfg_opt_text(entry, "amenities", "amenities")?,
+                });
+            }
+            out
+        }
+        Some(_) => return Err(bad("malformed booking room content in PMS response")),
+    };
+    let rate_ids = match booking.get("rateIds") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(list)) => {
+            if list.len() > 200 {
+                return Err(bad("malformed booking rates in PMS response"));
+            }
+            let mut out: Vec<String> = Vec::new();
+            for value in list {
+                let id = value
+                    .as_str()
+                    .ok_or_else(|| bad("malformed booking rates in PMS response"))?;
+                if !valid_id(id) {
+                    return Err(bad("malformed booking rates in PMS response"));
+                }
+                if !out.iter().any(|existing| existing == id) {
+                    out.push(id.to_owned());
+                }
+            }
+            out
+        }
+        Some(_) => return Err(bad("malformed booking rates in PMS response")),
+    };
+    Ok(BookingSettings {
+        published: cfg_bool(booking, "published", "booking published")?,
+        description: cfg_text(booking, "description", "booking description")?,
+        address: cfg_text(booking, "address", "booking address")?,
+        contact_email: cfg_text(booking, "contactEmail", "booking contact email")?,
+        contact_phone: cfg_text(booking, "contactPhone", "booking contact phone")?,
+        cancellation_days,
+        cancellation_time: cfg_text(booking, "cancellationTime", "cancellation deadline")?,
+        images: booking_images_of(booking.get("images"))?,
+        room_content,
+        rate_ids,
+    })
+}
+
+fn rate_markets_of(snapshot: &Value) -> Result<Vec<(String, String)>, PmsError> {
+    let mut out = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? != "rate" {
+            continue;
+        }
+        let id = req_id(row)?;
+        let data = req_data(row)?;
+        let market = match data.get("market") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(value)) => value.clone(),
+            Some(_) => return Err(bad("malformed rate market in PMS response")),
+        };
+        out.push((id, market));
+    }
+    Ok(out)
+}
+
+fn booking_page_of(body: &str) -> Result<BookingSettingsPage, PmsError> {
+    let data = data_of(body)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(BookingSettingsPage {
+            booking: BookingSettings::default(),
+            rate_markets: Vec::new(),
+        });
+    };
+    let property = snapshot
+        .get("property")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| bad("missing property in PMS response"))?;
+    let config = match property.get("config") {
+        None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+        Some(value) if value.is_object() => value.clone(),
+        Some(_) => return Err(bad("malformed hotel configuration in PMS response")),
+    };
+    Ok(BookingSettingsPage {
+        booking: booking_settings_of(&config)?,
+        rate_markets: rate_markets_of(snapshot)?,
+    })
+}
+
 fn property_settings_of(snapshot: &Value) -> Result<PropertySettings, PmsError> {
     let property = snapshot
         .get("property")
@@ -6079,7 +6499,9 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
     ) -> Fut<'a, crate::booking::ChangeReceipt> {
         Box::pin(async move {
             if !valid_command_key(key) {
-                return Err(bad("this change cannot start safely on this device"));
+                return Err(PmsError::Invalid(
+                    "this change cannot start safely on this device".to_owned(),
+                ));
             }
             let body = crate::booking::change_body(command).to_string();
             let reply = self.post("/reservation", &body, key)?;
@@ -6223,7 +6645,8 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                             | SectionAction::BookingFeesPrepare { .. }
                             | SectionAction::BookingFeesApprove
                             | SectionAction::OnlineAccountingPrepare { .. }
-                            | SectionAction::OnlineAccountingApprove => {
+                            | SectionAction::OnlineAccountingApprove
+                            | SectionAction::BookingSave { .. } => {
                                 "?view=setup".to_owned()
                             }
                             _ => section_suffix("reservations", None, &[])?,
@@ -6252,6 +6675,7 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                     | SectionAction::BookingFeesApprove
                     | SectionAction::OnlineAccountingPrepare { .. }
                     | SectionAction::OnlineAccountingApprove
+                    | SectionAction::BookingSave { .. }
             ) {
                 property_receipt(&data, Some(&property_id))?;
             }
@@ -6399,6 +6823,17 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             let suffix = settings_suffix(property_id)?;
             let reply = self.get(&suffix)?;
             settings_page_of(&reply.body)
+        })
+    }
+
+    fn get_booking_settings<'a>(
+        &'a self,
+        property_id: Option<&'a str>,
+    ) -> Fut<'a, BookingSettingsPage> {
+        Box::pin(async move {
+            let suffix = settings_suffix(property_id)?;
+            let reply = self.get(&suffix)?;
+            booking_page_of(&reply.body)
         })
     }
 }

@@ -7,11 +7,15 @@ use dioxus::prelude::*;
 use erpx_client::{Context, Transport, TransportResponse};
 
 use crate::port::{
-    BookingReadiness, Fut, HttpPmsPort, PmsError, PmsPort, PropertySettings, RateOption, Room,
-    RoomPage, RoomTypeOption, SectionAction, SectionIntent, SettingsPage, Stay, StayPage,
-    build_section_command, can_rate_calendar, can_rate_save, can_room_type_save,
+    BookingImage, BookingReadiness, BookingRoomContent, BookingSettings, BookingSettingsPage, Fut, HttpPmsPort,
+    PmsError, PmsPort, PropertySettings, RateOption, Room, RoomPage, RoomTypeOption, SectionAction,
+    SectionIntent, SettingsPage, Stay, StayPage, build_section_command, can_booking_save,
+    can_rate_calendar, can_rate_save, can_room_type_save,
 };
-use crate::screens::{Settings, next_section_intent, section_terms_changed};
+use crate::screens::{
+    Settings, booking_room_content, booking_room_drafts, next_section_intent, public_rates,
+    section_terms_changed,
+};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -493,6 +497,39 @@ impl PmsPort for RenderPort {
         let page = settings_page(self.permissions.clone(), &self.property_state);
         Box::pin(async move { Ok(page) })
     }
+
+    fn get_booking_settings<'a>(
+        &'a self,
+        _property_id: Option<&'a str>,
+    ) -> Fut<'a, BookingSettingsPage> {
+        Box::pin(async move {
+            Ok(BookingSettingsPage {
+                booking: BookingSettings {
+                    published: true,
+                    description: "Beach hotel".to_owned(),
+                    address: "1 Shore Road".to_owned(),
+                    contact_email: "stay@seaside.example".to_owned(),
+                    contact_phone: "021234567".to_owned(),
+                    cancellation_days: 2,
+                    cancellation_time: "18:00".to_owned(),
+                    images: vec![BookingImage {
+                        publication_id: "pub1".to_owned(),
+                        alt: "Pool".to_owned(),
+                    }],
+                    room_content: vec![BookingRoomContent {
+                        type_id: "rt1".to_owned(),
+                        description: "Sea view king".to_owned(),
+                        images: Vec::new(),
+                        beds: Some("King".to_owned()),
+                        size_sqm: Some(42.5),
+                        amenities: Some("Wi-Fi".to_owned()),
+                    }],
+                    rate_ids: vec!["rate1".to_owned()],
+                },
+                rate_markets: vec![("rate1".to_owned(), "public".to_owned())],
+            })
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -587,4 +624,276 @@ fn rendered_settings_setup_forms_by_role() {
         denied.contains("Setting calendar prices needs the configure permission"),
         "{denied}"
     );
+    assert!(allowed.contains("Guest booking website"), "{allowed}");
+    assert!(allowed.contains("Save booking website settings"), "{allowed}");
+    assert!(allowed.contains("Beach hotel"), "{allowed}");
+    assert!(
+        denied.contains("Booking website settings need the configure permission"),
+        "{denied}"
+    );
+}
+
+fn booking_save() -> SectionAction {
+    SectionAction::BookingSave {
+        published: false,
+        description: "Seaside hotel on the bay".to_owned(),
+        address: "1 Shore Road".to_owned(),
+        contact_email: "stay@seaside.example".to_owned(),
+        contact_phone: "021234567".to_owned(),
+        cancellation_days: 1,
+        cancellation_time: "18:00".to_owned(),
+        images: vec![BookingImage {
+            publication_id: "pub1".to_owned(),
+            alt: "Pool".to_owned(),
+        }],
+        room_content: vec![BookingRoomContent {
+            type_id: "rt1".to_owned(),
+            description: "Sea view king".to_owned(),
+            images: Vec::new(),
+            beds: Some("King".to_owned()),
+            size_sqm: Some(42.5),
+            amenities: Some("Wi-Fi".to_owned()),
+        }],
+        rate_ids: vec!["rate1".to_owned()],
+    }
+}
+
+#[test]
+fn booking_gates_match_server() {
+    let configure = vec!["pms.configure".to_owned()];
+    let frontdesk = vec!["pms.frontdesk".to_owned()];
+    assert!(can_booking_save(&configure, "open"));
+    assert!(can_booking_save(&configure, "setup"));
+    assert!(!can_booking_save(&configure, "closing"));
+    assert!(!can_booking_save(&frontdesk, "open"));
+    assert!(!can_booking_save(&[], "open"));
+}
+
+#[test]
+fn build_booking_save_command_holds() {
+    let saved = build_section_command("prop1", 1, None, &intent("", booking_save()))
+        .expect("booking save");
+    assert_eq!(saved["operation"], "booking.save");
+    assert_eq!(saved["propertyId"], "prop1");
+    assert_eq!(saved["expectedVersion"], 1);
+    assert_eq!(saved["input"]["published"], false);
+    assert_eq!(saved["input"]["description"], "Seaside hotel on the bay");
+    assert_eq!(saved["input"]["contactEmail"], "stay@seaside.example");
+    assert_eq!(saved["input"]["cancellationDays"], 1);
+    assert_eq!(saved["input"]["cancellationTime"], "18:00");
+    assert_eq!(saved["input"]["images"][0]["publicationId"], "pub1");
+    assert_eq!(saved["input"]["images"][0]["alt"], "Pool");
+    assert_eq!(saved["input"]["roomContent"][0]["typeId"], "rt1");
+    assert_eq!(saved["input"]["roomContent"][0]["description"], "Sea view king");
+    assert_eq!(saved["input"]["roomContent"][0]["sizeSqm"], 42.5);
+    assert_eq!(saved["input"]["rateIds"][0], "rate1");
+
+    let mut long_intro = booking_save();
+    if let SectionAction::BookingSave { description, .. } = &mut long_intro {
+        *description = "d".repeat(2500);
+    }
+    assert!(build_section_command("prop1", 1, None, &intent("", long_intro)).is_ok());
+
+    let rejects = |action: SectionAction| {
+        assert!(matches!(
+            build_section_command("prop1", 1, None, &intent("", action)),
+            Err(PmsError::Invalid(_))
+        ));
+    };
+    let mut empty_desc = booking_save();
+    if let SectionAction::BookingSave { description, .. } = &mut empty_desc {
+        description.clear();
+    }
+    rejects(empty_desc);
+    let mut long_address = booking_save();
+    if let SectionAction::BookingSave { address, .. } = &mut long_address {
+        *address = "a".repeat(501);
+    }
+    rejects(long_address);
+    let mut bad_email = booking_save();
+    if let SectionAction::BookingSave { contact_email, .. } = &mut bad_email {
+        *contact_email = "not-an-email".to_owned();
+    }
+    rejects(bad_email);
+    let mut long_phone = booking_save();
+    if let SectionAction::BookingSave { contact_phone, .. } = &mut long_phone {
+        *contact_phone = "1".repeat(81);
+    }
+    rejects(long_phone);
+    for days in [-1, 366] {
+        let mut bad_days = booking_save();
+        if let SectionAction::BookingSave { cancellation_days, .. } = &mut bad_days {
+            *cancellation_days = days;
+        }
+        rejects(bad_days);
+    }
+    for time in ["24:00", "18:60", "18:5", "6pm"] {
+        let mut bad_time = booking_save();
+        if let SectionAction::BookingSave { cancellation_time, .. } = &mut bad_time {
+            *cancellation_time = time.to_owned();
+        }
+        rejects(bad_time);
+    }
+    let mut many_images = booking_save();
+    if let SectionAction::BookingSave { images, .. } = &mut many_images {
+        *images = (0..13)
+            .map(|index| BookingImage {
+                publication_id: format!("pub{index}"),
+                alt: "Alt".to_owned(),
+            })
+            .collect();
+    }
+    rejects(many_images);
+    let mut blank_alt = booking_save();
+    if let SectionAction::BookingSave { images, .. } = &mut blank_alt {
+        images[0].alt = "  ".to_owned();
+    }
+    rejects(blank_alt);
+    let mut empty_room_desc = booking_save();
+    if let SectionAction::BookingSave { room_content, .. } = &mut empty_room_desc {
+        room_content[0].description = String::new();
+    }
+    rejects(empty_room_desc);
+    let mut long_beds = booking_save();
+    if let SectionAction::BookingSave { room_content, .. } = &mut long_beds {
+        room_content[0].beds = Some("b".repeat(201));
+    }
+    rejects(long_beds);
+    for size in [0.0, -1.0, 10_001.0, f64::NAN] {
+        let mut bad_size = booking_save();
+        if let SectionAction::BookingSave { room_content, .. } = &mut bad_size {
+            room_content[0].size_sqm = Some(size);
+        }
+        rejects(bad_size);
+    }
+    let mut bad_rate = booking_save();
+    if let SectionAction::BookingSave { rate_ids, .. } = &mut bad_rate {
+        rate_ids[0] = String::new();
+    }
+    rejects(bad_rate);
+    let mut many_rates = booking_save();
+    if let SectionAction::BookingSave { rate_ids, .. } = &mut many_rates {
+        *rate_ids = (0..201).map(|index| format!("rate{index}")).collect();
+    }
+    rejects(many_rates);
+}
+
+#[test]
+fn booking_helpers_filter_and_include() {
+    let rates = vec![
+        RateOption {
+            id: "rate1".to_owned(),
+            name: "Best flexible".to_owned(),
+            type_id: "rt1".to_owned(),
+            active: true,
+        },
+        RateOption {
+            id: "rate2".to_owned(),
+            name: "Company".to_owned(),
+            type_id: "rt2".to_owned(),
+            active: true,
+        },
+    ];
+    let markets = vec![
+        ("rate1".to_owned(), "public".to_owned()),
+        ("rate2".to_owned(), "company".to_owned()),
+    ];
+    let public = public_rates(&rates, &markets);
+    assert_eq!(public.len(), 1);
+    assert_eq!(public[0].id, "rate1");
+
+    let booking = BookingSettings {
+        room_content: vec![BookingRoomContent {
+            type_id: "rt1".to_owned(),
+            description: "Stored".to_owned(),
+            images: vec![BookingImage {
+                publication_id: "pub9".to_owned(),
+                alt: "Room".to_owned(),
+            }],
+            beds: None,
+            size_sqm: None,
+            amenities: None,
+        }],
+        ..BookingSettings::default()
+    };
+    let types = vec![
+        RoomTypeOption {
+            id: "rt1".to_owned(),
+            name: "Deluxe".to_owned(),
+            capacity: 2,
+        },
+        RoomTypeOption {
+            id: "rt2".to_owned(),
+            name: "Twin".to_owned(),
+            capacity: 2,
+        },
+    ];
+    let drafts = booking_room_drafts(&booking, &types);
+    assert_eq!(drafts[0].description, "Stored");
+    assert!(drafts[1].description.is_empty());
+
+    let kept = booking_room_content(&booking, &drafts, &rates, &[]).expect("stored kept");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].images[0].publication_id, "pub9");
+
+    let mut drafts = drafts;
+    drafts[1].description = "New twin".to_owned();
+    let both = booking_room_content(&booking, &drafts, &rates, &["rate1".to_owned()])
+        .expect("stored plus selected");
+    assert_eq!(both.len(), 1);
+    let both = booking_room_content(&booking, &drafts, &rates, &["rate2".to_owned()])
+        .expect("stored plus company type still by rate id");
+    assert_eq!(both.len(), 2);
+
+    let mut bad_size = booking_room_drafts(&booking, &types);
+    bad_size[0].size_text = "huge".to_owned();
+    assert!(booking_room_content(&booking, &bad_size, &rates, &[]).is_err());
+}
+
+fn booking_body() -> String {
+    r#"{"data":{"properties":[],"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB","taxBps":700,"serviceBps":1000,"booking":{"published":true,"description":"Beach hotel","address":"1 Shore Road","contactEmail":"stay@seaside.example","contactPhone":"021234567","cancellationDays":2,"cancellationTime":"18:00","images":[{"publicationId":"pub1","alt":"Pool"}],"roomContent":[{"typeId":"rt1","description":"Sea view king","beds":"King","sizeSqm":42.5,"amenities":"Wi-Fi"}],"rateIds":["rate1","rate1"]}}},"records":[{"id":"rt1","kind":"room_type","version":2,"updatedAt":100,"data":{"name":"Deluxe King","capacity":3,"amenities":"Sea view"}},{"id":"rate1","kind":"rate","version":2,"updatedAt":100,"data":{"name":"Best flexible","typeId":"rt1","market":"public","active":true}}]},"defaultDate":"2026-01-01","permissions":["pms.configure"],"userId":"u1"},"context":{}}"#.to_owned()
+}
+
+#[test]
+fn http_booking_settings_parse_and_save() {
+    let rec = RouteRec::new(&booking_body());
+    let port = http(rec.clone());
+    let page = run(port.get_booking_settings(None)).expect("booking parse");
+    let booking = page.booking;
+    assert!(booking.published);
+    assert_eq!(booking.description, "Beach hotel");
+    assert_eq!(booking.cancellation_days, 2);
+    assert_eq!(booking.images[0].publication_id, "pub1");
+    assert_eq!(booking.room_content[0].size_sqm, Some(42.5));
+    assert_eq!(booking.rate_ids, vec!["rate1".to_owned()]);
+    assert_eq!(
+        page.rate_markets,
+        vec![("rate1".to_owned(), "public".to_owned())]
+    );
+
+    let rec = RouteRec::new(&booking_body());
+    let mut save_rec = rec.clone();
+    save_rec.receipt_id = "prop1".to_owned();
+    let port = http(save_rec.clone());
+    run(port.section_action(&intent("", booking_save()))).expect("booking save post");
+    let calls = save_rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].1.contains("view=setup"), "{}", calls[0].1);
+    assert!(calls[1].0.contains(r#""operation":"booking.save""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""contactEmail":"stay@seaside.example""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""sizeSqm":42.5"#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    let _ = rec;
+
+    let rec = RouteRec::denied(&booking_body());
+    let port = http(rec);
+    let err = run(port.section_action(&intent("", booking_save()))).expect_err("must deny");
+    assert_eq!(err, PmsError::Forbidden);
+
+    let rec = RouteRec::new(&booking_body());
+    let mut wrong_rec = rec.clone();
+    wrong_rec.receipt_id = "other".to_owned();
+    let port = http(wrong_rec);
+    let err = run(port.section_action(&intent("", booking_save()))).expect_err("bad receipt");
+    assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
 }

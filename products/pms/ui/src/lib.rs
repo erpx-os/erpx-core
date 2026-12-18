@@ -17,7 +17,8 @@ pub mod screens;
 
 pub use booking::{ChangeCommand, ChangeReceipt};
 pub use port::{
-    ACCOUNT_KEYS, ACCOUNT_STATUSES, AccountFilter, BookingReadiness, CashierPage, ChannelReport,
+    ACCOUNT_KEYS, ACCOUNT_STATUSES, AccountFilter, BookingImage, BookingReadiness,
+    BookingRoomContent, BookingSettings, BookingSettingsPage, CashierPage, ChannelReport,
     Credit, CreditPage, PartyOption,
     DayControls, Document, Entry, FinanceBalances, Folio, Guest, GuestAccount, GuestAccountDetail,
     GuestAccountPage, GuestFilter, GuestOption, GuestPage, HousekeepingPage, HttpPmsPort,
@@ -34,7 +35,7 @@ pub use port::{
     MAX_CASH_MOVE_MINOR, MAX_CREDIT_LIMIT_MINOR, MAX_QUANTITY, MAX_REPORT_PAGE,
     build_section_command, build_stay_command,
     can_accounting_approve, can_accounting_prepare, can_approve, can_assign_room, can_audit,
-    can_block, can_booking_fees_approve, can_booking_fees_prepare, can_cancel, can_cashier,
+    can_block, can_booking_fees_approve, can_booking_fees_prepare, can_booking_save, can_cancel, can_cashier,
     can_charge_add, can_check_in, can_checkout, can_change_guest, can_configure,
     can_account_close, can_account_create, can_account_merge, can_account_rename,
     can_apply_deposit, can_document_view, can_entry_transfer,
@@ -53,9 +54,9 @@ pub use port::{
     parse_signed_minor, prev_cursor, valid_range,
 };
 pub use screens::{
-    Cashier, DocumentRecord, GuestAccounts, Guests, Housekeeping, Inventory, NightAudit, PmsHome,
-    RESERVATION_SOURCES, Reports, ReservationRecord, Reservations, RoomList, RoomRecord, Settings,
-    StayList, StayRecord, Today, approved_credits, credit_row, credit_rows, credit_state_label,
-    party_label, requested_credits, route_account_label, route_account_options,
-    transferable_entries,
+    BookingRoomDraft, Cashier, DocumentRecord, GuestAccounts, Guests, Housekeeping, Inventory,
+    NightAudit, PmsHome, RESERVATION_SOURCES, Reports, ReservationRecord, Reservations, RoomList,
+    RoomRecord, Settings, StayList, StayRecord, Today, approved_credits, booking_room_content,
+    booking_room_drafts, credit_row, credit_rows, credit_state_label, party_label, public_rates,
+    requested_credits, route_account_label, route_account_options, transferable_entries,
 };

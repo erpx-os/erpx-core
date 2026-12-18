@@ -13,10 +13,12 @@ use crate::port::{
     PropertySettings, RangeReport, RateOption, ReportEntriesFilter, ReportEntry, ReportFilter,
     Reservation, ReservationDetail, ReservationFilter, ReservationGuestInput,
     ReservationLineInput, ReservationPage, ROOM_STATUSES, Room, RoomFilter, RoomPage,
+    BookingReadiness, BookingRoomContent, BookingSettings,
     SERVICE_STATES, SectionAction, SectionIntent, ServiceRequest, SettingsPage, Shift,
     StaffOption, STAY_STATUSES, Stay, StayAction, StayFilter, StayIntent, StayPage, Task,
     TodayView, can_accounting_approve, can_accounting_prepare, can_approve, can_assign_room,
     can_apply_deposit, can_audit, can_block, can_booking_fees_approve, can_booking_fees_prepare,
+    can_booking_save,
     can_cancel, can_cashier, can_charge_add, can_check_in, can_checkout, can_change_guest,
     can_credit_apply, can_credit_decide, can_credit_request,
     can_edit_request,
@@ -1217,6 +1219,26 @@ fn held_section_line(action: &SectionAction) -> String {
         }
         SectionAction::OnlineAccountingApprove => {
             "the original online accounting approval".to_owned()
+        }
+        SectionAction::BookingSave {
+            published,
+            rate_ids,
+            room_content,
+            ..
+        } => {
+            if *published {
+                format!(
+                    "the original publishing of the booking website with {} public rate(s) and {} room description(s)",
+                    rate_ids.len(),
+                    room_content.len()
+                )
+            } else {
+                format!(
+                    "the original save of booking website settings with {} public rate(s) and {} room description(s)",
+                    rate_ids.len(),
+                    room_content.len()
+                )
+            }
         }
     }
 }
@@ -8629,6 +8651,107 @@ pub fn setup_counts_line(page: &SettingsPage) -> String {
     )
 }
 
+pub fn public_rates(rates: &[RateOption], markets: &[(String, String)]) -> Vec<RateOption> {
+    rates
+        .iter()
+        .filter(|rate| {
+            markets
+                .iter()
+                .any(|(id, market)| id == &rate.id && market == "public")
+        })
+        .cloned()
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookingRoomDraft {
+    pub type_id: String,
+    pub name: String,
+    pub description: String,
+    pub beds: String,
+    pub size_text: String,
+    pub amenities: String,
+}
+
+pub fn booking_room_drafts(
+    booking: &BookingSettings,
+    room_types: &[RoomTypeOption],
+) -> Vec<BookingRoomDraft> {
+    room_types
+        .iter()
+        .map(|room_type| {
+            let stored = booking
+                .room_content
+                .iter()
+                .find(|entry| entry.type_id == room_type.id);
+            BookingRoomDraft {
+                type_id: room_type.id.clone(),
+                name: room_type.name.clone(),
+                description: stored.map(|entry| entry.description.clone()).unwrap_or_default(),
+                beds: stored
+                    .and_then(|entry| entry.beds.clone())
+                    .unwrap_or_default(),
+                size_text: stored
+                    .and_then(|entry| entry.size_sqm)
+                    .map(|size| size.to_string())
+                    .unwrap_or_default(),
+                amenities: stored
+                    .and_then(|entry| entry.amenities.clone())
+                    .unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+pub fn booking_room_content(
+    booking: &BookingSettings,
+    drafts: &[BookingRoomDraft],
+    rates: &[RateOption],
+    rate_ids: &[String],
+) -> Result<Vec<BookingRoomContent>, String> {
+    let mut selected_types: Vec<String> = Vec::new();
+    for rate in rates {
+        if rate_ids.iter().any(|id| id == &rate.id)
+            && !selected_types.iter().any(|id| id == &rate.type_id)
+        {
+            selected_types.push(rate.type_id.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for draft in drafts {
+        let stored = booking
+            .room_content
+            .iter()
+            .find(|entry| entry.type_id == draft.type_id);
+        if stored.is_none() && !selected_types.iter().any(|id| id == &draft.type_id) {
+            continue;
+        }
+        let size_text = draft.size_text.trim();
+        let size_sqm = if size_text.is_empty() {
+            None
+        } else {
+            match size_text.parse::<f64>() {
+                Ok(size) if size.is_finite() && size > 0.0 && size <= 10_000.0 => Some(size),
+                _ => {
+                    return Err(format!(
+                        "Room size for {} must be above zero and at most 10000 square metres.",
+                        draft.name
+                    ))
+                }
+            }
+        };
+        out.push(BookingRoomContent {
+            type_id: draft.type_id.clone(),
+            description: draft.description.clone(),
+            images: stored.map(|entry| entry.images.clone()).unwrap_or_default(),
+            beds: Some(draft.beds.clone()),
+            size_sqm,
+            amenities: Some(draft.amenities.clone()),
+        });
+    }
+    Ok(out)
+}
+
 fn property_detail(property: &PropertySettings) -> Element {
     rsx! {
         dl { class: "pms-fields",
@@ -8652,7 +8775,14 @@ pub fn Settings(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let setup = use_resource(move || {
         let p = first.clone();
-        async move { p.get_settings(None).await }
+        async move {
+            let page = p.get_settings(None).await?;
+            let booking = match &page.property {
+                Some(property) => p.get_booking_settings(Some(&property.id)).await.ok(),
+                None => None,
+            };
+            Ok((page, booking))
+        }
     });
     let got = setup.read();
     let retry = Callback::new(move |_: ()| {
@@ -8679,14 +8809,19 @@ pub fn Settings(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                     }
                 },
                 View::Ready(page) => rsx! {
-                    {settings_body(port.clone(), (*page).clone(), refresh)}
+                    {settings_body(port.clone(), page.0.clone(), page.1.clone(), refresh)}
                 },
             }
         }
     }
 }
 
-fn settings_body(port: Arc<dyn PmsPort>, page: SettingsPage, refresh: Callback<()>) -> Element {
+fn settings_body(
+    port: Arc<dyn PmsPort>,
+    page: SettingsPage,
+    booking_page: Option<crate::port::BookingSettingsPage>,
+    refresh: Callback<()>,
+) -> Element {
     let permissions = page.permissions.clone();
     let hotels = property_rows(&page);
     let ready_line = readiness_line(&page);
@@ -8743,6 +8878,7 @@ fn settings_body(port: Arc<dyn PmsPort>, page: SettingsPage, refresh: Callback<(
             let room_type_ok = can_room_type_save(&permissions, &state);
             let rate_ok = can_rate_save(&permissions, &state);
             let calendar_ok = can_rate_calendar(&permissions, &state);
+            let booking_ok = can_booking_save(&permissions, &state);
             rsx! {
                 section { class: "pms-card", aria_label: "Hotel setup",
                     h2 { class: "pms-h2", "Hotel setup" }
@@ -8803,6 +8939,19 @@ fn settings_body(port: Arc<dyn PmsPort>, page: SettingsPage, refresh: Callback<(
                 section { class: "pms-card", aria_label: "Online accounting",
                     {OnlineAccountingForm(port.clone(), online_prepare_ok, online_approve_ok, refresh.clone())}
                 }
+                section { class: "pms-card", aria_label: "Booking website",
+                    match &booking_page {
+                        Some(booking_page) => rsx! {
+                            {BookingSettingsForm(port.clone(), booking_page.clone(), page.room_types.clone(), page.rates.clone(), page.booking_readiness.clone(), booking_ok, refresh.clone())}
+                        },
+                        None => rsx! {
+                            div { class: "pms-actions",
+                                h3 { class: "pms-h3", "Guest booking website" }
+                                p { class: "pms-muted", "Booking website settings are not available in this view yet." }
+                            }
+                        },
+                    }
+                }
                 section { class: "pms-card", aria_label: "Room types",
                     h2 { class: "pms-h2", "Room types" }
                     {RoomTypeForm(port.clone(), None, room_type_ok, refresh.clone())}
@@ -8825,6 +8974,215 @@ fn settings_body(port: Arc<dyn PmsPort>, page: SettingsPage, refresh: Callback<(
             }
         }
     }
+}
+
+#[allow(non_snake_case)]
+fn BookingSettingsForm(
+    port: Arc<dyn PmsPort>,
+    booking_page: crate::port::BookingSettingsPage,
+    room_types: Vec<RoomTypeOption>,
+    rates: Vec<RateOption>,
+    readiness: BookingReadiness,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let booking = booking_page.booking.clone();
+    let markets = booking_page.rate_markets.clone();
+    let mut d_published = use_signal(|| booking.published);
+    let mut d_description = use_signal(|| booking.description.clone());
+    let mut d_address = use_signal(|| booking.address.clone());
+    let mut d_email = use_signal(|| booking.contact_email.clone());
+    let mut d_phone = use_signal(|| booking.contact_phone.clone());
+    let mut d_days = use_signal(|| booking.cancellation_days.to_string());
+    let mut d_time = use_signal(|| {
+        if booking.cancellation_time.trim().is_empty() {
+            "18:00".to_owned()
+        } else {
+            booking.cancellation_time.clone()
+        }
+    });
+    let mut d_rates = use_signal(|| booking.rate_ids.clone());
+    let mut d_rooms = use_signal(|| booking_room_drafts(&booking, &room_types));
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let published_now = *d_published.read();
+    let description_now = d_description.read().clone();
+    let address_now = d_address.read().clone();
+    let email_now = d_email.read().clone();
+    let phone_now = d_phone.read().clone();
+    let days_now = d_days.read().clone();
+    let time_now = d_time.read().clone();
+    let selected_now = d_rates.read().clone();
+    let rooms_now = d_rooms.read().clone();
+    let public = public_rates(&rates, &markets);
+    let hotel_images = booking
+        .images
+        .iter()
+        .map(|image| image.alt.clone())
+        .collect::<Vec<String>>()
+        .join(", ");
+    let ready = |label: &str, ok: bool| {
+        if ok {
+            format!("{label}: Ready")
+        } else {
+            format!("{label}: Needs setup")
+        }
+    };
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Guest booking website" }
+            p { class: "pms-muted", "Only the selected public rates and room descriptions below are visible to guests. New hotels start unpublished." }
+            if !allowed {
+                p { class: "pms-muted", "Booking website settings need the configure permission while the hotel is open or in setup." }
+            }
+            div { class: "pms-form",
+                label { class: "pms-form-field", for: "pms-booking-desc",
+                    "Hotel introduction"
+                    textarea {
+                        id: "pms-booking-desc",
+                        class: "pms-input",
+                        value: "{description_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_description.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-booking-address",
+                    "Public address"
+                    input { id: "pms-booking-address", class: "pms-input", r#type: "text", value: "{address_now}", disabled: state.locked || !allowed, oninput: move |event| d_address.set(event.value()) }
+                }
+                label { class: "pms-form-field", for: "pms-booking-email",
+                    "Guest contact email"
+                    input { id: "pms-booking-email", class: "pms-input", r#type: "email", value: "{email_now}", disabled: state.locked || !allowed, oninput: move |event| d_email.set(event.value()) }
+                }
+                label { class: "pms-form-field", for: "pms-booking-phone",
+                    "Guest contact phone"
+                    input { id: "pms-booking-phone", class: "pms-input", r#type: "text", value: "{phone_now}", disabled: state.locked || !allowed, oninput: move |event| d_phone.set(event.value()) }
+                }
+                label { class: "pms-form-field", for: "pms-booking-days",
+                    "Free cancellation days before arrival"
+                    input { id: "pms-booking-days", class: "pms-input", r#type: "text", inputmode: "numeric", value: "{days_now}", disabled: state.locked || !allowed, oninput: move |event| d_days.set(event.value()) }
+                }
+                label { class: "pms-form-field", for: "pms-booking-time",
+                    "Cancellation deadline in hotel timezone"
+                    input { id: "pms-booking-time", class: "pms-input", r#type: "time", value: "{time_now}", disabled: state.locked || !allowed, oninput: move |event| d_time.set(event.value()) }
+                }
+            }
+            if hotel_images.is_empty() {
+                p { class: "pms-muted", "No approved hotel images are saved with the booking website yet." }
+            } else {
+                p { class: "pms-muted", "Saved hotel images: {hotel_images}" }
+            }
+            h4 { class: "pms-h4", "Public rates" }
+            if public.is_empty() {
+                p { class: "pms-muted", "No public rates are set up yet. Add a rate with the public market before publishing." }
+            }
+            for rate in public.clone() {
+                label { key: "booking-rate-{rate.id}", class: "pms-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: selected_now.iter().any(|id| id == &rate.id),
+                        disabled: state.locked || !allowed,
+                        onchange: {
+                            let rate_id = rate.id.clone();
+                            move |event: FormEvent| {
+                                let checked = event.checked();
+                                let mut picked = d_rates.write();
+                                if checked {
+                                    if !picked.iter().any(|id| id == &rate_id) {
+                                        picked.push(rate_id.clone());
+                                    }
+                                } else {
+                                    picked.retain(|id| id != &rate_id);
+                                }
+                            }
+                        },
+                    }
+                    " {rate.name} · {room_type_name(&room_types, &rate.type_id)}"
+                }
+            }
+            h4 { class: "pms-h4", "Room descriptions" }
+            if rooms_now.is_empty() {
+                p { class: "pms-muted", "No room types are set up yet." }
+            }
+            for (index, draft) in rooms_now.iter().enumerate() {
+                div { key: "booking-room-{draft.type_id}", class: "pms-action-form",
+                    label { class: "pms-form-field", for: format!("pms-booking-room-{index}"),
+                        "{draft.name}"
+                        textarea {
+                            id: format!("pms-booking-room-{index}"),
+                            class: "pms-input",
+                            value: "{draft.description}",
+                            disabled: state.locked || !allowed,
+                            oninput: {
+                                let i = index;
+                                move |event: FormEvent| d_rooms.write()[i].description = event.value()
+                            },
+                        }
+                    }
+                    label { class: "pms-form-field", for: format!("pms-booking-beds-{index}"),
+                        "Bed configuration"
+                        input { id: format!("pms-booking-beds-{index}"), class: "pms-input", r#type: "text", value: "{draft.beds}", disabled: state.locked || !allowed, oninput: { let i = index; move |event: FormEvent| d_rooms.write()[i].beds = event.value() } }
+                    }
+                    label { class: "pms-form-field", for: format!("pms-booking-size-{index}"),
+                        "Room size (m²)"
+                        input { id: format!("pms-booking-size-{index}"), class: "pms-input", r#type: "text", inputmode: "decimal", value: "{draft.size_text}", disabled: state.locked || !allowed, oninput: { let i = index; move |event: FormEvent| d_rooms.write()[i].size_text = event.value() } }
+                    }
+                    label { class: "pms-form-field", for: format!("pms-booking-amenities-{index}"),
+                        "Amenities"
+                        input { id: format!("pms-booking-amenities-{index}"), class: "pms-input", r#type: "text", value: "{draft.amenities}", disabled: state.locked || !allowed, oninput: { let i = index; move |event: FormEvent| d_rooms.write()[i].amenities = event.value() } }
+                    }
+                }
+            }
+            label { class: "pms-check",
+                input {
+                    r#type: "checkbox",
+                    checked: published_now,
+                    disabled: state.locked || !allowed,
+                    onchange: move |event| d_published.set(event.checked()),
+                }
+                " Publish this hotel for online booking"
+            }
+            p { class: "pms-muted", "{ready(\"Booking email\", readiness.email)} · {ready(\"Finance setup\", readiness.accounting)} · {ready(\"Online accounting\", readiness.online_accounting)} · {ready(\"Cancellation fees\", readiness.fees)} · {ready(\"Company Connect\", readiness.connect)}" }
+            p { class: "pms-muted", "Publishing needs an open hotel, selected public rates, a description for every published room type and configured email delivery." }
+            button {
+                class: "pms-btn",
+                disabled: state.submitting || state.uncertain || !allowed,
+                onclick: move |_| {
+                    let days: i64 = d_days.read().trim().parse().unwrap_or(-1);
+                    if !(0..=365).contains(&days) {
+                        sub.validation.set(Some("Free cancellation days must be a whole number from 0 to 365.".to_owned()));
+                    } else {
+                        match booking_room_content(&booking, &d_rooms.read(), &rates, &d_rates.read()) {
+                            Err(message) => sub.validation.set(Some(message)),
+                            Ok(room_content) => sub.queue.call((String::new(), SectionAction::BookingSave {
+                                published: *d_published.read(),
+                                description: d_description.read().clone(),
+                                address: d_address.read().clone(),
+                                contact_email: d_email.read().clone(),
+                                contact_phone: d_phone.read().clone(),
+                                cancellation_days: days,
+                                cancellation_time: d_time.read().clone(),
+                                images: booking.images.clone(),
+                                room_content,
+                                rate_ids: d_rates.read().clone(),
+                            })),
+                        }
+                    }
+                },
+                if state.submitting { "Working…" } else { "Save booking website settings" }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+fn room_type_name(room_types: &[RoomTypeOption], type_id: &str) -> String {
+    room_types
+        .iter()
+        .find(|room_type| room_type.id == type_id)
+        .map(|room_type| room_type.name.clone())
+        .unwrap_or_else(|| type_id.to_owned())
 }
 
 #[allow(non_snake_case)]
