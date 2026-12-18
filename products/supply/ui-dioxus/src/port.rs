@@ -58,6 +58,37 @@ pub struct BillDecisionReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureReceiptRef {
+    pub fulfillment_id: String,
+    pub expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillCaptureLine {
+    pub fulfillment_line_id: String,
+    pub quantity: String,
+    pub price: String,
+    pub tax_bps: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillCaptureInput {
+    pub receipts: Vec<CaptureReceiptRef>,
+    pub reference: String,
+    pub invoice_date: String,
+    pub due_date: String,
+    pub evidence: String,
+    pub lines: Vec<BillCaptureLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillCaptureReceipt {
+    pub id: String,
+    pub version: i64,
+    pub receipt_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RfqPage {
     pub items: Vec<Rfq>,
 }
@@ -609,6 +640,17 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "deciding supplier bills is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn capture_bill<'a>(
+        &'a self,
+        _input: &'a BillCaptureInput,
+        _key: &'a str,
+    ) -> Fut<'a, BillCaptureReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "capturing supplier bills is not supported by this port".to_owned(),
             ))
         })
     }
@@ -1439,6 +1481,133 @@ fn decide_receipt_of(
         id: rid,
         version,
         status,
+    })
+}
+
+fn valid_price_shape(value: &str) -> bool {
+    let (head, tail) = match value.split_once('.') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (value, None),
+    };
+    !head.is_empty()
+        && head.len() <= 12
+        && head.bytes().all(|byte| byte.is_ascii_digit())
+        && tail.is_none_or(|fraction| {
+            !fraction.is_empty()
+                && fraction.len() <= 2
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn capture_body(input: &BillCaptureInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !(1..=50).contains(&input.receipts.len()) {
+        return Err(invalid("Add between 1 and 50 goods receipts."));
+    }
+    let mut seen_receipts: Vec<&str> = Vec::with_capacity(input.receipts.len());
+    let mut receipts = Vec::with_capacity(input.receipts.len());
+    for receipt in &input.receipts {
+        if !valid_match_id(&receipt.fulfillment_id) {
+            return Err(invalid("Each goods receipt needs an id."));
+        }
+        if !(1..=MAX_SAFE).contains(&receipt.expected_version) {
+            return Err(invalid(
+                "Refresh each goods receipt before capturing the bill.",
+            ));
+        }
+        if seen_receipts.contains(&receipt.fulfillment_id.as_str()) {
+            return Err(invalid("Select each goods receipt once."));
+        }
+        seen_receipts.push(receipt.fulfillment_id.as_str());
+        receipts.push(serde_json::json!({
+            "fulfillmentId": receipt.fulfillment_id,
+            "expectedVersion": receipt.expected_version,
+        }));
+    }
+    let reference = input.reference.trim();
+    if !(2..=160).contains(&reference.chars().count()) {
+        return Err(invalid(
+            "Invoice reference needs between 2 and 160 characters.",
+        ));
+    }
+    if !valid_date(&input.invoice_date) || !valid_date(&input.due_date) {
+        return Err(invalid("Choose valid invoice and due dates."));
+    }
+    let evidence =
+        text_ok(&input.evidence).ok_or_else(|| invalid("Evidence needs at least 3 characters."))?;
+    if !(1..=200).contains(&input.lines.len()) {
+        return Err(invalid("Add between 1 and 200 bill lines."));
+    }
+    let mut seen_lines: Vec<&str> = Vec::with_capacity(input.lines.len());
+    let mut lines = Vec::with_capacity(input.lines.len());
+    for line in &input.lines {
+        if !valid_match_id(&line.fulfillment_line_id) {
+            return Err(invalid("Each line needs a receipt line."));
+        }
+        if seen_lines.contains(&line.fulfillment_line_id.as_str()) {
+            return Err(invalid("Match each receipt line once."));
+        }
+        seen_lines.push(line.fulfillment_line_id.as_str());
+        if !valid_quantity_shape(&line.quantity)
+            || !line
+                .quantity
+                .bytes()
+                .any(|byte| (b'1'..=b'9').contains(&byte))
+        {
+            return Err(invalid(
+                "Quantity must be a positive number with up to 3 decimal places.",
+            ));
+        }
+        if !valid_price_shape(&line.price) {
+            return Err(invalid(
+                "Price must be a number with up to 2 decimal places.",
+            ));
+        }
+        if !(0..=10_000).contains(&line.tax_bps) {
+            return Err(invalid(
+                "Tax rate must be between 0 and 10,000 basis points.",
+            ));
+        }
+        lines.push(serde_json::json!({
+            "fulfillmentLineId": line.fulfillment_line_id,
+            "quantity": line.quantity,
+            "price": line.price,
+            "taxBps": line.tax_bps,
+        }));
+    }
+    Ok(serde_json::json!({
+        "receipts": receipts,
+        "reference": reference,
+        "invoiceDate": input.invoice_date,
+        "dueDate": input.due_date,
+        "evidence": evidence,
+        "lines": lines,
+    })
+    .to_string())
+}
+
+fn capture_receipt_of(
+    data: &Value,
+    key: &str,
+    input: &BillCaptureInput,
+) -> Result<BillCaptureReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed supplier bill capture receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let receipt_count = req_minor(data, "receiptCount").ok_or_else(bad)?;
+    if rid != format!("bill-match-{key}")
+        || version != 1
+        || receipt_count != input.receipts.len() as i64
+    {
+        return Err(bad());
+    }
+    Ok(BillCaptureReceipt {
+        id: rid,
+        version,
+        receipt_count,
     })
 }
 
@@ -2786,6 +2955,21 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let reply = self.post(&suffix, &body, &key)?;
             let data = data_of(&reply.body)?;
             decide_receipt_of(&data, &id, &input)
+        })
+    }
+
+    fn capture_bill<'a>(
+        &'a self,
+        input: &'a BillCaptureInput,
+        key: &'a str,
+    ) -> Fut<'a, BillCaptureReceipt> {
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let body = capture_body(&input, &key)?;
+            let reply = self.post("/supplier-bills/capture", &body, &key)?;
+            let data = data_of(&reply.body)?;
+            capture_receipt_of(&data, &key, &input)
         })
     }
 

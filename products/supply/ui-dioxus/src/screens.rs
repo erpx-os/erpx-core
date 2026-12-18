@@ -3,7 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Availability, Bill, BillAccount, BillDecisionInput, BillDetail, BillPage, CountStockOption,
+    Availability, Bill, BillAccount, BillCaptureInput, BillCaptureLine, BillDecisionInput,
+    BillDetail, BillPage, CaptureReceiptRef, CountStockOption,
     Movement, PromiseDetail, PromiseLine, PromiseReceipt, PromiseRecordInput, PromiseRecordLine,
     Rfq, RfqActInput, RfqCreateInput, RfqCreateLine, RfqDetail, RfqDetailLine, RfqOfferInput,
     RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
@@ -495,6 +496,135 @@ fn mint_bill_key(attempt: u64) -> Option<String> {
         return None;
     }
     Some(format!("supply-bill-{nonce}-{attempt}"))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillCaptureLineDraft {
+    pub fulfillment_line_id: String,
+    pub quantity: String,
+    pub price: String,
+    pub tax_bps: String,
+}
+
+impl BillCaptureLineDraft {
+    pub fn empty() -> Self {
+        Self {
+            fulfillment_line_id: String::new(),
+            quantity: String::new(),
+            price: String::new(),
+            tax_bps: String::new(),
+        }
+    }
+}
+
+pub fn capture_input(
+    reference: &str,
+    invoice_date: &str,
+    due_date: &str,
+    evidence: &str,
+    receipts: &[(String, String)],
+    lines: &[BillCaptureLineDraft],
+) -> BillCaptureInput {
+    BillCaptureInput {
+        receipts: receipts
+            .iter()
+            .map(|(fulfillment_id, expected_version)| CaptureReceiptRef {
+                fulfillment_id: fulfillment_id.trim().to_owned(),
+                expected_version: expected_version.trim().parse().unwrap_or(0),
+            })
+            .collect(),
+        reference: reference.trim().to_owned(),
+        invoice_date: invoice_date.trim().to_owned(),
+        due_date: due_date.trim().to_owned(),
+        evidence: evidence.trim().to_owned(),
+        lines: lines
+            .iter()
+            .map(|line| BillCaptureLine {
+                fulfillment_line_id: line.fulfillment_line_id.trim().to_owned(),
+                quantity: line.quantity.trim().to_owned(),
+                price: line.price.trim().to_owned(),
+                tax_bps: line.tax_bps.trim().parse().unwrap_or(-1),
+            })
+            .collect(),
+    }
+}
+
+fn capture_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+pub fn capture_problems(input: &BillCaptureInput) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !(1..=50).contains(&input.receipts.len()) {
+        problems.push("Add between 1 and 50 goods receipts.".to_owned());
+    }
+    let mut seen_receipts: Vec<&str> = Vec::new();
+    for receipt in &input.receipts {
+        if !capture_id_ok(&receipt.fulfillment_id) {
+            problems.push("Each goods receipt needs an id.".to_owned());
+        }
+        if receipt.expected_version < 1 {
+            problems.push("Refresh each goods receipt before capturing the bill.".to_owned());
+        }
+        if seen_receipts.contains(&receipt.fulfillment_id.as_str()) {
+            problems.push("Select each goods receipt once.".to_owned());
+        }
+        seen_receipts.push(receipt.fulfillment_id.as_str());
+    }
+    if !(2..=160).contains(&input.reference.trim().chars().count()) {
+        problems.push("Invoice reference needs between 2 and 160 characters.".to_owned());
+    }
+    if !date_ok(&input.invoice_date) || !date_ok(&input.due_date) {
+        problems.push("Choose valid invoice and due dates.".to_owned());
+    }
+    if !(3..=2000).contains(&input.evidence.trim().chars().count()) {
+        problems.push("Evidence needs at least 3 characters.".to_owned());
+    }
+    if !(1..=200).contains(&input.lines.len()) {
+        problems.push("Add between 1 and 200 bill lines.".to_owned());
+    }
+    let mut seen_lines: Vec<&str> = Vec::new();
+    for line in &input.lines {
+        if !capture_id_ok(&line.fulfillment_line_id) {
+            problems.push("Each line needs a receipt line.".to_owned());
+        }
+        if seen_lines.contains(&line.fulfillment_line_id.as_str()) {
+            problems.push("Match each receipt line once.".to_owned());
+        }
+        seen_lines.push(line.fulfillment_line_id.as_str());
+        if !quantity_ok(&line.quantity)
+            || !line
+                .quantity
+                .bytes()
+                .any(|byte| byte.is_ascii_digit() && byte != b'0')
+        {
+            problems
+                .push("Quantity must be a positive number with up to 3 decimal places.".to_owned());
+        }
+        if !money_ok(&line.price) {
+            problems.push("Price must be a number with up to 2 decimal places.".to_owned());
+        }
+        if !(0..=10_000).contains(&line.tax_bps) {
+            problems.push("Tax rate must be between 0 and 10,000 basis points.".to_owned());
+        }
+    }
+    problems
+}
+
+pub fn capture_replay_held(held: bool, error: Option<&SupplyError>) -> bool {
+    held && error.is_some_and(retryable)
+}
+
+fn mint_capture_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-capture-{nonce}-{attempt}"))
 }
 
 fn mint_key(attempt: u64) -> Option<String> {
@@ -3062,6 +3192,349 @@ pub fn BillDecisionJourney(
                 }
                 if let Some(error) = &decide_error {
                     {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BillCaptureJourney(port: Arc<dyn SupplyPort>, on_captured: Callback<String>) -> Element {
+    let mut draft = use_signal(|| None::<(BillCaptureInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p.capture_bill(&input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut open = use_signal(|| false);
+    let mut reference = use_signal(String::new);
+    let mut invoice_date = use_signal(String::new);
+    let mut due_date = use_signal(String::new);
+    let mut evidence = use_signal(String::new);
+    let mut form_receipts = use_signal(|| vec![(String::new(), String::new())]);
+    let mut form_lines = use_signal(|| vec![BillCaptureLineDraft::empty()]);
+    let got_made = made.read();
+    let captured = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) => Some(receipt.clone()),
+        _ => None,
+    };
+    let capture_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let held = draft.read().is_some();
+    let saving = held && (*got_made).is_none();
+    let replay_held = capture_replay_held(held, capture_error.as_ref());
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            if announced.read().as_deref() != Some(receipt.id.as_str()) {
+                announced.set(Some(receipt.id.clone()));
+                on_captured.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let input = capture_input(
+            &reference.read().clone(),
+            &invoice_date.read().clone(),
+            &due_date.read().clone(),
+            &evidence.read().clone(),
+            &form_receipts.read().clone(),
+            &form_lines.read().clone(),
+        );
+        let found = capture_problems(&input);
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        let held = draft.read().clone();
+        if let Some((held_input, _)) = &held {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_capture_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| {
+        draft.set(None);
+        announced.set(None);
+    });
+    let reference_now = reference.read().clone();
+    let invoice_now = invoice_date.read().clone();
+    let due_now = due_date.read().clone();
+    let evidence_now = evidence.read().clone();
+    let receipts_now = form_receipts.read().clone();
+    let lines_now = form_lines.read().clone();
+    let problems_now = problems.read().clone();
+    let is_open = open.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "Capture supplier bill",
+            div { class: "sup-form-head",
+                h2 { class: "sup-h2", "Capture supplier bill" }
+                button {
+                    class: "sup-btn sup-btn-ghost",
+                    aria_expanded: if is_open { "true" } else { "false" },
+                    onclick: move |_| {
+                        let now = open.read().clone();
+                        open.set(!now);
+                    },
+                    if is_open { "Close form" } else { "New bill" }
+                }
+            }
+            p { class: "sup-muted", "Capturing a bill needs Finance write access for the selected goods receipts in this workspace." }
+            if is_open {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-capture-reference", "Invoice reference" }
+                    input {
+                        id: "sup-capture-reference",
+                        class: "sup-search-input",
+                        r#type: "text",
+                        value: "{reference_now}",
+                        disabled: saving,
+                        placeholder: "Supplier invoice number",
+                        oninput: move |evt| reference.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-capture-invoice-date", "Invoice date" }
+                    input {
+                        id: "sup-capture-invoice-date",
+                        class: "sup-search-input",
+                        r#type: "date",
+                        value: "{invoice_now}",
+                        disabled: saving,
+                        oninput: move |evt| invoice_date.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-capture-due-date", "Due date" }
+                    input {
+                        id: "sup-capture-due-date",
+                        class: "sup-search-input",
+                        r#type: "date",
+                        value: "{due_now}",
+                        disabled: saving,
+                        oninput: move |evt| due_date.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-capture-evidence", "Evidence" }
+                    textarea {
+                        id: "sup-capture-evidence",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{evidence_now}",
+                        disabled: saving,
+                        placeholder: "How was this invoice verified?",
+                        oninput: move |evt| evidence.set(evt.value()),
+                    }
+                }
+                h3 { class: "sup-h3", "Goods receipts" }
+                for (index, receipt) in receipts_now.clone().into_iter().enumerate() {
+                    div { class: "sup-line-row", key: "receipt-{index}",
+                        input {
+                            class: "sup-search-input",
+                            r#type: "text",
+                            value: "{receipt.0}",
+                            disabled: saving,
+                            placeholder: "Goods receipt id",
+                            aria_label: "Goods receipt",
+                            oninput: move |evt| {
+                                let mut next = form_receipts.read().clone();
+                                next[index].0 = evt.value();
+                                form_receipts.set(next);
+                            },
+                        }
+                        input {
+                            class: "sup-search-input",
+                            r#type: "text",
+                            inputmode: "numeric",
+                            value: "{receipt.1}",
+                            disabled: saving,
+                            placeholder: "Receipt version",
+                            aria_label: "Goods receipt version",
+                            oninput: move |evt| {
+                                let mut next = form_receipts.read().clone();
+                                next[index].1 = evt.value();
+                                form_receipts.set(next);
+                            },
+                        }
+                        if receipts_now.len() > 1 {
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                disabled: saving,
+                                aria_label: "Remove goods receipt",
+                                onclick: move |_| {
+                                    let mut next = form_receipts.read().clone();
+                                    next.remove(index);
+                                    form_receipts.set(next);
+                                },
+                                "Remove"
+                            }
+                        }
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        disabled: saving || receipts_now.len() >= 50,
+                        onclick: move |_| {
+                            let mut next = form_receipts.read().clone();
+                            if next.len() < 50 {
+                                next.push((String::new(), String::new()));
+                                form_receipts.set(next);
+                            }
+                        },
+                        "Add goods receipt"
+                    }
+                }
+                h3 { class: "sup-h3", "Bill lines" }
+                for (index, line) in lines_now.clone().into_iter().enumerate() {
+                    div { class: "sup-line-row", key: "line-{index}",
+                        input {
+                            class: "sup-search-input",
+                            r#type: "text",
+                            value: "{line.fulfillment_line_id}",
+                            disabled: saving,
+                            placeholder: "Receipt line id",
+                            aria_label: "Receipt line",
+                            oninput: move |evt| {
+                                let mut next = form_lines.read().clone();
+                                next[index].fulfillment_line_id = evt.value();
+                                form_lines.set(next);
+                            },
+                        }
+                        input {
+                            class: "sup-search-input",
+                            r#type: "text",
+                            inputmode: "decimal",
+                            value: "{line.quantity}",
+                            disabled: saving,
+                            placeholder: "Quantity",
+                            aria_label: "Quantity",
+                            oninput: move |evt| {
+                                let mut next = form_lines.read().clone();
+                                next[index].quantity = evt.value();
+                                form_lines.set(next);
+                            },
+                        }
+                        input {
+                            class: "sup-search-input",
+                            r#type: "text",
+                            inputmode: "decimal",
+                            value: "{line.price}",
+                            disabled: saving,
+                            placeholder: "Price",
+                            aria_label: "Price",
+                            oninput: move |evt| {
+                                let mut next = form_lines.read().clone();
+                                next[index].price = evt.value();
+                                form_lines.set(next);
+                            },
+                        }
+                        input {
+                            class: "sup-search-input",
+                            r#type: "text",
+                            inputmode: "numeric",
+                            value: "{line.tax_bps}",
+                            disabled: saving,
+                            placeholder: "Tax bps",
+                            aria_label: "Tax basis points",
+                            oninput: move |evt| {
+                                let mut next = form_lines.read().clone();
+                                next[index].tax_bps = evt.value();
+                                form_lines.set(next);
+                            },
+                        }
+                        if lines_now.len() > 1 {
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                disabled: saving,
+                                aria_label: "Remove bill line",
+                                onclick: move |_| {
+                                    let mut next = form_lines.read().clone();
+                                    next.remove(index);
+                                    form_lines.set(next);
+                                },
+                                "Remove"
+                            }
+                        }
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        disabled: saving || lines_now.len() >= 200,
+                        onclick: move |_| {
+                            let mut next = form_lines.read().clone();
+                            if next.len() < 200 {
+                                next.push(BillCaptureLineDraft::empty());
+                                form_lines.set(next);
+                            }
+                        },
+                        "Add bill line"
+                    }
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Capturing…" } else { "Capture bill" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Capturing your supplier bill…" }
+                }
+                if let Some(error) = &capture_error {
+                    {fail_block(error, retry_made)}
+                }
+                if let Some(receipt) = &captured {
+                    div { class: "sup-created", role: "status",
+                        p { "Supplier bill captured — {receipt.id} (version {receipt.version})." }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            onclick: move |_| dismiss.call(()),
+                            "Dismiss"
+                        }
+                    }
                 }
             }
         }

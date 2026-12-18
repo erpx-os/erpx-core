@@ -4,7 +4,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_supply_product_ui::port::{
-    Availability, Bill, BillAccount, BillDecisionInput, BillDetail, BillPage, CountProductOption,
+    Availability, Bill, BillAccount, BillCaptureInput, BillCaptureLine, BillDecisionInput,
+    BillDetail, BillPage, CaptureReceiptRef, CountProductOption,
     CountStockOption, CountWarehouseOption, Fut, HttpSupplyPort, PromiseDetail, PromiseLine,
     PromiseOrder, PromiseRecordInput, Rfq, RfqActInput, RfqCreateInput, RfqCreateLine,
     RfqCurrentOffer, RfqDetail, RfqDetailLine, RfqOfferInput, RfqOfferLineInput, RfqPage,
@@ -14,7 +15,8 @@ use erpx_supply_product_ui::port::{
     TransferSaveInput, TransferSaveLine, TransferStockOption, TransferTransitionInput,
 };
 use erpx_supply_product_ui::screens::{
-    CountSaveLineDraft, bill_rows, count_input, count_problems, count_ready, count_save_input,
+    BillCaptureLineDraft, CountSaveLineDraft, bill_rows, capture_input, capture_problems,
+    capture_replay_held, count_input, count_problems, count_ready, count_save_input,
     count_save_problems, count_save_ready, create_input, create_problems, current_offer_options,
     decide_input, decide_problems, decide_ready, decide_replay_held, error_line, money,
     next_count_status, promise_input, promise_problems, promise_ready, promise_replay_held,
@@ -4122,4 +4124,240 @@ fn http_create_transfer_result_unknown_holds_retry_and_server_invalid_releases()
         )
     );
     assert!(!retryable(&err));
+}
+
+fn sample_capture_input() -> BillCaptureInput {
+    capture_input(
+        "INV-900",
+        "2027-01-20",
+        "2027-02-19",
+        "Verified against the goods receipts.",
+        &[
+            ("ful1".to_owned(), "2".to_owned()),
+            ("ful2".to_owned(), "1".to_owned()),
+        ],
+        &[
+            BillCaptureLineDraft {
+                fulfillment_line_id: "fline1".to_owned(),
+                quantity: "12.5".to_owned(),
+                price: "100.00".to_owned(),
+                tax_bps: "700".to_owned(),
+            },
+            BillCaptureLineDraft {
+                fulfillment_line_id: "fline2".to_owned(),
+                quantity: "3".to_owned(),
+                price: "250.5".to_owned(),
+                tax_bps: "0".to_owned(),
+            },
+        ],
+    )
+}
+
+#[test]
+fn http_capture_bill_success_shape_receipt_and_confirmation() {
+    let input = sample_capture_input();
+    assert!(capture_problems(&input).is_empty());
+    let key = "supply-capture-0123456789abcdef0123456789abcdef-1";
+    let rec = Rec::new(
+        200,
+        &format!(
+            r#"{{"data":{{"id":"bill-match-{key}","version":1,"receiptCount":2}}}}"#
+        ),
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.capture_bill(&input, key)).expect("bill capture");
+    assert_eq!(receipt.id, format!("bill-match-{key}"));
+    assert_eq!(receipt.version, 1);
+    assert_eq!(receipt.receipt_count, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/supplier-bills/capture"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["receipts"][0]["fulfillmentId"], "ful1");
+    assert_eq!(body["receipts"][0]["expectedVersion"], 2);
+    assert_eq!(body["receipts"][1]["fulfillmentId"], "ful2");
+    assert_eq!(body["receipts"][1]["expectedVersion"], 1);
+    assert_eq!(body["reference"], "INV-900");
+    assert_eq!(body["invoiceDate"], "2027-01-20");
+    assert_eq!(body["dueDate"], "2027-02-19");
+    assert_eq!(body["evidence"], "Verified against the goods receipts.");
+    assert_eq!(body["lines"][0]["fulfillmentLineId"], "fline1");
+    assert_eq!(body["lines"][0]["quantity"], "12.5");
+    assert_eq!(body["lines"][0]["price"], "100.00");
+    assert_eq!(body["lines"][0]["taxBps"], 700);
+    assert_eq!(body["lines"][1]["fulfillmentLineId"], "fline2");
+    assert_eq!(body["lines"][1]["taxBps"], 0);
+    let confirmation = format!(
+        "Supplier bill captured — {} (version {}).",
+        receipt.id, receipt.version
+    );
+    assert_eq!(
+        confirmation,
+        format!("Supplier bill captured — bill-match-{key} (version 1).")
+    );
+}
+
+#[test]
+fn http_capture_bill_validation_stays_local() {
+    let key = "supply-capture-0123456789abcdef0123456789abcdef-2";
+    let good_line = BillCaptureLine {
+        fulfillment_line_id: "fline1".to_owned(),
+        quantity: "12.5".to_owned(),
+        price: "100.00".to_owned(),
+        tax_bps: 700,
+    };
+    let good_receipt = CaptureReceiptRef {
+        fulfillment_id: "ful1".to_owned(),
+        expected_version: 2,
+    };
+    let base = BillCaptureInput {
+        receipts: vec![good_receipt.clone()],
+        reference: "INV-900".to_owned(),
+        invoice_date: "2027-01-20".to_owned(),
+        due_date: "2027-02-19".to_owned(),
+        evidence: "Verified against the goods receipts.".to_owned(),
+        lines: vec![good_line.clone()],
+    };
+    let mut cases: Vec<BillCaptureInput> = Vec::new();
+    let mut case = base.clone();
+    case.receipts.clear();
+    cases.push(case);
+    let mut case = base.clone();
+    case.receipts[0].fulfillment_id = "bad id".to_owned();
+    cases.push(case);
+    let mut case = base.clone();
+    case.receipts[0].expected_version = 0;
+    cases.push(case);
+    let mut case = base.clone();
+    case.receipts.push(good_receipt.clone());
+    cases.push(case);
+    let mut case = base.clone();
+    case.reference = "x".to_owned();
+    cases.push(case);
+    let mut case = base.clone();
+    case.invoice_date = "2027-02-30".to_owned();
+    cases.push(case);
+    let mut case = base.clone();
+    case.evidence = "ab".to_owned();
+    cases.push(case);
+    let mut case = base.clone();
+    case.lines.clear();
+    cases.push(case);
+    let mut case = base.clone();
+    case.lines[0].fulfillment_line_id = String::new();
+    cases.push(case);
+    let mut case = base.clone();
+    case.lines.push(good_line.clone());
+    cases.push(case);
+    let mut case = base.clone();
+    case.lines[0].quantity = "0.000".to_owned();
+    cases.push(case);
+    let mut case = base.clone();
+    case.lines[0].quantity = "1.2345".to_owned();
+    cases.push(case);
+    let mut case = base.clone();
+    case.lines[0].price = "1.234".to_owned();
+    cases.push(case);
+    let mut case = base.clone();
+    case.lines[0].tax_bps = -1;
+    cases.push(case);
+    let mut case = base.clone();
+    case.lines[0].tax_bps = 10_001;
+    cases.push(case);
+    for input in &cases {
+        assert!(
+            !capture_problems(input).is_empty(),
+            "screen problems must mirror port for {input:?}"
+        );
+        let rec = Rec::new(200, r#"{"data":{"id":"bill-match-x","version":1,"receiptCount":1}}"#);
+        let port = http(rec.clone());
+        let err = run(port.capture_bill(input, key)).expect_err("must stay local");
+        assert!(
+            matches!(err, SupplyError::Invalid(_)),
+            "expected Invalid, got {err:?} for {input:?}"
+        );
+        assert!(rec.calls().is_empty(), "no transport call for {input:?}");
+    }
+    let rec = Rec::new(200, r#"{"data":{"id":"bill-match-x","version":1,"receiptCount":1}}"#);
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.capture_bill(&base, "short")).expect_err("short key must fail locally"),
+        SupplyError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_capture_bill_forbidden_and_result_unknown_lock_replay() {
+    let key = "supply-capture-0123456789abcdef0123456789abcdef-3";
+    let input = sample_capture_input();
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.capture_bill(&input, key)).expect_err("must be forbidden");
+    assert_eq!(err, SupplyError::Forbidden);
+    assert!(capture_replay_held(true, Some(&err)));
+    assert!(!capture_replay_held(false, Some(&err)));
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in required."}}"#,
+    ));
+    let err = run(port.capture_bill(&input, key)).expect_err("must be unauthorized");
+    assert_eq!(err, SupplyError::Unauthorized);
+    assert!(capture_replay_held(true, Some(&err)));
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"SUPPLIER_BILL_SOURCE_CHANGED","message":"The actual Purchase invoice source changed before commit."}}"#,
+    ));
+    let err = run(port.capture_bill(&input, key)).expect_err("server conflict");
+    assert_eq!(
+        err,
+        SupplyError::Invalid(
+            "The actual Purchase invoice source changed before commit.".to_owned()
+        )
+    );
+    assert!(!retryable(&err));
+    assert!(!capture_replay_held(true, Some(&err)));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.capture_bill(&input, key)).expect_err("transport down");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    assert!(capture_replay_held(true, Some(&err)));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/supplier-bills/capture"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    let bodies = [
+        r#"{"data":{"id":"bill-match-other","version":1,"receiptCount":2}}"#.to_owned(),
+        format!(r#"{{"data":{{"id":"bill-match-{key}","version":2,"receiptCount":2}}}}"#),
+        format!(r#"{{"data":{{"id":"bill-match-{key}","version":1,"receiptCount":1}}}}"#),
+        format!(r#"{{"data":{{"id":"bill-match-{key}","version":1}}}}"#),
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.capture_bill(&input, key)).expect_err("bad receipt");
+        assert_eq!(
+            err,
+            SupplyError::Unavailable("malformed supplier bill capture receipt".to_owned()),
+            "{body}"
+        );
+        assert!(capture_replay_held(true, Some(&err)), "{body}");
+    }
 }
