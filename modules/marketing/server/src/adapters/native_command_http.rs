@@ -130,6 +130,20 @@ fn target<'a>(
     }
     Ok(t)
 }
+fn check_company_bind(command: &NativeCommand, company: &str) -> Result<(), BusinessError> {
+    if let Some(index) = crate::adapters::native_command_sql::company_bind(&command.kind) {
+        let bound = command.values.get(index).and_then(Value::as_str);
+        if bound != Some(company) {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "MARKETING_ACTOR_SCOPE_FORBIDDEN",
+                "The requested scope is outside the current actor context.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn decode(raw: Value) -> Result<NativeCommand, BusinessError> {
     let c: NativeCommand = serde_json::from_value(raw).map_err(|_| invalid())?;
     if c.kind.is_empty()
@@ -150,6 +164,7 @@ async fn write(
     let headers = request.headers().clone();
     let result = async {
         let t = target(&state, &headers, &slug)?;
+        let actor = crate::adapters::actor_context::ActorContext::required(&headers, true)?;
         let key = unique(&headers, KEY_HEADER)?
             .filter(|v| !v.is_empty())
             .ok_or_else(|| {
@@ -164,6 +179,7 @@ async fn write(
             .map_err(|_| invalid())?;
         let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
         let command = decode(raw)?;
+        check_company_bind(&command, &actor.company_id)?;
         t.backend
             .execute(NativeCommandHttpRequest {
                 host: &t.host,
@@ -188,6 +204,14 @@ async fn company_write(
     let headers = request.headers().clone();
     let result = async {
         let backend = state.companies.get(&company_id).ok_or_else(missing)?;
+        let actor = crate::adapters::actor_context::ActorContext::required(&headers, false)?;
+        if actor.company_id != company_id {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "MARKETING_ACTOR_SCOPE_FORBIDDEN",
+                "The requested scope is outside the current actor context.",
+            ));
+        }
         let key = unique(&headers, KEY_HEADER)?
             .filter(|v| !v.is_empty())
             .ok_or_else(|| {
@@ -199,6 +223,7 @@ async fn company_write(
             .map_err(|_| invalid())?;
         let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
         let command = decode(raw)?;
+        check_company_bind(&command, &actor.company_id)?;
         backend
             .execute(NativeCommandHttpRequest {
                 host: "",

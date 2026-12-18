@@ -49,9 +49,29 @@ fn bind(query: BoundQuery<'_>, value: Value) -> BoundQuery<'_> {
         Value::Object(_) => query.bind(value.to_string()),
     }
 }
-fn bind_batch(mut query: BoundQuery<'_>, values: Vec<Value>) -> BoundQuery<'_> {
-    for value in values {
-        query = bind(query, value);
+fn bind_int(query: BoundQuery<'_>, value: Value) -> BoundQuery<'_> {
+    let parsed = match &value {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => text.trim().parse::<i64>().ok(),
+        _ => None,
+    };
+    match parsed {
+        Some(integer) => query.bind(integer),
+        None => bind(query, value),
+    }
+}
+
+fn bind_batch(
+    mut query: BoundQuery<'_>,
+    values: Vec<Value>,
+    int_binds: &[usize],
+) -> BoundQuery<'_> {
+    for (index, value) in values.into_iter().enumerate() {
+        query = if int_binds.contains(&index) {
+            bind_int(query, value)
+        } else {
+            bind(query, value)
+        };
     }
     query
 }
@@ -152,7 +172,8 @@ impl NativeCommandRepository for PgNativeCommandRepository<'_> {
             if !self.connection.is_in_transaction() {
                 return Err(native_command::unavailable());
             }
-            let query = bind_batch(sqlx::query(AssertSqlSafe(sql)), values);
+            let int_binds = crate::adapters::native_command_sql::int_binds_for_sql(sql);
+            let query = bind_batch(sqlx::query(AssertSqlSafe(sql)), values, int_binds);
             // `fetch_all` executes the statement and buffers its RETURNING rows.
             // A statement without RETURNING executes normally and yields no rows.
             let returned = query

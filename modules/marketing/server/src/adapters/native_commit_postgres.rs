@@ -4,9 +4,8 @@
 //! transaction and no TypeScript writer exist on this path.
 use crate::adapters::link_cost::MarketingCostLinkCommitPort;
 use crate::adapters::native_commit_http::{
-    CONTEXT_ASSIGNMENT_HEADER, CONTEXT_COMPANY_HEADER, CONTEXT_USER_HEADER, NativeCommitBackend,
-    NativeCommitCommand, NativeCommitFuture, NativeCommitRequest, NativeCommitResponse,
-    context_header,
+    NativeCommitBackend, NativeCommitCommand, NativeCommitFuture, NativeCommitRequest,
+    NativeCommitResponse,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
@@ -26,6 +25,73 @@ fn unavailable() -> BusinessError {
         "The native Marketing commit is unavailable.",
     )
 }
+fn conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "IDEMPOTENCY_CONFLICT",
+        "This command key belongs to a different request.",
+    )
+}
+
+fn actor_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MARKETING_ACTOR_CONTEXT_REQUIRED",
+        "Use the validated current actor context.",
+    )
+}
+
+async fn lock_and_receipt(
+    connection: &mut PgConnection,
+    command: &NativeCommitCommand,
+    key: &str,
+) -> Result<Option<Value>, BusinessError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("marketing-command:{key}"))
+        .execute(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    let row = sqlx::query(
+        "SELECT request_hash,operation,record_id,result_json FROM command_receipts WHERE command_id=$1",
+    )
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let stored_hash: String = row.try_get("request_hash").map_err(|_| unavailable())?;
+    let stored_operation: String = row.try_get("operation").map_err(|_| unavailable())?;
+    let stored_record: String = row.try_get("record_id").map_err(|_| unavailable())?;
+    if stored_hash != command.request_hash
+        || stored_operation != command.operation
+        || stored_record != command.record_id
+    {
+        return Err(conflict());
+    }
+    let result_json: String = row.try_get("result_json").map_err(|_| unavailable())?;
+    let stored = serde_json::from_str::<Value>(&result_json)
+        .unwrap_or_else(|_| json!({"kind": command.kind, "rows": 0, "replayed": true}));
+    Ok(Some(stored))
+}
+
+fn check_identity(command: &NativeCommitCommand, company: &str, user: &str, assignment: &str) -> Result<(), BusinessError> {
+    if company.is_empty() || user.is_empty() || assignment.is_empty() {
+        return Err(actor_required());
+    }
+    if let Some(index) = crate::adapters::native_command_sql::company_bind(&command.kind)
+        && command.values.get(index).and_then(Value::as_str) != Some(company)
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN",
+            "The requested scope is outside the current actor context.",
+        ));
+    }
+    Ok(())
+}
+
 fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(value) => value,
@@ -100,6 +166,18 @@ fn row_json(row: &PgRow) -> Value {
     Value::Object(object)
 }
 
+fn bind_int(query: BoundQuery<'_>, value: Value) -> BoundQuery<'_> {
+    let parsed = match &value {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => text.trim().parse::<i64>().ok(),
+        _ => None,
+    };
+    match parsed {
+        Some(integer) => query.bind(integer),
+        None => bind(query, value),
+    }
+}
+
 async fn execute_statement(
     connection: &mut PgConnection,
     sql: &'static str,
@@ -108,9 +186,14 @@ async fn execute_statement(
     if !connection.is_in_transaction() {
         return Err(unavailable());
     }
+    let int_binds = crate::adapters::native_command_sql::int_binds_for_sql(sql);
     let mut query = sqlx::query(AssertSqlSafe(sql));
-    for value in values {
-        query = bind(query, value);
+    for (index, value) in values.into_iter().enumerate() {
+        query = if int_binds.contains(&index) {
+            bind_int(query, value)
+        } else {
+            bind(query, value)
+        };
     }
     let rows = query
         .fetch_all(&mut *connection)
@@ -158,11 +241,9 @@ async fn write_ledger(
         .split('.')
         .next()
         .unwrap_or(&command.operation);
-    let stored = sqlx::query_scalar::<_, String>(
+    sqlx::query(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8) \
-         ON CONFLICT(command_id) DO UPDATE SET operation=excluded.operation,request_hash=excluded.request_hash,result_json=excluded.result_json \
-         RETURNING request_hash",
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
     )
     .bind(key)
     .bind(&command.operation)
@@ -172,16 +253,9 @@ async fn write_ledger(
     .bind(&result_json)
     .bind(now)
     .bind(&authority_json)
-    .fetch_one(&mut *connection)
+    .execute(&mut *connection)
     .await
     .map_err(|_| unavailable())?;
-    if stored != command.request_hash {
-        return Err(BusinessError::new(
-            FailureKind::Conflict,
-            "IDEMPOTENCY_CONFLICT",
-            "This command key belongs to a different request.",
-        ));
-    }
     sqlx::query(
         "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) \
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING",
@@ -232,6 +306,10 @@ pub(crate) async fn execute_commit_on_connection(
     company: &str,
     now: i64,
 ) -> Result<Value, BusinessError> {
+    check_identity(command, company, user, assignment)?;
+    if let Some(stored) = lock_and_receipt(connection, command, key).await? {
+        return Ok(stored);
+    }
     let primary =
         crate::adapters::native_command_sql::statement(&command.kind).ok_or_else(unavailable)?;
     execute_statement(connection, primary.sql, command.values.clone()).await?;
@@ -303,21 +381,12 @@ impl<C: Clock + Send + Sync + 'static> PgMarketingCommitBackend<C> {
 impl<C: Clock + Send + Sync + 'static> NativeCommitBackend for PgMarketingCommitBackend<C> {
     fn execute<'a>(&'a self, request: NativeCommitRequest<'a>) -> NativeCommitFuture<'a> {
         Box::pin(async move {
-            let company = context_header(request.headers, CONTEXT_COMPANY_HEADER)
-                .ok_or_else(|| {
-                    BusinessError::new(
-                        FailureKind::Forbidden,
-                        "MARKETING_NATIVE_COMPANY_REQUIRED",
-                        "The current Company context is unavailable.",
-                    )
-                })?
-                .to_owned();
-            let user = context_header(request.headers, CONTEXT_USER_HEADER)
-                .unwrap_or_default()
-                .to_owned();
-            let assignment = context_header(request.headers, CONTEXT_ASSIGNMENT_HEADER)
-                .unwrap_or_default()
-                .to_owned();
+            let actor =
+                crate::adapters::actor_context::ActorContext::required(request.headers, true)?;
+            crate::adapters::native_commit_http::check_actor_authority(request.command, &actor)?;
+            let company = actor.company_id.clone();
+            let user = actor.require_user()?.to_owned();
+            let assignment = actor.require_assignment()?.to_owned();
             let command = request.command.clone();
             let key = request.key.as_str().to_owned();
             let now = if command.now > 0 {
@@ -336,6 +405,11 @@ impl<C: Clock + Send + Sync + 'static> NativeCommitBackend for PgMarketingCommit
                     let assignment = assignment.clone();
                     let company = company.clone();
                     Box::pin(async move {
+                        if let Some(stored) =
+                            lock_and_receipt(&mut *connection, &command, &key).await?
+                        {
+                            return Ok(stored);
+                        }
                         let primary = crate::adapters::native_command_sql::statement(&command.kind)
                             .ok_or_else(unavailable)?;
                         execute_statement(&mut *connection, primary.sql, command.values.clone())

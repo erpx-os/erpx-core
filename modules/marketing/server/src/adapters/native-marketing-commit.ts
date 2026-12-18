@@ -141,12 +141,14 @@ export async function nativeMarketingCommandCommit<Result>(
     departmentId: actor.departmentId,
   };
   try {
-    await runEffects(db, [
+    const effectResults = await runEffects(db, [
       ...workContextGuards(db, actor, key),
       ...iamMutationGuards(db, actor, key),
       workflowAssignmentGuard(db, actor, key),
       ...effects,
     ]);
+    if (effectResults.some((entry) => entry && entry.success === false)) unavailable();
+    await clearWorkflowCommandAssertions(db, key).run();
   } catch (error) {
     throw financialConstraintError(error) ?? error;
   }
@@ -198,6 +200,5 @@ export async function nativeMarketingCommandCommit<Result>(
     return unavailable();
   }
   void (await response.json().catch((): unknown => null));
-  await clearWorkflowCommandAssertions(db, key).run();
   return result;
 }

@@ -124,6 +124,57 @@ fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, Busines
     first.map(|value| value.to_str().map_err(|_| invalid())).transpose()
 }
 
+fn actor_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MARKETING_ACTOR_SCOPE_FORBIDDEN",
+        "The requested scope is outside the current actor context.",
+    )
+}
+
+fn authority_node<'a>(authority: &'a Value, field: &str) -> Option<Option<&'a str>> {
+    match authority.get(field) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(text)) => Some(Some(text.as_str())),
+        Some(_) => None,
+    }
+}
+
+pub fn check_actor_authority(
+    command: &NativeCommitCommand,
+    actor: &crate::adapters::actor_context::ActorContext,
+) -> Result<(), BusinessError> {
+    actor.require_user()?;
+    actor.require_assignment()?;
+    match authority_node(&command.authority, "companyId") {
+        Some(Some(company)) if company == actor.company_id => {}
+        _ => return Err(actor_forbidden()),
+    }
+    if authority_node(&command.authority, "branchId") != Some(actor.branch_id.as_deref()) {
+        return Err(actor_forbidden());
+    }
+    if authority_node(&command.authority, "departmentId")
+        != Some(actor.department_id.as_deref())
+    {
+        return Err(actor_forbidden());
+    }
+    match authority_node(&command.authority, "assignmentId") {
+        Some(Some(assignment)) if Some(assignment) == actor.assignment_id.as_deref() => {}
+        _ => return Err(actor_forbidden()),
+    }
+    if let Some(Some(user)) = authority_node(&command.authority, "userId")
+        && Some(user) != actor.user_id.as_deref()
+    {
+        return Err(actor_forbidden());
+    }
+    if let Some(index) = crate::adapters::native_command_sql::company_bind(&command.kind)
+        && command.values.get(index).and_then(Value::as_str) != Some(&actor.company_id)
+    {
+        return Err(actor_forbidden());
+    }
+    Ok(())
+}
+
 /// Admit a command only when every statement is owner-authored, arity matches
 /// and the workflow envelope is bounded. The same admission runs in the
 /// application before any write reaches Postgres.
@@ -181,6 +232,7 @@ async fn commit(
         if unique(&headers, ORIGIN_HEADER)?.is_some_and(|value| value != target.origin) {
             return Err(BusinessError::new(FailureKind::Forbidden, "ORIGIN_FORBIDDEN", "Use the application origin."));
         }
+        let actor = crate::adapters::actor_context::ActorContext::required(&headers, true)?;
         let key = unique(&headers, KEY_HEADER)?
             .filter(|value| !value.is_empty())
             .ok_or_else(|| BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key."))
@@ -191,6 +243,7 @@ async fn commit(
         let body = to_bytes(request.into_body(), BODY_LIMIT).await.map_err(|_| invalid())?;
         let command: NativeCommitCommand = serde_json::from_slice(&body).map_err(|_| invalid())?;
         admit(&command)?;
+        check_actor_authority(&command, &actor)?;
         target.backend.execute(NativeCommitRequest {
             host,
             holding_slug: &slug,
@@ -252,6 +305,37 @@ mod tests {
             authority: json!({"companyId":"c"}),
             statements: Vec::new(),
         }
+    }
+
+    #[test]
+    fn actor_authority_must_match_headers_and_company_bind() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", "c"),
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+        ] {
+            headers.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        let actor =
+            crate::adapters::actor_context::ActorContext::required(&headers, true).unwrap();
+        let mut matching = command();
+        matching.authority = json!({"companyId":"c","assignmentId":"assignment-1","branchId":null,"departmentId":null});
+        assert!(check_actor_authority(&matching, &actor).is_ok());
+        matching.authority =
+            json!({"companyId":"other","assignmentId":"assignment-1","branchId":null,"departmentId":null});
+        assert_eq!(
+            check_actor_authority(&matching, &actor).unwrap_err().code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+        let mut foreign_values = command();
+        foreign_values.authority =
+            json!({"companyId":"c","assignmentId":"assignment-1","branchId":null,"departmentId":null});
+        foreign_values.values[1] = json!("other");
+        assert!(check_actor_authority(&foreign_values, &actor).is_err());
     }
 
     #[test]

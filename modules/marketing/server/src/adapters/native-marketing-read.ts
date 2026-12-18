@@ -41,6 +41,8 @@ export type NativeMarketingReadScope = Readonly<{
   fromMs?: number;
   /** Executive engagement range upper bound (exclusive), epoch milliseconds. */
   toMs?: number;
+  nowMs?: number;
+  permissions?: readonly string[];
 }>;
 
 type NativeMarketingPlan = Readonly<{
@@ -198,6 +200,11 @@ export async function nativeMarketingPlan(
       throw new ApiError(503, 'MARKETING_READ_PLAN_INVALID', 'Review the Marketing owner read plan.');
     }
   }
+  for (const value of scope.permissions ?? []) {
+    if (value.length === 0 || value.length > 200 || /[\s,]/.test(value)) {
+      throw new ApiError(503, 'MARKETING_READ_PLAN_INVALID', 'Review the Marketing owner read plan.');
+    }
+  }
   const config = configuration();
   const holding = config.holdings[0]!;
   const key = 'mkt-read-' + createHash('sha256').update(kind).update('\u0000').update(JSON.stringify(scope)).digest('hex').slice(0, 32);
@@ -213,6 +220,14 @@ export async function nativeMarketingPlan(
       'idempotency-key': key,
     });
     if (scope.companyId) headers.set('x-erpx-context-company', scope.companyId);
+    if (kind === 'marketing-evidence-event') {
+      if (scope.actorId) headers.set('x-erpx-context-user', scope.actorId);
+    } else if (scope.userId) headers.set('x-erpx-context-user', scope.userId);
+    if (scope.assignmentId) headers.set('x-erpx-context-assignment', scope.assignmentId);
+    if (scope.role) headers.set('x-erpx-context-role', scope.role);
+    if (scope.branchId) headers.set('x-erpx-workspace-branch', scope.branchId);
+    if (scope.departmentId) headers.set('x-erpx-workspace-department', scope.departmentId);
+    if (scope.permissions?.length) headers.set('x-erpx-context-permissions', scope.permissions.join(','));
     response = await fetch(url, {
       method: 'POST',
       headers,

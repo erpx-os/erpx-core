@@ -8,7 +8,10 @@
 //! the caller's single SQL snapshot stay inside the caller's transaction.
 use crate::adapters::native_guard;
 use crate::adapters::native_read::{ReadScope, bind};
-use crate::public::native_read::{invalid, is_owner_lock, is_owner_read, plan as registry_plan};
+use crate::adapters::actor_context::ActorContext;
+use crate::public::native_read::{
+    BindField, invalid, is_owner_lock, is_owner_read, plan as registry_plan,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -227,6 +230,60 @@ fn executes(kind: &str) -> bool {
         || native_guard::is_statement(kind)
 }
 
+fn contact_kind(kind: &str) -> bool {
+    kind == "marketing-candidate-point"
+        || kind == "marketing-work-pending"
+        || kind == "marketing-work-pending-purchased"
+        || kind == "marketing-purchase-source-candidate"
+        || kind.starts_with("marketing-evidence")
+}
+
+fn company_scoped(kind: &str) -> bool {
+    if let Some(guard) = native_guard::guard(kind) {
+        return guard.binds.contains(&BindField::CompanyId);
+    }
+    if let Some(statement) = native_guard::statement(kind) {
+        return statement.binds.contains(&BindField::CompanyId);
+    }
+    registry_plan(kind).is_some_and(|entry| entry.scope.company)
+}
+
+fn user_bound(kind: &str) -> bool {
+    native_guard::guard(kind).is_some_and(|guard| guard.binds.contains(&BindField::UserId))
+}
+
+pub(crate) fn effective_read_scope(
+    headers: &HeaderMap,
+    kind: &str,
+    scope: &NativeReadPlanScope,
+) -> Result<NativeReadPlanScope, BusinessError> {
+    if !company_scoped(kind) {
+        return Ok(scope.clone());
+    }
+    let write = native_guard::is_statement(kind);
+    let contact = contact_kind(kind);
+    let actor = ActorContext::required(headers, contact || write || user_bound(kind))?;
+    actor.check_company(scope.company_id.as_deref())?;
+    if write {
+        actor.require_user()?;
+        actor.require_assignment()?;
+    }
+    if contact {
+        actor.require_permission("records.read")?;
+    }
+    let mut effective = scope.clone();
+    effective.company_id = Some(actor.company_id.clone());
+    effective.branch_id = actor.effective_branch(scope.branch_id.as_deref())?;
+    effective.department_id = actor.effective_department(scope.department_id.as_deref())?;
+    if kind != "marketing-evidence-event" {
+        effective.user_id = actor.effective_user(scope.user_id.as_deref())?;
+        effective.assignment_id = actor.effective_assignment(scope.assignment_id.as_deref())?;
+        effective.role = actor.effective_role(scope.role.as_deref())?;
+        effective.actor_id = actor.effective_user(scope.actor_id.as_deref())?;
+    }
+    Ok(effective)
+}
+
 /// Plan a closed read kind on the owner registry. The caller receives the exact
 /// static SQL and its ordered binds; the owner never sees a live row.
 pub fn plan(kind: &str, scope: &NativeReadPlanScope) -> Result<serde_json::Value, BusinessError> {
@@ -393,16 +450,21 @@ async fn read_plan(
         if envelope.kind.is_empty() || envelope.kind.chars().count() > 120 {
             return Err(invalid());
         }
+        if !executes(&envelope.kind) {
+            return Err(invalid());
+        }
         if let Some(executor) = &state.plan_executor {
             if executes(&envelope.kind) {
-                let mut planned = plan(&envelope.kind, &envelope.scope)?;
+                let effective_scope =
+                    effective_read_scope(&headers, &envelope.kind, &envelope.scope)?;
+                let mut planned = plan(&envelope.kind, &effective_scope)?;
                 let executed = executor
                     .execute_plan(MarketingPlanExecuteRequest {
                         host: &target.host,
                         holding_slug: &target.holding_slug,
                         headers: &headers,
                         kind: &envelope.kind,
-                        scope: &envelope.scope,
+                        scope: &effective_scope,
                     })
                     .await?;
                 if let serde_json::Value::Object(object) = &mut planned {
@@ -437,6 +499,7 @@ async fn read_plan(
         if !is_owner_read(&envelope.kind) && !is_owner_lock(&envelope.kind) {
             return Err(invalid());
         }
+        let effective_scope = effective_read_scope(&headers, &envelope.kind, &envelope.scope)?;
         target
             .backend
             .execute(NativeReadPlanRequest {
@@ -444,7 +507,7 @@ async fn read_plan(
                 holding_slug: &target.holding_slug,
                 headers: &headers,
                 kind: &envelope.kind,
-                scope: &envelope.scope,
+                scope: &effective_scope,
             })
             .await
     }
@@ -596,10 +659,10 @@ mod tests {
             statement["caller"],
             serde_json::json!("marketing.owner-statement")
         );
-        assert_eq!(statement["binds"], serde_json::json!(3));
+        assert_eq!(statement["binds"], serde_json::json!(4));
         assert_eq!(
             statement["values"],
-            serde_json::json!(["1700000000000", "asset-1", "3"])
+            serde_json::json!(["1700000000000", "asset-1", "company-1", "3"])
         );
         assert_eq!(
             plan(
@@ -690,6 +753,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn effective_scope_comes_from_actor_headers() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-workspace-branch", "branch-1"),
+            ("x-erpx-context-permissions", "records.read"),
+        ] {
+            headers.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        let mut foreign = scope();
+        foreign.company_id = Some("company-2".into());
+        assert_eq!(
+            effective_read_scope(&headers, kinds::RD_ASSET_POINT, &foreign)
+                .unwrap_err()
+                .code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+        let mut widened = scope();
+        widened.branch_id = None;
+        let effective =
+            effective_read_scope(&headers, kinds::RD_EVIDENCE_CANDIDATE, &widened).unwrap();
+        assert_eq!(effective.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(effective.company_id.as_deref(), Some("company-1"));
+        assert_eq!(
+            effective_read_scope(
+                &HeaderMap::new(),
+                kinds::RD_ASSET_POINT,
+                &scope(),
+            )
+            .unwrap_err()
+            .code,
+            "MARKETING_ACTOR_CONTEXT_REQUIRED"
+        );
+    }
+
     struct Probe {
         seen: Arc<std::sync::Mutex<Vec<String>>>,
     }
@@ -744,7 +848,7 @@ mod tests {
 
     fn read_request(path: &str, origin: &str, body: &str) -> String {
         format!(
-            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: {origin}\r\nx-erpx-context-company: company-1\r\nx-erpx-context-user: user-1\r\nx-erpx-context-assignment: assignment-1\r\nx-erpx-context-role: owner\r\nx-erpx-context-permissions: records.read,records.write,finance.read\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
     }
@@ -957,7 +1061,7 @@ mod tests {
         assert_eq!(stepped.0, 200, "{}", stepped.1);
         assert_eq!(
             stepped.1["data"]["sql"],
-            serde_json::json!("UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND version=?")
+            serde_json::json!("UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?")
         );
         assert!(stepped.1["data"]["rows"].is_array());
         assert_eq!(plan_seen.lock().unwrap().len(), 4);

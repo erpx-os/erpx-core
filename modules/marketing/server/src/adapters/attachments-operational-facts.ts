@@ -28,10 +28,11 @@ function remainingOperationalAttachmentRecordVersionStep(
   targetId: string,
   expectedVersion: number,
   now: number,
+  companyId?: string,
 ): SqlStatement | null {
 if(!allowedTargets.has(targetType))return null;
-  return nativeMarketingStatement(db, "marketing_attachment_asset_version_step", [now, targetId, expectedVersion]);
+  return nativeMarketingStatement(db, "marketing_attachment_asset_version_step", [now, targetId, companyId, expectedVersion]);
 }
 export function OperationalAttachmentMarketingFacts(db:SqlDatabase){return {
-readMarketingAssets1:(facts:{targetId:string;companyId:string;})=>nativeMarketingReadFirst<TargetRow & { kind: string }>("marketing-attachment-fact-asset",{recordId:facts.targetId,companyId:facts.companyId},db),versionGuard:(commandId:string,targetType:string,targetId:string,companyId:string,version:number,index:number)=>remainingOperationalAttachmentTargetVersionGuard(db,commandId,targetType,targetId,companyId,version,index),versionStep:(targetType:string,targetId:string,expectedVersion:number,now:number)=>remainingOperationalAttachmentRecordVersionStep(db,targetType,targetId,expectedVersion,now)
+readMarketingAssets1:(facts:{targetId:string;companyId:string;})=>nativeMarketingReadFirst<TargetRow & { kind: string }>("marketing-attachment-fact-asset",{recordId:facts.targetId,companyId:facts.companyId},db),versionGuard:(commandId:string,targetType:string,targetId:string,companyId:string,version:number,index:number)=>remainingOperationalAttachmentTargetVersionGuard(db,commandId,targetType,targetId,companyId,version,index),versionStep:(targetType:string,targetId:string,expectedVersion:number,now:number,companyId?:string)=>remainingOperationalAttachmentRecordVersionStep(db,targetType,targetId,expectedVersion,now,companyId)
 };}

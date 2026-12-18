@@ -56,6 +56,26 @@ fn integer_field(field: BindField) -> bool {
     )
 }
 
+fn declared_integer_binds(kind: &str, fields: &[BindField]) -> Vec<bool> {
+    let mut flags: Vec<bool> = fields.iter().map(|field| integer_field(*field)).collect();
+    if kind == "marketing-evidence-event" {
+        for flag in flags.iter_mut().rev().take(2) {
+            *flag = true;
+        }
+    }
+    if kind.starts_with("marketing-evidence-search-event") {
+        for (index, field) in fields.iter().enumerate() {
+            if matches!(
+                field,
+                BindField::CommandId | BindField::Operation | BindField::ActorId
+            ) {
+                flags[index] = true;
+            }
+        }
+    }
+    flags
+}
+
 const MAX_TEXT_SCALARS: usize = 6000;
 
 fn guard_sql(condition: &str) -> String {
@@ -70,11 +90,13 @@ type BoundQuery<'q> = Query<'q, sqlx::Postgres, PgArguments>;
 
 fn bind_query<'q>(
     mut query: BoundQuery<'q>,
+    kind: &str,
     fields: &[BindField],
     binds: &'q [Option<String>],
 ) -> Result<BoundQuery<'q>, BusinessError> {
-    for (field, value) in fields.iter().zip(binds.iter()) {
-        if integer_field(*field) {
+    let integers = declared_integer_binds(kind, fields);
+    for (value, integer) in binds.iter().zip(integers.iter()) {
+        if *integer {
             let parsed = value.as_deref().and_then(|raw| raw.parse::<i64>().ok());
             query = query.bind(parsed);
         } else {
@@ -171,11 +193,12 @@ fn row_json(row: &PgRow) -> Value {
 
 async fn fetch_rows(
     connection: &mut PgConnection,
+    kind: &str,
     sql: String,
     fields: Vec<BindField>,
     binds: Vec<Option<String>>,
 ) -> Result<Vec<Value>, BusinessError> {
-    let query = bind_query(sqlx::query(AssertSqlSafe(sql)), &fields, &binds)?;
+    let query = bind_query(sqlx::query(AssertSqlSafe(sql)), kind, &fields, &binds)?;
     let rows = query
         .fetch_all(&mut *connection)
         .await
@@ -185,11 +208,12 @@ async fn fetch_rows(
 
 async fn execute_affected(
     connection: &mut PgConnection,
+    kind: &str,
     sql: String,
     fields: Vec<BindField>,
     binds: Vec<Option<String>>,
 ) -> Result<u64, BusinessError> {
-    let query = bind_query(sqlx::query(AssertSqlSafe(sql)), &fields, &binds)?;
+    let query = bind_query(sqlx::query(AssertSqlSafe(sql)), kind, &fields, &binds)?;
     let result = query
         .execute(&mut *connection)
         .await
@@ -199,17 +223,20 @@ async fn execute_affected(
 
 async fn fetch_value(
     pool: DatabasePool,
+    kind: &str,
     sql: String,
     fields: Vec<BindField>,
     binds: Vec<Option<String>>,
 ) -> Result<Vec<Value>, BusinessError> {
+    let kind = kind.to_owned();
     let unit = PgUnitOfWork::new(pool);
     unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+        let kind = kind.clone();
         let sql = sql.clone();
         let fields = fields.clone();
         let binds = binds.clone();
         Box::pin(async move {
-            fetch_rows(connection, sql, fields, binds)
+            fetch_rows(connection, &kind, sql, fields, binds)
                 .await
                 .map_err(PgTransactionError::from)
         })
@@ -223,17 +250,20 @@ async fn fetch_value(
 
 async fn execute_value(
     pool: DatabasePool,
+    kind: &str,
     sql: String,
     fields: Vec<BindField>,
     binds: Vec<Option<String>>,
 ) -> Result<u64, BusinessError> {
+    let kind = kind.to_owned();
     let unit = PgUnitOfWork::new(pool);
     unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+        let kind = kind.clone();
         let sql = sql.clone();
         let fields = fields.clone();
         let binds = binds.clone();
         Box::pin(async move {
-            execute_affected(connection, sql, fields, binds)
+            execute_affected(connection, &kind, sql, fields, binds)
                 .await
                 .map_err(PgTransactionError::from)
         })
@@ -253,10 +283,19 @@ impl NativeReadPlanBackend for PgMarketingReadBackend {
 
     fn execute<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
         Box::pin(async move {
+            let effective =
+                super::native_read_http::effective_read_scope(request.headers, request.kind, request.scope)?;
             if let Some(guard) = native_guard::guard(request.kind) {
-                let binds = native_guard::bind_guard(request.kind, &request.scope.as_scope())?;
+                let binds = native_guard::bind_guard(request.kind, &effective.as_scope())?;
                 let sql = renumber_placeholders(&guard_sql(guard.condition), binds.len())?;
-                let rows = fetch_value(self.pool.clone(), sql, guard.binds.to_vec(), binds).await?;
+                let rows = fetch_value(
+                    self.pool.clone(),
+                    request.kind,
+                    sql,
+                    guard.binds.to_vec(),
+                    binds,
+                )
+                .await?;
                 return Ok(serde_json::json!({
                     "kind": guard.kind,
                     "caller": "marketing.owner-guard",
@@ -265,10 +304,11 @@ impl NativeReadPlanBackend for PgMarketingReadBackend {
             }
             if let Some(statement) = native_guard::statement(request.kind) {
                 let binds =
-                    native_guard::bind_statement(request.kind, &request.scope.as_scope())?;
+                    native_guard::bind_statement(request.kind, &effective.as_scope())?;
                 let sql = renumber_placeholders(statement.sql, binds.len())?;
                 let affected = execute_value(
                     self.pool.clone(),
+                    request.kind,
                     sql,
                     statement.binds.to_vec(),
                     binds,
@@ -280,22 +320,22 @@ impl NativeReadPlanBackend for PgMarketingReadBackend {
                     "affected": affected,
                 }));
             }
-            let planned = plan(request.kind, request.scope)?;
+            let planned = plan(request.kind, &effective)?;
             let caller = planned
                 .get("caller")
                 .and_then(Value::as_str)
                 .ok_or_else(invalid)?;
-            let bound = bind(request.kind, &request.scope.as_scope())?;
+            let bound = bind(request.kind, &effective.as_scope())?;
             let entry = registry_plan(request.kind).ok_or_else(invalid)?;
             let fields = entry.binds.to_vec();
             let sql = renumber_placeholders(bound.sql, bound.binds.len())?;
             let kind = bound.kind;
             let binds = bound.binds.clone();
             let rows = if is_table_lock(&sql) {
-                execute_value(self.pool.clone(), sql, fields, binds).await?;
+                execute_value(self.pool.clone(), request.kind, sql, fields, binds).await?;
                 Vec::new()
             } else {
-                fetch_value(self.pool.clone(), sql, fields, binds).await?
+                fetch_value(self.pool.clone(), request.kind, sql, fields, binds).await?
             };
             Ok(serde_json::json!({
                 "kind": kind,
@@ -337,6 +377,25 @@ mod tests {
         assert!(integer_field(BindField::NowMs));
         assert!(!integer_field(BindField::CompanyId));
         assert!(!integer_field(BindField::WorkIds));
+    }
+
+    #[test]
+    fn declared_integer_binds_cover_evidence_range_channels() {
+        let event = registry_plan(crate::public::native_read::RD_EVIDENCE_EVENT).unwrap();
+        let flags = declared_integer_binds(event.kind, event.binds);
+        assert!(flags[6] && flags[7], "{flags:?}");
+        let search = registry_plan(
+            crate::public::native_read::RD_EVIDENCE_SEARCH_EVENT_OPEN_DEFAULT,
+        )
+        .unwrap();
+        let flags = declared_integer_binds(search.kind, search.binds);
+        assert!(flags[5] && flags[6] && flags[7], "{flags:?}");
+        assert!(!flags[0]);
+        let plain = registry_plan(RD_FORM_CONTENT_ROW).unwrap();
+        assert_eq!(
+            declared_integer_binds(plain.kind, plain.binds),
+            vec![false, false, true]
+        );
     }
 
     #[test]
@@ -400,7 +459,37 @@ mod tests {
         drop(connection);
 
         let backend = PgMarketingReadBackend::new(pool.clone());
-        let headers = HeaderMap::default();
+        let actor_headers = |scope: &NativeReadPlanScope| {
+            let mut headers = HeaderMap::default();
+            let mut insert = |name: &'static str, value: &str| {
+                headers.insert(
+                    erpx_platform_runtime_server::public::http_support::HeaderName::from_static(
+                        name,
+                    ),
+                    erpx_platform_runtime_server::public::http_support::HeaderValue::from_str(
+                        value,
+                    )
+                    .unwrap(),
+                );
+            };
+            insert(
+                "x-erpx-context-company",
+                scope.company_id.as_deref().unwrap_or("company-1"),
+            );
+            insert(
+                "x-erpx-context-user",
+                scope.user_id.as_deref().unwrap_or("user-1"),
+            );
+            insert(
+                "x-erpx-context-assignment",
+                scope.assignment_id.as_deref().unwrap_or("assignment-1"),
+            );
+            insert(
+                "x-erpx-context-permissions",
+                "records.read,records.write,records.review,commerce.approve,finance.read",
+            );
+            headers
+        };
         let scope = NativeReadPlanScope {
             asset_id: Some("asset-1".to_owned()),
             company_id: Some("company-1".to_owned()),
@@ -414,13 +503,13 @@ mod tests {
         };
         let run = |kind: &'static str, scope: NativeReadPlanScope| {
             let backend = &backend;
-            let headers = &headers;
+            let headers = actor_headers(&scope);
             async move {
                 backend
                     .execute(NativeReadPlanRequest {
                         host: "acme.example.test",
                         holding_slug: "acme",
-                        headers,
+                        headers: &headers,
                         kind,
                         scope: &scope,
                     })

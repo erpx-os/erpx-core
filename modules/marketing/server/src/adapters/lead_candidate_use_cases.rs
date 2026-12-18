@@ -328,6 +328,9 @@ async fn begin<R: MarketingLeadRepository + ?Sized>(
         return Err(source_invalid().into());
     }
     if let Some(prior) = replay(repository, c, key, &request_hash, operation, record_id).await? {
+        if !repository.current_authority(c, actor, now).await? {
+            return Err(permission_required().into());
+        }
         return Ok(CommandStart {
             prior: Some(prior),
             request_hash,

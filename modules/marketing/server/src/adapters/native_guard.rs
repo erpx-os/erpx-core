@@ -142,26 +142,35 @@ pub const STATEMENT_ATTACHMENT_ASSET_VERSION_STEP: &str =
     "marketing_attachment_asset_version_step";
 
 const STATEMENT_ATTACHMENT_ASSET_VERSION_STEP_SQL: &str =
-    "UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND version=?";
+    "UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?";
 
 pub const STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP: &str =
     "marketing_attachment_campaign_version_step";
 
 const STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP_SQL: &str =
-    "UPDATE marketing_campaigns SET version=version+1 WHERE id=? AND version=?";
+    "UPDATE marketing_campaigns SET version=version+1 WHERE id=? AND company_id=? AND version=?";
 
 const STATEMENTS: &[NativeStatement] = &[
     NativeStatement {
         kind: STATEMENT_ATTACHMENT_ASSET_VERSION_STEP,
         sql: STATEMENT_ATTACHMENT_ASSET_VERSION_STEP_SQL,
-        bind_count: 3,
-        binds: &[BindField::NowMs, BindField::AssetId, BindField::Version],
+        bind_count: 4,
+        binds: &[
+            BindField::NowMs,
+            BindField::AssetId,
+            BindField::CompanyId,
+            BindField::Version,
+        ],
     },
     NativeStatement {
         kind: STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP,
         sql: STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP_SQL,
-        bind_count: 2,
-        binds: &[BindField::CampaignId, BindField::Version],
+        bind_count: 3,
+        binds: &[
+            BindField::CampaignId,
+            BindField::CompanyId,
+            BindField::Version,
+        ],
     },
 ];
 
@@ -267,13 +276,13 @@ mod tests {
         assert_eq!(entry.kind, "marketing_attachment_asset_version_step");
         assert_eq!(
             entry.sql,
-            "UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND version=?"
+            "UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?"
         );
-        assert_eq!(entry.bind_count, 3);
-        assert_eq!(entry.sql.matches('?').count(), 3);
+        assert_eq!(entry.bind_count, 4);
+        assert_eq!(entry.sql.matches('?').count(), 4);
         assert_eq!(entry.sql.matches('?').count(), entry.bind_count);
         assert!(entry.sql.starts_with("UPDATE marketing_assets SET version=version+1,updated_at=?"));
-        assert!(entry.sql.ends_with(" WHERE id=? AND version=?"));
+        assert!(entry.sql.ends_with(" WHERE id=? AND company_id=? AND version=?"));
         assert_eq!(statement(STATEMENT_ATTACHMENT_ASSET_VERSION_STEP), Some(entry));
         assert!(is_statement(STATEMENT_ATTACHMENT_ASSET_VERSION_STEP));
         assert!(!is_statement(GUARD_ATTACHMENT_ASSET_VERSION));
@@ -291,13 +300,13 @@ mod tests {
         assert_eq!(entry.kind, "marketing_attachment_campaign_version_step");
         assert_eq!(
             entry.sql,
-            "UPDATE marketing_campaigns SET version=version+1 WHERE id=? AND version=?"
+            "UPDATE marketing_campaigns SET version=version+1 WHERE id=? AND company_id=? AND version=?"
         );
-        assert_eq!(entry.bind_count, 2);
-        assert_eq!(entry.sql.matches('?').count(), 2);
+        assert_eq!(entry.bind_count, 3);
+        assert_eq!(entry.sql.matches('?').count(), 3);
         assert_eq!(entry.sql.matches('?').count(), entry.bind_count);
         assert!(entry.sql.starts_with("UPDATE marketing_campaigns SET version=version+1"));
-        assert!(entry.sql.ends_with(" WHERE id=? AND version=?"));
+        assert!(entry.sql.ends_with(" WHERE id=? AND company_id=? AND version=?"));
         assert!(!entry.sql.contains("updated_at=?"));
         assert_eq!(statement(STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP), Some(entry));
         assert!(is_statement(STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP));
@@ -364,11 +373,16 @@ mod tests {
         );
         assert_eq!(
             bind_statement(STATEMENT_ATTACHMENT_ASSET_VERSION_STEP, &scope).unwrap(),
-            vec![some("1700000000000"), some("asset-1"), some("3")]
+            vec![
+                some("1700000000000"),
+                some("asset-1"),
+                some("company-1"),
+                some("3")
+            ]
         );
         assert_eq!(
             bind_statement(STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP, &scope).unwrap(),
-            vec![some("campaign-1"), some("3")]
+            vec![some("campaign-1"), some("company-1"), some("3")]
         );
         for entry in GUARDS {
             assert_eq!(entry.binds.len(), entry.bind_count, "{}", entry.kind);
