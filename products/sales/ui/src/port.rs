@@ -128,6 +128,19 @@ pub struct FulfillReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DlAllocationIn {
+    pub lot_id: String,
+    pub quantity_milli: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DlLineIn {
+    pub line_id: String,
+    pub quantity_milli: i64,
+    pub allocations: Vec<DlAllocationIn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvoiceReceipt {
     pub id: String,
     pub invoice_id: String,
@@ -1269,6 +1282,21 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "service completion is not available from this source".into(),
+            ))
+        })
+    }
+    fn deliver_goods<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _date: &'a str,
+        _reason: Option<&'a str>,
+        _lines: &'a [DlLineIn],
+        _key: &'a str,
+    ) -> Fut<'a, FulfillReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "goods delivery is not available from this source".into(),
             ))
         })
     }
@@ -7049,6 +7077,130 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         })
     }
 
+    fn deliver_goods<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        date: &'a str,
+        reason: Option<&'a str>,
+        lines: &'a [DlLineIn],
+        key: &'a str,
+    ) -> Fut<'a, FulfillReceipt> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SalesError::Invalid("sales order id is required".into()));
+            }
+            if !seg_ok(id) {
+                return Err(SalesError::Invalid("invalid sales order id".into()));
+            }
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let date = date.trim();
+            if !valid_date(date) {
+                return Err(SalesError::Invalid(
+                    "Use a delivery date (YYYY-MM-DD).".into(),
+                ));
+            }
+            let reason = match reason {
+                None => None,
+                Some(text) => {
+                    let text = text.trim();
+                    if !(1..=1000).contains(&text.chars().count()) {
+                        return Err(SalesError::Invalid(
+                            "Keep the delivery note between 1 and 1,000 characters.".into(),
+                        ));
+                    }
+                    Some(text)
+                }
+            };
+            if lines.is_empty() || lines.len() > 20 {
+                return Err(SalesError::Invalid(
+                    "deliver at least one stock line".into(),
+                ));
+            }
+            let mut seen: Vec<String> = Vec::with_capacity(lines.len());
+            let mut wire_lines = Vec::with_capacity(lines.len());
+            for line in lines {
+                let line_id = line.line_id.trim();
+                if line_id.is_empty()
+                    || line_id.len() > 200
+                    || seen.iter().any(|held| held == line_id)
+                {
+                    return Err(SalesError::Invalid("invalid stock line".into()));
+                }
+                seen.push(line_id.to_owned());
+                if line.quantity_milli <= 0 {
+                    return Err(SalesError::Invalid("invalid stock line quantity".into()));
+                }
+                if line.allocations.len() > 20 {
+                    return Err(SalesError::Invalid("invalid lot allocation".into()));
+                }
+                let mut lots: Vec<String> = Vec::with_capacity(line.allocations.len());
+                let mut allocated: i64 = 0;
+                let mut wire_allocations = Vec::with_capacity(line.allocations.len());
+                for allocation in &line.allocations {
+                    let lot_id = allocation.lot_id.trim();
+                    if lot_id.is_empty()
+                        || lot_id.len() > 200
+                        || lots.iter().any(|held| held == lot_id)
+                    {
+                        return Err(SalesError::Invalid("invalid lot allocation".into()));
+                    }
+                    if allocation.quantity_milli <= 0 {
+                        return Err(SalesError::Invalid("invalid lot quantity".into()));
+                    }
+                    lots.push(lot_id.to_owned());
+                    allocated = allocated
+                        .checked_add(allocation.quantity_milli)
+                        .ok_or_else(|| SalesError::Invalid("invalid lot quantity".into()))?;
+                    wire_allocations.push(serde_json::json!({
+                        "lotId": lot_id,
+                        "quantity": qty_milli_text(allocation.quantity_milli),
+                    }));
+                }
+                if !line.allocations.is_empty() && allocated != line.quantity_milli {
+                    return Err(SalesError::Invalid(
+                        "Lot quantities must equal the delivered quantity.".into(),
+                    ));
+                }
+                wire_lines.push(serde_json::json!({
+                    "lineId": line_id,
+                    "quantity": qty_milli_text(line.quantity_milli),
+                    "allocations": wire_allocations,
+                }));
+            }
+            let body = match reason {
+                Some(text) => serde_json::json!({
+                    "completionMode": "goods",
+                    "expectedVersion": expected_version,
+                    "date": date,
+                    "reason": text,
+                    "lines": wire_lines,
+                }),
+                None => serde_json::json!({
+                    "completionMode": "goods",
+                    "expectedVersion": expected_version,
+                    "date": date,
+                    "lines": wire_lines,
+                }),
+            };
+            let suffix = format!("/commerce/orders/{}/fulfill", escape(id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            fulfill_receipt_of(&data_of(&reply.body)?, id, expected_version)
+        })
+    }
+
     fn invoice_fulfillment<'a>(
         &'a self,
         fulfillment_id: &'a str,
@@ -9048,6 +9200,258 @@ mod ed_tests {
             }
         }
         let err = run(Stub.editor_options()).expect_err("default must fail closed");
+        assert!(matches!(err, SalesError::Unavailable(_)));
+    }
+}
+
+#[cfg(test)]
+mod dl_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct DlRec {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+        reply: Arc<(u16, String)>,
+    }
+
+    impl DlRec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                reply: Arc::new((status, body.to_owned())),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for DlRec {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            Err("get is not used by commands".to_owned())
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                format!("POST {body}"),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by commands".to_owned())
+        }
+    }
+
+    fn dl_http(rec: DlRec) -> HttpSalesPort<DlRec> {
+        HttpSalesPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            rec,
+        )
+        .with_context(Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context"))
+    }
+
+    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn line(line_id: &str, quantity_milli: i64, allocations: Vec<DlAllocationIn>) -> DlLineIn {
+        DlLineIn {
+            line_id: line_id.to_owned(),
+            quantity_milli,
+            allocations,
+        }
+    }
+
+    fn lot(lot_id: &str, quantity_milli: i64) -> DlAllocationIn {
+        DlAllocationIn {
+            lot_id: lot_id.to_owned(),
+            quantity_milli,
+        }
+    }
+
+    const KEY: &str = "sales-deliver-o1-v2-abcdef0123456789";
+
+    #[test]
+    fn dl_http_goods_shape_and_receipt() {
+        let rec = DlRec::new(
+            200,
+            r#"{"data":{"id":"o1","fulfillmentId":"ful1","state":"partially_fulfilled","version":3},"context":{}}"#,
+        );
+        let port = dl_http(rec.clone());
+        let lines = vec![line("line-1", 2000, Vec::new())];
+        let got = run(port.deliver_goods(
+            "o1",
+            2,
+            "2026-12-01",
+            Some("  Van left at noon  "),
+            &lines,
+            KEY,
+        ))
+        .expect("deliver");
+        assert_eq!(got.id, "o1");
+        assert_eq!(got.fulfillment_id, "ful1");
+        assert_eq!(got.state, "partially_fulfilled");
+        assert_eq!(got.version, 3);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders/o1/fulfill"
+        );
+        assert!(calls[0].0.contains("\"completionMode\":\"goods\""), "{}", calls[0].0);
+        assert!(calls[0].0.contains("\"expectedVersion\":2"), "{}", calls[0].0);
+        assert!(calls[0].0.contains("\"date\":\"2026-12-01\""), "{}", calls[0].0);
+        assert!(calls[0].0.contains("\"reason\":\"Van left at noon\""), "{}", calls[0].0);
+        assert!(calls[0].0.contains("\"lineId\":\"line-1\""), "{}", calls[0].0);
+        assert!(calls[0].0.contains("\"quantity\":\"2\""), "{}", calls[0].0);
+        assert!(calls[0].0.contains("\"allocations\":[]"), "{}", calls[0].0);
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some(KEY));
+    }
+
+    #[test]
+    fn dl_http_tracked_allocation_and_omitted_reason() {
+        let rec = DlRec::new(
+            200,
+            r#"{"data":{"id":"o1","fulfillmentId":"ful1","state":"fulfilled","version":3},"context":{}}"#,
+        );
+        let port = dl_http(rec.clone());
+        let lines = vec![line("line-1", 1500, vec![lot("lot-1", 1500)])];
+        let got = run(port.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY))
+            .expect("deliver tracked");
+        assert_eq!(got.state, "fulfilled");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.contains("\"lotId\":\"lot-1\""), "{}", calls[0].0);
+        assert!(calls[0].0.contains("\"quantity\":\"1.5\""), "{}", calls[0].0);
+        assert!(!calls[0].0.contains("reason"), "{}", calls[0].0);
+    }
+
+    #[test]
+    fn dl_validation_stays_local() {
+        let cases: Vec<Box<dyn Fn(HttpSalesPort<DlRec>) -> Result<(), SalesError>>> = vec![
+            Box::new(|port| {
+                run(port.deliver_goods("o1", 2, "2026-12-01", None, &[], KEY)).map(|_| ())
+            }),
+            Box::new(|port| {
+                let lines = vec![line("line-1", 1000, Vec::new()), line("line-1", 1000, Vec::new())];
+                run(port.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY)).map(|_| ())
+            }),
+            Box::new(|port| {
+                let lines = vec![line("line-1", 2000, vec![lot("lot-1", 1000)])];
+                run(port.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY)).map(|_| ())
+            }),
+            Box::new(|port| {
+                let lines = vec![line("line-1", 1000, vec![lot("  ", 1000)])];
+                run(port.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY)).map(|_| ())
+            }),
+            Box::new(|port| {
+                let lines = vec![line("line-1", 1000, vec![lot("lot-1", 500), lot("lot-1", 500)])];
+                run(port.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY)).map(|_| ())
+            }),
+            Box::new(|port| {
+                let lines = vec![line("line-1", 0, Vec::new())];
+                run(port.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY)).map(|_| ())
+            }),
+            Box::new(|port| {
+                let lines = vec![line("line-1", 1000, Vec::new())];
+                run(port.deliver_goods("o1", 2, "2026-12-01", Some("  "), &lines, KEY)).map(|_| ())
+            }),
+            Box::new(|port| {
+                let lines = vec![line("line-1", 1000, Vec::new())];
+                run(port.deliver_goods("o1", 2, "2026-02-30", None, &lines, KEY)).map(|_| ())
+            }),
+            Box::new(|port| {
+                let lines = vec![line("line-1", 1000, Vec::new())];
+                run(port.deliver_goods("o1", 0, "2026-12-01", None, &lines, KEY)).map(|_| ())
+            }),
+            Box::new(|port| {
+                let lines = vec![line("line-1", 1000, Vec::new())];
+                run(port.deliver_goods("o1", 2, "2026-12-01", None, &lines, "")).map(|_| ())
+            }),
+        ];
+        for run_case in cases {
+            let rec = DlRec::new(200, "{}");
+            let port = dl_http(rec.clone());
+            let err = run_case(port).expect_err("invalid input must fail locally");
+            assert!(matches!(err, SalesError::Invalid(_)), "got {err:?}");
+            assert!(rec.calls().is_empty());
+        }
+    }
+
+    #[test]
+    fn dl_http_denied_roles_map() {
+        let lines = vec![line("line-1", 1000, Vec::new())];
+        let denied = r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#;
+        let port = dl_http(DlRec::new(403, denied));
+        assert_eq!(
+            run(port.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY))
+                .expect_err("denied role must fail"),
+            SalesError::Forbidden
+        );
+        let port = dl_http(DlRec::new(401, denied));
+        assert_eq!(
+            run(port.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY))
+                .expect_err("signed-out role must fail"),
+            SalesError::Unauthorized
+        );
+    }
+
+    #[test]
+    fn dl_default_port_is_unavailable() {
+        struct Stub;
+        impl SalesPort for Stub {
+            fn list_quotes<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, DocPage> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn get_quote<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn list_orders<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, DocPage> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn get_order<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+        }
+        let lines = vec![line("line-1", 1000, Vec::new())];
+        let err = run(Stub.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY))
+            .expect_err("default must fail closed");
         assert!(matches!(err, SalesError::Unavailable(_)));
     }
 }

@@ -6,7 +6,7 @@ pub use port::{
     DocLineIn, DocPage, DocReceipt, EdParty, EdPriceItem, EdPriceList, EdProduct, EdView,
     EdWarehouse, FuAct, FuChange, FuCreate,
     FuDetail, FuEvent, FuItem,
-    FuReceipt, FuRecipient, FuSource, FuView, FulfillReceipt, Fut, GdConfig, GdDefaultRef, GdIn,
+    FuReceipt, FuRecipient, FuSource, FuView, DlAllocationIn, DlLineIn, FulfillReceipt, Fut, GdConfig, GdDefaultRef, GdIn,
     GdView, HttpSalesPort, InvoiceReceipt, IsAct, IsBranch, IsDecision, IsLot, IsProduct,
     IsRecord, IsReceipt, IsSeedIn, IsSeedReceipt, IsSelection, IsTransitionIn, IsView,
     IsWarehouse, Line, NotesView, NtAct, NtChange, NtCreate, NtCustomer,
@@ -20,7 +20,8 @@ pub use port::{
     SvcProduct, SvcReceipt, SvcView, NT_CHANNELS, PS_CATEGORIES, PS_CONTROL_KINDS,
 };
 pub use screens::{
-    DocumentNotes, FollowupList, FollowupRecord, InitialStockRecord, InitialStockSettings,
+    DlForm, DocumentNotes, FollowupList, FollowupRecord, InitialStockRecord, InitialStockSettings,
+    dl_form_input, dl_show,
     ed_apply_party, ed_apply_price_list, ed_apply_product, ed_next_product, ed_party_options,
     ed_price_for, ed_price_list_options, ed_product_options, ed_warehouse_options,
     is_product_options, is_warehouse_options,

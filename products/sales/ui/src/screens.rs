@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Action, CnAdapter, CnReceipt, CnReconcileReceipt, CnSettingsReceipt, Detail, Doc, DocInput,
-    DocLineIn, DocPage, DocReceipt, EdView, FuAct, FuChange, FuCreate,
+    DlAllocationIn, DlLineIn, DocLineIn, DocPage, DocReceipt, EdView, FuAct, FuChange, FuCreate,
     FuDetail, FuEvent, FuItem,
     FuReceipt, FuView, FulfillReceipt, GdConfig, GdDefaultRef, GdIn, GdView, InvoiceReceipt,
     IsAct, IsBranch, IsProduct, IsRecord, IsReceipt, IsSeedIn, IsSeedReceipt,
@@ -281,6 +281,10 @@ pub fn fulfill_key(id: &str, version: i64, nonce: &str) -> String {
     bounded_key("sales-fulfill-", id, format!("v{}-{}", version, nonce))
 }
 
+pub fn dl_key(id: &str, version: i64, nonce: &str) -> String {
+    bounded_key("sales-deliver-", id, format!("v{}-{}", version, nonce))
+}
+
 pub fn invoice_key(id: &str, version: i64, nonce: &str) -> String {
     bounded_key("sales-invoice-", id, format!("v{}-{}", version, nonce))
 }
@@ -448,6 +452,101 @@ pub fn completion_date_ok(order_date: &str, date: &str) -> bool {
     order_date.is_empty() || !valid_date(order_date) || date >= order_date
 }
 
+pub fn dl_show(kind: &str, detail: &Detail) -> bool {
+    kind == "sales"
+        && matches!(detail.doc.state.as_str(), "confirmed" | "partially_fulfilled")
+        && detail
+            .lines
+            .iter()
+            .any(|line| line.item_type == "stock" && remaining_milli(line) > 0)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DlForm {
+    pub date: String,
+    pub reason: Option<String>,
+    pub line: DlLineIn,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn dl_form_input(
+    order_date: &str,
+    date: &str,
+    reason: &str,
+    qty_input: &str,
+    lot_id: &str,
+    lot_qty_input: &str,
+    unit: &str,
+    remaining: i64,
+    line_id: &str,
+) -> Result<DlForm, String> {
+    let date = date.trim().to_owned();
+    if !completion_date_ok(order_date, &date) {
+        return Err(
+            "Use a delivery date (YYYY-MM-DD) on or after the order date.".to_owned(),
+        );
+    }
+    let reason_text = reason.trim();
+    if reason_text.chars().count() > 1000 {
+        return Err("Keep the delivery note to 1,000 characters or fewer.".to_owned());
+    }
+    let Some(quantity_milli) = parse_qty_milli(qty_input) else {
+        return Err(
+            "Enter a quantity above zero, with up to three decimal places.".to_owned(),
+        );
+    };
+    if quantity_milli > remaining {
+        return Err(format!(
+            "Only {} {} is unfulfilled on this line.",
+            qty_text(remaining),
+            unit
+        ));
+    }
+    let lot_id = lot_id.trim();
+    let lot_qty_raw = lot_qty_input.trim();
+    let allocations = if lot_id.is_empty() && lot_qty_raw.is_empty() {
+        Vec::new()
+    } else if lot_id.is_empty() || lot_qty_raw.is_empty() {
+        return Err(
+            "Enter both the lot ID and its quantity, or leave both blank for an untracked product."
+                .to_owned(),
+        );
+    } else {
+        if lot_id.len() > 200 {
+            return Err("Enter a lot ID of 200 characters or fewer.".to_owned());
+        }
+        let Some(lot_quantity) = parse_qty_milli(lot_qty_raw) else {
+            return Err(
+                "Enter the lot quantity above zero, with up to three decimal places."
+                    .to_owned(),
+            );
+        };
+        if lot_quantity != quantity_milli {
+            return Err(
+                "The lot quantity must equal the delivered quantity for this line."
+                    .to_owned(),
+            );
+        }
+        vec![DlAllocationIn {
+            lot_id: lot_id.to_owned(),
+            quantity_milli: lot_quantity,
+        }]
+    };
+    Ok(DlForm {
+        date,
+        reason: if reason_text.is_empty() {
+            None
+        } else {
+            Some(reason_text.to_owned())
+        },
+        line: DlLineIn {
+            line_id: line_id.to_owned(),
+            quantity_milli,
+            allocations,
+        },
+    })
+}
+
 pub fn mint_nonce() -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -565,6 +664,23 @@ struct FulAttempt {
 fn fulfill_text(receipt: &FulfillReceipt) -> String {
     format!(
         "Service completed — now {} (version {}).",
+        receipt.state, receipt.version
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DlAttempt {
+    id: String,
+    version: i64,
+    date: String,
+    reason: Option<String>,
+    lines: Vec<DlLineIn>,
+    key: String,
+}
+
+fn dl_text(receipt: &FulfillReceipt) -> String {
+    format!(
+        "Goods delivered — now {} (version {}).",
         receipt.state, receipt.version
     )
 }
@@ -946,6 +1062,80 @@ fn begin_completion(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn begin_delivery(
+    qty_map: Signal<HashMap<String, String>>,
+    lot_map: Signal<HashMap<String, String>>,
+    lot_qty_map: Signal<HashMap<String, String>>,
+    reason_sig: Signal<String>,
+    date_sig: Signal<String>,
+    dl_attempt: Signal<Option<DlAttempt>>,
+    dl_failed: Signal<Option<SalesError>>,
+    notice: Signal<Option<String>>,
+    order_id: &str,
+    version: i64,
+    order_date: &str,
+    line_id: &str,
+    unit: &str,
+    remaining: i64,
+) {
+    if dl_attempt.read().is_some() {
+        return;
+    }
+    let fail = |message: String| {
+        let mut f = dl_failed;
+        f.set(Some(SalesError::Invalid(message)));
+    };
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
+        fail("Reload the record before delivering goods.".to_owned());
+        return;
+    }
+    let qty_text = qty_map.read().get(line_id).cloned().unwrap_or_default();
+    let lot_text = lot_map.read().get(line_id).cloned().unwrap_or_default();
+    let lot_qty_text = lot_qty_map
+        .read()
+        .get(line_id)
+        .cloned()
+        .unwrap_or_default();
+    let date_text = date_sig.read().trim().to_owned();
+    let reason_text = reason_sig.read().trim().to_owned();
+    let form = match dl_form_input(
+        order_date,
+        &date_text,
+        &reason_text,
+        &qty_text,
+        &lot_text,
+        &lot_qty_text,
+        unit,
+        remaining,
+        line_id,
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            fail(message);
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = dl_failed;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = dl_attempt;
+    a.set(Some(DlAttempt {
+        id: order_id.to_owned(),
+        version,
+        date: form.date,
+        reason: form.reason,
+        lines: vec![form.line],
+        key: dl_key(order_id, version, &nonce),
+    }));
+    let mut f = dl_failed;
+    f.set(None);
+    let mut m = notice;
+    m.set(None);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn begin_reservation(
     qty_map: Signal<HashMap<String, String>>,
     res_reason: Signal<String>,
@@ -1108,6 +1298,15 @@ fn detail_elements(
     ful_failed: Signal<Option<SalesError>>,
     ful_busy: bool,
     retry_ful: Callback<()>,
+    dl_qty: Signal<HashMap<String, String>>,
+    dl_lot: Signal<HashMap<String, String>>,
+    dl_lot_qty: Signal<HashMap<String, String>>,
+    dl_reason: Signal<String>,
+    dl_date: Signal<String>,
+    dl_attempt: Signal<Option<DlAttempt>>,
+    dl_failed: Signal<Option<SalesError>>,
+    dl_busy: bool,
+    retry_dl: Callback<()>,
     inv_due: Signal<String>,
     inv_attempt: Signal<Option<InvAttempt>>,
     inv_failed: Signal<Option<SalesError>>,
@@ -1153,7 +1352,7 @@ fn detail_elements(
     let approve_ok = approve_reason_ok(needs_reason, &reason_text);
     let discount_required = detail.discount_approval_required;
     let held = busy && got_failed.as_ref().is_some_and(held_retry);
-    let any_busy = busy || res_busy || ful_busy || inv_busy || cx_busy || cn_busy;
+    let any_busy = busy || res_busy || ful_busy || dl_busy || inv_busy || cx_busy || cn_busy;
     let show_stock =
         kind == "sales" && matches!(doc.state.as_str(), "confirmed" | "partially_fulfilled");
     let qty_values = res_qty.read().clone();
@@ -1298,6 +1497,98 @@ fn detail_elements(
             begin_cn_queue(cn_note, cn_attempt, cn_failed, notice, &done);
         })
     });
+    let show_dl = dl_show(kind, detail);
+    let dl_qty_values = dl_qty.read().clone();
+    let dl_lot_values = dl_lot.read().clone();
+    let dl_lot_qty_values = dl_lot_qty.read().clone();
+    let dl_reason_text = dl_reason.read().clone();
+    let dl_date_text = dl_date.read().clone();
+    let got_dl_failed = dl_failed.read().clone();
+    let dl_held = dl_busy && got_dl_failed.as_ref().is_some_and(held_retry);
+    let dl_rows: Vec<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Callback<String>,
+        Callback<String>,
+        Callback<String>,
+        Callback<()>,
+    )> = detail
+        .lines
+        .iter()
+        .filter(|line| line.item_type == "stock" && remaining_milli(line) > 0)
+        .map(|line| {
+            let row = line_row(line, &doc.currency);
+            let sub = format!(
+                "{} · unfulfilled {} {}",
+                row.sub,
+                qty_text(remaining_milli(line)),
+                line.unit
+            );
+            let qty_value = dl_qty_values.get(&line.id).cloned().unwrap_or_default();
+            let lot_value = dl_lot_values.get(&line.id).cloned().unwrap_or_default();
+            let lot_qty_value = dl_lot_qty_values.get(&line.id).cloned().unwrap_or_default();
+            let left = remaining_milli(line);
+            let on_order = order_id.clone();
+            let on_line = line.id.clone();
+            let on_unit = line.unit.clone();
+            let on_date = order_date_text.clone();
+            let qkey = line.id.clone();
+            let on_qty = Callback::new(move |value: String| {
+                let mut m = dl_qty;
+                let mut next = (*m.read()).clone();
+                next.insert(qkey.clone(), value);
+                m.set(next);
+            });
+            let lkey = line.id.clone();
+            let on_lot = Callback::new(move |value: String| {
+                let mut m = dl_lot;
+                let mut next = (*m.read()).clone();
+                next.insert(lkey.clone(), value);
+                m.set(next);
+            });
+            let lqkey = line.id.clone();
+            let on_lot_qty = Callback::new(move |value: String| {
+                let mut m = dl_lot_qty;
+                let mut next = (*m.read()).clone();
+                next.insert(lqkey.clone(), value);
+                m.set(next);
+            });
+            let on_deliver = Callback::new(move |_: ()| {
+                begin_delivery(
+                    dl_qty,
+                    dl_lot,
+                    dl_lot_qty,
+                    dl_reason,
+                    dl_date,
+                    dl_attempt,
+                    dl_failed,
+                    notice,
+                    &on_order,
+                    version,
+                    &on_date,
+                    &on_line,
+                    &on_unit,
+                    left,
+                );
+            });
+            (
+                line.id.clone(),
+                row.title,
+                sub,
+                qty_value,
+                lot_value,
+                lot_qty_value,
+                on_qty,
+                on_lot,
+                on_lot_qty,
+                on_deliver,
+            )
+        })
+        .collect();
     let show_cx = cx_can_cancel(kind, detail);
     let got_cx_failed = cx_failed.read().clone();
     let cx_held = cx_busy && got_cx_failed.as_ref().is_some_and(held_retry);
@@ -1514,6 +1805,97 @@ fn detail_elements(
                 }
                 if let Some(error) = &got_res_failed {
                     { fail_block(error, retry_res) }
+                }
+            }
+        }
+        if show_dl {
+            section { class: "sal-actions", aria_label: "Deliver goods",
+                h3 { class: "sal-h3", "Deliver goods" }
+                p { class: "sal-hint", "Delivering stock uses the current order version (v{version}). Each delivery increases the version and the record reloads. For a lot-tracked product enter the lot ID and quantity from the warehouse label; leave both blank for an untracked product. Service lines complete separately below. Your permission is checked again when it is recorded." }
+                label { class: "sal-label",
+                    "Delivery date"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{dl_date_text}",
+                        r#type: "date",
+                        aria_label: "Delivery date",
+                        oninput: move |e| {
+                            let mut d = dl_date;
+                            d.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Delivery note (optional)"
+                    input {
+                        class: "sal-input",
+                        value: "{dl_reason_text}",
+                        aria_label: "Delivery note",
+                        placeholder: "Carrier reference or receiving note",
+                        oninput: move |e| {
+                            let mut n = dl_reason;
+                            n.set(e.value());
+                        },
+                    }
+                }
+                if dl_rows.is_empty() {
+                    p { class: "sal-muted", "All stock lines are delivered." }
+                }
+                div { class: "sal-rows",
+                    for (row_id, title, sub, qty_value, lot_value, lot_qty_value, on_qty, on_lot, on_lot_qty, on_deliver) in dl_rows {
+                        div {
+                            key: "{row_id}",
+                            class: "sal-line",
+                            span {
+                                span { class: "sal-row-title", "{title}" }
+                                span { class: "sal-row-sub", "{sub}" }
+                            }
+                            div { class: "sal-res-row",
+                                label { class: "sal-res-label", r#for: "sal-dl-qty-{row_id}", "Delivered quantity" }
+                                input {
+                                    id: "sal-dl-qty-{row_id}",
+                                    class: "sal-input sal-res-qty",
+                                    value: "{qty_value}",
+                                    inputmode: "decimal",
+                                    aria_label: "Delivered quantity for {title}",
+                                    oninput: move |e| on_qty.call(e.value()),
+                                }
+                                label { class: "sal-res-label", r#for: "sal-dl-lot-{row_id}", "Lot ID (tracked only)" }
+                                input {
+                                    id: "sal-dl-lot-{row_id}",
+                                    class: "sal-input sal-res-qty",
+                                    value: "{lot_value}",
+                                    aria_label: "Lot ID for {title}",
+                                    oninput: move |e| on_lot.call(e.value()),
+                                }
+                                label { class: "sal-res-label", r#for: "sal-dl-lotqty-{row_id}", "Lot quantity" }
+                                input {
+                                    id: "sal-dl-lotqty-{row_id}",
+                                    class: "sal-input sal-res-qty",
+                                    value: "{lot_qty_value}",
+                                    inputmode: "decimal",
+                                    aria_label: "Lot quantity for {title}",
+                                    oninput: move |e| on_lot_qty.call(e.value()),
+                                }
+                                button {
+                                    class: "sal-btn",
+                                    disabled: any_busy,
+                                    aria_label: "Deliver goods for {title}",
+                                    onclick: move |_| on_deliver.call(()),
+                                    "Deliver goods"
+                                }
+                            }
+                        }
+                    }
+                }
+                if dl_busy && got_dl_failed.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if dl_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &got_dl_failed {
+                    { fail_block(error, retry_dl) }
                 }
             }
         }
@@ -2037,6 +2419,13 @@ fn list_screen(
     let ful_date = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
     let ful_attempt = use_signal(|| None::<FulAttempt>);
     let ful_failed = use_signal(|| None::<SalesError>);
+    let dl_qty = use_signal(HashMap::<String, String>::new);
+    let dl_lot = use_signal(HashMap::<String, String>::new);
+    let dl_lot_qty = use_signal(HashMap::<String, String>::new);
+    let dl_reason = use_signal(String::new);
+    let dl_date = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
+    let dl_attempt = use_signal(|| None::<DlAttempt>);
+    let dl_failed = use_signal(|| None::<SalesError>);
     let inv_due = use_signal(String::new);
     let inv_attempt = use_signal(|| None::<InvAttempt>);
     let inv_failed = use_signal(|| None::<SalesError>);
@@ -2087,6 +2476,18 @@ fn list_screen(
         fq.set(HashMap::new());
         let mut fnote = ful_note;
         fnote.set(String::new());
+        let mut da = dl_attempt;
+        da.set(None);
+        let mut dl_f = dl_failed;
+        dl_f.set(None);
+        let mut dq = dl_qty;
+        dq.set(HashMap::new());
+        let mut dlot = dl_lot;
+        dlot.set(HashMap::new());
+        let mut dlq = dl_lot_qty;
+        dlq.set(HashMap::new());
+        let mut dr = dl_reason;
+        dr.set(String::new());
         let mut ia = inv_attempt;
         ia.set(None);
         let mut ivf = inv_failed;
@@ -2334,6 +2735,103 @@ fn list_screen(
                     a.set(None);
                 }
                 let mut f = ful_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let sixth_dl = port.clone();
+    let dlrun = use_resource(move || {
+        let p = sixth_dl.clone();
+        async move {
+            let a = dl_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.deliver_goods(
+                        &a.id,
+                        a.version,
+                        &a.date,
+                        a.reason.as_deref(),
+                        &a.lines,
+                        &a.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = dl_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*dlrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        if !same_selection(&current.id, &picked.read()) {
+            let mut a = dl_attempt;
+            a.set(None);
+            let mut f = dl_failed;
+            f.set(None);
+            let mut m = notice;
+            m.set(None);
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = dl_attempt;
+                a.set(None);
+                let mut f = dl_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(dl_text(&receipt)));
+                let mut df = done_ful;
+                df.set(Some(DoneFul {
+                    id: receipt.id.clone(),
+                    fulfillment_id: receipt.fulfillment_id.clone(),
+                    date: current.date.clone(),
+                }));
+                let mut idu = inv_due;
+                idu.set(String::new());
+                let mut q = dl_qty;
+                let mut next = (*q.read()).clone();
+                let mut l = dl_lot;
+                let mut lnext = (*l.read()).clone();
+                let mut lq = dl_lot_qty;
+                let mut lqnext = (*lq.read()).clone();
+                if let Some(first) = current.lines.first() {
+                    next.remove(&first.line_id);
+                    lnext.remove(&first.line_id);
+                    lqnext.remove(&first.line_id);
+                }
+                q.set(next);
+                l.set(lnext);
+                lq.set(lqnext);
+                let mut r = dl_reason;
+                r.set(String::new());
+                let mut e = extra;
+                e.set(Vec::new());
+                let mut t = tail;
+                t.set(None);
+                let mut mf = more_for;
+                mf.set(None);
+                let mut ff = more_failed;
+                ff.set(None);
+                let mut rec = record;
+                rec.restart();
+                let mut lst = list;
+                lst.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = dl_attempt;
+                    a.set(None);
+                }
+                let mut f = dl_failed;
                 f.set(Some(error));
             }
         }
@@ -2688,13 +3186,14 @@ fn list_screen(
     let busy = (*attempt.read()).is_some();
     let res_busy = (*res_attempt.read()).is_some();
     let ful_busy = (*ful_attempt.read()).is_some();
+    let dl_busy = (*dl_attempt.read()).is_some();
     let inv_busy = (*inv_attempt.read()).is_some();
     let ed_busy = (*ed_attempt.read()).is_some();
     let cx_busy = (*cx_attempt.read()).is_some();
     let cn_busy = (*cn_attempt.read()).is_some();
     let c_busy = (*c_attempt.read()).is_some();
     let cmd_busy =
-        busy || res_busy || ful_busy || inv_busy || ed_busy || cx_busy || cn_busy || c_busy;
+        busy || res_busy || ful_busy || dl_busy || inv_busy || ed_busy || cx_busy || cn_busy || c_busy;
     let more_busy = (*more_for.read()).is_some();
     let more_error = more_failed.read().clone();
     let got_record = record.read();
@@ -2702,6 +3201,7 @@ fn list_screen(
         if attempt.read().is_some()
             || res_attempt.read().is_some()
             || ful_attempt.read().is_some()
+            || dl_attempt.read().is_some()
             || inv_attempt.read().is_some()
             || cx_attempt.read().is_some()
         {
@@ -2743,6 +3243,10 @@ fn list_screen(
         fa.set(None);
         let mut fvf = ful_failed;
         fvf.set(None);
+        let mut da2 = dl_attempt;
+        da2.set(None);
+        let mut dfv = dl_failed;
+        dfv.set(None);
         let mut ia = inv_attempt;
         ia.set(None);
         let mut ivf = inv_failed;
@@ -2886,6 +3390,17 @@ fn list_screen(
         f.set(None);
         if cn_attempt.read().is_some() {
             let mut t = cnrun;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
+    let retry_dl = Callback::new(move |_: ()| {
+        let mut f = dl_failed;
+        f.set(None);
+        if dl_attempt.read().is_some() {
+            let mut t = dlrun;
             t.restart();
         } else {
             let mut r = record;
@@ -3096,6 +3611,15 @@ fn list_screen(
                             ful_failed,
                             ful_busy,
                             retry_ful,
+                            dl_qty,
+                            dl_lot,
+                            dl_lot_qty,
+                            dl_reason,
+                            dl_date,
+                            dl_attempt,
+                            dl_failed,
+                            dl_busy,
+                            retry_dl,
                             inv_due,
                             inv_attempt,
                             inv_failed,
@@ -3182,6 +3706,13 @@ fn record_screen(
     let ful_date = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
     let ful_attempt = use_signal(|| None::<FulAttempt>);
     let ful_failed = use_signal(|| None::<SalesError>);
+    let dl_qty = use_signal(HashMap::<String, String>::new);
+    let dl_lot = use_signal(HashMap::<String, String>::new);
+    let dl_lot_qty = use_signal(HashMap::<String, String>::new);
+    let dl_reason = use_signal(String::new);
+    let dl_date = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
+    let dl_attempt = use_signal(|| None::<DlAttempt>);
+    let dl_failed = use_signal(|| None::<SalesError>);
     let inv_due = use_signal(String::new);
     let inv_attempt = use_signal(|| None::<InvAttempt>);
     let inv_failed = use_signal(|| None::<SalesError>);
@@ -3364,6 +3895,84 @@ fn record_screen(
                     a.set(None);
                 }
                 let mut f = ful_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let fifth_dl = port.clone();
+    let dlrun = use_resource(move || {
+        let p = fifth_dl.clone();
+        async move {
+            let a = dl_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.deliver_goods(
+                        &a.id,
+                        a.version,
+                        &a.date,
+                        a.reason.as_deref(),
+                        &a.lines,
+                        &a.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = dl_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*dlrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = dl_attempt;
+                a.set(None);
+                let mut f = dl_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(dl_text(&receipt)));
+                let mut df = done_ful;
+                df.set(Some(DoneFul {
+                    id: receipt.id.clone(),
+                    fulfillment_id: receipt.fulfillment_id.clone(),
+                    date: current.date.clone(),
+                }));
+                let mut idu = inv_due;
+                idu.set(String::new());
+                let mut q = dl_qty;
+                let mut next = (*q.read()).clone();
+                let mut l = dl_lot;
+                let mut lnext = (*l.read()).clone();
+                let mut lq = dl_lot_qty;
+                let mut lqnext = (*lq.read()).clone();
+                if let Some(first) = current.lines.first() {
+                    next.remove(&first.line_id);
+                    lnext.remove(&first.line_id);
+                    lqnext.remove(&first.line_id);
+                }
+                q.set(next);
+                l.set(lnext);
+                lq.set(lqnext);
+                let mut r = dl_reason;
+                r.set(String::new());
+                let mut rec = record;
+                rec.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = dl_attempt;
+                    a.set(None);
+                }
+                let mut f = dl_failed;
                 f.set(Some(error));
             }
         }
@@ -3608,6 +4217,7 @@ fn record_screen(
     let busy = (*attempt.read()).is_some();
     let res_busy = (*res_attempt.read()).is_some();
     let ful_busy = (*ful_attempt.read()).is_some();
+    let dl_busy = (*dl_attempt.read()).is_some();
     let inv_busy = (*inv_attempt.read()).is_some();
     let ed_busy = (*ed_attempt.read()).is_some();
     let cx_busy = (*cx_attempt.read()).is_some();
@@ -3696,6 +4306,17 @@ fn record_screen(
             r.restart();
         }
     });
+    let retry_dl = Callback::new(move |_: ()| {
+        let mut f = dl_failed;
+        f.set(None);
+        if dl_attempt.read().is_some() {
+            let mut t = dlrun;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
     let ed_opts_got = (*ed_opts.read()).clone();
     let (ed_view, ed_options_error): (Option<EdView>, Option<SalesError>) =
         match &ed_opts_got {
@@ -3734,6 +4355,15 @@ fn record_screen(
                         ful_failed,
                         ful_busy,
                         retry_ful,
+                        dl_qty,
+                        dl_lot,
+                        dl_lot_qty,
+                        dl_reason,
+                        dl_date,
+                        dl_attempt,
+                        dl_failed,
+                        dl_busy,
+                        retry_dl,
                         inv_due,
                         inv_attempt,
                         inv_failed,
@@ -13699,5 +14329,172 @@ mod is_picker_tests {
                 ("prod-1".to_owned(), "prod-1".to_owned()),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod dl_screen_tests {
+    use super::*;
+    use crate::port::{DlAllocationIn, DlLineIn};
+
+    fn line(item_type: &str, quantity_milli: i64, fulfilled_milli: i64) -> Line {
+        Line {
+            id: "line-1".to_owned(),
+            product_id: "prod-1".to_owned(),
+            tax_bps: 700,
+            sku: "SKU-1".to_owned(),
+            description: "Widget".to_owned(),
+            quantity_milli,
+            fulfilled_milli,
+            price_minor: 1000,
+            subtotal_minor: 1000,
+            tax_minor: 70,
+            ordinal: 0,
+            item_type: item_type.to_owned(),
+            unit: "each".to_owned(),
+        }
+    }
+
+    fn detail(state: &str, lines: Vec<Line>) -> Detail {
+        Detail {
+            doc: Doc {
+                id: "o1".to_owned(),
+                number: "ORD-9001".to_owned(),
+                counterparty: "Northstar".to_owned(),
+                total_minor: 1070,
+                currency: "THB".to_owned(),
+                state: state.to_owned(),
+            },
+            party_id: "party-1".to_owned(),
+            warehouse_id: Some("wh-1".to_owned()),
+            price_list_id: None,
+            discount_reason: None,
+            version: 2,
+            order_date: "2026-11-01".to_owned(),
+            due_date: "2026-12-15".to_owned(),
+            note: String::new(),
+            subtotal_minor: 1000,
+            tax_minor: 70,
+            discount_approval_required: false,
+            lines,
+        }
+    }
+
+    #[test]
+    fn dl_show_gates_kind_state_and_stock() {
+        let stock_open = detail("confirmed", vec![line("stock", 2000, 500)]);
+        assert!(dl_show("sales", &stock_open));
+        assert!(!dl_show("quote", &stock_open));
+        assert!(dl_show(
+            "sales",
+            &detail("partially_fulfilled", vec![line("stock", 2000, 500)])
+        ));
+        assert!(!dl_show("sales", &detail("draft", vec![line("stock", 2000, 0)])));
+        assert!(!dl_show("sales", &detail("confirmed", vec![line("service", 2000, 0)])));
+        assert!(!dl_show("sales", &detail("confirmed", vec![line("stock", 2000, 2000)])));
+        assert!(!dl_show("sales", &detail("fulfilled", vec![line("stock", 2000, 0)])));
+    }
+
+    #[test]
+    fn dl_form_input_untracked_and_tracked() {
+        let untracked = dl_form_input(
+            "2026-11-01",
+            "2026-12-01",
+            "  Van left at noon  ",
+            "2",
+            "",
+            "",
+            "each",
+            3000,
+            "line-1",
+        )
+        .expect("untracked delivery");
+        assert_eq!(untracked.date, "2026-12-01");
+        assert_eq!(untracked.reason, Some("Van left at noon".to_owned()));
+        assert_eq!(untracked.line.quantity_milli, 2000);
+        assert!(untracked.line.allocations.is_empty());
+
+        let tracked = dl_form_input(
+            "2026-11-01",
+            "2026-12-01",
+            "   ",
+            "1.5",
+            "  lot-1  ",
+            "1.5",
+            "each",
+            3000,
+            "line-1",
+        )
+        .expect("tracked delivery");
+        assert_eq!(tracked.reason, None);
+        assert_eq!(
+            tracked.line.allocations,
+            vec![DlAllocationIn {
+                lot_id: "lot-1".to_owned(),
+                quantity_milli: 1500,
+            }]
+        );
+        assert_eq!(tracked.line.line_id, "line-1");
+        assert_eq!(
+            tracked.line,
+            DlLineIn {
+                line_id: "line-1".to_owned(),
+                quantity_milli: 1500,
+                allocations: tracked.line.allocations.clone(),
+            }
+        );
+    }
+
+    #[test]
+    fn dl_form_input_rejects_invalid_rows() {
+        let cases: Vec<(&str, &str, &str, &str, &str, &str)> = vec![
+            ("2026-10-31", "", "", "1", "", ""),
+            ("not-a-date", "", "", "1", "", ""),
+            ("2026-12-01", "", "", "0", "", ""),
+            ("2026-12-01", "", "", "abc", "", ""),
+            ("2026-12-01", "", "", "4", "", ""),
+            ("2026-12-01", "", "", "1", "lot-1", ""),
+            ("2026-12-01", "", "", "1", "", "1"),
+            ("2026-12-01", "", "", "2", "lot-1", "1"),
+            ("2026-12-01", "", "", "1", "lot-1", "x"),
+        ];
+        for (date, reason, _unused, qty, lot, lot_qty) in cases {
+            let err = dl_form_input(
+                "2026-11-01",
+                date,
+                reason,
+                qty,
+                lot,
+                lot_qty,
+                "each",
+                3000,
+                "line-1",
+            )
+            .expect_err("invalid delivery row must fail");
+            assert!(!err.trim().is_empty());
+        }
+        let long_reason = "x".repeat(1001);
+        assert!(dl_form_input(
+            "2026-11-01",
+            "2026-12-01",
+            &long_reason,
+            "1",
+            "",
+            "",
+            "each",
+            3000,
+            "line-1",
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn dl_key_is_bounded_and_version_bound() {
+        assert_eq!(dl_key("o1", 2, "abc123"), "sales-deliver-o1-v2-abc123");
+        let long_id = "o".repeat(400);
+        let key = dl_key(&long_id, 2, "abc123");
+        assert!(key.starts_with("sales-deliver-"));
+        assert!(key.len() <= 200, "key too long: {}", key.len());
+        assert_ne!(dl_key("o1", 2, "abc123"), dl_key("o1", 3, "abc123"));
     }
 }
