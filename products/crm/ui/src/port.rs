@@ -398,6 +398,33 @@ pub struct WorkEntry {
     pub relationships: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalendarLeadFact {
+    pub id: String,
+    pub title: String,
+    pub due_date: String,
+    pub status: String,
+    pub version: i64,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub owner_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalendarLeadFactsQuery {
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub scope_ids: Vec<String>,
+    pub from: String,
+    pub to: String,
+    pub mode: String,
+    pub user_id: String,
+    pub person_id: Option<String>,
+    pub search: String,
+    pub limit: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReportFilters {
     pub from: Option<String>,
@@ -724,6 +751,16 @@ pub trait CrmPort: Send + Sync {
         Box::pin(async move {
             Err(CrmError::Unavailable(
                 "CRM work queue is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn list_calendar_leads<'a>(
+        &'a self,
+        _query: &'a CalendarLeadFactsQuery,
+    ) -> Fut<'a, Vec<CalendarLeadFact>> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "CRM calendar leads are unavailable in this port".into(),
             ))
         })
     }
@@ -2974,6 +3011,133 @@ fn work_entries_of(body: &str) -> Result<Vec<WorkEntry>, CrmError> {
     Ok(out)
 }
 
+fn calendar_opt_id(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key)? {
+        Value::Null => Some(None),
+        Value::String(text) if valid_case_event_id(text) => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn calendar_fact_of(row: &Value) -> Option<CalendarLeadFact> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "title",
+            "due_date",
+            "status",
+            "version",
+            "branch_id",
+            "department_id",
+            "owner_name",
+        ],
+    ) {
+        return None;
+    }
+    let id = row.get("id")?.as_str()?;
+    let title = row.get("title")?.as_str()?;
+    let due_date = row.get("due_date")?.as_str()?;
+    let status = row.get("status")?.as_str()?;
+    let branch_id = row.get("branch_id")?.as_str()?;
+    let version = row.get("version")?.as_i64()?;
+    if !valid_case_event_id(id)
+        || !valid_history_text(title)
+        || !valid_case_event_id(due_date)
+        || !valid_case_event_id(status)
+        || !valid_case_event_id(branch_id)
+        || version < 0
+    {
+        return None;
+    }
+    Some(CalendarLeadFact {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        due_date: due_date.to_owned(),
+        status: status.to_owned(),
+        version,
+        branch_id: branch_id.to_owned(),
+        department_id: calendar_opt_id(row, "department_id")?,
+        owner_name: match row.get("owner_name")? {
+            Value::Null => None,
+            Value::String(text) if valid_history_text(text) => Some(text.clone()),
+            _ => return None,
+        },
+    })
+}
+
+fn calendar_facts_of(body: &str, limit: i64) -> Result<Vec<CalendarLeadFact>, CrmError> {
+    let bad = || CrmError::Unavailable("malformed CRM calendar leads in CRM response".into());
+    let data = data_of(body)?;
+    let rows = data.as_array().ok_or_else(bad)?;
+    if rows.len() as i64 > limit {
+        return Err(bad());
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let fact = calendar_fact_of(row).ok_or_else(bad)?;
+        if !seen.insert(fact.id.clone()) {
+            return Err(bad());
+        }
+        out.push(fact);
+    }
+    Ok(out)
+}
+
+fn validate_calendar_query(query: &CalendarLeadFactsQuery) -> Result<(), CrmError> {
+    let invalid = || CrmError::Invalid("Use one bounded CRM calendar lead-facts read.".into());
+    let scopes = serde_json::to_string(&query.scope_ids).map_err(|_| invalid())?;
+    if !valid_case_event_id(&query.company_id)
+        || query.branch_id.as_deref().is_some_and(|value| !valid_case_event_id(value))
+        || query
+            .department_id
+            .as_deref()
+            .is_some_and(|value| !valid_case_event_id(value))
+        || scopes.is_empty()
+        || scopes.encode_utf16().count() > 2_048
+        || query.scope_ids.len() > 1_024
+        || !query.scope_ids.iter().all(|id| valid_case_event_id(id))
+        || !valid_case_event_id(&query.from)
+        || !valid_case_event_id(&query.to)
+        || !matches!(query.mode.as_str(), "mine" | "team")
+        || !valid_case_event_id(&query.user_id)
+        || query
+            .person_id
+            .as_deref()
+            .is_some_and(|value| !valid_case_event_id(value))
+        || !valid_history_text(&query.search)
+        || !(0..=1_000_000).contains(&query.limit)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn calendar_suffix_of(query: &CalendarLeadFactsQuery) -> Result<String, CrmError> {
+    validate_calendar_query(query)?;
+    let scopes = serde_json::to_string(&query.scope_ids)
+        .map_err(|_| CrmError::Invalid("Use one bounded CRM calendar lead-facts read.".into()))?;
+    let mut parts = vec![format!("company={}", escape(&query.company_id))];
+    if let Some(value) = &query.branch_id {
+        parts.push(format!("branch={}", escape(value)));
+    }
+    if let Some(value) = &query.department_id {
+        parts.push(format!("department={}", escape(value)));
+    }
+    parts.push(format!("scopes={}", escape(&scopes)));
+    parts.push(format!("from={}", escape(&query.from)));
+    parts.push(format!("to={}", escape(&query.to)));
+    parts.push(format!("mode={}", escape(&query.mode)));
+    parts.push(format!("user={}", escape(&query.user_id)));
+    if let Some(value) = &query.person_id {
+        parts.push(format!("person={}", escape(value)));
+    }
+    parts.push(format!("search={}", escape(&query.search)));
+    parts.push(format!("limit={}", query.limit));
+    Ok(format!("/calendar-lead-facts?{}", parts.join("&")))
+}
+
 fn minor_of(row: &Value) -> Option<i64> {
     row.get("expected_minor").and_then(Value::as_i64).or_else(|| {
         row.get("expected_minor")
@@ -3737,6 +3901,17 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             work_entries_of(&reply.body)
         })
     }
+
+    fn list_calendar_leads<'a>(
+        &'a self,
+        query: &'a CalendarLeadFactsQuery,
+    ) -> Fut<'a, Vec<CalendarLeadFact>> {
+        Box::pin(async move {
+            let suffix = calendar_suffix_of(query)?;
+            let reply = self.get(&suffix)?;
+            calendar_facts_of(&reply.body, query.limit)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -3748,8 +3923,8 @@ mod tests {
     use serde_json::Value;
 
     use super::{
-        ActivityChange, ActivityCreate, ActivityReceipt, CrmError, CrmPort, FetchError,
-        HttpCrmPort,
+        ActivityChange, ActivityCreate, ActivityReceipt, CalendarLeadFactsQuery, CrmError,
+        CrmPort, FetchError, HttpCrmPort, calendar_suffix_of,
         IdentityAccountCreate,
         IdentityContactCreate, IdentityGuestSharing, IdentityLinkFinance, IdentityLinkGuest,
         IdentityReceipt, LeadCreate, LeadCreateReceipt, LeadQualify, LeadQualifyReceipt,
@@ -5261,6 +5436,198 @@ mod tests {
     fn default_port_work_is_unavailable() {
         assert!(matches!(
             run(BarePort.list_work()),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    fn cal_query() -> CalendarLeadFactsQuery {
+        CalendarLeadFactsQuery {
+            company_id: "company-1".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            department_id: Some("dept-1".to_owned()),
+            scope_ids: vec!["company-1".to_owned()],
+            from: "2026-01-01".to_owned(),
+            to: "2026-02-01".to_owned(),
+            mode: "team".to_owned(),
+            user_id: "user-1".to_owned(),
+            person_id: Some("person-1".to_owned()),
+            search: "lead".to_owned(),
+            limit: 50,
+        }
+    }
+
+    fn cal_row_json() -> Value {
+        serde_json::json!({
+            "id": "lead-1",
+            "title": "Deal",
+            "due_date": "2026-01-15",
+            "status": "discovery",
+            "version": 3,
+            "branch_id": "branch-1",
+            "department_id": null,
+            "owner_name": "Owner Name",
+        })
+    }
+
+    fn cal_body(rows: Vec<Value>) -> String {
+        serde_json::json!({"data": rows, "context": {"ok": true}}).to_string()
+    }
+
+    #[test]
+    fn http_calendar_request_shape_and_parse() {
+        let mut second = cal_row_json();
+        second["id"] = serde_json::json!("lead-2");
+        second["title"] = serde_json::json!("Second deal");
+        second["department_id"] = serde_json::json!("dept-1");
+        second["owner_name"] = Value::Null;
+        let (port, log) = hist_http(Ok((200, cal_body(vec![cal_row_json(), second]))));
+        let facts = run(port.list_calendar_leads(&cal_query())).expect("calendar leads");
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["https://host.test/api/v1/holdings/acme/crm/calendar-lead-facts?company=company-1&branch=branch-1&department=dept-1&scopes=%5B%22company-1%22%5D&from=2026-01-01&to=2026-02-01&mode=team&user=user-1&person=person-1&search=lead&limit=50"]
+        );
+        assert_eq!(facts.len(), 2);
+        assert_eq!(facts[0].id, "lead-1");
+        assert_eq!(facts[0].title, "Deal");
+        assert_eq!(facts[0].due_date, "2026-01-15");
+        assert_eq!(facts[0].status, "discovery");
+        assert_eq!(facts[0].version, 3);
+        assert_eq!(facts[0].branch_id, "branch-1");
+        assert_eq!(facts[0].department_id, None);
+        assert_eq!(facts[0].owner_name.as_deref(), Some("Owner Name"));
+        assert_eq!(facts[1].department_id.as_deref(), Some("dept-1"));
+        assert_eq!(facts[1].owner_name, None);
+    }
+
+    #[test]
+    fn http_calendar_minimal_query_omits_optionals() {
+        let mut query = cal_query();
+        query.branch_id = None;
+        query.department_id = None;
+        query.person_id = None;
+        query.mode = "mine".to_owned();
+        query.search = String::new();
+        query.limit = 0;
+        let (port, log) = hist_http(Ok((200, cal_body(Vec::new()))));
+        let facts = run(port.list_calendar_leads(&query)).expect("minimal calendar");
+        assert!(facts.is_empty());
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["https://host.test/api/v1/holdings/acme/crm/calendar-lead-facts?company=company-1&scopes=%5B%22company-1%22%5D&from=2026-01-01&to=2026-02-01&mode=mine&user=user-1&search=&limit=0"]
+        );
+    }
+
+    #[test]
+    fn calendar_validate_mirrors_server_bounds() {
+        let mut at_ceiling = cal_query();
+        at_ceiling.limit = 1_000_000;
+        assert!(calendar_suffix_of(&at_ceiling).is_ok());
+        let bad = |mutate: &dyn Fn(&mut CalendarLeadFactsQuery)| {
+            let mut query = cal_query();
+            mutate(&mut query);
+            let (port, log) = hist_http(Ok((200, cal_body(Vec::new()))));
+            let rejected = matches!(
+                run(port.list_calendar_leads(&query)),
+                Err(CrmError::Invalid(_))
+            );
+            assert!(rejected);
+            assert!(log.lock().expect("log lock").is_empty());
+        };
+        bad(&|query| query.company_id = String::new());
+        bad(&|query| query.company_id = "x".repeat(201));
+        bad(&|query| query.branch_id = Some("a\u{0001}".to_owned()));
+        bad(&|query| query.department_id = Some(String::new()));
+        bad(&|query| query.scope_ids = vec!["".to_owned()]);
+        bad(&|query| query.scope_ids = vec!["a\u{0001}".to_owned()]);
+        bad(&|query| query.scope_ids = vec!["s".repeat(60); 40]);
+        bad(&|query| query.from = String::new());
+        bad(&|query| query.to = "x".repeat(201));
+        bad(&|query| query.mode = "all".to_owned());
+        bad(&|query| query.user_id = String::new());
+        bad(&|query| query.person_id = Some("a\nb".to_owned()));
+        bad(&|query| query.search = "x".repeat(2_001));
+        bad(&|query| query.limit = -1);
+        bad(&|query| query.limit = 1_000_001);
+    }
+
+    #[test]
+    fn http_calendar_malformed_replies_are_unavailable() {
+        let bad = |body: String| {
+            let (port, _) = hist_http(Ok((200, body)));
+            matches!(
+                run(port.list_calendar_leads(&cal_query())),
+                Err(CrmError::Unavailable(_))
+            )
+        };
+        assert!(bad("{}".to_owned()));
+        assert!(bad("not json".to_owned()));
+        assert!(bad(r#"{"data":{},"context":{}}"#.to_owned()));
+        let mut missing = cal_row_json();
+        missing.as_object_mut().expect("object").remove("status");
+        assert!(bad(cal_body(vec![missing])));
+        let mut extra = cal_row_json();
+        extra["unexpected"] = serde_json::json!("x");
+        assert!(bad(cal_body(vec![extra])));
+        let mut version = cal_row_json();
+        version["version"] = serde_json::json!(-1);
+        assert!(bad(cal_body(vec![version])));
+        let mut float_version = cal_row_json();
+        float_version["version"] = serde_json::json!(1.5);
+        assert!(bad(cal_body(vec![float_version])));
+        let mut title = cal_row_json();
+        title["title"] = serde_json::json!("a\u{0001}b");
+        assert!(bad(cal_body(vec![title])));
+        let mut dept = cal_row_json();
+        dept["department_id"] = serde_json::json!(7);
+        assert!(bad(cal_body(vec![dept])));
+        let mut owner = cal_row_json();
+        owner["owner_name"] = serde_json::json!("x".repeat(2_001));
+        assert!(bad(cal_body(vec![owner])));
+        assert!(bad(cal_body(vec![cal_row_json(), cal_row_json()])));
+    }
+
+    #[test]
+    fn http_calendar_over_limit_is_unavailable() {
+        let mut query = cal_query();
+        query.limit = 1;
+        let mut second = cal_row_json();
+        second["id"] = serde_json::json!("lead-2");
+        let (port, _) = hist_http(Ok((200, cal_body(vec![cal_row_json(), second]))));
+        assert!(matches!(
+            run(port.list_calendar_leads(&query)),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn http_calendar_denied_unauthorized_invalid_and_transport_map() {
+        let error_body = r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#;
+        let (port, _) = hist_http(Ok((403, error_body.to_owned())));
+        assert!(matches!(
+            run(port.list_calendar_leads(&cal_query())),
+            Err(CrmError::Denied(_))
+        ));
+        let (port, _) = hist_http(Ok((401, error_body.to_owned())));
+        assert!(matches!(
+            run(port.list_calendar_leads(&cal_query())),
+            Err(CrmError::Unauthorized)
+        ));
+        let (port, _) = hist_http(Ok((422, error_body.to_owned())));
+        assert!(matches!(
+            run(port.list_calendar_leads(&cal_query())),
+            Err(CrmError::Invalid(_))
+        ));
+        let (port, _) = hist_http(Err("down".to_owned()));
+        assert!(matches!(
+            run(port.list_calendar_leads(&cal_query())),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn default_port_calendar_is_unavailable() {
+        assert!(matches!(
+            run(BarePort.list_calendar_leads(&cal_query())),
             Err(CrmError::Unavailable(_))
         ));
     }

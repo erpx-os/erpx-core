@@ -4,8 +4,8 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
-    ActivityPage, ActivityRecipient, CaptureCampaign, CaptureContext, CaseEvent, CrmError,
-    CrmPort,
+    ActivityPage, ActivityRecipient, CalendarLeadFact, CalendarLeadFactsQuery, CaptureCampaign,
+    CaptureContext, CaseEvent, CrmError, CrmPort,
     GuestHistory, GuestStay, Identities, IdentityAccount, IdentityAccountCreate,
     IdentityContact,
     IdentityContactCreate, IdentityGuestLink, IdentityGuestSharing, IdentityLinkFinance,
@@ -16,8 +16,8 @@ use crate::port::{
     activity_change_receipt_matches,
     activity_create_receipt_matches, command_key, identity_account_key, identity_contact_key,
     lead_create_key, lead_create_receipt_matches, lead_state_key, qualify_key, reassign_key,
-    valid_activity_date, valid_expected_value, valid_guest_contact_id, valid_lead_stage_filter,
-    LEAD_SEARCH_LIMIT,
+    valid_activity_date, valid_case_event_id, valid_expected_value, valid_guest_contact_id,
+    valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
 };
 
 const CSS: &str = include_str!("crm.css");
@@ -275,6 +275,110 @@ pub fn work_row(entry: &WorkEntry) -> Row {
 
 pub fn work_rows(entries: &[WorkEntry]) -> Vec<Row> {
     entries.iter().map(work_row).collect()
+}
+
+pub fn calendar_mode_label(mode: &str) -> String {
+    match mode {
+        "mine" => "Mine".to_owned(),
+        "team" => "Team".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn calendar_row(fact: &CalendarLeadFact) -> Row {
+    Row {
+        id: fact.id.clone(),
+        title: fact.title.clone(),
+        sub: join_bits(&[
+            stage_label(&fact.status).as_str(),
+            fact.owner_name.as_deref().unwrap_or(""),
+        ]),
+        amount: fact.due_date.clone(),
+    }
+}
+
+pub fn calendar_rows(facts: &[CalendarLeadFact]) -> Vec<Row> {
+    facts.iter().map(calendar_row).collect()
+}
+
+pub const CALENDAR_LIMIT: i64 = 200;
+
+fn calendar_optional_id(value: &str) -> Result<Option<String>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if !valid_case_event_id(value) {
+        return Err("One of the calendar filters is not valid.".to_owned());
+    }
+    Ok(Some(value.to_owned()))
+}
+
+pub fn build_calendar_query(
+    company_id: &str,
+    user_id: &str,
+    scope_ids: &[String],
+    branch_id: &str,
+    department_id: &str,
+    person_id: &str,
+    from: &str,
+    to: &str,
+    mode: &str,
+    search: &str,
+) -> Result<CalendarLeadFactsQuery, String> {
+    let company_id = company_id.trim();
+    if !valid_case_event_id(company_id) {
+        return Err(
+            "Your company scope is not known yet — reload the workspace before viewing the calendar."
+                .to_owned(),
+        );
+    }
+    let user_id = user_id.trim();
+    if !valid_case_event_id(user_id) {
+        return Err(
+            "Your user is not known yet — sign in again before viewing the calendar.".to_owned(),
+        );
+    }
+    let mut scopes = Vec::with_capacity(scope_ids.len());
+    for scope in scope_ids {
+        let scope = scope.trim();
+        if !valid_case_event_id(scope) {
+            return Err("No calendar scope is available for your role.".to_owned());
+        }
+        scopes.push(scope.to_owned());
+    }
+    if scopes.is_empty() {
+        return Err("No calendar scope is available for your role.".to_owned());
+    }
+    let from = from.trim();
+    let to = to.trim();
+    if !valid_activity_date(from) || !valid_activity_date(to) {
+        return Err("Choose a valid start and end date for the calendar window.".to_owned());
+    }
+    if from >= to {
+        return Err("The calendar end must follow the start.".to_owned());
+    }
+    let mode = mode.trim();
+    if !matches!(mode, "mine" | "team") {
+        return Err("Choose Mine or Team for the calendar leads.".to_owned());
+    }
+    let search = search.trim();
+    if search.encode_utf16().count() > 2_000 || search.chars().any(char::is_control) {
+        return Err("Use at most 2,000 characters to search calendar leads.".to_owned());
+    }
+    Ok(CalendarLeadFactsQuery {
+        company_id: company_id.to_owned(),
+        branch_id: calendar_optional_id(branch_id)?,
+        department_id: calendar_optional_id(department_id)?,
+        scope_ids: scopes,
+        from: from.to_owned(),
+        to: to.to_owned(),
+        mode: mode.to_owned(),
+        user_id: user_id.to_owned(),
+        person_id: calendar_optional_id(person_id)?,
+        search: search.to_owned(),
+        limit: CALENDAR_LIMIT,
+    })
 }
 
 pub fn qualified_count(page: &LeadPage) -> usize {
@@ -5597,6 +5701,222 @@ pub fn WorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
 }
 
 #[allow(non_snake_case)]
+pub fn CalendarPanel(
+    port: Arc<dyn CrmPort>,
+    holding_slug: String,
+    company_id: String,
+    user_id: String,
+    scope_ids: Vec<String>,
+) -> Element {
+    let first = port.clone();
+    let mut pending = use_signal(|| None::<CalendarLeadFactsQuery>);
+    let leads = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match pending.read().clone() {
+                Some(query) => p.list_calendar_leads(&query).await,
+                None => Ok(Vec::new()),
+            }
+        }
+    });
+    let mut from = use_signal(String::new);
+    let mut to = use_signal(String::new);
+    let mut mode = use_signal(|| "mine".to_owned());
+    let mut search = use_signal(String::new);
+    let mut branch = use_signal(String::new);
+    let mut department = use_signal(String::new);
+    let mut person = use_signal(String::new);
+    let mut validation = use_signal(|| None::<String>);
+    let retry = Callback::new(move |_: ()| {
+        let mut r = leads;
+        r.restart();
+    });
+    let got = leads.read();
+    let queried = pending.read().is_some();
+    let (facts, error) = if !queried {
+        (Vec::new(), None)
+    } else {
+        match view((*got).as_ref()) {
+            View::Ready(found) => (found.clone(), None),
+            View::Fail(found_error) => (Vec::new(), Some(found_error.clone())),
+            View::Wait => (Vec::new(), None),
+        }
+    };
+    let waiting = queried && (*got).is_none();
+    let rows: Vec<(CalendarLeadFact, Row)> = facts
+        .iter()
+        .map(|fact| (fact.clone(), calendar_row(fact)))
+        .collect();
+    let mode_now = mode.read().clone();
+    let mode_label = calendar_mode_label(&mode_now).to_lowercase();
+    let from_now = from.read().clone();
+    let to_now = to.read().clone();
+    let search_now = search.read().clone();
+    let branch_now = branch.read().clone();
+    let department_now = department.read().clone();
+    let person_now = person.read().clone();
+    let validation_now = validation.read().clone();
+    let company_now = company_id.clone();
+    let user_now = user_id.clone();
+    let scopes_now = scope_ids.clone();
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("CRM calendar", &holding_slug)}
+            section { class: "crm-card", aria_label: "CRM calendar leads",
+                h2 { class: "crm-h2", "CRM calendar" }
+                p { class: "crm-muted",
+                    "Open leads due in a window, {mode_label} first by due date."
+                }
+                label { class: "crm-form-label", r#for: "crm-cal-from",
+                    "From"
+                    input {
+                        id: "crm-cal-from",
+                        class: "crm-input",
+                        r#type: "date",
+                        value: "{from_now}",
+                        disabled: waiting,
+                        oninput: move |event| from.set(event.value()),
+                    }
+                }
+                label { class: "crm-form-label", r#for: "crm-cal-to",
+                    "To"
+                    input {
+                        id: "crm-cal-to",
+                        class: "crm-input",
+                        r#type: "date",
+                        value: "{to_now}",
+                        disabled: waiting,
+                        oninput: move |event| to.set(event.value()),
+                    }
+                }
+                label { class: "crm-form-label", r#for: "crm-cal-mode",
+                    "Show"
+                    select {
+                        id: "crm-cal-mode",
+                        class: "crm-input",
+                        value: "{mode_now}",
+                        disabled: waiting,
+                        onchange: move |event| mode.set(event.value()),
+                        option { value: "mine", "Mine" }
+                        option { value: "team", "Team" }
+                    }
+                }
+                label { class: "crm-form-label", r#for: "crm-cal-search",
+                    "Search titles"
+                    input {
+                        id: "crm-cal-search",
+                        class: "crm-input",
+                        value: "{search_now}",
+                        disabled: waiting,
+                        oninput: move |event| search.set(event.value()),
+                    }
+                }
+                label { class: "crm-form-label", r#for: "crm-cal-branch",
+                    "Branch filter"
+                    input {
+                        id: "crm-cal-branch",
+                        class: "crm-input",
+                        value: "{branch_now}",
+                        disabled: waiting,
+                        oninput: move |event| branch.set(event.value()),
+                    }
+                }
+                label { class: "crm-form-label", r#for: "crm-cal-department",
+                    "Department filter"
+                    input {
+                        id: "crm-cal-department",
+                        class: "crm-input",
+                        value: "{department_now}",
+                        disabled: waiting,
+                        oninput: move |event| department.set(event.value()),
+                    }
+                }
+                label { class: "crm-form-label", r#for: "crm-cal-person",
+                    "Person filter"
+                    input {
+                        id: "crm-cal-person",
+                        class: "crm-input",
+                        value: "{person_now}",
+                        disabled: waiting,
+                        oninput: move |event| person.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "crm-error", role: "alert", "{message}" }
+                }
+                if let Some(found_error) = &error {
+                    {fail_block(found_error, retry)}
+                }
+                button {
+                    class: "crm-btn",
+                    type: "button",
+                    disabled: waiting,
+                    onclick: move |_| {
+                        match build_calendar_query(
+                            &company_now,
+                            &user_now,
+                            &scopes_now,
+                            &branch.read(),
+                            &department.read(),
+                            &person.read(),
+                            &from.read(),
+                            &to.read(),
+                            &mode.read(),
+                            &search.read(),
+                        ) {
+                            Ok(query) => {
+                                validation.set(None);
+                                pending.set(Some(query));
+                                let mut r = leads;
+                                r.restart();
+                            }
+                            Err(message) => validation.set(Some(message)),
+                        }
+                    },
+                    if waiting { "Loading…" } else { "Show leads" }
+                }
+                if !queried {
+                    p { class: "crm-muted",
+                        "Choose a window, then show the leads due in it."
+                    }
+                }
+                if waiting {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                if queried && !waiting && error.is_none() && facts.is_empty() {
+                    div { class: "crm-empty",
+                        p { class: "crm-empty-title", "No leads due in this window" }
+                        p { class: "crm-muted",
+                            "No open lead closes in the chosen window for this view."
+                        }
+                    }
+                }
+                if !facts.is_empty() {
+                    p { class: "crm-muted", "{facts.len()} leads due" }
+                }
+                div { class: "crm-rows",
+                    for (fact, row) in rows.clone() {
+                        div {
+                            key: "cal-{fact.id}",
+                            class: "crm-row",
+                            span {
+                                a {
+                                    href: "/crm/{fact.id}",
+                                    span { class: "crm-row-title", "{row.title}" }
+                                }
+                                span { class: "crm-row-sub", "{row.sub}" }
+                            }
+                            span { class: "crm-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn LeadRecord(
     port: Arc<dyn CrmPort>,
     holding_slug: String,
@@ -6059,13 +6379,15 @@ mod tests {
         qualify_block, reassign_block, reopen_block, report_access_text, report_block,
         report_break_row, report_count_text,
         case_event_date, case_event_label, case_event_row, case_event_rows, report_outcome_row,
-        work_kind_label, work_queue_label, work_row, work_rows,
+        work_kind_label, work_queue_label, work_row, work_rows, build_calendar_query,
+        calendar_mode_label, calendar_row, calendar_rows, CALENDAR_LIMIT,
         report_rows, reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
         definitive_error, forget_intent, held_locked, intent_bound, opp_matches_held,
         remember_intent, restore_intent, stored_intent,
     };
     use crate::port::{
-        ActivityChangeContext, ActivityRecipient, CaseEvent, CrmError, GuestHistory, GuestStay,
+        ActivityChangeContext, ActivityRecipient, CalendarLeadFact, CaseEvent, CrmError,
+        GuestHistory, GuestStay,
         Identities,
         IdentityAccount,
         IdentityContact, IdentityGuestLink, Lead, LeadPage, Opportunity, OpportunityChange,
@@ -7164,5 +7486,216 @@ mod tests {
         assert!(rows[2].sub.contains("Activity"));
         let single = work_row(&work_entry());
         assert_eq!(single.amount, case_event_date(1_700_000_000_000));
+    }
+
+    fn calendar_fact() -> CalendarLeadFact {
+        CalendarLeadFact {
+            id: "lead-1".to_owned(),
+            title: "Deal".to_owned(),
+            due_date: "2026-01-15".to_owned(),
+            status: "discovery".to_owned(),
+            version: 3,
+            branch_id: "branch-9".to_owned(),
+            department_id: None,
+            owner_name: Some("Owner Name".to_owned()),
+        }
+    }
+
+    #[test]
+    fn calendar_builder_trims_and_caps_limit() {
+        let scopes = vec![" company-1 ".to_owned()];
+        let query = build_calendar_query(
+            " company-1 ",
+            " user-1 ",
+            &scopes,
+            " ",
+            "",
+            "",
+            "2026-01-01",
+            "2026-02-01",
+            "mine",
+            " lead ",
+        )
+        .expect("calendar query");
+        assert_eq!(query.company_id, "company-1");
+        assert_eq!(query.user_id, "user-1");
+        assert_eq!(query.scope_ids, ["company-1"]);
+        assert_eq!(query.branch_id, None);
+        assert_eq!(query.department_id, None);
+        assert_eq!(query.person_id, None);
+        assert_eq!(query.search, "lead");
+        assert_eq!(query.limit, CALENDAR_LIMIT);
+        assert_eq!(CALENDAR_LIMIT, 200);
+    }
+
+    #[test]
+    fn calendar_builder_gates_company_user_and_scopes() {
+        let scopes = vec!["company-1".to_owned()];
+        let no_company = build_calendar_query(
+            " ",
+            "user-1",
+            &scopes,
+            "",
+            "",
+            "",
+            "2026-01-01",
+            "2026-02-01",
+            "mine",
+            "",
+        )
+        .expect_err("company gate");
+        assert!(no_company.contains("company scope"));
+        let no_user = build_calendar_query(
+            "company-1",
+            "",
+            &scopes,
+            "",
+            "",
+            "",
+            "2026-01-01",
+            "2026-02-01",
+            "mine",
+            "",
+        )
+        .expect_err("user gate");
+        assert!(no_user.contains("user is not known"));
+        let no_scopes = build_calendar_query(
+            "company-1",
+            "user-1",
+            &[],
+            "",
+            "",
+            "",
+            "2026-01-01",
+            "2026-02-01",
+            "mine",
+            "",
+        )
+        .expect_err("scope gate");
+        assert!(no_scopes.contains("No calendar scope"));
+        let bad_scope = vec!["a\u{0001}".to_owned()];
+        let control_scope = build_calendar_query(
+            "company-1",
+            "user-1",
+            &bad_scope,
+            "",
+            "",
+            "",
+            "2026-01-01",
+            "2026-02-01",
+            "mine",
+            "",
+        )
+        .expect_err("scope bound");
+        assert!(control_scope.contains("No calendar scope"));
+    }
+
+    #[test]
+    fn calendar_builder_gates_window_mode_and_filters() {
+        let scopes = vec!["company-1".to_owned()];
+        let bad_date = build_calendar_query(
+            "company-1",
+            "user-1",
+            &scopes,
+            "",
+            "",
+            "",
+            "2026-02-30",
+            "2026-03-01",
+            "mine",
+            "",
+        )
+        .expect_err("date gate");
+        assert!(bad_date.contains("valid start and end date"));
+        let reversed = build_calendar_query(
+            "company-1",
+            "user-1",
+            &scopes,
+            "",
+            "",
+            "",
+            "2026-02-01",
+            "2026-01-01",
+            "mine",
+            "",
+        )
+        .expect_err("window gate");
+        assert!(reversed.contains("must follow the start"));
+        let same_day = build_calendar_query(
+            "company-1",
+            "user-1",
+            &scopes,
+            "",
+            "",
+            "",
+            "2026-01-01",
+            "2026-01-01",
+            "team",
+            "",
+        )
+        .expect_err("same day gate");
+        assert!(same_day.contains("must follow the start"));
+        let bad_mode = build_calendar_query(
+            "company-1",
+            "user-1",
+            &scopes,
+            "",
+            "",
+            "",
+            "2026-01-01",
+            "2026-02-01",
+            "all",
+            "",
+        )
+        .expect_err("mode gate");
+        assert!(bad_mode.contains("Mine or Team"));
+        let bad_branch = build_calendar_query(
+            "company-1",
+            "user-1",
+            &scopes,
+            "a\u{0001}",
+            "",
+            "",
+            "2026-01-01",
+            "2026-02-01",
+            "mine",
+            "",
+        )
+        .expect_err("filter gate");
+        assert!(bad_branch.contains("filters is not valid"));
+        let long_search = "x".repeat(2_001);
+        let bad_search = build_calendar_query(
+            "company-1",
+            "user-1",
+            &scopes,
+            "",
+            "",
+            "",
+            "2026-01-01",
+            "2026-02-01",
+            "mine",
+            &long_search,
+        )
+        .expect_err("search gate");
+        assert!(bad_search.contains("2,000 characters"));
+    }
+
+    #[test]
+    fn calendar_row_shows_status_owner_and_due_without_ids() {
+        let row = calendar_row(&calendar_fact());
+        assert_eq!(row.id, "lead-1");
+        assert_eq!(row.title, "Deal");
+        assert_eq!(row.sub, "Discovery · Owner Name");
+        assert_eq!(row.amount, "2026-01-15");
+        assert!(!row.sub.contains("branch-9"));
+        let mut bare = calendar_fact();
+        bare.status = "open".to_owned();
+        bare.owner_name = None;
+        let rows = calendar_rows(&[calendar_fact(), bare]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].sub, "open");
+        assert_eq!(calendar_mode_label("mine"), "Mine");
+        assert_eq!(calendar_mode_label("team"), "Team");
+        assert_eq!(calendar_mode_label("all"), "all");
     }
 }
