@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -140,6 +141,20 @@ pub struct AssignReceipt {
     pub version: i64,
     pub state: String,
     pub owner_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevisionReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplateDetail {
+    pub record: LegalRecord,
+    pub version: i64,
+    pub body: String,
+    pub variables: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -716,6 +731,110 @@ pub fn assign_key(
         "legal-assign",
         &[nonce, id, &version, owner, reason],
     ))
+}
+
+pub fn revisionable_kind(kind: &str) -> bool {
+    matches!(kind, "contract" | "rule" | "template")
+}
+
+pub fn checked_revision_title(title: &str) -> Option<String> {
+    let title = js_trim(title);
+    if (3..=240).contains(&title.chars().count()) {
+        Some(title.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn revision_key(
+    id: &str,
+    expected_version: i64,
+    title: &str,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let title = js_trim(title);
+    let reason = js_trim(reason);
+    Some(command_key(
+        "legal-revision",
+        &[nonce, id, &version, title, reason],
+    ))
+}
+
+pub fn template_variables(body: &str) -> Vec<String> {
+    let bytes = body.as_bytes();
+    let mut names: Vec<String> = Vec::new();
+    let mut index = 0_usize;
+    while index < bytes.len() {
+        if bytes[index] == b'{' && bytes.get(index + 1) == Some(&b'{') {
+            let start = index + 2;
+            if bytes.get(start).is_some_and(|byte| byte.is_ascii_alphabetic()) {
+                let mut end = start + 1;
+                while bytes
+                    .get(end)
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+                {
+                    end += 1;
+                }
+                if bytes.get(end) == Some(&b'}') && bytes.get(end + 1) == Some(&b'}') {
+                    let name = &body[start..end];
+                    if !names.iter().any(|seen| seen == name) {
+                        names.push(name.to_owned());
+                    }
+                    index = end + 2;
+                    continue;
+                }
+            }
+        }
+        index += body[index..]
+            .chars()
+            .next()
+            .map_or(1, char::len_utf8);
+    }
+    names
+}
+
+pub fn checked_template_values(
+    values: &BTreeMap<String, String>,
+) -> Option<BTreeMap<String, String>> {
+    if values.len() > 100 {
+        return None;
+    }
+    let mut checked = BTreeMap::new();
+    for (name, value) in values {
+        let name_len = name.chars().count();
+        if !(1..=100).contains(&name_len)
+            || name.chars().any(|c| c.is_control())
+            || value.chars().count() > 10_000
+        {
+            return None;
+        }
+        checked.insert(name.clone(), value.clone());
+    }
+    Some(checked)
+}
+
+pub fn template_apply_key(
+    id: &str,
+    expected_version: i64,
+    template_id: &str,
+    values: &BTreeMap<String, String>,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let mut parts: Vec<&str> = vec![nonce, id, &version, template_id];
+    for (name, value) in values {
+        parts.push(name);
+        parts.push(value);
+    }
+    Some(command_key("legal-template-apply", &parts))
 }
 
 pub fn checked_comment(body: &str) -> Option<String> {
@@ -2256,6 +2375,76 @@ pub trait LegalPort: Send + Sync {
     ) -> Fut<'a, HoldReceipt> {
         let _ = (expected_version, expected_state, key);
         self.hold_ack_kind(kind, id, hold_id, note)
+    }
+
+    fn revision_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        title: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, RevisionReceipt> {
+        let _ = (kind, id, title, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "record revisions are unavailable".into(),
+            ))
+        })
+    }
+
+    fn revision_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        title: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RevisionReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.revision_kind(kind, id, title, reason)
+    }
+
+    fn template_detail<'a>(
+        &'a self,
+        template_id: &'a str,
+    ) -> Fut<'a, Option<TemplateDetail>> {
+        let _ = template_id;
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "approved templates are unavailable".into(),
+            ))
+        })
+    }
+
+    fn template_apply_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        template_id: &'a str,
+        values: &'a BTreeMap<String, String>,
+    ) -> Fut<'a, DocumentReceipt> {
+        let _ = (kind, id, template_id, values);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "template applications are unavailable".into(),
+            ))
+        })
+    }
+
+    fn template_apply_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        template_id: &'a str,
+        values: &'a BTreeMap<String, String>,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DocumentReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.template_apply_kind(kind, id, template_id, values)
     }
 
     fn create_kind<'a>(&'a self, create: &'a LegalCreate) -> Fut<'a, CreateReceipt> {
@@ -4895,6 +5084,321 @@ impl<T: Transport> HttpLegalPort<T> {
         )
     }
 
+    fn revision_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        title: &str,
+        reason: &str,
+    ) -> Result<(String, String), LegalError> {
+        let _ = self;
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if !revisionable_kind(kind) {
+            return Err(LegalError::Invalid(
+                "revisions are available for contracts, rules and templates".into(),
+            ));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let title = checked_revision_title(title).ok_or_else(|| {
+            LegalError::Invalid("name the revision with 3 to 240 characters".into())
+        })?;
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        Ok((title, reason))
+    }
+
+    fn fetch_revision(
+        &self,
+        kind: &str,
+        id: &str,
+        title: &str,
+        reason: &str,
+    ) -> Result<RevisionReceipt, LegalError> {
+        let (title, reason) = self.revision_inputs(kind, id, title, reason)?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot create a revision of this record".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| revision_key(id, facts.version, &title, &reason, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_revision(
+            kind,
+            id,
+            &title,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_revision_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        title: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<RevisionReceipt, LegalError> {
+        let (title, reason) = self.revision_inputs(kind, id, title, reason)?;
+        self.post_revision(
+            kind,
+            id,
+            &title,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_revision(
+        &self,
+        kind: &str,
+        id: &str,
+        title: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<RevisionReceipt, LegalError> {
+        let _ = kind;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid("check this record before trying again".into()));
+        }
+        let body = serde_json::json!({
+            "action": "revision.create",
+            "id": id,
+            "expectedVersion": expected_version,
+            "title": title,
+            "reason": reason,
+        })
+        .to_string();
+        let reply = self.post_operations(&body, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let made_id = format!("{key}:create");
+        if seen_id != Some(made_id.as_str()) || seen_version != Some(1) {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal revision response".into(),
+            ));
+        }
+        Ok(RevisionReceipt {
+            id: made_id,
+            version: 1,
+        })
+    }
+
+    fn template_apply_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        template_id: &str,
+        values: &BTreeMap<String, String>,
+    ) -> Result<(String, String, BTreeMap<String, String>), LegalError> {
+        let _ = self;
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let template_id = checked_release_id(template_id).ok_or_else(|| {
+            LegalError::Invalid("choose an approved template".into())
+        })?;
+        let values = checked_template_values(values).ok_or_else(|| {
+            LegalError::Invalid("supply template values of at most 10000 characters".into())
+        })?;
+        Ok((id.to_owned(), template_id, values))
+    }
+
+    fn fetch_template_detail(
+        &self,
+        template_id: &str,
+    ) -> Result<Option<TemplateDetail>, LegalError> {
+        detail_id(template_id)?;
+        let suffix = format!("/records/{}", escape(template_id));
+        let Some(reply) = self.get_opt(&suffix, &["LEGAL_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        let item = data
+            .get("item")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| LegalError::Unavailable("missing item in Legal response".into()))?;
+        let record = record_of(item).ok_or_else(|| {
+            LegalError::Unavailable("malformed record row in Legal response".into())
+        })?;
+        if record.kind != "template" {
+            return Ok(None);
+        }
+        if record.id != template_id {
+            return Err(LegalError::Unavailable(
+                "record id mismatch in Legal response".into(),
+            ));
+        }
+        let version = item
+            .get("version")
+            .and_then(Value::as_i64)
+            .filter(|version| *version > 0)
+            .ok_or_else(|| {
+                LegalError::Unavailable("missing version in Legal response".into())
+            })?;
+        let body = js_string(item.get("data").and_then(|data| data.get("body")));
+        let variables = template_variables(&body);
+        Ok(Some(TemplateDetail {
+            record,
+            version,
+            body,
+            variables,
+        }))
+    }
+
+    fn fetch_template_apply(
+        &self,
+        kind: &str,
+        id: &str,
+        template_id: &str,
+        values: &BTreeMap<String, String>,
+    ) -> Result<DocumentReceipt, LegalError> {
+        let (id, template_id, values) =
+            self.template_apply_inputs(kind, id, template_id, values)?;
+        let facts = self.fetch_facts(kind, &id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot apply a template to this record".into(),
+            ));
+        }
+        if facts.state != "draft" {
+            return Err(LegalError::Invalid(
+                "templates apply only to drafts".into(),
+            ));
+        }
+        let template = self
+            .fetch_facts("template", &template_id)?
+            .ok_or(LegalError::NotFound)?;
+        if !matches!(template.state.as_str(), "approved" | "active") {
+            return Err(LegalError::Invalid("use an approved template".into()));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                template_apply_key(&id, facts.version, &template_id, &values, &nonce)
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_template_apply(
+            &id,
+            &template_id,
+            &values,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_template_apply_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        template_id: &str,
+        values: &BTreeMap<String, String>,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<DocumentReceipt, LegalError> {
+        let (id, template_id, values) =
+            self.template_apply_inputs(kind, id, template_id, values)?;
+        self.post_template_apply(
+            &id,
+            &template_id,
+            &values,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_template_apply(
+        &self,
+        id: &str,
+        template_id: &str,
+        values: &BTreeMap<String, String>,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<DocumentReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid("check this record before trying again".into()));
+        }
+        if expected_state != "draft" {
+            return Err(LegalError::Invalid(
+                "templates apply only to drafts".into(),
+            ));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let body = serde_json::json!({
+            "action": "template.apply",
+            "id": id,
+            "expectedVersion": expected_version,
+            "templateId": template_id,
+            "values": values,
+        })
+        .to_string();
+        let reply = self.post_operations(&body, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let seen_state = data.get("state").and_then(Value::as_str);
+        let seen_doc = data.get("documentId").and_then(Value::as_str);
+        if seen_id != Some(id)
+            || seen_version != Some(next_version)
+            || seen_state != Some(expected_state)
+            || seen_doc.is_none_or(|doc| doc.is_empty())
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal template response".into(),
+            ));
+        }
+        Ok(DocumentReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            state: expected_state.to_owned(),
+            document_id: seen_doc.expect("checked document id").to_owned(),
+        })
+    }
+
     fn fetch_create(&self, create: &LegalCreate) -> Result<CreateReceipt, LegalError> {
         let item = checked_create_item(create)
             .ok_or_else(|| LegalError::Invalid("complete the required Legal record fields".into()))?;
@@ -4966,6 +5470,16 @@ impl FetchError {
 
 fn text_of(row: &Value, key: &str) -> Option<String> {
     row.get(key)?.as_str().map(str::to_owned)
+}
+
+fn js_string(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(_) => "[object Object]".to_owned(),
+    }
 }
 
 fn due_of(row: &Value) -> Option<String> {
@@ -6476,6 +6990,81 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         })
     }
 
+    fn revision_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        title: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, RevisionReceipt> {
+        Box::pin(async move { self.fetch_revision(kind, id, title, reason) })
+    }
+
+    fn revision_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        title: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RevisionReceipt> {
+        Box::pin(async move {
+            self.fetch_revision_exact(
+                kind,
+                id,
+                title,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn template_detail<'a>(
+        &'a self,
+        template_id: &'a str,
+    ) -> Fut<'a, Option<TemplateDetail>> {
+        Box::pin(async move { self.fetch_template_detail(template_id) })
+    }
+
+    fn template_apply_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        template_id: &'a str,
+        values: &'a BTreeMap<String, String>,
+    ) -> Fut<'a, DocumentReceipt> {
+        Box::pin(async move {
+            self.fetch_template_apply(kind, id, template_id, values)
+        })
+    }
+
+    fn template_apply_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        template_id: &'a str,
+        values: &'a BTreeMap<String, String>,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DocumentReceipt> {
+        Box::pin(async move {
+            self.fetch_template_apply_exact(
+                kind,
+                id,
+                template_id,
+                values,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
     fn create_kind<'a>(&'a self, create: &'a LegalCreate) -> Fut<'a, CreateReceipt> {
         Box::pin(async move { self.fetch_create(create) })
     }
@@ -7387,6 +7976,933 @@ mod tests {
         assert_eq!(
             err,
             LegalError::Invalid("hold acknowledgements are unavailable".into())
+        );
+    }
+
+    fn held_revision_key() -> String {
+        revision_key(
+            "c1",
+            3,
+            "MSA renewal draft",
+            "Renew pricing terms.",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("held revision key")
+    }
+
+    fn revision_receipt_body(key: &str) -> String {
+        format!(r#"{{"data":{{"id":"{key}:create","version":1}}}}"#)
+    }
+
+    #[test]
+    fn revision_title_kind_and_key_bounds() {
+        assert!(revisionable_kind("contract"));
+        assert!(revisionable_kind("rule"));
+        assert!(revisionable_kind("template"));
+        assert!(!revisionable_kind("matter"));
+        assert!(!revisionable_kind("request"));
+        assert!(!revisionable_kind(""));
+        assert_eq!(
+            checked_revision_title("  MSA renewal draft  ").as_deref(),
+            Some("MSA renewal draft")
+        );
+        assert_eq!(checked_revision_title("ab"), None);
+        assert_eq!(checked_revision_title("  ab  "), None);
+        assert!(checked_revision_title(&"x".repeat(3)).is_some());
+        assert!(checked_revision_title(&"x".repeat(240)).is_some());
+        assert_eq!(checked_revision_title(&"x".repeat(241)), None);
+        assert_eq!(checked_revision_title(&"é".repeat(2)), None);
+        assert!(checked_revision_title(&"é".repeat(3)).is_some());
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let key = revision_key("c1", 3, "MSA renewal draft", "Renew pricing terms.", nonce)
+            .expect("revision key");
+        assert!(valid_command_key(&key));
+        let other = revision_key(
+            "c1",
+            3,
+            "MSA renewal draft",
+            "Renew pricing terms.",
+            "fedcba9876543210fedcba9876543210",
+        )
+        .expect("other revision key");
+        assert_ne!(key, other);
+        let retitled = revision_key("c1", 3, "MSA renewal two", "Renew pricing terms.", nonce)
+            .expect("retitled revision key");
+        assert_ne!(key, retitled);
+        assert!(revision_key("c1", 3, "MSA renewal draft", "Renew pricing terms.", "short").is_none());
+        assert!(revision_key("c1", 3, "MSA renewal draft", "Renew pricing terms.", "").is_none());
+    }
+
+    #[test]
+    fn http_revision_exact_posts_and_reads_receipt() {
+        let key = held_revision_key();
+        let rec = Rec::new(200, &revision_receipt_body(&key));
+        let done = run(port(rec.clone()).revision_exact(
+            "contract",
+            "c1",
+            "MSA renewal draft",
+            "Renew pricing terms.",
+            3,
+            "active",
+            &key,
+        ))
+        .expect("create revision");
+        assert_eq!(done.id, format!("{key}:create"));
+        assert_eq!(done.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal"
+        );
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .find(|(name, _)| name == "idempotency-key")
+                .map(|(_, value)| value.as_str()),
+            Some(key.as_str())
+        );
+        assert!(calls[0].3.contains("\"action\":\"revision.create\""));
+        assert!(calls[0].3.contains("\"id\":\"c1\""));
+        assert!(calls[0].3.contains("\"expectedVersion\":3"));
+        assert!(calls[0].3.contains("\"title\":\"MSA renewal draft\""));
+        assert!(calls[0].3.contains("\"reason\":\"Renew pricing terms.\""));
+    }
+
+    #[test]
+    fn http_revision_exact_validation_stays_local() {
+        let key = held_revision_key();
+        let rec = Rec::new(200, &revision_receipt_body(&key));
+        let http = port(rec.clone());
+        let err = run(http.revision_exact(
+            "matter",
+            "m1",
+            "Matter revision draft",
+            "Split the work.",
+            3,
+            "active",
+            &key,
+        ))
+        .expect_err("matter cannot revise");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "revisions are available for contracts, rules and templates".into()
+            )
+        );
+        let err = run(http.revision_exact(
+            "contract",
+            "c1",
+            "ab",
+            "Renew pricing terms.",
+            3,
+            "active",
+            &key,
+        ))
+        .expect_err("short title");
+        assert_eq!(
+            err,
+            LegalError::Invalid("name the revision with 3 to 240 characters".into())
+        );
+        let err = run(http.revision_exact(
+            "contract",
+            "c1",
+            "MSA renewal draft",
+            "ab",
+            3,
+            "active",
+            &key,
+        ))
+        .expect_err("short reason");
+        assert_eq!(
+            err,
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        );
+        let err = run(http.revision_exact(
+            "contract",
+            "c1",
+            "MSA renewal draft",
+            "Renew pricing terms.",
+            0,
+            "active",
+            &key,
+        ))
+        .expect_err("zero version");
+        assert_eq!(
+            err,
+            LegalError::Invalid("check this record before trying again".into())
+        );
+        let err = run(http.revision_exact(
+            "contract",
+            "c1",
+            "MSA renewal draft",
+            "Renew pricing terms.",
+            3,
+            "active",
+            "short",
+        ))
+        .expect_err("bad key");
+        assert_eq!(
+            err,
+            LegalError::Unavailable(
+                "secure request key is unavailable; reload the page, then try again".into()
+            )
+        );
+        assert_eq!(rec.calls().len(), 0);
+    }
+
+    #[test]
+    fn http_revision_exact_unexpected_forbidden_conflict_and_replay() {
+        let key = held_revision_key();
+        let wrong = Rec::new(200, r#"{"data":{"id":"other","version":1}}"#);
+        let err = run(port(wrong).revision_exact(
+            "contract",
+            "c1",
+            "MSA renewal draft",
+            "Renew pricing terms.",
+            3,
+            "active",
+            &key,
+        ))
+        .expect_err("wrong created id");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("unexpected Legal revision response".into())
+        );
+        let bumped = Rec::new(
+            200,
+            &format!(r#"{{"data":{{"id":"{key}:create","version":2}}}}"#),
+        );
+        let err = run(port(bumped).revision_exact(
+            "contract",
+            "c1",
+            "MSA renewal draft",
+            "Renew pricing terms.",
+            3,
+            "active",
+            &key,
+        ))
+        .expect_err("wrong created version");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("unexpected Legal revision response".into())
+        );
+        let denied = Rec::new(
+            403,
+            r#"{"error":{"code":"LEGAL_EDITOR_REQUIRED","message":"An editor membership is required."}}"#,
+        );
+        let err = run(port(denied).revision_exact(
+            "contract",
+            "c1",
+            "MSA renewal draft",
+            "Renew pricing terms.",
+            3,
+            "active",
+            &key,
+        ))
+        .expect_err("editor required");
+        assert_eq!(err, LegalError::Forbidden);
+        let unpermitted = Rec::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+        );
+        let err = run(port(unpermitted).revision_exact(
+            "contract",
+            "c1",
+            "MSA renewal draft",
+            "Renew pricing terms.",
+            3,
+            "active",
+            &key,
+        ))
+        .expect_err("permission required");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "Your selected role does not grant this permission.".to_owned()
+            )
+        );
+        let stale = Rec::new(
+            409,
+            r#"{"error":{"code":"LEGAL_VERSION_CONFLICT","message":"The source changed. Refresh first."}}"#,
+        );
+        let err = run(port(stale).revision_exact(
+            "contract",
+            "c1",
+            "MSA renewal draft",
+            "Renew pricing terms.",
+            3,
+            "active",
+            &key,
+        ))
+        .expect_err("version conflict");
+        assert_eq!(
+            err,
+            LegalError::Conflict("The source changed. Refresh first.".to_owned())
+        );
+        let rec = Rec::new(200, &revision_receipt_body(&key));
+        let http = port(rec.clone());
+        let first = run(http.revision_exact(
+            "contract",
+            "c1",
+            "MSA renewal draft",
+            "Renew pricing terms.",
+            3,
+            "active",
+            &key,
+        ))
+        .expect("first revision");
+        let second = run(http.revision_exact(
+            "contract",
+            "c1",
+            "MSA renewal draft",
+            "Renew pricing terms.",
+            3,
+            "active",
+            &key,
+        ))
+        .expect("replayed revision");
+        assert_eq!(first, second);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].3, calls[1].3);
+        assert_eq!(calls[0].2, calls[1].2);
+    }
+
+    #[derive(Clone)]
+    struct Echo {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        get_body: Arc<String>,
+    }
+
+    impl Echo {
+        fn new(get_body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                get_body: Arc::new(get_body.to_owned()),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for Echo {
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            Ok(TransportResponse {
+                status: 200,
+                body: (*self.get_body).clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            let key = headers
+                .iter()
+                .find(|(name, _)| name == "idempotency-key")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default();
+            Ok(TransportResponse {
+                status: 200,
+                body: format!(r#"{{"data":{{"id":"{key}:create","version":1}}}}"#),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("revision does not patch".to_owned())
+        }
+    }
+
+    fn echo_port(echo: Echo) -> HttpLegalPort<Echo> {
+        HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], echo)
+    }
+
+    fn contract_facts() -> String {
+        activity_body("active").replace("\"kind\":\"matter\"", "\"kind\":\"contract\"")
+    }
+
+    #[test]
+    fn http_revision_kind_round_trip_and_can_edit_gate() {
+        let echo = Echo::new(&contract_facts());
+        let done = run(echo_port(echo.clone()).revision_kind(
+            "contract",
+            "m1",
+            "MSA renewal draft",
+            "Renew pricing terms.",
+        ))
+        .expect("create revision");
+        assert_eq!(done.version, 1);
+        assert!(done.id.ends_with(":create"));
+        let calls = echo.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/legal/records/m1"));
+        assert_eq!(calls[1].0, "POST");
+        assert_eq!(
+            calls[1].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal"
+        );
+        assert!(calls[1].3.contains("\"action\":\"revision.create\""));
+        assert!(calls[1].3.contains("\"expectedVersion\":4"));
+        let read_only = Echo::new(&contract_facts().replace("\"can_edit\":true", "\"can_edit\":false"));
+        let err = run(echo_port(read_only.clone()).revision_kind(
+            "contract",
+            "m1",
+            "MSA renewal draft",
+            "Renew pricing terms.",
+        ))
+        .expect_err("cannot edit");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "your role cannot create a revision of this record".into()
+            )
+        );
+        assert_eq!(read_only.calls().len(), 1);
+        let echo = Echo::new(&contract_facts());
+        let err = run(echo_port(echo.clone()).revision_kind(
+            "matter",
+            "m1",
+            "Matter revision draft",
+            "Split the work.",
+        ))
+        .expect_err("matter cannot revise");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "revisions are available for contracts, rules and templates".into()
+            )
+        );
+        assert_eq!(echo.calls().len(), 0);
+    }
+
+    #[test]
+    fn mock_default_revision_fails_closed() {
+        struct Stub;
+        impl LegalPort for Stub {
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Unavailable("stub".into())) })
+            }
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = Stub;
+        let err = run(stub.revision_kind("contract", "c1", "MSA renewal draft", "Renew pricing terms."))
+            .expect_err("default revision");
+        assert_eq!(
+            err,
+            LegalError::Invalid("record revisions are unavailable".into())
+        );
+        let err = run(stub.revision_exact(
+            "contract",
+            "c1",
+            "MSA renewal draft",
+            "Renew pricing terms.",
+            3,
+            "active",
+            "held",
+        ))
+        .expect_err("default exact revision");
+        assert_eq!(
+            err,
+            LegalError::Invalid("record revisions are unavailable".into())
+        );
+    }
+
+    fn template_values() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("amount".to_owned(), "5".to_owned()),
+            ("name".to_owned(), "Acme".to_owned()),
+        ])
+    }
+
+    fn held_template_key() -> String {
+        template_apply_key(
+            "c1",
+            3,
+            "tpl1",
+            &template_values(),
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("held template key")
+    }
+
+    fn template_receipt_body() -> &'static str {
+        r#"{"data":{"id":"c1","version":4,"state":"draft","documentId":"d9"}}"#
+    }
+
+    fn record_wire(
+        id: &str,
+        kind: &str,
+        state: &str,
+        version: i64,
+        can_edit: bool,
+        body_json: &str,
+    ) -> String {
+        format!(
+            r#"{{"data":{{"item":{{"id":"{id}","kind":"{kind}","title":"Title {id}","description":"d","classification":"confidential","jurisdiction":"Thailand","priority":"normal","due_date":null,"owner_id":"u1","state":"{state}","version":{version},"data":{{"body":{body_json}}}}},"can_edit":{can_edit},"can_hold":false}},"context":{{}}}}"#
+        )
+    }
+
+    #[test]
+    fn template_variables_values_and_key_bounds() {
+        assert_eq!(
+            template_variables("Dear {{name}}, total {{amount1}} for {{name}}. {{1bad}} {{ }} {{{name}}}"),
+            vec!["name".to_owned(), "amount1".to_owned()]
+        );
+        assert_eq!(template_variables("no variables here"), Vec::<String>::new());
+        assert_eq!(template_variables("{{name}"), Vec::<String>::new());
+        assert_eq!(
+            template_variables("{{a_b}} x {{Z9}}"),
+            vec!["a_b".to_owned(), "Z9".to_owned()]
+        );
+        assert!(checked_template_values(&template_values()).is_some());
+        assert!(checked_template_values(&BTreeMap::new()).is_some());
+        let long_value = BTreeMap::from([("name".to_owned(), "x".repeat(10_001))]);
+        assert_eq!(checked_template_values(&long_value), None);
+        let max_value = BTreeMap::from([("name".to_owned(), "x".repeat(10_000))]);
+        assert!(checked_template_values(&max_value).is_some());
+        let blank_name = BTreeMap::from([("".to_owned(), "v".to_owned())]);
+        assert_eq!(checked_template_values(&blank_name), None);
+        let control_name = BTreeMap::from([("a\u{0001}b".to_owned(), "v".to_owned())]);
+        assert_eq!(checked_template_values(&control_name), None);
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let key = template_apply_key("c1", 3, "tpl1", &template_values(), nonce)
+            .expect("template key");
+        assert!(valid_command_key(&key));
+        let other = template_apply_key(
+            "c1",
+            3,
+            "tpl1",
+            &template_values(),
+            "fedcba9876543210fedcba9876543210",
+        )
+        .expect("other template key");
+        assert_ne!(key, other);
+        let changed = BTreeMap::from([("name".to_owned(), "Beta".to_owned())]);
+        let other_values = template_apply_key("c1", 3, "tpl1", &changed, nonce)
+            .expect("changed template key");
+        assert_ne!(key, other_values);
+        assert!(template_apply_key("c1", 3, "tpl1", &template_values(), "short").is_none());
+        assert!(template_apply_key("c1", 3, "tpl1", &template_values(), "").is_none());
+    }
+
+    #[test]
+    fn http_template_detail_parses_body_and_variables() {
+        let body = record_wire(
+            "tpl1",
+            "template",
+            "approved",
+            2,
+            false,
+            r#""Dear {{name}}, total {{amount}}.""#,
+        );
+        let echo = Echo::new(&body);
+        let found = run(echo_port(echo).template_detail("tpl1"))
+            .expect("template detail")
+            .expect("template present");
+        assert_eq!(found.record.kind, "template");
+        assert_eq!(found.record.state, "approved");
+        assert_eq!(found.body, "Dear {{name}}, total {{amount}}.");
+        assert_eq!(found.variables, vec!["name".to_owned(), "amount".to_owned()]);
+        let object_body = record_wire("tpl1", "template", "approved", 2, false, "{}");
+        let echo = Echo::new(&object_body);
+        let found = run(echo_port(echo).template_detail("tpl1"))
+            .expect("object body detail")
+            .expect("template present");
+        assert_eq!(found.body, "[object Object]");
+        assert!(found.variables.is_empty());
+        let contract = record_wire("tpl1", "contract", "draft", 1, true, r#""x""#);
+        let echo = Echo::new(&contract);
+        assert_eq!(
+            run(echo_port(echo).template_detail("tpl1")).expect("contract detail"),
+            None
+        );
+    }
+
+    #[test]
+    fn http_template_apply_exact_posts_and_reads_receipt() {
+        let key = held_template_key();
+        let rec = Rec::new(200, template_receipt_body());
+        let done = run(port(rec.clone()).template_apply_exact(
+            "contract",
+            "c1",
+            "tpl1",
+            &template_values(),
+            3,
+            "draft",
+            &key,
+        ))
+        .expect("apply template");
+        assert_eq!(done.id, "c1");
+        assert_eq!(done.version, 4);
+        assert_eq!(done.state, "draft");
+        assert_eq!(done.document_id, "d9");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal"
+        );
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .find(|(name, _)| name == "idempotency-key")
+                .map(|(_, value)| value.as_str()),
+            Some(key.as_str())
+        );
+        assert!(calls[0].3.contains("\"action\":\"template.apply\""));
+        assert!(calls[0].3.contains("\"id\":\"c1\""));
+        assert!(calls[0].3.contains("\"expectedVersion\":3"));
+        assert!(calls[0].3.contains("\"templateId\":\"tpl1\""));
+        assert!(calls[0].3.contains("\"name\":\"Acme\""));
+        assert!(calls[0].3.contains("\"amount\":\"5\""));
+    }
+
+    #[test]
+    fn http_template_apply_exact_validation_stays_local() {
+        let key = held_template_key();
+        let rec = Rec::new(200, template_receipt_body());
+        let http = port(rec.clone());
+        let err = run(http.template_apply_exact(
+            "bogus",
+            "c1",
+            "tpl1",
+            &template_values(),
+            3,
+            "draft",
+            &key,
+        ))
+        .expect_err("unsupported kind");
+        assert_eq!(
+            err,
+            LegalError::Invalid("unsupported legal kind: bogus".into())
+        );
+        let err = run(http.template_apply_exact(
+            "contract",
+            "",
+            "tpl1",
+            &template_values(),
+            3,
+            "draft",
+            &key,
+        ))
+        .expect_err("record id required");
+        assert_eq!(err, LegalError::Invalid("record id is required".into()));
+        let err = run(http.template_apply_exact(
+            "contract",
+            "c1",
+            "  ",
+            &template_values(),
+            3,
+            "draft",
+            &key,
+        ))
+        .expect_err("template required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("choose an approved template".into())
+        );
+        let long_value = BTreeMap::from([("name".to_owned(), "x".repeat(10_001))]);
+        let err = run(http.template_apply_exact(
+            "contract",
+            "c1",
+            "tpl1",
+            &long_value,
+            3,
+            "draft",
+            &key,
+        ))
+        .expect_err("value too long");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "supply template values of at most 10000 characters".into()
+            )
+        );
+        let err = run(http.template_apply_exact(
+            "contract",
+            "c1",
+            "tpl1",
+            &template_values(),
+            3,
+            "active",
+            &key,
+        ))
+        .expect_err("draft only");
+        assert_eq!(
+            err,
+            LegalError::Invalid("templates apply only to drafts".into())
+        );
+        let err = run(http.template_apply_exact(
+            "contract",
+            "c1",
+            "tpl1",
+            &template_values(),
+            3,
+            "draft",
+            "held",
+        ))
+        .expect_err("key required");
+        assert!(matches!(err, LegalError::Unavailable(_)));
+        assert_eq!(rec.calls().len(), 0);
+    }
+
+    #[test]
+    fn http_template_apply_exact_unexpected_and_forbidden() {
+        let key = held_template_key();
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"c1","version":9,"state":"draft","documentId":"d9"}}"#,
+        );
+        let err = run(port(rec).template_apply_exact(
+            "contract",
+            "c1",
+            "tpl1",
+            &template_values(),
+            3,
+            "draft",
+            &key,
+        ))
+        .expect_err("unexpected version");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("unexpected Legal template response".into())
+        );
+        let rec = Rec::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+        );
+        let err = run(port(rec).template_apply_exact(
+            "contract",
+            "c1",
+            "tpl1",
+            &template_values(),
+            3,
+            "draft",
+            &key,
+        ))
+        .expect_err("forbidden");
+        assert_eq!(err, LegalError::Forbidden);
+    }
+
+    #[derive(Clone)]
+    struct Tpl {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        target: Arc<String>,
+        template: Arc<String>,
+    }
+
+    impl Tpl {
+        fn new(target: &str, template: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                target: Arc::new(target.to_owned()),
+                template: Arc::new(template.to_owned()),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for Tpl {
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            let body = if url.ends_with("/records/tpl1") {
+                (*self.template).clone()
+            } else {
+                (*self.target).clone()
+            };
+            Ok(TransportResponse { status: 200, body })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            Ok(TransportResponse {
+                status: 200,
+                body: template_receipt_body().to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("template apply does not patch".to_owned())
+        }
+    }
+
+    fn tpl_port(tpl: Tpl) -> HttpLegalPort<Tpl> {
+        HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            tpl,
+        )
+    }
+
+    #[test]
+    fn http_template_apply_kind_round_trip_and_gates() {
+        let target = record_wire("c1", "contract", "draft", 3, true, "null");
+        let template = record_wire("tpl1", "template", "approved", 2, false, r#""Body""#);
+        let tpl = Tpl::new(&target, &template);
+        let done = run(tpl_port(tpl.clone()).template_apply_kind(
+            "contract",
+            "c1",
+            "tpl1",
+            &template_values(),
+        ))
+        .expect("apply template");
+        assert_eq!(done.version, 4);
+        assert_eq!(done.document_id, "d9");
+        let calls = tpl.calls();
+        assert_eq!(calls.len(), 3);
+        assert!(calls[0].1.ends_with("/legal/records/c1"));
+        assert!(calls[1].1.ends_with("/legal/records/tpl1"));
+        assert_eq!(calls[2].0, "POST");
+        assert!(calls[2].3.contains("\"action\":\"template.apply\""));
+        assert!(calls[2].3.contains("\"expectedVersion\":3"));
+        let read_only = record_wire("c1", "contract", "draft", 3, false, "null");
+        let tpl = Tpl::new(&read_only, &template);
+        let err = run(tpl_port(tpl.clone()).template_apply_kind(
+            "contract",
+            "c1",
+            "tpl1",
+            &template_values(),
+        ))
+        .expect_err("cannot edit");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "your role cannot apply a template to this record".into()
+            )
+        );
+        assert_eq!(tpl.calls().len(), 1);
+        let active = record_wire("c1", "contract", "active", 3, true, "null");
+        let tpl = Tpl::new(&active, &template);
+        let err = run(tpl_port(tpl.clone()).template_apply_kind(
+            "contract",
+            "c1",
+            "tpl1",
+            &template_values(),
+        ))
+        .expect_err("draft only");
+        assert_eq!(
+            err,
+            LegalError::Invalid("templates apply only to drafts".into())
+        );
+        assert_eq!(tpl.calls().len(), 1);
+        let unapproved = record_wire("tpl1", "template", "draft", 2, false, r#""Body""#);
+        let tpl = Tpl::new(&target, &unapproved);
+        let err = run(tpl_port(tpl.clone()).template_apply_kind(
+            "contract",
+            "c1",
+            "tpl1",
+            &template_values(),
+        ))
+        .expect_err("approved template required");
+        assert_eq!(
+            err,
+            LegalError::Invalid("use an approved template".into())
+        );
+        assert_eq!(tpl.calls().len(), 2);
+    }
+
+    #[test]
+    fn mock_default_template_apply_fails_closed() {
+        struct Stub;
+        impl LegalPort for Stub {
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Unavailable("stub".into())) })
+            }
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = Stub;
+        let err = run(stub.template_detail("tpl1")).expect_err("default template detail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("approved templates are unavailable".into())
+        );
+        let err = run(stub.template_apply_kind(
+            "contract",
+            "c1",
+            "tpl1",
+            &template_values(),
+        ))
+        .expect_err("default template apply");
+        assert_eq!(
+            err,
+            LegalError::Invalid("template applications are unavailable".into())
+        );
+        let err = run(stub.template_apply_exact(
+            "contract",
+            "c1",
+            "tpl1",
+            &template_values(),
+            3,
+            "draft",
+            "held",
+        ))
+        .expect_err("default exact template apply");
+        assert_eq!(
+            err,
+            LegalError::Invalid("template applications are unavailable".into())
         );
     }
 }
