@@ -2542,4 +2542,114 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn approve_and_complete_replay_over_postgres() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        super::fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            use erpx_commerce_server::public::commerce_returns_backend::{
+                CommerceReturnsTx, PgCommerceReturnsTx,
+            };
+            use std::sync::Arc as StdArc;
+            async fn counts(pool: &DatabasePool) -> (i64, i64, i64, i64, i64, i64, i64, i64) {
+                sqlx::query_as(
+                    "SELECT (SELECT COUNT(*) FROM finance_journals),\
+                     (SELECT COUNT(*) FROM finance_journal_lines),\
+                     (SELECT COUNT(*) FROM commerce_return_stock_moves WHERE return_id='ret-1'),\
+                     (SELECT COUNT(*) FROM inventory_quality_holds WHERE id='quality-return-approve-key-0001-0'),\
+                     (SELECT COUNT(*) FROM command_receipts WHERE command_id='approve-key-0001'),\
+                     (SELECT COUNT(*) FROM money_transaction_snapshots WHERE company_id='company' \
+                     AND ((source_type='commerce_return' AND source_id='ret-1' AND amount_kind='credit_total' AND amount_units=-4000) \
+                     OR (source_type='commerce_return_line' AND source_id='ret-1-line-0' AND amount_kind='stock_value' AND amount_units=-2500))),\
+                     (SELECT quantity_milli FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'),\
+                     (SELECT value_minor FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product')",
+                )
+                .fetch_one(pool.raw())
+                .await
+                .unwrap()
+            }
+            async fn completion(pool: &DatabasePool, key: &str, refund: &str) -> (i64, i64, i64) {
+                sqlx::query_as(
+                    "SELECT (SELECT outstanding_minor FROM finance_invoices WHERE id='inv-1'),\
+                     (SELECT COUNT(*) FROM finance_refund_obligations WHERE id=$1),\
+                     (SELECT COUNT(*) FROM command_receipts WHERE command_id=$2)",
+                )
+                .bind(refund)
+                .bind(key)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap()
+            }
+            let journal = StdArc::new(port());
+            let tx = PgCommerceReturnsTx::new(pool.clone(), journal.clone(), journal);
+            let now = 1_700_000_000_000_i64;
+            let decide_body = serde_json::json!({"expectedVersion":1,"reason":"Checked the returned goods"});
+            let approved = tx
+                .decide_return(&returns_actor("approver"), "ret-1", true, &decide_body, "approve-key-0001", now)
+                .await
+                .unwrap();
+            assert_eq!(approved["status"], "approved");
+            let before = counts(&pool).await;
+            assert_eq!((before.5, before.6, before.7), (2, 10000, 10000));
+            let replayed = tx
+                .decide_return(&returns_actor("approver"), "ret-1", true, &decide_body, "approve-key-0001", now)
+                .await
+                .unwrap();
+            assert_eq!(replayed, approved);
+            assert_eq!(replayed["stockJournalId"], "return-approve-key-0001-stock");
+            assert_eq!(replayed["creditJournalId"], "journal-approve-key-0001:credit");
+            assert_eq!(counts(&pool).await, before);
+            sqlx::query("UPDATE finance_journals SET status='posted' WHERE id='journal-approve-key-0001:credit'")
+                .execute(pool.raw())
+                .await
+                .unwrap();
+            let complete_body = serde_json::json!({"expectedVersion":2});
+            let completed = tx
+                .complete_return(&returns_actor("finance-reviewer"), "ret-1", &complete_body, "complete-key-0001", now)
+                .await
+                .unwrap();
+            assert_eq!(completed["status"], "posted");
+            let before = completion(&pool, "complete-key-0001", "refund-ret-1").await;
+            assert_eq!(before.0, 6000);
+            let replayed = tx
+                .complete_return(&returns_actor("finance-reviewer"), "ret-1", &complete_body, "complete-key-0001", now)
+                .await
+                .unwrap();
+            assert_eq!(replayed, completed);
+            assert_eq!(completion(&pool, "complete-key-0001", "refund-ret-1").await, before);
+            let approved2 = tx
+                .decide_return(&returns_actor("approver"), "ret-2", true, &decide_body, "approve-key-0002", now)
+                .await
+                .unwrap();
+            let credit2 = approved2["creditJournalId"].as_str().unwrap().to_owned();
+            sqlx::query("UPDATE finance_journals SET status='posted' WHERE id=$1")
+                .bind(&credit2)
+                .execute(pool.raw())
+                .await
+                .unwrap();
+            sqlx::query("UPDATE finance_invoices SET outstanding_minor=2500,base_outstanding_minor=2500 WHERE id='inv-1'")
+                .execute(pool.raw())
+                .await
+                .unwrap();
+            let completed2 = tx
+                .complete_return(&returns_actor("finance-reviewer"), "ret-2", &complete_body, "complete-key-0002", now)
+                .await
+                .unwrap();
+            assert_eq!(completed2["creditedMinor"], 2500);
+            assert_eq!(completed2["refundMinor"], 1500);
+            assert_eq!(completed2["refundId"], "refund-ret-2");
+            let before = completion(&pool, "complete-key-0002", "refund-ret-2").await;
+            assert_eq!(before.1, 1);
+            let replayed2 = tx
+                .complete_return(&returns_actor("finance-reviewer"), "ret-2", &complete_body, "complete-key-0002", now)
+                .await
+                .unwrap();
+            assert_eq!(replayed2, completed2);
+            assert_eq!(completion(&pool, "complete-key-0002", "refund-ret-2").await, before);
+        })
+        .await;
+    }
 }
