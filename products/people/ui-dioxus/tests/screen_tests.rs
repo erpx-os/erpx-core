@@ -5,28 +5,55 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_people_product_ui::port::{
-    BenefitDependent, BenefitDetail, BenefitDetailElection, BenefitElection, BenefitEvent,
-    BenefitPayrollInput, BenefitPlan, BenefitPurchase, BenefitWindow, BenefitWorkspace, Fut,
-    HttpPeoplePort, LeaveCancel, LeaveCommand, LeaveCreate, LeaveDay, LeaveDetail,
-    LeavePreview, LeavePreviewRequest,
-    OvertimeCommand, OvertimeDetails, OvertimePreviewRequest, PayslipComponent, PayslipDetail,
-    PayslipItem, PayslipPage, PeopleError, PeoplePort, Person, PersonPage, Run, RunPage,
-    valid_local_time,
+    BenefitCommand, BenefitDependent, BenefitDependentCreate, BenefitDetail, BenefitDetailElection,
+    BenefitElection, BenefitElectionCreate, BenefitEvent, BenefitPayrollInput, BenefitPlan,
+    BenefitPurchase, BenefitWindow, BenefitWorkspace, Fut, HttpPeoplePort, LeaveCancel,
+    LeaveCommand, LeaveCreate, LeaveDay, LeaveDetail, LeavePreview, LeavePreviewRequest,
+    ORG_DRAFT_SAVE_ACTIONS, ORG_MOVE_STATUSES, ORG_MOVE_TARGET_KINDS, OrgDraft, OrgDraftContinue,
+    OrgDraftDefinition, OrgDraftItem, OrgDraftPreview, OrgDraftPreviewRequest, OrgDraftSave,
+    OrgDraftSubmit, OrgLegacyCase, OrgMove, OrgMoveCancel, OrgMoveInput, OrgMoveManager,
+    OrgMovePerson, OrgMovePlacement, OrgMovePolicyChanges, OrgMovePolicyImpact,
+    OrgMovePolicySource, OrgMovePreview, OrgMoveSubmit, OvertimeCommand, OvertimeDetails,
+    OvertimePreviewRequest, PayslipComponent, PayslipDetail, PayslipItem, PayslipPage, PeopleError,
+    PeoplePort, Person, PersonPage, RelationshipApplied, RelationshipApply, RelationshipChange,
+    RelationshipOrganization, RelationshipPreview, RelationshipSubject, RelationshipTeam,
+    RelationshipUnit, RelationshipsSnapshot, RosterAssignment, RosterCommand, RosterData,
+    RosterPurchase, RosterRequest, RosterShift, RosterWeek, Run, RunApprove, RunCreate, RunPage,
+    clock_ok, org_definition_ok, valid_local_time, valid_monday,
 };
 use erpx_people_product_ui::screens::{
-    LeaveForm, OvertimeForm, benefit_action_label, benefit_purchase_allows,
-    benefit_purchase_note,
-    can_benefit_dependent, can_benefit_election, can_benefit_plan, can_benefit_window,
-    can_decide_overtime, can_export, can_leave_decide, can_overtime, component_rows,
+    BenefitDependentForm, BenefitElectionForm, LeaveForm, OrgDraftForm, OrgMoveForm, OvertimeForm,
+    RelationshipForm, RunForm, benefit_action_label, benefit_purchase_allows,
+    benefit_purchase_note, can_approve_run, can_benefit_dependent, can_benefit_election,
+    can_benefit_plan, can_benefit_window, can_cancel_org_move, can_continue_org_draft,
+    can_decide_overtime, can_edit_org_draft, can_edit_relationship_subject, can_export,
+    can_leave_decide, can_manage_relationships, can_overtime, can_submit_org_draft,
+    can_submit_org_move, can_submit_relationship, classifications_of, component_rows,
     dependent_actions, dependent_row, dependent_rows, election_actions, election_row,
-    election_rows,
-    election_statuses_of, employees_of, error_line, filter_elections, filter_overtime,
-    filter_payslips, leave_decide_actions, money, net_text, overtime_row, overtime_rows,
-    payment_text, payslip_period, payslip_row, payslip_rows, person_rows, plan_actions,
-    plan_cancel, plan_leave, plan_leave_decide, plan_overtime_command,
-    plan_overtime_create, plan_row, plan_rows,
-    retryable, run_range, run_rows, run_title, selected_benefit, selected_payslip,
-    statutory_text, window_actions, window_row, window_rows,
+    election_rows, election_statuses_of, employees_of, error_line, filter_elections,
+    filter_org_moves, filter_overtime, filter_payslips, filter_relationships, leave_decide_actions,
+    money, net_text, org_item_row, org_item_rows, org_move_preview_note, org_move_row,
+    org_move_rows, org_move_statuses_of, org_preview_note, org_recent_row, org_request_row,
+    overtime_row, overtime_rows, pay_groups_of, payment_text, payslip_period, payslip_row,
+    payslip_rows, person_rows, plan_actions, plan_benefit_dependent, plan_benefit_election,
+    plan_benefit_election_action, plan_benefit_record_action, plan_cancel, plan_leave,
+    plan_leave_decide, plan_org_draft_continue, plan_org_draft_preview, plan_org_draft_save,
+    plan_org_draft_submit, plan_org_move_cancel, plan_org_move_preview, plan_org_move_submit,
+    plan_org_open, plan_overtime_command, plan_overtime_create, plan_relationship_apply,
+    plan_relationship_preview, plan_roster_request_create, plan_roster_request_decide,
+    plan_roster_shift_cancel, plan_roster_shift_save, plan_roster_template,
+    plan_roster_week_create, plan_roster_week_publish, plan_row, plan_rows, plan_run_approve,
+    plan_run_create, relationship_organization_row, relationship_preview_note,
+    relationship_subject_row, relationship_subject_rows, relationship_team_row, retryable,
+    roster_decide_actions, roster_shift_rows, roster_template_rows, run_range, run_rows, run_title,
+    selected_benefit, selected_org_draft, selected_org_move, selected_payslip,
+    selected_relationship_subject, shifts_of_week, statutory_text, window_actions, window_row,
+    window_rows,
+};
+use erpx_people_product_ui::screens::{
+    RosterRequestForm, RosterShiftForm, RosterTemplateForm, RosterWeekForm,
+    can_cancel_roster_shift, can_create_roster_request, can_decide_roster, can_manage_roster,
+    can_publish_roster, filter_roster_shifts,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -124,6 +151,7 @@ struct Mock {
     details: Vec<PayslipDetail>,
     benefits: BenefitWorkspace,
     benefit_detail: BenefitDetail,
+    moves: Vec<OrgMove>,
     fail: Option<PeopleError>,
 }
 
@@ -322,6 +350,110 @@ fn sample_payslip_detail(item: &PayslipItem) -> PayslipDetail {
     }
 }
 
+fn org_move_input() -> OrgMoveInput {
+    OrgMoveInput {
+        position_id: "pos-1".to_owned(),
+        expected_version: 3,
+        target_kind: "level".to_owned(),
+        target_id: "level-2".to_owned(),
+        effective_at: 1_893_456_000_000,
+        timezone: "Asia/Bangkok".to_owned(),
+        manager_assignments: vec![
+            OrgMoveManager {
+                engagement_id: "eng-1".to_owned(),
+                manager_person_id: Some("person-9".to_owned()),
+            },
+            OrgMoveManager {
+                engagement_id: "eng-2".to_owned(),
+                manager_person_id: None,
+            },
+        ],
+        reports_to_position_id: None,
+        reason: "Promote the reviewed position".to_owned(),
+    }
+}
+
+fn org_move_placement(level_id: &str) -> OrgMovePlacement {
+    OrgMovePlacement {
+        branch_id: Some("branch-1".to_owned()),
+        department_id: Some("dept-1".to_owned()),
+        level_id: Some(level_id.to_owned()),
+        manager_person_id: Some("person-9".to_owned()),
+    }
+}
+
+fn org_move_preview(token: &str, ready: bool) -> OrgMovePreview {
+    OrgMovePreview {
+        preview_token: token.to_owned(),
+        expires_at: 1_893_456_900_000,
+        ready,
+        blockers: if ready {
+            Vec::new()
+        } else {
+            vec!["A holder already has an open placement.".to_owned()]
+        },
+        before: org_move_placement("level-1"),
+        after: org_move_placement("level-2"),
+        people: vec![OrgMovePerson {
+            engagement_id: "eng-1".to_owned(),
+            person_id: "person-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            before: org_move_placement("level-1"),
+            after: org_move_placement("level-2"),
+            leave_effective_from: Some("2026-02-01".to_owned()),
+            leave_note: "Leave follows the new level".to_owned(),
+        }],
+        policy_changes: OrgMovePolicyChanges {
+            added: vec![OrgMovePolicyImpact {
+                connection_id: "connection-1".to_owned(),
+                gpo_id: "gpo-1".to_owned(),
+                user_filter_group_id: "group-1".to_owned(),
+                computer_target_ou_id: "ou-1".to_owned(),
+                before_sources: vec![OrgMovePolicySource {
+                    rule_id: "rule-1".to_owned(),
+                    kind: "gpo".to_owned(),
+                    id: "gpo-1".to_owned(),
+                }],
+                after_sources: vec![
+                    OrgMovePolicySource {
+                        rule_id: "rule-1".to_owned(),
+                        kind: "gpo".to_owned(),
+                        id: "gpo-1".to_owned(),
+                    },
+                    OrgMovePolicySource {
+                        rule_id: "rule-2".to_owned(),
+                        kind: "gpo".to_owned(),
+                        id: "gpo-2".to_owned(),
+                    },
+                ],
+            }],
+            removed: Vec::new(),
+            retained: Vec::new(),
+        },
+        affected_count: 1,
+        effective_at: 1_893_456_000_000,
+        timezone: "Asia/Bangkok".to_owned(),
+    }
+}
+
+fn sample_org_move(status: &str, version: i64) -> OrgMove {
+    OrgMove {
+        id: "position-move-1".to_owned(),
+        company_id: "co1".to_owned(),
+        position_id: "pos-1".to_owned(),
+        status: status.to_owned(),
+        version,
+        effective_at: 1_893_456_000_000,
+        definition: org_move_input(),
+        preview: org_move_preview("tok-move-1", true),
+        created_by: "user-1".to_owned(),
+        created_at: 1000,
+        updated_at: 2000,
+        applied_at: None,
+        last_error: None,
+    }
+}
+
 impl Mock {
     fn sample() -> Self {
         Self {
@@ -345,12 +477,14 @@ impl Mock {
             ],
             runs: vec![Run {
                 id: "run-1".to_owned(),
+                pay_group_id: "group-1".to_owned(),
                 period_start: "2026-01-01".to_owned(),
                 period_end: "2026-01-31".to_owned(),
                 pay_date: "2026-02-10".to_owned(),
                 currency: "THB".to_owned(),
                 state: "posted".to_owned(),
                 net_minor: Some(428_050_000),
+                version: 3,
             }],
             payslips: vec![
                 sample_payslip("payslip-1", "run-1", "Ada Lovelace", 90_000),
@@ -360,6 +494,11 @@ impl Mock {
             details: Vec::new(),
             benefits: sample_benefits(),
             benefit_detail: sample_benefit_detail("elected"),
+            moves: {
+                let mut second = sample_org_move("applied", 2);
+                second.id = "position-move-2".to_owned();
+                vec![sample_org_move("scheduled", 1), second]
+            },
             fail: None,
         }
     }
@@ -505,6 +644,28 @@ impl PeoplePort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => found.ok_or(PeopleError::NotFound),
+            }
+        })
+    }
+
+    fn list_org_moves<'a>(&'a self) -> Fut<'a, Vec<OrgMove>> {
+        let found = self.moves.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_org_move<'a>(&'a self, id: &'a str) -> Fut<'a, Option<OrgMove>> {
+        let found = self.moves.iter().find(|m| m.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
             }
         })
     }
@@ -1649,8 +1810,8 @@ fn http_decide_leave_shapes_and_parse() {
         r#"{"data":{"id":"leave-1","state":"cancelled","version":3,"cancellationState":"approved"}}"#,
     );
     let port = http(rec.clone());
-    let done = run(port.decide_leave(&approve_cancellation, "cmd-key-11"))
-        .expect("cancellation approved");
+    let done =
+        run(port.decide_leave(&approve_cancellation, "cmd-key-11")).expect("cancellation approved");
     assert_eq!(done.cancellation_state.as_deref(), Some("approved"));
     assert_eq!(done.version, 3);
     let calls = rec.calls();
@@ -1669,8 +1830,8 @@ fn http_decide_leave_shapes_and_parse() {
         r#"{"data":{"id":"leave-1","state":"approved","version":3,"cancellationState":"rejected"}}"#,
     );
     let port = http(rec.clone());
-    let done = run(port.decide_leave(&reject_cancellation, "cmd-key-12"))
-        .expect("cancellation rejected");
+    let done =
+        run(port.decide_leave(&reject_cancellation, "cmd-key-12")).expect("cancellation rejected");
     assert_eq!(done.cancellation_state.as_deref(), Some("rejected"));
     assert_eq!(posted_body(&rec.calls()[0])["decision"], "reject");
 }
@@ -1695,10 +1856,7 @@ fn http_decide_leave_errors() {
     ));
     let err = run(port.decide_leave(&req, "cmd-key-9")).expect_err("wrong id");
     assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
-    let port = http(Rec::new(
-        200,
-        r#"{"data":{"id":"leave-1","version":3}}"#,
-    ));
+    let port = http(Rec::new(200, r#"{"data":{"id":"leave-1","version":3}}"#));
     let err = run(port.decide_leave(&req, "cmd-key-9")).expect_err("missing state");
     assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
     let rec = Rec::new(200, "{}");
@@ -1905,7 +2063,10 @@ fn http_ot(transport: Rec) -> HttpPeoplePort<Rec> {
         vec![
             ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
             ("x-erpx-context-user".to_owned(), "u-1".to_owned()),
-            ("x-erpx-context-permissions".to_owned(), "people.read".to_owned()),
+            (
+                "x-erpx-context-permissions".to_owned(),
+                "people.read".to_owned(),
+            ),
             ("x-erpx-context-company".to_owned(), "stale".to_owned()),
         ],
         transport,
@@ -2084,7 +2245,8 @@ fn http_preview_overtime_errors() {
     ];
     for body in echoes {
         let port = http_ot(Rec::new(200, &body));
-        let err = run(port.preview_overtime(&overtime_preview_request())).expect_err("malformed preview");
+        let err =
+            run(port.preview_overtime(&overtime_preview_request())).expect_err("malformed preview");
         assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
     }
     let rec = Rec::new(200, OT_PREVIEW_OK);
@@ -2103,10 +2265,7 @@ fn http_preview_overtime_errors() {
 
 #[test]
 fn http_create_overtime_shape_and_parse() {
-    let rec = Rec::new(
-        200,
-        r#"{"data":{"id":"ot-9","version":1,"state":"draft"}}"#,
-    );
+    let rec = Rec::new(200, r#"{"data":{"id":"ot-9","version":1,"state":"draft"}}"#);
     let port = http_ot(rec.clone());
     let created = run(port.create_overtime(&overtime_details(), "cmd-key-1")).expect("created");
     assert_eq!(created.id, "ot-9");
@@ -2130,7 +2289,8 @@ fn http_create_overtime_shape_and_parse() {
         200,
         r#"{"data":{"id":"","version":1,"state":"draft"}}"#,
     ));
-    let err = run(port.create_overtime(&overtime_details(), "cmd-key-1")).expect_err("malformed create");
+    let err =
+        run(port.create_overtime(&overtime_details(), "cmd-key-1")).expect_err("malformed create");
     assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
 }
 
@@ -2279,7 +2439,11 @@ fn overtime_form_and_plan_gates() {
         version: 2,
         details: details.clone(),
         decision_note: String::new(),
-        permitted_actions: vec!["save".to_owned(), "submit".to_owned(), "withdraw".to_owned()],
+        permitted_actions: vec![
+            "save".to_owned(),
+            "submit".to_owned(),
+            "withdraw".to_owned(),
+        ],
         can_decide: false,
         can_override: false,
     };
@@ -2287,30 +2451,42 @@ fn overtime_form_and_plan_gates() {
     assert_eq!(submit.req.note, "Go");
     assert_eq!(submit.req.expected_version, 2);
     assert!(erpx_people_product_ui::port::key_ok(&submit.key));
-    assert_eq!(plan_overtime_command(&Some(submit.clone()), &item, "submit", "Go", false), Some(submit));
-    assert_eq!(plan_overtime_command(&None, &item, "approve", "", false), None);
+    assert_eq!(
+        plan_overtime_command(&Some(submit.clone()), &item, "submit", "Go", false),
+        Some(submit)
+    );
+    assert_eq!(
+        plan_overtime_command(&None, &item, "approve", "", false),
+        None
+    );
     item.permitted_actions = vec!["authorize".to_owned()];
-    assert_eq!(plan_overtime_command(&None, &item, "authorize", "", false), None);
+    assert_eq!(
+        plan_overtime_command(&None, &item, "authorize", "", false),
+        None
+    );
     item.can_decide = true;
     assert!(plan_overtime_command(&None, &item, "authorize", "", false).is_some());
-    assert_eq!(plan_overtime_command(&None, &item, "authorize", "", true), None);
+    assert_eq!(
+        plan_overtime_command(&None, &item, "authorize", "", true),
+        None
+    );
     item.can_override = true;
     assert!(plan_overtime_command(&None, &item, "authorize", "", true).is_some());
 }
 
 #[test]
 fn overtime_filter_and_rows() {
-    let port = http_ot(Rec::new(
-        200,
-        &format!(r#"{{"data":[{OT_ROW}]}}"#),
-    ));
+    let port = http_ot(Rec::new(200, &format!(r#"{{"data":[{OT_ROW}]}}"#)));
     let page = run(port.list_overtime()).expect("page");
     assert_eq!(filter_overtime(&page, "release", "").len(), 1);
     assert_eq!(filter_overtime(&page, "", "draft").len(), 1);
     assert_eq!(filter_overtime(&page, "", "approved").len(), 0);
     assert_eq!(filter_overtime(&page, "missing", "").len(), 0);
     let rows = overtime_rows(&page);
-    assert_eq!(rows[0].sub, "draft · 2026-11-28T08:00 – 2026-11-28T10:00 · advance");
+    assert_eq!(
+        rows[0].sub,
+        "draft · 2026-11-28T08:00 – 2026-11-28T10:00 · advance"
+    );
 }
 
 const PAYSLIP_ROW: &str = r#"{"id":"payslip-1","runId":"run-1","runRevision":2,"payDate":"2026-01-31","currency":"THB","grossMinor":100000,"deductionsMinor":10000,"netMinor":90000,"sourceDigest":"digest-1","checksum":"cafe1234","issuedAt":1769900000000,"employeeName":"Ada Lovelace"}"#;
@@ -2382,7 +2558,10 @@ fn http_get_payslip_parse_statutory_detail() {
     assert_eq!(detail.deductions_minor, 10_000);
     assert_eq!(detail.net_minor, 90_000);
     assert!(detail.statutory);
-    assert_eq!(detail.statutory_adapter_id.as_deref(), Some("thai-payroll-v1"));
+    assert_eq!(
+        detail.statutory_adapter_id.as_deref(),
+        Some("thai-payroll-v1")
+    );
     assert_eq!(
         detail.statutory_source_digest.as_deref(),
         Some("rule-digest-1")
@@ -2397,7 +2576,11 @@ fn http_get_payslip_parse_statutory_detail() {
                 "earning".to_owned(),
                 "1,000.00 THB".to_owned()
             ),
-            ("Tax".to_owned(), "deduction".to_owned(), "-50.00 THB".to_owned()),
+            (
+                "Tax".to_owned(),
+                "deduction".to_owned(),
+                "-50.00 THB".to_owned()
+            ),
         ]
     );
     assert_eq!(detail.payment_status.as_deref(), Some("settled"));
@@ -2428,7 +2611,10 @@ fn http_get_payslip_parse_company_detail() {
     assert!(detail.components.is_empty());
     assert_eq!(detail.payment_status, None);
     assert_eq!(payment_text(&detail), "Not prepared");
-    assert_eq!(statutory_text(&detail), "Company payroll calculation · standard.");
+    assert_eq!(
+        statutory_text(&detail),
+        "Company payroll calculation · standard."
+    );
 }
 
 #[test]
@@ -2445,7 +2631,10 @@ fn http_get_payslip_export_raw_bytes() {
     for body in ["not html", ""] {
         let port = http(Rec::new(200, body));
         let err = run(port.get_payslip_export("payslip-1")).expect_err("bad export");
-        assert_eq!(err, PeopleError::Unavailable("malformed payslip export".to_owned()));
+        assert_eq!(
+            err,
+            PeopleError::Unavailable("malformed payslip export".to_owned())
+        );
     }
 }
 
@@ -2518,8 +2707,14 @@ fn http_payslip_malformed_is_unavailable() {
         PeopleError::Unavailable(_)
     ));
     let variants = [
-        PAYSLIP_DETAIL.replace(r#""id":"payslip-1","checksum""#, r#""id":"payslip-9","checksum""#),
-        PAYSLIP_DETAIL.replace(r#""schema":"payroll.payslip.v1""#, r#""schema":"payroll.payslip.v0""#),
+        PAYSLIP_DETAIL.replace(
+            r#""id":"payslip-1","checksum""#,
+            r#""id":"payslip-9","checksum""#,
+        ),
+        PAYSLIP_DETAIL.replace(
+            r#""schema":"payroll.payslip.v1""#,
+            r#""schema":"payroll.payslip.v0""#,
+        ),
         PAYSLIP_DETAIL.replace(r#""netMinor":90000"#, r#""netMinor":90001"#),
         PAYSLIP_DETAIL.replace(r#""checksum":"cafe1234","#, ""),
         PAYSLIP_DETAIL.replace(r#""periodEnd":"2026-01-31""#, r#""periodEnd":"2025-12-31""#),
@@ -2678,7 +2873,8 @@ fn benefit_detail_body(election_id: &str, event_election_id: &str) -> String {
         "canReview": true, "canManageDocuments": false, "isOwner": true,
         "actorId": "user-1", "canWrite": true, "workContext": "a".repeat(64),
         "purchase": null
-    }, "context": {}}).to_string()
+    }, "context": {}})
+    .to_string()
 }
 
 #[test]
@@ -2801,7 +2997,8 @@ fn http_benefits_errors_map_honestly() {
         run(port.get_benefit_detail("election-1")).expect_err("missing"),
         PeopleError::NotFound
     );
-    let invalid = r#"{"error":{"code":"BENEFITS_WORKSPACE_REQUEST_INVALID","message":"bad query"}}"#;
+    let invalid =
+        r#"{"error":{"code":"BENEFITS_WORKSPACE_REQUEST_INVALID","message":"bad query"}}"#;
     let port = http(Rec::new(422, invalid));
     assert_eq!(
         run(port.get_benefits(true)).expect_err("invalid"),
@@ -2833,7 +3030,10 @@ fn benefit_rows_and_election_filter() {
     let plans = plan_rows(&found);
     assert_eq!(plans.len(), 1);
     assert_eq!(plans[0].title, "Health Plus");
-    assert_eq!(plans[0].sub, "Acme Insurance · family · published · 2026-01-01");
+    assert_eq!(
+        plans[0].sub,
+        "Acme Insurance · family · published · 2026-01-01"
+    );
     assert_eq!(plans[0].amount, "500.00 THB");
     assert_eq!(plan_row(&found.plans[0]), plans[0]);
     let windows = window_rows(&found);
@@ -2863,7 +3063,10 @@ fn benefit_gate_matrix() {
     assert!(can_benefit_plan(&found, &draft_by_other, "publish"));
     assert!(can_benefit_plan(&found, &draft_by_other, "reject"));
     assert!(!can_benefit_plan(&found, &draft_by_other, "retire"));
-    assert_eq!(plan_actions(&found, &draft_by_other), vec!["publish", "reject"]);
+    assert_eq!(
+        plan_actions(&found, &draft_by_other),
+        vec!["publish", "reject"]
+    );
     let draft_by_actor = sample_plan("user-1", "draft");
     assert!(!can_benefit_plan(&found, &draft_by_actor, "publish"));
     assert!(!can_benefit_plan(&found, &draft_by_actor, "reject"));
@@ -2889,9 +3092,11 @@ fn benefit_gate_matrix() {
     assert!(!can_benefit_plan(&found, &published, "retire"));
     assert!(!benefit_purchase_allows(found.purchase.as_ref(), false));
     assert!(benefit_purchase_allows(None, true));
-    assert!(benefit_purchase_note(found.purchase.as_ref())
-        .expect("note")
-        .contains("read only"));
+    assert!(
+        benefit_purchase_note(found.purchase.as_ref())
+            .expect("note")
+            .contains("read only")
+    );
     assert_eq!(benefit_purchase_note(None), None);
     let draft_window = sample_window("user-2", "draft");
     assert!(!can_benefit_window(&found, &draft_window, "open"));
@@ -2909,7 +3114,10 @@ fn benefit_gate_matrix() {
     let verified = sample_dependent("user-1", "verified");
     assert_eq!(dependent_actions(&open_found, &verified), vec!["remove"]);
     assert!(!can_benefit_dependent(&open_found, &verified, "verify"));
-    assert_eq!(benefit_action_label("acknowledge"), "Record provider acknowledgement");
+    assert_eq!(
+        benefit_action_label("acknowledge"),
+        "Record provider acknowledgement"
+    );
     assert_eq!(benefit_action_label("release"), "Release payroll input");
     assert_eq!(benefit_action_label("bogus"), "Action");
 }
@@ -3089,8 +3297,7 @@ fn http_create_leave_forbidden_and_server_validation() {
         r#"{"error":{"code":"BAD_REQUEST","message":"Leave type is unavailable."}}"#,
     ));
     assert_eq!(
-        run(port.create_leave(&create_request(true), "cmd-key-1"))
-            .expect_err("server bad create"),
+        run(port.create_leave(&create_request(true), "cmd-key-1")).expect_err("server bad create"),
         PeopleError::Invalid("Leave type is unavailable.".to_owned())
     );
 }
@@ -3161,8 +3368,14 @@ fn http_create_leave_result_unknown_lock_reuses_key() {
     assert_eq!(created.version, 1);
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
-    assert_eq!(header_on(&calls[0], "idempotency-key"), Some(draft.key.as_str()));
-    assert_eq!(header_on(&calls[1], "idempotency-key"), Some(draft.key.as_str()));
+    assert_eq!(
+        header_on(&calls[0], "idempotency-key"),
+        Some(draft.key.as_str())
+    );
+    assert_eq!(
+        header_on(&calls[1], "idempotency-key"),
+        Some(draft.key.as_str())
+    );
     assert_eq!(calls[0].1, calls[1].1);
     let port = http(Rec::new(
         503,
@@ -3273,7 +3486,10 @@ fn cancel_plan_gates_and_result_unknown_lock() {
         Some(draft.clone())
     );
     assert_eq!(plan_cancel(&None, &detail, "leave-1", "  "), None);
-    assert_eq!(plan_cancel(&None, &detail, "leave-2", "plans changed"), None);
+    assert_eq!(
+        plan_cancel(&None, &detail, "leave-2", "plans changed"),
+        None
+    );
     assert_eq!(
         plan_cancel(&None, &detail, "leave-1", &"x".repeat(2049)),
         None
@@ -3295,16 +3511,22 @@ fn cancel_plan_gates_and_result_unknown_lock() {
         run(port.cancel_leave(&draft.req, &draft.key)).expect_err("transport cancel"),
         PeopleError::Unavailable("connection refused".to_owned())
     );
-    let held =
-        plan_cancel(&Some(draft.clone()), &detail, "leave-1", "plans changed").expect("held cancel");
+    let held = plan_cancel(&Some(draft.clone()), &detail, "leave-1", "plans changed")
+        .expect("held cancel");
     assert_eq!(held, draft);
     let cancelled = run(port.cancel_leave(&held.req, &held.key)).expect("retried cancel");
     assert_eq!(cancelled.state, "cancelled");
     assert_eq!(cancelled.version, 3);
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
-    assert_eq!(header_on(&calls[0], "idempotency-key"), Some(draft.key.as_str()));
-    assert_eq!(header_on(&calls[1], "idempotency-key"), Some(draft.key.as_str()));
+    assert_eq!(
+        header_on(&calls[0], "idempotency-key"),
+        Some(draft.key.as_str())
+    );
+    assert_eq!(
+        header_on(&calls[1], "idempotency-key"),
+        Some(draft.key.as_str())
+    );
 }
 
 #[test]
@@ -3363,9 +3585,14 @@ fn leave_decide_plan_changed_input_remints_key() {
     let detail = leave_detail("pending_approval", vec!["approve", "reject"]);
     let draft =
         plan_leave_decide(&None, &detail, "leave-1", "approve", "Go").expect("approve plan");
-    let changed_note =
-        plan_leave_decide(&Some(draft.clone()), &detail, "leave-1", "approve", "Go again")
-            .expect("changed note plan");
+    let changed_note = plan_leave_decide(
+        &Some(draft.clone()),
+        &detail,
+        "leave-1",
+        "approve",
+        "Go again",
+    )
+    .expect("changed note plan");
     assert_eq!(changed_note.req.note, "Go again");
     assert_ne!(changed_note.key, draft.key);
     assert!(erpx_people_product_ui::port::key_ok(&changed_note.key));
@@ -3460,9 +3687,8 @@ fn overtime_create_plan_changed_details_remints_key() {
     shifted.reason = "Other work".to_owned();
     let mut shifted_preview = preview.clone();
     shifted_preview.details = shifted.clone();
-    let changed =
-        plan_overtime_create(&Some(draft.clone()), &shifted, &shifted_preview)
-            .expect("changed create plan");
+    let changed = plan_overtime_create(&Some(draft.clone()), &shifted, &shifted_preview)
+        .expect("changed create plan");
     assert_eq!(changed.details, shifted);
     assert_ne!(changed.key, draft.key);
     assert!(erpx_people_product_ui::port::key_ok(&changed.key));
@@ -3559,9 +3785,8 @@ fn overtime_command_plan_lock_and_changed_input() {
         plan_overtime_command(&Some(draft.clone()), &item, "submit", "Go", false),
         Some(draft.clone())
     );
-    let changed =
-        plan_overtime_command(&Some(draft.clone()), &item, "submit", "Go again", false)
-            .expect("changed command plan");
+    let changed = plan_overtime_command(&Some(draft.clone()), &item, "submit", "Go again", false)
+        .expect("changed command plan");
     assert_eq!(changed.req.note, "Go again");
     assert_ne!(changed.key, draft.key);
     assert!(erpx_people_product_ui::port::key_ok(&changed.key));
@@ -3571,6 +3796,3419 @@ fn overtime_command_plan_lock_and_changed_input() {
     );
     let mut stale_item = item.clone();
     stale_item.version = 0;
-    assert_eq!(plan_overtime_command(&None, &stale_item, "submit", "", false), None);
+    assert_eq!(
+        plan_overtime_command(&None, &stale_item, "submit", "", false),
+        None
+    );
 }
 
+fn run_create_req() -> RunCreate {
+    RunCreate {
+        pay_group_id: "group-1".to_owned(),
+        country_pack_id: None,
+        period_start: "2026-01-01".to_owned(),
+        period_end: "2026-01-31".to_owned(),
+        pay_date: "2026-02-10".to_owned(),
+        currency: "THB".to_owned(),
+        mode: "preview".to_owned(),
+    }
+}
+
+fn run_approve_req() -> RunApprove {
+    RunApprove {
+        id: "run-1".to_owned(),
+        expected_version: 2,
+    }
+}
+
+fn election_create_req() -> BenefitElectionCreate {
+    BenefitElectionCreate {
+        plan_id: "plan-1".to_owned(),
+        plan_version: 2,
+        window_id: "window-1".to_owned(),
+        window_version: 1,
+        dependent_ids: vec!["dependent-1".to_owned()],
+    }
+}
+
+fn dependent_create_req() -> BenefitDependentCreate {
+    BenefitDependentCreate {
+        name: "Ada Junior".to_owned(),
+        relationship: "child".to_owned(),
+        birth_date: "2020-05-01".to_owned(),
+    }
+}
+
+fn benefit_cmd_req() -> BenefitCommand {
+    BenefitCommand {
+        entity: "election".to_owned(),
+        id: "election-1".to_owned(),
+        action: "submit".to_owned(),
+        expected_version: 3,
+        reason: "Ready to submit".to_owned(),
+        provider_reference: None,
+        attachment_set_ids: Vec::new(),
+    }
+}
+
+#[test]
+fn http_create_run_shape_replay_and_parse() {
+    let ok_body = r#"{"data":{"id":"payrun-cmd-key-1","status":"calculating","mode":"preview","version":1},"context":{}}"#;
+    let rec = Rec::queued(vec![
+        Ok((200, ok_body.to_owned())),
+        Ok((200, ok_body.to_owned())),
+    ]);
+    let port = http(rec.clone());
+    let first = run(port.create_run(&run_create_req(), "cmd-key-1")).expect("created");
+    assert_eq!(first.id, "payrun-cmd-key-1");
+    assert_eq!(first.status, "calculating");
+    assert_eq!(first.mode, "preview");
+    assert_eq!(first.version, 1);
+    let second = run(port.create_run(&run_create_req(), "cmd-key-1")).expect("replayed");
+    assert_eq!(second, first);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/runs"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-1"));
+    assert_eq!(header_on(&calls[1], "idempotency-key"), Some("cmd-key-1"));
+    assert_eq!(calls[0].0, calls[1].0);
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["payGroupId"], "group-1");
+    assert_eq!(body["countryPackId"], serde_json::Value::Null);
+    assert_eq!(body["periodStart"], "2026-01-01");
+    assert_eq!(body["periodEnd"], "2026-01-31");
+    assert_eq!(body["payDate"], "2026-02-10");
+    assert_eq!(body["currency"], "THB");
+    assert_eq!(body["mode"], "preview");
+}
+
+#[test]
+fn http_create_run_errors() {
+    for body in [
+        r#"{"data":{"id":"payrun-cmd-key-1","status":"ready","mode":"preview","version":1}}"#,
+        r#"{"data":{"id":"payrun-cmd-key-1","status":"calculating","mode":"production","version":1}}"#,
+        r#"{"data":{"id":"payrun-cmd-key-1","status":"calculating","mode":"preview","version":2}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.create_run(&run_create_req(), "cmd-key-1")).expect_err("malformed");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+    let mut bad_cases: Vec<RunCreate> = Vec::new();
+    let mut early_pay = run_create_req();
+    early_pay.pay_date = "2026-01-30".to_owned();
+    bad_cases.push(early_pay);
+    let mut reversed = run_create_req();
+    reversed.period_end = "2025-12-31".to_owned();
+    bad_cases.push(reversed);
+    let mut lower_currency = run_create_req();
+    lower_currency.currency = "thb".to_owned();
+    bad_cases.push(lower_currency);
+    let mut final_pay = run_create_req();
+    final_pay.mode = "final_pay".to_owned();
+    bad_cases.push(final_pay);
+    let mut no_group = run_create_req();
+    no_group.pay_group_id = String::new();
+    bad_cases.push(no_group);
+    for bad_req in bad_cases {
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.create_run(&bad_req, "cmd-key-1")).expect_err("invalid create");
+        assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+        assert!(rec.calls().is_empty());
+    }
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.create_run(&run_create_req(), "bad key")).expect_err("bad key");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    for status in [401, 403] {
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+        ));
+        assert_eq!(
+            run(port.create_run(&run_create_req(), "cmd-key-1")).expect_err("denied create"),
+            PeopleError::Unauthorized
+        );
+    }
+}
+
+#[test]
+fn http_approve_run_shape_replay_and_parse() {
+    let ok_body = r#"{"data":{"id":"run-1","status":"approved","version":3},"context":{}}"#;
+    let rec = Rec::queued(vec![
+        Ok((200, ok_body.to_owned())),
+        Ok((200, ok_body.to_owned())),
+    ]);
+    let port = http(rec.clone());
+    let first = run(port.approve_run(&run_approve_req(), "cmd-key-9")).expect("approved");
+    assert_eq!(first.id, "run-1");
+    assert_eq!(first.status, "approved");
+    assert_eq!(first.version, 3);
+    let second = run(port.approve_run(&run_approve_req(), "cmd-key-9")).expect("replayed");
+    assert_eq!(second, first);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/runs/run-1/approve"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-9"));
+    assert_eq!(header_on(&calls[1], "idempotency-key"), Some("cmd-key-9"));
+    assert_eq!(calls[0].0, calls[1].0);
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["expectedVersion"], 2);
+    assert_eq!(body.as_object().expect("body object").len(), 1);
+}
+
+#[test]
+fn http_approve_run_errors() {
+    for body in [
+        r#"{"data":{"id":"run-1","status":"approved","version":2}}"#,
+        r#"{"data":{"id":"run-1","status":"calculating","version":3}}"#,
+        r#"{"data":{"id":"run-2","status":"approved","version":3}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.approve_run(&run_approve_req(), "cmd-key-9")).expect_err("malformed");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let stale = RunApprove {
+        expected_version: 0,
+        ..run_approve_req()
+    };
+    let err = run(port.approve_run(&stale, "cmd-key-9")).expect_err("no version");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let no_id = RunApprove {
+        id: String::new(),
+        ..run_approve_req()
+    };
+    let err = run(port.approve_run(&no_id, "cmd-key-9")).expect_err("no id");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    for status in [401, 403] {
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+        ));
+        assert_eq!(
+            run(port.approve_run(&run_approve_req(), "cmd-key-9")).expect_err("denied approve"),
+            PeopleError::Unauthorized
+        );
+    }
+}
+
+#[test]
+fn http_create_benefit_election_shape_replay_and_parse() {
+    let ok_body = r#"{"data":{"id":"benefit-election-cmd-key-1","status":"elected","version":1},"context":{}}"#;
+    let rec = Rec::queued(vec![
+        Ok((200, ok_body.to_owned())),
+        Ok((200, ok_body.to_owned())),
+    ]);
+    let port = http(rec.clone());
+    let first =
+        run(port.create_benefit_election(&election_create_req(), "cmd-key-1")).expect("elected");
+    assert_eq!(first.id, "benefit-election-cmd-key-1");
+    assert_eq!(first.status, "elected");
+    assert_eq!(first.version, 1);
+    let second =
+        run(port.create_benefit_election(&election_create_req(), "cmd-key-1")).expect("replayed");
+    assert_eq!(second, first);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/benefits"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-1"));
+    assert_eq!(header_on(&calls[1], "idempotency-key"), Some("cmd-key-1"));
+    assert_eq!(calls[0].0, calls[1].0);
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["entity"], "election");
+    assert_eq!(body["planId"], "plan-1");
+    assert_eq!(body["planVersion"], 2);
+    assert_eq!(body["windowId"], "window-1");
+    assert_eq!(body["windowVersion"], 1);
+    assert_eq!(body["dependentIds"], serde_json::json!(["dependent-1"]));
+}
+
+#[test]
+fn http_create_benefit_election_errors() {
+    for body in [
+        r#"{"data":{"id":"benefit-election-cmd-key-1","status":"draft","version":1}}"#,
+        r#"{"data":{"id":"benefit-election-cmd-key-1","status":"elected","version":2}}"#,
+        r#"{"data":{"id":"","status":"elected","version":1}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.create_benefit_election(&election_create_req(), "cmd-key-1"))
+            .expect_err("malformed");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+    let mut bad_cases: Vec<BenefitElectionCreate> = Vec::new();
+    let mut stale_plan = election_create_req();
+    stale_plan.plan_version = 0;
+    bad_cases.push(stale_plan);
+    let mut dup_deps = election_create_req();
+    dup_deps.dependent_ids = vec!["dependent-1".to_owned(), "dependent-1".to_owned()];
+    bad_cases.push(dup_deps);
+    let mut many_deps = election_create_req();
+    many_deps.dependent_ids = (0..21).map(|index| format!("dependent-{index}")).collect();
+    bad_cases.push(many_deps);
+    let mut no_window = election_create_req();
+    no_window.window_id = String::new();
+    bad_cases.push(no_window);
+    for bad_req in bad_cases {
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.create_benefit_election(&bad_req, "cmd-key-1")).expect_err("invalid");
+        assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+        assert!(rec.calls().is_empty());
+    }
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err =
+        run(port.create_benefit_election(&election_create_req(), "bad key")).expect_err("bad key");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    for status in [401, 403] {
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"BENEFITS_PERMISSION_REQUIRED","message":"No access"}}"#,
+        ));
+        assert_eq!(
+            run(port.create_benefit_election(&election_create_req(), "cmd-key-1"))
+                .expect_err("denied election"),
+            PeopleError::Unauthorized
+        );
+    }
+}
+
+#[test]
+fn http_create_benefit_dependent_shape_replay_and_parse() {
+    let ok_body = r#"{"data":{"id":"benefit-dependent-cmd-key-1","status":"pending","version":1},"context":{}}"#;
+    let rec = Rec::queued(vec![
+        Ok((200, ok_body.to_owned())),
+        Ok((200, ok_body.to_owned())),
+    ]);
+    let port = http(rec.clone());
+    let first =
+        run(port.create_benefit_dependent(&dependent_create_req(), "cmd-key-1")).expect("created");
+    assert_eq!(first.id, "benefit-dependent-cmd-key-1");
+    assert_eq!(first.status, "pending");
+    assert_eq!(first.version, 1);
+    let second =
+        run(port.create_benefit_dependent(&dependent_create_req(), "cmd-key-1")).expect("replayed");
+    assert_eq!(second, first);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/benefits"
+    );
+    assert_eq!(header_on(&calls[1], "idempotency-key"), Some("cmd-key-1"));
+    assert_eq!(calls[0].0, calls[1].0);
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["entity"], "dependent");
+    assert_eq!(body["name"], "Ada Junior");
+    assert_eq!(body["relationship"], "child");
+    assert_eq!(body["birthDate"], "2020-05-01");
+}
+
+#[test]
+fn http_create_benefit_dependent_errors() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"benefit-dependent-cmd-key-1","status":"verified","version":1}}"#,
+    ));
+    let err = run(port.create_benefit_dependent(&dependent_create_req(), "cmd-key-1"))
+        .expect_err("malformed");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let mut bad_cases: Vec<BenefitDependentCreate> = Vec::new();
+    let mut no_name = dependent_create_req();
+    no_name.name = "  ".to_owned();
+    bad_cases.push(no_name);
+    let mut no_rel = dependent_create_req();
+    no_rel.relationship = String::new();
+    bad_cases.push(no_rel);
+    let mut bad_birth = dependent_create_req();
+    bad_birth.birth_date = "2020-02-30".to_owned();
+    bad_cases.push(bad_birth);
+    for bad_req in bad_cases {
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.create_benefit_dependent(&bad_req, "cmd-key-1")).expect_err("invalid");
+        assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+        assert!(rec.calls().is_empty());
+    }
+    for status in [401, 403] {
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"BENEFITS_PERMISSION_REQUIRED","message":"No access"}}"#,
+        ));
+        assert_eq!(
+            run(port.create_benefit_dependent(&dependent_create_req(), "cmd-key-1"))
+                .expect_err("denied dependent"),
+            PeopleError::Unauthorized
+        );
+    }
+}
+
+#[test]
+fn http_command_benefit_shape_replay_and_parse() {
+    let ok_body = r#"{"data":{"id":"election-1","status":"submitted","version":4},"context":{}}"#;
+    let rec = Rec::queued(vec![
+        Ok((200, ok_body.to_owned())),
+        Ok((200, ok_body.to_owned())),
+    ]);
+    let port = http(rec.clone());
+    let first = run(port.command_benefit(&benefit_cmd_req(), "cmd-key-9")).expect("submitted");
+    assert_eq!(first.id, "election-1");
+    assert_eq!(first.status, "submitted");
+    assert_eq!(first.version, 4);
+    let second = run(port.command_benefit(&benefit_cmd_req(), "cmd-key-9")).expect("replayed");
+    assert_eq!(second, first);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/benefits"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-9"));
+    assert_eq!(header_on(&calls[1], "idempotency-key"), Some("cmd-key-9"));
+    assert_eq!(calls[0].0, calls[1].0);
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["entity"], "election");
+    assert_eq!(body["id"], "election-1");
+    assert_eq!(body["action"], "submit");
+    assert_eq!(body["expectedVersion"], 3);
+    assert_eq!(body["reason"], "Ready to submit");
+    assert_eq!(body["attachmentSetIds"], serde_json::json!([]));
+    assert!(body.get("providerReference").is_none());
+    let acknowledge = BenefitCommand {
+        action: "acknowledge".to_owned(),
+        provider_reference: Some("ref-123".to_owned()),
+        ..benefit_cmd_req()
+    };
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"election-1","status":"acknowledged","version":4}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.command_benefit(&acknowledge, "cmd-key-10")).expect("acknowledged");
+    assert_eq!(done.status, "acknowledged");
+    let body = posted_body(&rec.calls()[0]);
+    assert_eq!(body["providerReference"], "ref-123");
+}
+
+#[test]
+fn http_command_benefit_errors() {
+    for body in [
+        r#"{"data":{"id":"election-1","status":"submitted","version":3}}"#,
+        r#"{"data":{"id":"election-2","status":"submitted","version":4}}"#,
+        r#"{"data":{"id":"election-1","status":"mystery","version":4}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err =
+            run(port.command_benefit(&benefit_cmd_req(), "cmd-key-9")).expect_err("malformed");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+    let mut bad_cases: Vec<BenefitCommand> = Vec::new();
+    let mut bad_entity = benefit_cmd_req();
+    bad_entity.entity = "payroll".to_owned();
+    bad_cases.push(bad_entity);
+    let mut bad_action = benefit_cmd_req();
+    bad_action.action = "explode".to_owned();
+    bad_cases.push(bad_action);
+    let mut stale = benefit_cmd_req();
+    stale.expected_version = 0;
+    bad_cases.push(stale);
+    let mut short_reason = benefit_cmd_req();
+    short_reason.reason = "no".to_owned();
+    bad_cases.push(short_reason);
+    let mut short_ref = benefit_cmd_req();
+    short_ref.provider_reference = Some("x".to_owned());
+    bad_cases.push(short_ref);
+    for bad_req in bad_cases {
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.command_benefit(&bad_req, "cmd-key-9")).expect_err("invalid");
+        assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+        assert!(rec.calls().is_empty());
+    }
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.command_benefit(&benefit_cmd_req(), "bad key")).expect_err("bad key");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    for status in [401, 403] {
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"BENEFITS_REVIEW_REQUIRED","message":"No access"}}"#,
+        ));
+        assert_eq!(
+            run(port.command_benefit(&benefit_cmd_req(), "cmd-key-9")).expect_err("denied command"),
+            PeopleError::Unauthorized
+        );
+    }
+}
+
+fn sample_run_form() -> RunForm {
+    RunForm {
+        pay_group_id: "group-1".to_owned(),
+        country_pack_id: String::new(),
+        period_start: "2026-01-01".to_owned(),
+        period_end: "2026-01-31".to_owned(),
+        pay_date: "2026-02-10".to_owned(),
+        currency: "THB".to_owned(),
+        mode: "preview".to_owned(),
+    }
+}
+
+#[test]
+fn run_create_plan_gates_and_key_replay() {
+    let form = sample_run_form();
+    assert!(form.ok());
+    let draft = plan_run_create(&None, &form).expect("run create plan");
+    assert_eq!(draft.req, form.request());
+    assert_eq!(draft.req.country_pack_id, None);
+    assert!(erpx_people_product_ui::port::key_ok(&draft.key));
+    assert_eq!(
+        plan_run_create(&Some(draft.clone()), &form),
+        Some(draft.clone())
+    );
+    let mut changed = form.clone();
+    changed.pay_date = "2026-02-11".to_owned();
+    let reminted = plan_run_create(&Some(draft.clone()), &changed).expect("changed plan");
+    assert_ne!(reminted.key, draft.key);
+    let mut invalid = form.clone();
+    invalid.pay_date = "2026-01-30".to_owned();
+    assert_eq!(plan_run_create(&None, &invalid), None);
+    let mut final_pay = form.clone();
+    final_pay.mode = "final_pay".to_owned();
+    assert_eq!(plan_run_create(&None, &final_pay), None);
+    let page = RunPage {
+        items: Mock::sample().runs.clone(),
+    };
+    assert_eq!(pay_groups_of(&page), vec!["group-1".to_owned()]);
+}
+
+#[test]
+fn run_approve_plan_gates_and_key_replay() {
+    let mut run_entry = Mock::sample().runs[0].clone();
+    run_entry.state = "in_review".to_owned();
+    run_entry.version = 4;
+    assert!(can_approve_run(&run_entry));
+    let draft = plan_run_approve(&None, &run_entry, "run-1").expect("approve plan");
+    assert_eq!(draft.req.id, "run-1");
+    assert_eq!(draft.req.expected_version, 4);
+    assert_eq!(
+        plan_run_approve(&Some(draft.clone()), &run_entry, "run-1"),
+        Some(draft.clone())
+    );
+    let mut changed = run_entry.clone();
+    changed.version = 5;
+    let reminted = plan_run_approve(&Some(draft.clone()), &changed, "run-1").expect("changed");
+    assert_ne!(reminted.key, draft.key);
+    assert_eq!(plan_run_approve(&None, &run_entry, "run-9"), None);
+    let mut posted = run_entry.clone();
+    posted.state = "posted".to_owned();
+    assert!(!can_approve_run(&posted));
+    assert_eq!(plan_run_approve(&None, &posted, "run-1"), None);
+    let mut stale = run_entry.clone();
+    stale.version = 0;
+    assert!(!can_approve_run(&stale));
+    assert_eq!(plan_run_approve(&None, &stale, "run-1"), None);
+}
+
+#[test]
+fn benefit_election_plan_gates_and_key_replay() {
+    let mut workspace = sample_benefits();
+    workspace.dependents[0].status = "verified".to_owned();
+    let form = BenefitElectionForm {
+        plan_id: "plan-1".to_owned(),
+        window_id: "window-1".to_owned(),
+        dependent_ids: vec!["dependent-1".to_owned()],
+    };
+    let draft = plan_benefit_election(&None, &workspace, &form).expect("election plan");
+    assert_eq!(draft.req.plan_version, 2);
+    assert_eq!(draft.req.window_version, 1);
+    assert_eq!(
+        plan_benefit_election(&Some(draft.clone()), &workspace, &form),
+        Some(draft.clone())
+    );
+    let mut no_deps = form.clone();
+    no_deps.dependent_ids = Vec::new();
+    assert_eq!(plan_benefit_election(&None, &workspace, &no_deps), None);
+    let mut no_write = workspace.clone();
+    no_write.can_write = false;
+    assert_eq!(plan_benefit_election(&None, &no_write, &form), None);
+    let mut read_only = workspace.clone();
+    read_only.purchase = Some(BenefitPurchase {
+        new_work: false,
+        settle_existing: true,
+        history: true,
+        revision: "rev-1".to_owned(),
+    });
+    assert_eq!(plan_benefit_election(&None, &read_only, &form), None);
+    let mut draft_plan = workspace.clone();
+    draft_plan.plans[0].status = "draft".to_owned();
+    assert_eq!(plan_benefit_election(&None, &draft_plan, &form), None);
+    let mut unverified = workspace.clone();
+    unverified.dependents[0].status = "pending".to_owned();
+    assert_eq!(plan_benefit_election(&None, &unverified, &form), None);
+}
+
+#[test]
+fn benefit_dependent_plan_gates_and_key_replay() {
+    let workspace = sample_benefits();
+    let form = BenefitDependentForm {
+        name: "Ada Junior".to_owned(),
+        relationship: "child".to_owned(),
+        birth_date: "2020-05-01".to_owned(),
+    };
+    let draft = plan_benefit_dependent(&None, &workspace, &form).expect("dependent plan");
+    assert_eq!(draft.req.name, "Ada Junior");
+    assert_eq!(
+        plan_benefit_dependent(&Some(draft.clone()), &workspace, &form),
+        Some(draft.clone())
+    );
+    let mut changed = form.clone();
+    changed.name = "Ada Senior".to_owned();
+    let reminted =
+        plan_benefit_dependent(&Some(draft.clone()), &workspace, &changed).expect("changed");
+    assert_ne!(reminted.key, draft.key);
+    let mut no_write = workspace.clone();
+    no_write.can_write = false;
+    assert_eq!(plan_benefit_dependent(&None, &no_write, &form), None);
+    let mut bad_date = form.clone();
+    bad_date.birth_date = "2020-02-30".to_owned();
+    assert_eq!(plan_benefit_dependent(&None, &workspace, &bad_date), None);
+    let mut no_name = form.clone();
+    no_name.name = "  ".to_owned();
+    assert_eq!(plan_benefit_dependent(&None, &workspace, &no_name), None);
+}
+
+#[test]
+fn benefit_command_plan_gates_and_key_replay() {
+    let detail = sample_benefit_detail("elected");
+    let draft = plan_benefit_election_action(
+        &None,
+        &detail,
+        "election-1",
+        "submit",
+        "Ready to submit",
+        "",
+    )
+    .expect("submit plan");
+    assert_eq!(draft.req.entity, "election");
+    assert_eq!(draft.req.expected_version, 3);
+    assert_eq!(draft.req.provider_reference, None);
+    assert_eq!(
+        plan_benefit_election_action(
+            &Some(draft.clone()),
+            &detail,
+            "election-1",
+            "submit",
+            "Ready to submit",
+            "",
+        ),
+        Some(draft.clone())
+    );
+    assert_eq!(
+        plan_benefit_election_action(&None, &detail, "election-1", "submit", "no", ""),
+        None
+    );
+    assert_eq!(
+        plan_benefit_election_action(
+            &None,
+            &detail,
+            "election-9",
+            "submit",
+            "Ready to submit",
+            "",
+        ),
+        None
+    );
+    assert_eq!(
+        plan_benefit_election_action(
+            &None,
+            &detail,
+            "election-1",
+            "acknowledge",
+            "Provider confirmed",
+            "ref-123",
+        ),
+        None
+    );
+    let mut not_owner = detail.clone();
+    not_owner.is_owner = false;
+    assert_eq!(
+        plan_benefit_election_action(
+            &None,
+            &not_owner,
+            "election-1",
+            "submit",
+            "Ready to submit",
+            "",
+        ),
+        None
+    );
+    assert!(
+        plan_benefit_election_action(
+            &None,
+            &not_owner,
+            "election-1",
+            "cancel",
+            "No longer needed",
+            "",
+        )
+        .is_some()
+    );
+    let submitted = sample_benefit_detail("submitted");
+    assert_eq!(
+        plan_benefit_election_action(
+            &None,
+            &submitted,
+            "election-1",
+            "acknowledge",
+            "Provider confirmed",
+            "",
+        ),
+        None
+    );
+    let ack = plan_benefit_election_action(
+        &None,
+        &submitted,
+        "election-1",
+        "acknowledge",
+        "Provider confirmed",
+        "ref-123",
+    )
+    .expect("acknowledge plan");
+    assert_eq!(ack.req.provider_reference.as_deref(), Some("ref-123"));
+    let mut no_review = submitted.clone();
+    no_review.can_review = false;
+    assert_eq!(
+        plan_benefit_election_action(
+            &None,
+            &no_review,
+            "election-1",
+            "acknowledge",
+            "Provider confirmed",
+            "ref-123",
+        ),
+        None
+    );
+    let workspace = sample_benefits();
+    let retire = plan_benefit_record_action(
+        &None,
+        &workspace,
+        "plan",
+        "plan-1",
+        "retire",
+        "Plan closed",
+        "",
+    )
+    .expect("retire plan");
+    assert_eq!(retire.req.expected_version, 2);
+    assert_eq!(
+        plan_benefit_record_action(
+            &None, &workspace, "plan", "plan-1", "publish", "Go live", "",
+        ),
+        None
+    );
+    assert!(
+        plan_benefit_record_action(
+            &None,
+            &workspace,
+            "window",
+            "window-1",
+            "close",
+            "Window ended",
+            "",
+        )
+        .is_some()
+    );
+    assert_eq!(
+        plan_benefit_record_action(
+            &None,
+            &workspace,
+            "dependent",
+            "dependent-1",
+            "verify",
+            "Documents checked",
+            "",
+        ),
+        None
+    );
+    assert!(
+        plan_benefit_record_action(
+            &None,
+            &workspace,
+            "dependent",
+            "dependent-1",
+            "reject",
+            "Documents missing",
+            "",
+        )
+        .is_some()
+    );
+    assert_eq!(
+        plan_benefit_record_action(
+            &None,
+            &workspace,
+            "election",
+            "election-1",
+            "submit",
+            "Ready to submit",
+            "",
+        ),
+        None
+    );
+}
+
+fn org_person_item() -> OrgDraftItem {
+    OrgDraftItem {
+        kind: "person".to_owned(),
+        id: "eng-1".to_owned(),
+        parked: false,
+        position_id: Some("pos-1".to_owned()),
+        department_id: None,
+        level_id: None,
+        branch_id: None,
+        manager_person_id: Some("person-9".to_owned()),
+        reports_to_position_id: None,
+        accept_recommended_leave: Some(true),
+        supersede_legacy_case: None,
+    }
+}
+
+fn org_position_item() -> OrgDraftItem {
+    OrgDraftItem {
+        kind: "position".to_owned(),
+        id: "pos-1".to_owned(),
+        parked: false,
+        position_id: None,
+        department_id: Some("dept-1".to_owned()),
+        level_id: Some("level-1".to_owned()),
+        branch_id: None,
+        manager_person_id: None,
+        reports_to_position_id: Some("pos-0".to_owned()),
+        accept_recommended_leave: None,
+        supersede_legacy_case: None,
+    }
+}
+
+fn org_definition() -> OrgDraftDefinition {
+    OrgDraftDefinition {
+        items: vec![org_person_item(), org_position_item()],
+        reason: "Reorg".to_owned(),
+        effective_at: 1_893_456_000_000,
+        timezone: "Asia/Bangkok".to_owned(),
+        managers: [("pos-1".to_owned(), Some("person-9".to_owned()))]
+            .into_iter()
+            .collect(),
+        leave: [("eng-1".to_owned(), true)].into_iter().collect(),
+    }
+}
+
+fn org_draft(state: &str, version: i64) -> OrgDraft {
+    OrgDraft {
+        id: "org-draft-1".to_owned(),
+        company_id: "co1".to_owned(),
+        owner_id: "user-1".to_owned(),
+        state: state.to_owned(),
+        version,
+        definition: org_definition(),
+        base_snapshot: serde_json::Value::Object(Default::default()),
+        created_at: 1000,
+        updated_at: 2000,
+    }
+}
+
+fn org_draft_json(state: &str, version: i64) -> String {
+    format!(
+        r#"{{"id":"org-draft-1","company_id":"co1","owner_id":"user-1","state":"{state}","version":{version},"definition":{{"items":[{{"kind":"person","id":"eng-1","parked":false,"positionId":"pos-1","managerPersonId":"person-9","acceptRecommendedLeave":true}},{{"kind":"position","id":"pos-1","parked":false,"departmentId":"dept-1","levelId":"level-1","reportsToPositionId":"pos-0"}}],"reason":"Reorg","effectiveAt":1893456000000,"timezone":"Asia/Bangkok","managers":{{"pos-1":"person-9"}},"leave":{{"eng-1":true}}}},"base_snapshot":{{}},"created_at":1000,"updated_at":2000}}"#
+    )
+}
+
+fn org_view_body(state: &str, version: i64) -> String {
+    format!(
+        r#"{{"data":{{"draft":{},"requests":[{{"id":"req-1","item_keys":["person:eng-1"],"state":"scheduled","last_error":null,"change_id":"chg-1"}}],"recent":[{{"id":"org-draft-0","updated_at":900,"count":2}}]}}}}"#,
+        org_draft_json(state, version)
+    )
+}
+
+fn org_preview(token: &str, ready: bool, version: i64) -> OrgDraftPreview {
+    OrgDraftPreview {
+        stale_sources: Vec::new(),
+        ready,
+        token: token.to_owned(),
+        version,
+        diff: serde_json::Value::Array(Vec::new()),
+        blockers: if ready {
+            Vec::new()
+        } else {
+            vec!["Nope".to_owned()]
+        },
+        legacy: serde_json::Value::Array(Vec::new()),
+        affected_people: serde_json::Value::Array(Vec::new()),
+        leave_impact: serde_json::Value::Array(Vec::new()),
+        policy_impact: serde_json::Value::Null,
+    }
+}
+
+#[test]
+fn http_get_org_draft_parse_and_shape() {
+    let rec = Rec::new(200, &org_view_body("draft", 2));
+    let port = http(rec.clone());
+    let view = run(port.get_org_draft("cmd-key-1")).expect("view");
+    let draft = view.draft.clone().expect("draft");
+    assert_eq!(draft.id, "org-draft-1");
+    assert_eq!(draft.state, "draft");
+    assert_eq!(draft.version, 2);
+    assert_eq!(draft.definition.items.len(), 2);
+    assert_eq!(
+        draft.definition.items[0].position_id.as_deref(),
+        Some("pos-1")
+    );
+    assert_eq!(
+        draft.definition.items[1].level_id.as_deref(),
+        Some("level-1")
+    );
+    assert_eq!(view.requests.len(), 1);
+    assert_eq!(view.requests[0].change_id.as_deref(), Some("chg-1"));
+    assert_eq!(view.recent.len(), 1);
+    assert_eq!(view.recent[0].count, 2);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/organization/drafts"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-1"));
+    assert_eq!(posted_body(&calls[0]), serde_json::Value::Null);
+    let rec = Rec::new(200, r#"{"data":{"draft":null,"requests":[],"recent":[]}}"#);
+    let port = http(rec);
+    let view = run(port.get_org_draft("cmd-key-1")).expect("empty view");
+    assert!(view.draft.is_none());
+}
+
+#[test]
+fn http_open_org_draft_shape() {
+    let rec = Rec::new(200, &org_view_body("draft", 1));
+    let port = http(rec.clone());
+    let view = run(port.open_org_draft("cmd-key-2")).expect("opened");
+    assert_eq!(view.draft.expect("draft").version, 1);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/organization/drafts"
+    );
+    assert_eq!(posted_body(&calls[0]), serde_json::json!({}));
+}
+
+#[test]
+fn http_get_org_draft_by_id_shape_and_mismatch() {
+    let rec = Rec::new(200, &org_view_body("submitted", 3));
+    let port = http(rec.clone());
+    let view = run(port.get_org_draft_by_id("org-draft-1", "cmd-key-3")).expect("view");
+    assert_eq!(view.draft.expect("draft").state, "submitted");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/organization/drafts/org-draft-1/continue"
+    );
+    assert_eq!(posted_body(&calls[0]), serde_json::Value::Null);
+    let port = http(Rec::new(200, &org_view_body("submitted", 3)));
+    let err = run(port.get_org_draft_by_id("org-draft-9", "cmd-key-3")).expect_err("mismatch");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let rec = Rec::new(200, &org_view_body("draft", 1));
+    let port = http(rec.clone());
+    let err = run(port.get_org_draft_by_id("", "cmd-key-3")).expect_err("empty id");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_save_org_draft_shape_and_parse() {
+    let body = format!(
+        r#"{{"data":{{"draft":{},"requests":[]}}}}"#,
+        org_draft_json("draft", 3)
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let req = OrgDraftSave {
+        id: "org-draft-1".to_owned(),
+        expected_version: 2,
+        definition: org_definition(),
+        action: "save".to_owned(),
+    };
+    let saved = run(port.save_org_draft(&req, "cmd-key-4")).expect("saved");
+    assert_eq!(saved.draft.version, 3);
+    assert_eq!(saved.draft.state, "draft");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/organization/drafts/org-draft-1/save"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-4"));
+    let sent = posted_body(&calls[0]);
+    assert_eq!(sent["expectedVersion"], 2);
+    assert_eq!(sent["definition"]["reason"], "Reorg");
+    assert_eq!(sent["definition"]["timezone"], "Asia/Bangkok");
+    assert_eq!(sent["definition"]["items"][0]["positionId"], "pos-1");
+    assert_eq!(sent["definition"]["items"][1]["departmentId"], "dept-1");
+    assert_eq!(sent["definition"]["managers"]["pos-1"], "person-9");
+    assert_eq!(sent["definition"]["leave"]["eng-1"], true);
+    let body = format!(
+        r#"{{"data":{{"draft":{},"requests":[]}}}}"#,
+        org_draft_json("discarded", 3)
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let req = OrgDraftSave {
+        action: "discard".to_owned(),
+        ..req
+    };
+    let saved = run(port.save_org_draft(&req, "cmd-key-5")).expect("discarded");
+    assert_eq!(saved.draft.state, "discarded");
+    assert!(rec.calls()[0].1.ends_with("/discard"));
+}
+
+#[test]
+fn http_preview_org_draft_shape_and_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"staleSources":[],"ready":true,"token":"tok-1","version":2,"diff":[],"blockers":[],"legacy":[],"affectedPeople":[],"leaveImpact":[],"policyImpact":{}}}"#,
+    );
+    let port = http(rec.clone());
+    let req = OrgDraftPreviewRequest {
+        id: "org-draft-1".to_owned(),
+        expected_version: 2,
+    };
+    let preview = run(port.preview_org_draft(&req, "cmd-key-6")).expect("preview");
+    assert!(preview.ready);
+    assert_eq!(preview.token, "tok-1");
+    assert_eq!(preview.version, 2);
+    let calls = rec.calls();
+    assert!(
+        calls[0]
+            .1
+            .ends_with("/people/organization/drafts/org-draft-1/preview")
+    );
+    assert_eq!(
+        posted_body(&calls[0]),
+        serde_json::json!({"expectedVersion": 2})
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"staleSources":["person:eng-1"],"ready":false,"token":"tok-2","version":2,"diff":[],"blockers":["Stale"],"legacy":[],"affectedPeople":[],"leaveImpact":[],"policyImpact":{}}}"#,
+    ));
+    let preview = run(port.preview_org_draft(&req, "cmd-key-6")).expect("blocked preview");
+    assert!(!preview.ready);
+    assert_eq!(preview.blockers, vec!["Stale".to_owned()]);
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"staleSources":[],"ready":true,"token":"tok-1","version":9,"diff":[],"blockers":[],"legacy":[],"affectedPeople":[],"leaveImpact":[],"policyImpact":{}}}"#,
+    ));
+    let err = run(port.preview_org_draft(&req, "cmd-key-6")).expect_err("stale version");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+}
+
+#[test]
+fn http_submit_org_draft_shape_and_replay() {
+    let receipt = r#"{"data":{"id":"org-draft-1","version":3,"state":"submitted"}}"#;
+    let rec = Rec::queued(vec![
+        Ok((200, receipt.to_owned())),
+        Ok((200, receipt.to_owned())),
+    ]);
+    let port = http(rec.clone());
+    let req = OrgDraftSubmit {
+        id: "org-draft-1".to_owned(),
+        expected_version: 2,
+        preview_token: "tok-1".to_owned(),
+    };
+    let first = run(port.submit_org_draft(&req, "cmd-key-7")).expect("submitted");
+    let second = run(port.submit_org_draft(&req, "cmd-key-7")).expect("replayed");
+    assert_eq!(first, second);
+    assert_eq!(first.version, 3);
+    assert_eq!(first.state, "submitted");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls[0]
+            .1
+            .ends_with("/people/organization/drafts/org-draft-1/submit")
+    );
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(header_on(&calls[1], "idempotency-key"), Some("cmd-key-7"));
+    let sent = posted_body(&calls[0]);
+    assert_eq!(sent["expectedVersion"], 2);
+    assert_eq!(sent["previewToken"], "tok-1");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"org-draft-1","version":2,"state":"submitted"}}"#,
+    ));
+    let err = run(port.submit_org_draft(&req, "cmd-key-7")).expect_err("bad receipt version");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+}
+
+#[test]
+fn http_continue_org_draft_shape_and_parse() {
+    let mut body = org_draft_json("draft", 2);
+    body = body.replace("org-draft-1", "org-draft-2");
+    let reply = format!(r#"{{"data":{{"draft":{},"requests":[]}}}}"#, body);
+    let rec = Rec::new(200, &reply);
+    let port = http(rec.clone());
+    let req = OrgDraftContinue {
+        id: "org-draft-1".to_owned(),
+    };
+    let saved = run(port.continue_org_draft(&req, "cmd-key-8")).expect("continued");
+    assert_eq!(saved.draft.id, "org-draft-2");
+    assert_eq!(saved.draft.state, "draft");
+    let calls = rec.calls();
+    assert!(
+        calls[0]
+            .1
+            .ends_with("/people/organization/drafts/org-draft-1/continue")
+    );
+    assert_eq!(posted_body(&calls[0]), serde_json::json!({}));
+}
+
+fn org_save_req(definition: OrgDraftDefinition) -> OrgDraftSave {
+    OrgDraftSave {
+        id: "org-draft-1".to_owned(),
+        expected_version: 2,
+        definition,
+        action: "save".to_owned(),
+    }
+}
+
+#[test]
+fn http_org_draft_validation_stays_local() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let mut bad_kind = org_definition();
+    bad_kind.items[0].kind = "branch".to_owned();
+    let mut dup = org_definition();
+    dup.items.push(org_person_item());
+    let mut branch_on_person = org_definition();
+    branch_on_person.items[0].branch_id = Some("branch-1".to_owned());
+    let mut long_reason = org_definition();
+    long_reason.reason = "x".repeat(1001);
+    let mut no_effective = org_definition();
+    no_effective.effective_at = 0;
+    let mut bad_zone = org_definition();
+    bad_zone.timezone = "not a zone".to_owned();
+    let mut many = org_definition();
+    for index in 0..19 {
+        let mut item = org_person_item();
+        item.id = format!("eng-x{index}");
+        many.items.push(item);
+    }
+    for definition in [
+        bad_kind,
+        dup,
+        branch_on_person,
+        long_reason,
+        no_effective,
+        bad_zone,
+        many,
+    ] {
+        let err = run(port.save_org_draft(&org_save_req(definition), "cmd-key-9"))
+            .expect_err("invalid definition");
+        assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    }
+    let mut req = org_save_req(org_definition());
+    req.action = "submit".to_owned();
+    let err = run(port.save_org_draft(&req, "cmd-key-9")).expect_err("bad action");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    req = org_save_req(org_definition());
+    req.expected_version = 0;
+    let err = run(port.save_org_draft(&req, "cmd-key-9")).expect_err("no version");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    let err =
+        run(port.save_org_draft(&org_save_req(org_definition()), "bad key")).expect_err("bad key");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    let submit = OrgDraftSubmit {
+        id: "org-draft-1".to_owned(),
+        expected_version: 2,
+        preview_token: String::new(),
+    };
+    let err = run(port.submit_org_draft(&submit, "cmd-key-9")).expect_err("empty token");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    assert!(org_definition_ok(&org_definition()));
+    assert_eq!(ORG_DRAFT_SAVE_ACTIONS, ["save", "discard", "rebase"]);
+}
+
+#[test]
+fn http_org_draft_errors_map_honestly() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_org_draft("cmd-key-1")).expect_err("forbidden"),
+        PeopleError::Unauthorized
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_org_draft("cmd-key-1")).expect_err("missing"),
+        PeopleError::NotFound
+    );
+    let port = http(Rec::new(
+        409,
+        r#"{"error":{"code":"DRAFT_VERSION_CHANGED","message":"Reload."}}"#,
+    ));
+    let req = OrgDraftSave {
+        id: "org-draft-1".to_owned(),
+        expected_version: 2,
+        definition: org_definition(),
+        action: "save".to_owned(),
+    };
+    let err = run(port.save_org_draft(&req, "cmd-key-9")).expect_err("conflict");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let stale = format!(
+        r#"{{"data":{{"draft":{},"requests":[]}}}}"#,
+        org_draft_json("draft", 2)
+    );
+    let port = http(Rec::new(200, &stale));
+    let err = run(port.save_org_draft(&req, "cmd-key-9")).expect_err("stale receipt");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_org_draft("cmd-key-1")).expect_err("transport"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    let mock = Mock::sample();
+    let err = run(mock.get_org_draft("cmd-key-1")).expect_err("default fail-closed");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+}
+
+#[test]
+fn org_gate_and_plan_matrix() {
+    let draft = org_draft("draft", 2);
+    let submitted = org_draft("submitted", 3);
+    let ready = org_preview("tok-1", true, 2);
+    let blocked = org_preview("tok-1", false, 2);
+    assert!(can_edit_org_draft(&draft));
+    assert!(!can_edit_org_draft(&submitted));
+    assert!(can_continue_org_draft(&submitted));
+    assert!(!can_continue_org_draft(&draft));
+    assert!(can_submit_org_draft(&draft, &ready));
+    assert!(!can_submit_org_draft(&draft, &blocked));
+    assert!(!can_submit_org_draft(&submitted, &ready));
+    assert!(selected_org_draft(&draft, "org-draft-1"));
+    assert!(!selected_org_draft(&draft, "org-draft-9"));
+    let form = OrgDraftForm::default();
+    let save = plan_org_draft_save(&None, &draft, &form, "save", "org-draft-1").expect("save plan");
+    assert_eq!(save.req.expected_version, 2);
+    let held = Some(save.clone());
+    assert_eq!(
+        plan_org_draft_save(&held, &draft, &form, "save", "org-draft-1"),
+        Some(save.clone())
+    );
+    let edited = OrgDraftForm {
+        reason: "Phase 2".to_owned(),
+        timezone: "UTC".to_owned(),
+    };
+    let replanned =
+        plan_org_draft_save(&held, &draft, &edited, "save", "org-draft-1").expect("edited plan");
+    assert_ne!(replanned.key, save.key);
+    assert_eq!(replanned.req.definition.reason, "Phase 2");
+    assert_eq!(replanned.req.definition.timezone, "UTC");
+    assert!(plan_org_draft_save(&None, &draft, &form, "submit", "org-draft-1").is_none());
+    assert!(plan_org_draft_save(&None, &submitted, &form, "save", "org-draft-1").is_none());
+    assert!(plan_org_draft_save(&None, &draft, &form, "save", "org-draft-9").is_none());
+    let long_reason = OrgDraftForm {
+        reason: "x".repeat(1001),
+        timezone: String::new(),
+    };
+    assert!(!long_reason.ok());
+    assert!(plan_org_draft_save(&None, &draft, &long_reason, "save", "org-draft-1").is_none());
+    assert_eq!(
+        plan_org_draft_preview(&draft, "org-draft-1"),
+        Some(OrgDraftPreviewRequest {
+            id: "org-draft-1".to_owned(),
+            expected_version: 2,
+        })
+    );
+    assert!(plan_org_draft_preview(&submitted, "org-draft-1").is_none());
+    let submit = plan_org_draft_submit(&None, &draft, &ready, "org-draft-1").expect("submit plan");
+    assert_eq!(submit.req.preview_token, "tok-1");
+    assert_eq!(
+        plan_org_draft_submit(&Some(submit.clone()), &draft, &ready, "org-draft-1"),
+        Some(submit)
+    );
+    assert!(plan_org_draft_submit(&None, &draft, &blocked, "org-draft-1").is_none());
+    let continued = plan_org_draft_continue(&None, &submitted, "org-draft-1").expect("continue");
+    assert_eq!(
+        plan_org_draft_continue(&Some(continued.clone()), &submitted, "org-draft-1"),
+        Some(continued)
+    );
+    assert!(plan_org_draft_continue(&None, &draft, "org-draft-1").is_none());
+    let opened = plan_org_open(&None).expect("open plan");
+    assert_eq!(plan_org_open(&Some(opened.clone())), Some(opened));
+    assert_eq!(org_preview_note(&ready), "Ready to submit.");
+    assert_eq!(org_preview_note(&blocked), "Nope");
+    let row = org_item_row(&org_person_item());
+    assert_eq!(row.id, "person:eng-1");
+    assert_eq!(org_item_rows(&draft).len(), 2);
+    let legacy_item = OrgDraftItem {
+        supersede_legacy_case: Some(OrgLegacyCase {
+            id: "case-1".to_owned(),
+            expected_version: 4,
+        }),
+        ..org_person_item()
+    };
+    assert!(org_item_row(&legacy_item).sub.contains("person"));
+    let view = run(http(Rec::new(200, &org_view_body("draft", 2))).get_org_draft("cmd-key-1"))
+        .expect("view");
+    assert_eq!(org_request_row(&view.requests[0]).title, "scheduled");
+    assert_eq!(org_recent_row(&view.recent[0]).sub, "2 items");
+}
+
+fn org_move_preview_json(ready: bool) -> String {
+    let blockers = if ready {
+        "[]"
+    } else {
+        r#"["A holder already has an open placement."]"#
+    };
+    format!(
+        r#"{{"previewToken":"tok-move-1","expiresAt":1893456900000,"ready":{ready},"blockers":{blockers},"before":{{"branchId":"branch-1","departmentId":"dept-1","levelId":"level-1","managerPersonId":"person-9"}},"after":{{"branchId":"branch-1","departmentId":"dept-1","levelId":"level-2","managerPersonId":"person-9"}},"people":[{{"engagementId":"eng-1","personId":"person-1","name":"Ada Lovelace","before":{{"branchId":"branch-1","departmentId":"dept-1","levelId":"level-1","managerPersonId":"person-9"}},"after":{{"branchId":"branch-1","departmentId":"dept-1","levelId":"level-2","managerPersonId":"person-9"}},"leaveEffectiveFrom":"2026-02-01","leaveNote":"Leave follows the new level"}}],"policyChanges":{{"added":[{{"connectionId":"connection-1","gpoId":"gpo-1","userFilterGroupId":"group-1","computerTargetOuId":"ou-1","beforeSources":[{{"ruleId":"rule-1","kind":"gpo","id":"gpo-1"}}],"afterSources":[{{"ruleId":"rule-1","kind":"gpo","id":"gpo-1"}},{{"ruleId":"rule-2","kind":"gpo","id":"gpo-2"}}]}}],"removed":[],"retained":[]}},"affectedCount":1,"effectiveAt":1893456000000,"timezone":"Asia/Bangkok"}}"#
+    )
+}
+
+fn org_move_record_json(status: &str, version: i64) -> String {
+    format!(
+        r#"{{"id":"position-move-1","company_id":"co1","position_id":"pos-1","status":"{status}","version":{version},"effective_at":1893456000000,"definition":{{"positionId":"pos-1","expectedVersion":3,"targetKind":"level","targetId":"level-2","effectiveAt":1893456000000,"timezone":"Asia/Bangkok","managerAssignments":[{{"engagementId":"eng-1","managerPersonId":"person-9"}},{{"engagementId":"eng-2","managerPersonId":null}}],"reason":"Promote the reviewed position"}},"preview":{},"created_by":"user-1","created_at":1000,"updated_at":2000,"applied_at":null,"last_error":null}}"#,
+        org_move_preview_json(true)
+    )
+}
+
+fn org_move_submit_req() -> OrgMoveSubmit {
+    OrgMoveSubmit {
+        input: org_move_input(),
+        preview_token: "tok-move-1".to_owned(),
+        expires_at: 1_893_456_900_000,
+    }
+}
+
+#[test]
+fn mock_org_move_list_then_record_selection() {
+    let mock = Mock::sample();
+    let moves = run(mock.list_org_moves()).expect("moves");
+    assert_eq!(moves.len(), 2);
+    let rows = org_move_rows(&moves);
+    assert_eq!(rows[0].id, "position-move-1");
+    assert_eq!(rows[0].title, "pos-1");
+    assert_eq!(rows[0].sub, "scheduled · level · level-2");
+    assert_eq!(rows[0].amount, "v1");
+    assert_eq!(org_move_row(&moves[1]).sub, "applied · level · level-2");
+    assert_eq!(
+        org_move_statuses_of(&moves),
+        vec!["applied".to_owned(), "scheduled".to_owned()]
+    );
+    let only = filter_org_moves(&moves, "pos-1", "scheduled");
+    assert_eq!(only.len(), 1);
+    assert_eq!(only[0].id, "position-move-1");
+    assert!(filter_org_moves(&moves, "gone", "").is_empty());
+    let found = run(mock.get_org_move("position-move-2")).expect("move read");
+    assert_eq!(found.map(|m| m.status), Some("applied".to_owned()));
+    assert!(selected_org_move(&moves[0], "position-move-1"));
+    assert!(!selected_org_move(&moves[0], "position-move-9"));
+    let absent = run(mock.get_org_move("gone")).expect("missing read");
+    assert_eq!(absent, None);
+    let mut denied = Mock::sample();
+    denied.fail = Some(PeopleError::Unauthorized);
+    assert_eq!(
+        run(denied.list_org_moves()).expect_err("denied list"),
+        PeopleError::Unauthorized
+    );
+}
+
+#[test]
+fn http_list_org_moves_parse_and_shape() {
+    let body = format!(
+        r#"{{"data":[{}],"context":{{}}}}"#,
+        org_move_record_json("scheduled", 1)
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let moves = run(port.list_org_moves()).expect("moves");
+    assert_eq!(moves.len(), 1);
+    let found = &moves[0];
+    assert_eq!(found.id, "position-move-1");
+    assert_eq!(found.company_id, "co1");
+    assert_eq!(found.status, "scheduled");
+    assert_eq!(found.version, 1);
+    assert_eq!(found.definition.target_kind, "level");
+    assert_eq!(found.definition.target_id, "level-2");
+    assert_eq!(found.definition.expected_version, 3);
+    assert_eq!(found.definition.reports_to_position_id, None);
+    assert_eq!(found.definition.manager_assignments.len(), 2);
+    assert_eq!(
+        found.definition.manager_assignments[1].manager_person_id,
+        None
+    );
+    assert_eq!(found.preview.preview_token, "tok-move-1");
+    assert_eq!(found.preview.affected_count, 1);
+    assert_eq!(found.preview.people[0].name, "Ada Lovelace");
+    assert_eq!(
+        found.preview.people[0].before.level_id.as_deref(),
+        Some("level-1")
+    );
+    assert_eq!(found.preview.policy_changes.added.len(), 1);
+    assert_eq!(found.preview.policy_changes.added[0].gpo_id, "gpo-1");
+    assert_eq!(found.preview.policy_changes.added[0].after_sources.len(), 2);
+    assert_eq!(found.created_by, "user-1");
+    assert_eq!(found.applied_at, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/organization/position-moves"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), None);
+    let port = http(Rec::new(200, r#"{"data":[]}"#));
+    assert!(run(port.list_org_moves()).expect("empty moves").is_empty());
+}
+
+#[test]
+fn http_get_org_move_parse_shape_and_mismatch() {
+    let body = format!(r#"{{"data":[{}]}}"#, org_move_record_json("scheduled", 1));
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let found = run(port.get_org_move("position-move-1"))
+        .expect("move read")
+        .expect("move present");
+    assert_eq!(found, sample_org_move("scheduled", 1));
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/organization/position-moves/position-move-1"
+    );
+    assert_eq!(calls[0].0, "GET");
+    let port = http(Rec::new(200, &body));
+    let err = run(port.get_org_move("position-move-9")).expect_err("mismatch");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let port = http(Rec::new(200, r#"{"data":[]}"#));
+    assert_eq!(
+        run(port.get_org_move("position-move-1")).expect("empty detail"),
+        None
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"POSITION_MOVE_NOT_FOUND","message":"Position move not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_org_move("position-move-1")).expect("coded missing"),
+        None
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_org_move("position-move-1")).expect_err("generic missing"),
+        PeopleError::NotFound
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.get_org_move("")).expect_err("empty id");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_preview_org_move_shape_and_parse() {
+    let body = format!(r#"{{"data":{}}}"#, org_move_preview_json(true));
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let preview = run(port.preview_org_move(&org_move_input())).expect("preview");
+    assert_eq!(preview, org_move_preview("tok-move-1", true));
+    assert!(preview.ready);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/organization/position-moves/preview"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), None);
+    assert_eq!(
+        header_on(&calls[0], "content-type"),
+        Some("application/json")
+    );
+    let sent = posted_body(&calls[0]);
+    assert_eq!(sent["positionId"], "pos-1");
+    assert_eq!(sent["expectedVersion"], 3);
+    assert_eq!(sent["targetKind"], "level");
+    assert_eq!(sent["targetId"], "level-2");
+    assert_eq!(sent["effectiveAt"], 1_893_456_000_000i64);
+    assert_eq!(sent["timezone"], "Asia/Bangkok");
+    assert_eq!(sent["reason"], "Promote the reviewed position");
+    assert_eq!(sent["managerAssignments"][0]["engagementId"], "eng-1");
+    assert_eq!(sent["managerAssignments"][0]["managerPersonId"], "person-9");
+    assert_eq!(
+        sent["managerAssignments"][1]["managerPersonId"],
+        serde_json::Value::Null
+    );
+    assert!(sent.get("reportsToPositionId").is_none());
+    assert!(sent.get("previewToken").is_none());
+    let blocked_body = format!(r#"{{"data":{}}}"#, org_move_preview_json(false));
+    let port = http(Rec::new(200, &blocked_body));
+    let blocked = run(port.preview_org_move(&org_move_input())).expect("blocked preview");
+    assert!(!blocked.ready);
+    assert_eq!(
+        blocked.blockers,
+        vec!["A holder already has an open placement.".to_owned()]
+    );
+    let stale = org_move_preview_json(true).replace("1893456000000", "1893456000001");
+    let port = http(Rec::new(200, &format!(r#"{{"data":{stale}}}"#)));
+    let err = run(port.preview_org_move(&org_move_input())).expect_err("stale preview");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let ready_with_blocker =
+        org_move_preview_json(true).replace(r#""blockers":[]"#, r#""blockers":["Nope"]"#);
+    let port = http(Rec::new(
+        200,
+        &format!(r#"{{"data":{ready_with_blocker}}}"#),
+    ));
+    let err = run(port.preview_org_move(&org_move_input())).expect_err("ready mismatch");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+}
+
+#[test]
+fn http_submit_org_move_shape_replay_and_parse() {
+    let receipt = r#"{"data":{"id":"position-move-cmd-key-1","version":1,"status":"scheduled","effectiveAt":1893456000000},"context":{}}"#;
+    let rec = Rec::queued(vec![
+        Ok((200, receipt.to_owned())),
+        Ok((200, receipt.to_owned())),
+    ]);
+    let port = http(rec.clone());
+    let mut req = org_move_submit_req();
+    req.input.reports_to_position_id = Some(Some("pos-0".to_owned()));
+    let first = run(port.submit_org_move(&req, "cmd-key-1")).expect("submitted");
+    assert_eq!(first.id, "position-move-cmd-key-1");
+    assert_eq!(first.version, 1);
+    assert_eq!(first.status, "scheduled");
+    assert_eq!(first.effective_at, 1_893_456_000_000);
+    let second = run(port.submit_org_move(&req, "cmd-key-1")).expect("replayed");
+    assert_eq!(second, first);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/organization/position-moves/submit"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-1"));
+    assert_eq!(header_on(&calls[1], "idempotency-key"), Some("cmd-key-1"));
+    assert_eq!(calls[0].0, calls[1].0);
+    let sent = posted_body(&calls[0]);
+    assert_eq!(sent["positionId"], "pos-1");
+    assert_eq!(sent["expectedVersion"], 3);
+    assert_eq!(sent["previewToken"], "tok-move-1");
+    assert_eq!(sent["expiresAt"], 1_893_456_900_000i64);
+    assert_eq!(sent["reportsToPositionId"], "pos-0");
+    assert_eq!(
+        sent["managerAssignments"]
+            .as_array()
+            .expect("assignments")
+            .len(),
+        2
+    );
+    for body in [
+        r#"{"data":{"id":"position-move-other","version":1,"status":"scheduled","effectiveAt":1893456000000}}"#,
+        r#"{"data":{"id":"position-move-cmd-key-1","version":2,"status":"scheduled","effectiveAt":1893456000000}}"#,
+        r#"{"data":{"id":"position-move-cmd-key-1","version":1,"status":"applied","effectiveAt":1893456000000}}"#,
+        r#"{"data":{"id":"position-move-cmd-key-1","version":1,"status":"scheduled","effectiveAt":1893456000001}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.submit_org_move(&req, "cmd-key-1")).expect_err("bad receipt");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_cancel_org_move_shape_replay_and_parse() {
+    let receipt = r#"{"data":{"id":"position-move-1","version":2,"status":"cancelled"}}"#;
+    let rec = Rec::queued(vec![
+        Ok((200, receipt.to_owned())),
+        Ok((200, receipt.to_owned())),
+    ]);
+    let port = http(rec.clone());
+    let req = OrgMoveCancel {
+        id: "position-move-1".to_owned(),
+        expected_version: 1,
+    };
+    let first = run(port.cancel_org_move(&req, "cmd-key-2")).expect("cancelled");
+    assert_eq!(first.id, "position-move-1");
+    assert_eq!(first.version, 2);
+    assert_eq!(first.status, "cancelled");
+    let second = run(port.cancel_org_move(&req, "cmd-key-2")).expect("replayed");
+    assert_eq!(second, first);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/organization/position-moves/position-move-1/cancel"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-2"));
+    assert_eq!(header_on(&calls[1], "idempotency-key"), Some("cmd-key-2"));
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(
+        posted_body(&calls[0]),
+        serde_json::json!({"expectedVersion": 1})
+    );
+    for body in [
+        r#"{"data":{"id":"position-move-2","version":2,"status":"cancelled"}}"#,
+        r#"{"data":{"id":"position-move-1","version":1,"status":"cancelled"}}"#,
+        r#"{"data":{"id":"position-move-1","version":2,"status":"scheduled"}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.cancel_org_move(&req, "cmd-key-2")).expect_err("bad receipt");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_org_move_validation_stays_local() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let mut bad_cases: Vec<OrgMoveInput> = Vec::new();
+    let mut bad_kind = org_move_input();
+    bad_kind.target_kind = "branch".to_owned();
+    bad_cases.push(bad_kind);
+    let mut no_version = org_move_input();
+    no_version.expected_version = 0;
+    bad_cases.push(no_version);
+    let mut no_effective = org_move_input();
+    no_effective.effective_at = 0;
+    bad_cases.push(no_effective);
+    let mut bad_zone = org_move_input();
+    bad_zone.timezone = "not a zone".to_owned();
+    bad_cases.push(bad_zone);
+    let mut short_reason = org_move_input();
+    short_reason.reason = "No".to_owned();
+    bad_cases.push(short_reason);
+    let mut no_position = org_move_input();
+    no_position.position_id = String::new();
+    bad_cases.push(no_position);
+    let mut dup_managers = org_move_input();
+    dup_managers.manager_assignments.push(OrgMoveManager {
+        engagement_id: "eng-1".to_owned(),
+        manager_person_id: None,
+    });
+    bad_cases.push(dup_managers);
+    let mut clear_reports = org_move_input();
+    clear_reports.reports_to_position_id = Some(Some(String::new()));
+    bad_cases.push(clear_reports);
+    for bad_req in bad_cases {
+        let err = run(port.preview_org_move(&bad_req)).expect_err("invalid preview");
+        assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    }
+    let mut no_token = org_move_submit_req();
+    no_token.preview_token = String::new();
+    let err = run(port.submit_org_move(&no_token, "cmd-key-3")).expect_err("empty token");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    let mut no_expiry = org_move_submit_req();
+    no_expiry.expires_at = 0;
+    let err = run(port.submit_org_move(&no_expiry, "cmd-key-3")).expect_err("no expiry");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    let err = run(port.submit_org_move(&org_move_submit_req(), "bad key")).expect_err("bad key");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    let stale_cancel = OrgMoveCancel {
+        id: "position-move-1".to_owned(),
+        expected_version: 0,
+    };
+    let err = run(port.cancel_org_move(&stale_cancel, "cmd-key-3")).expect_err("no version");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    let no_id_cancel = OrgMoveCancel {
+        id: String::new(),
+        expected_version: 1,
+    };
+    let err = run(port.cancel_org_move(&no_id_cancel, "cmd-key-3")).expect_err("no id");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    assert_eq!(ORG_MOVE_TARGET_KINDS, ["department", "level"]);
+    assert_eq!(
+        ORG_MOVE_STATUSES,
+        ["scheduled", "cancelled", "applied", "needs_review"]
+    );
+}
+
+#[test]
+fn http_org_move_errors_map_honestly() {
+    for status in [401, 403] {
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+        ));
+        assert_eq!(
+            run(port.list_org_moves()).expect_err("denied list"),
+            PeopleError::Unauthorized
+        );
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+        ));
+        assert_eq!(
+            run(port.preview_org_move(&org_move_input())).expect_err("denied preview"),
+            PeopleError::Unauthorized
+        );
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+        ));
+        assert_eq!(
+            run(port.submit_org_move(&org_move_submit_req(), "cmd-key-4"))
+                .expect_err("denied submit"),
+            PeopleError::Unauthorized
+        );
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+        ));
+        let cancel = OrgMoveCancel {
+            id: "position-move-1".to_owned(),
+            expected_version: 1,
+        };
+        assert_eq!(
+            run(port.cancel_org_move(&cancel, "cmd-key-4")).expect_err("denied cancel"),
+            PeopleError::Unauthorized
+        );
+    }
+    let port = http(Rec::new(
+        409,
+        r#"{"error":{"code":"POSITION_MOVE_CHANGED","message":"Preview again."}}"#,
+    ));
+    let err = run(port.submit_org_move(&org_move_submit_req(), "cmd-key-4"))
+        .expect_err("conflict submit");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let port = http(Rec::new(
+        409,
+        r#"{"error":{"code":"POSITION_MOVE_LOCKED","message":"Too late."}}"#,
+    ));
+    let cancel = OrgMoveCancel {
+        id: "position-move-1".to_owned(),
+        expected_version: 1,
+    };
+    let err = run(port.cancel_org_move(&cancel, "cmd-key-4")).expect_err("locked cancel");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"VALIDATION_FAILED","message":"Provide a complete position move request."}}"#,
+    ));
+    assert_eq!(
+        run(port.preview_org_move(&org_move_input())).expect_err("server validation"),
+        PeopleError::Invalid("Provide a complete position move request.".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.list_org_moves()).expect_err("transport"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    let bad_status = format!(r#"{{"data":[{}]}}"#, org_move_record_json("bogus", 1));
+    let port = http(Rec::new(200, &bad_status));
+    let err = run(port.list_org_moves()).expect_err("bad status");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let mock = Mock::sample();
+    let err = run(mock.preview_org_move(&org_move_input())).expect_err("default fail-closed");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let err = run(mock.submit_org_move(&org_move_submit_req(), "cmd-key-4"))
+        .expect_err("default fail-closed submit");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+}
+
+fn org_move_form() -> OrgMoveForm {
+    OrgMoveForm {
+        position_id: "pos-1".to_owned(),
+        expected_version: "3".to_owned(),
+        target_kind: "level".to_owned(),
+        target_id: "level-2".to_owned(),
+        effective_at: "1893456000000".to_owned(),
+        timezone: "Asia/Bangkok".to_owned(),
+        reports_to_position_id: String::new(),
+        manager_assignments: "eng-1:person-9; eng-2:".to_owned(),
+        reason: "Promote the reviewed position".to_owned(),
+    }
+}
+
+#[test]
+fn org_move_gate_and_plan_matrix() {
+    let scheduled = sample_org_move("scheduled", 1);
+    let applied = sample_org_move("applied", 2);
+    let cancelled = sample_org_move("cancelled", 2);
+    assert!(can_cancel_org_move(&scheduled));
+    assert!(!can_cancel_org_move(&applied));
+    assert!(!can_cancel_org_move(&cancelled));
+    let input = org_move_input();
+    let ready = org_move_preview("tok-move-1", true);
+    let blocked = org_move_preview("tok-move-1", false);
+    assert!(can_submit_org_move(&input, &ready));
+    assert!(!can_submit_org_move(&input, &blocked));
+    let mut stale = ready.clone();
+    stale.effective_at += 1;
+    assert!(!can_submit_org_move(&input, &stale));
+    let mut wrong_zone = ready.clone();
+    wrong_zone.timezone = "UTC".to_owned();
+    assert!(!can_submit_org_move(&input, &wrong_zone));
+    let form = org_move_form();
+    assert!(form.ok());
+    assert_eq!(plan_org_move_preview(&form), Some(input.clone()));
+    assert_eq!(
+        form.request().manager_assignments[1].manager_person_id,
+        None
+    );
+    assert_eq!(form.request().reports_to_position_id, None);
+    let mut no_colon = org_move_form();
+    no_colon.manager_assignments = "eng-1".to_owned();
+    assert!(!no_colon.ok());
+    assert_eq!(plan_org_move_preview(&no_colon), None);
+    let mut dup_managers = org_move_form();
+    dup_managers.manager_assignments = "eng-1:person-9; eng-1:person-8".to_owned();
+    assert!(!dup_managers.ok());
+    let mut bad_version = org_move_form();
+    bad_version.expected_version = "three".to_owned();
+    assert!(!bad_version.ok());
+    let mut bad_kind = org_move_form();
+    bad_kind.target_kind = "branch".to_owned();
+    assert!(!bad_kind.ok());
+    let mut reports = org_move_form();
+    reports.reports_to_position_id = "pos-0".to_owned();
+    assert_eq!(
+        reports.request().reports_to_position_id,
+        Some(Some("pos-0".to_owned()))
+    );
+    let submit = plan_org_move_submit(&None, &input, &ready).expect("submit plan");
+    assert_eq!(submit.req.preview_token, "tok-move-1");
+    assert_eq!(submit.req.expires_at, ready.expires_at);
+    assert_eq!(
+        plan_org_move_submit(&Some(submit.clone()), &input, &ready),
+        Some(submit.clone())
+    );
+    let other_preview = org_move_preview("tok-move-2", true);
+    let replanned = plan_org_move_submit(&Some(submit.clone()), &input, &other_preview)
+        .expect("changed preview plan");
+    assert_ne!(replanned.key, submit.key);
+    assert!(plan_org_move_submit(&None, &input, &blocked).is_none());
+    assert!(plan_org_move_submit(&None, &input, &stale).is_none());
+    let cancel = plan_org_move_cancel(&None, &scheduled, "position-move-1").expect("cancel plan");
+    assert_eq!(cancel.req.expected_version, 1);
+    assert_eq!(
+        plan_org_move_cancel(&Some(cancel.clone()), &scheduled, "position-move-1"),
+        Some(cancel.clone())
+    );
+    let moved_on = sample_org_move("scheduled", 2);
+    let replanned_cancel =
+        plan_org_move_cancel(&Some(cancel.clone()), &moved_on, "position-move-1")
+            .expect("changed cancel plan");
+    assert_ne!(replanned_cancel.key, cancel.key);
+    assert_eq!(replanned_cancel.req.expected_version, 2);
+    assert!(plan_org_move_cancel(&None, &applied, "position-move-1").is_none());
+    assert!(plan_org_move_cancel(&None, &scheduled, "position-move-9").is_none());
+    assert_eq!(org_move_preview_note(&ready), "Ready to submit.");
+    assert_eq!(
+        org_move_preview_note(&blocked),
+        "A holder already has an open placement."
+    );
+}
+
+#[test]
+fn http_org_move_result_unknown_lock_reuses_key() {
+    let form = org_move_form();
+    let input = plan_org_move_preview(&form).expect("preview plan");
+    let preview = org_move_preview("tok-move-1", true);
+    let draft = plan_org_move_submit(&None, &input, &preview).expect("submit draft");
+    let down_rec = Rec::down("connection refused");
+    let down_port = http(down_rec.clone());
+    let err = run(down_port.submit_org_move(&draft.req, &draft.key)).expect_err("result unknown");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    assert_eq!(down_rec.calls().len(), 1);
+    assert_eq!(
+        header_on(&down_rec.calls()[0], "idempotency-key"),
+        Some(draft.key.as_str())
+    );
+    let held = Some(draft.clone());
+    assert_eq!(
+        plan_org_move_submit(&held, &input, &preview),
+        Some(draft.clone())
+    );
+    let receipt = format!(
+        r#"{{"data":{{"id":"position-move-{}","version":1,"status":"scheduled","effectiveAt":1893456000000}}}}"#,
+        draft.key
+    );
+    let rec = Rec::new(200, &receipt);
+    let port = http(rec.clone());
+    let submitted = run(port.submit_org_move(&draft.req, &draft.key)).expect("retried submit");
+    assert_eq!(submitted.id, format!("position-move-{}", draft.key));
+    assert_eq!(
+        header_on(&rec.calls()[0], "idempotency-key"),
+        Some(draft.key.as_str())
+    );
+    let cancel_draft =
+        plan_org_move_cancel(&None, &sample_org_move("scheduled", 1), "position-move-1")
+            .expect("cancel draft");
+    let down_port = http(Rec::down("connection refused"));
+    let err = run(down_port.cancel_org_move(&cancel_draft.req, &cancel_draft.key))
+        .expect_err("cancel unknown");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    assert_eq!(
+        plan_org_move_cancel(
+            &Some(cancel_draft.clone()),
+            &sample_org_move("scheduled", 1),
+            "position-move-1",
+        ),
+        Some(cancel_draft)
+    );
+}
+
+fn sample_roster_week(state: &str) -> RosterWeek {
+    RosterWeek {
+        id: "wk-1".to_owned(),
+        branch_id: Some("br-1".to_owned()),
+        department_id: "dept-1".to_owned(),
+        week_start: "2026-11-23".to_owned(),
+        timezone: "Asia/Bangkok".to_owned(),
+        state: state.to_owned(),
+        version: 3,
+        published_by: if state == "published" {
+            Some("mgr-1".to_owned())
+        } else {
+            None
+        },
+    }
+}
+
+fn sample_roster_shift(state: &str) -> RosterShift {
+    RosterShift {
+        id: "s-1".to_owned(),
+        week_id: "wk-1".to_owned(),
+        template_id: Some("t-1".to_owned()),
+        name: "Morning".to_owned(),
+        local_date: "2026-11-23".to_owned(),
+        start_time: "08:00".to_owned(),
+        end_time: "16:00".to_owned(),
+        starts_at: 1000,
+        ends_at: 2000,
+        capacity: 2,
+        state: state.to_owned(),
+        version: 2,
+    }
+}
+
+fn sample_roster_request() -> RosterRequest {
+    RosterRequest {
+        id: "rq-1".to_owned(),
+        department_id: "dept-1".to_owned(),
+        kind: "swap".to_owned(),
+        requester_person_id: "p-1".to_owned(),
+        requester_name: "Anan".to_owned(),
+        coworker_person_id: Some("p-2".to_owned()),
+        coworker_name: Some("Bua".to_owned()),
+        source_assignment_id: Some("a-1".to_owned()),
+        source_version: Some(1),
+        target_shift_id: "s-2".to_owned(),
+        target_assignment_id: Some("a-2".to_owned()),
+        target_version: Some(1),
+        state: "pending_coworker".to_owned(),
+        reason: "Please swap with me".to_owned(),
+        decision_note: String::new(),
+        version: 1,
+        permitted_actions: vec!["accept".to_owned(), "reject".to_owned()],
+    }
+}
+
+fn sample_roster_data(
+    week_state: &str,
+    can_manage: bool,
+    self_required: bool,
+    purchase: Option<RosterPurchase>,
+) -> RosterData {
+    RosterData {
+        as_of: 1000,
+        departments: vec![],
+        department_id: Some("dept-1".to_owned()),
+        week_start: "2026-11-23".to_owned(),
+        week: Some(sample_roster_week(week_state)),
+        weeks: vec![sample_roster_week(week_state)],
+        templates: vec![],
+        shifts: vec![sample_roster_shift("active")],
+        assignments: vec![RosterAssignment {
+            id: "a-1".to_owned(),
+            shift_id: "s-1".to_owned(),
+            person_id: "p-1".to_owned(),
+            person_name: "Anan".to_owned(),
+            engagement_id: "eng-1".to_owned(),
+            state: "assigned".to_owned(),
+            version: 1,
+        }],
+        requests: vec![sample_roster_request()],
+        people: vec![],
+        history: vec![],
+        conflicts: vec![],
+        coverage_gaps: vec![],
+        self_person_id: if self_required {
+            Some("p-1".to_owned())
+        } else {
+            None
+        },
+        self_roster_required: self_required,
+        can_manage,
+        can_approve: true,
+        purchase,
+    }
+}
+
+fn roster_body() -> String {
+    serde_json::json!({
+        "data": {
+            "asOf": 1000,
+            "departments": [{"id": "dept-1", "name": "Operations", "branch_id": "br-1", "branch_name": "Bangkok"}],
+            "departmentId": "dept-1",
+            "weekStart": "2026-11-23",
+            "week": {"id": "wk-1", "company_id": "co-1", "branch_id": "br-1", "department_id": "dept-1", "week_start": "2026-11-23", "timezone": "Asia/Bangkok", "state": "draft", "version": 3, "published_by": null, "created_by": "mgr-1", "created_at": 1, "updated_at": 2},
+            "weeks": [{"id": "wk-1", "company_id": "co-1", "branch_id": "br-1", "department_id": "dept-1", "week_start": "2026-11-23", "timezone": "Asia/Bangkok", "state": "draft", "version": 3, "published_by": null}],
+            "templates": [{"id": "t-1", "company_id": "co-1", "department_id": "dept-1", "name": "Morning", "start_time": "08:00", "end_time": "16:00", "capacity": 2, "active": true, "version": 1, "created_by": "mgr-1", "updated_at": 1}],
+            "shifts": [{"id": "s-1", "week_id": "wk-1", "template_id": "t-1", "name": "Morning", "local_date": "2026-11-23", "start_time": "08:00", "end_time": "16:00", "starts_at": 1000, "ends_at": 2000, "capacity": 2, "state": "active", "version": 2}],
+            "assignments": [{"id": "a-1", "shift_id": "s-1", "person_id": "p-1", "engagement_id": "eng-1", "state": "assigned", "version": 1, "person_name": "Anan"}],
+            "requests": [{"id": "rq-1", "company_id": "co-1", "department_id": "dept-1", "kind": "swap", "requester_person_id": "p-1", "coworker_person_id": "p-2", "source_assignment_id": "a-1", "source_version": 1, "target_shift_id": "s-2", "target_assignment_id": "a-2", "target_version": 1, "state": "pending_coworker", "reason": "Please swap with me", "decision_note": "", "version": 1, "created_by": "p-1", "created_at": 1, "updated_at": 1, "requester_name": "Anan", "coworker_name": "Bua", "permittedActions": ["accept", "reject"]}],
+            "people": [{"person_id": "p-1", "legal_name": "Anan", "engagement_id": "eng-1"}],
+            "history": [{"id": "h-1", "record_id": "wk-1", "action": "week.create", "reason": "", "created_at": 100, "actor_name": "Mgr"}],
+            "conflicts": [{"shiftId": "s-1", "message": "Required headcount is exceeded."}],
+            "coverageGaps": [{"person_id": "p-2", "legal_name": "Bua", "engagement_id": "eng-2", "week_start": "2026-11-30"}],
+            "selfPersonId": "p-1",
+            "selfRosterRequired": true,
+            "canManage": true,
+            "canApprove": true,
+            "purchase": {"newWork": true, "settleExisting": true, "history": true, "revision": "r1"}
+        }
+    })
+    .to_string()
+}
+
+fn roster_template_req() -> RosterCommand {
+    RosterCommand {
+        action: "template.save".to_owned(),
+        department_id: Some("dept-1".to_owned()),
+        name: Some(" Morning ".to_owned()),
+        start_time: Some("08:00".to_owned()),
+        end_time: Some("16:00".to_owned()),
+        capacity: Some(3),
+        active: Some(true),
+        ..RosterCommand::default()
+    }
+}
+
+fn roster_template_form() -> RosterTemplateForm {
+    RosterTemplateForm {
+        department_id: "dept-1".to_owned(),
+        name: "Morning".to_owned(),
+        start_time: "08:00".to_owned(),
+        end_time: "16:00".to_owned(),
+        capacity: "2".to_owned(),
+        ..RosterTemplateForm::new()
+    }
+}
+
+fn roster_week_form() -> RosterWeekForm {
+    RosterWeekForm {
+        department_id: "dept-1".to_owned(),
+        week_start: "2026-11-30".to_owned(),
+        ..RosterWeekForm::new()
+    }
+}
+
+fn roster_shift_form() -> RosterShiftForm {
+    RosterShiftForm {
+        week_id: "wk-1".to_owned(),
+        expected_version: "3".to_owned(),
+        template_id: "t-1".to_owned(),
+        date: "2026-11-23".to_owned(),
+        name: "Morning".to_owned(),
+        start_time: "08:00".to_owned(),
+        end_time: "16:00".to_owned(),
+        capacity: "2".to_owned(),
+        person_ids: "p-1".to_owned(),
+        ..RosterShiftForm::default()
+    }
+}
+
+fn roster_request_form() -> RosterRequestForm {
+    RosterRequestForm {
+        kind: "swap".to_owned(),
+        source_assignment_id: "a-1".to_owned(),
+        target_shift_id: "s-2".to_owned(),
+        target_assignment_id: "a-2".to_owned(),
+        reason: "Please swap with me".to_owned(),
+        ..RosterRequestForm::default()
+    }
+}
+
+#[test]
+fn http_get_roster_parse_and_shape() {
+    let rec = Rec::queued(vec![Ok((200, roster_body())), Ok((200, roster_body()))]);
+    let port = http(rec.clone());
+    let data = run(port.get_roster("dept-1", "2026-11-23")).expect("roster");
+    assert_eq!(data.department_id.as_deref(), Some("dept-1"));
+    assert_eq!(data.week_start, "2026-11-23");
+    assert_eq!(data.departments.len(), 1);
+    assert_eq!(data.departments[0].name, "Operations");
+    assert_eq!(data.departments[0].branch_name.as_deref(), Some("Bangkok"));
+    let week = data.week.expect("selected week");
+    assert_eq!(week.id, "wk-1");
+    assert_eq!(week.state, "draft");
+    assert_eq!(week.version, 3);
+    assert_eq!(week.published_by, None);
+    assert_eq!(data.weeks.len(), 1);
+    assert_eq!(data.templates.len(), 1);
+    assert_eq!(data.templates[0].start_time, "08:00");
+    assert_eq!(data.shifts.len(), 1);
+    assert_eq!(data.shifts[0].local_date, "2026-11-23");
+    assert_eq!(data.shifts[0].starts_at, 1000);
+    assert_eq!(data.assignments.len(), 1);
+    assert_eq!(data.assignments[0].person_name, "Anan");
+    assert_eq!(data.requests.len(), 1);
+    assert_eq!(data.requests[0].permitted_actions, vec!["accept", "reject"]);
+    assert_eq!(data.requests[0].source_version, Some(1));
+    assert_eq!(data.people.len(), 1);
+    assert_eq!(data.people[0].legal_name, "Anan");
+    assert_eq!(data.history.len(), 1);
+    assert_eq!(data.history[0].actor_name, "Mgr");
+    assert_eq!(data.conflicts.len(), 1);
+    assert_eq!(data.conflicts[0].shift_id.as_deref(), Some("s-1"));
+    assert_eq!(data.coverage_gaps.len(), 1);
+    assert_eq!(data.coverage_gaps[0].week_start, "2026-11-30");
+    assert_eq!(data.self_person_id.as_deref(), Some("p-1"));
+    assert!(data.self_roster_required);
+    assert!(data.can_manage);
+    assert!(data.can_approve);
+    let purchase = data.purchase.expect("purchase");
+    assert!(purchase.new_work);
+    assert!(purchase.settle_existing);
+    assert_eq!(purchase.revision, "r1");
+    let defaulted = run(port.get_roster("", "")).expect("default roster");
+    assert_eq!(defaulted.week_start, "2026-11-23");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/roster?department=dept-1&week=2026-11-23"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/roster"
+    );
+}
+
+#[test]
+fn http_get_roster_validation_stays_local() {
+    assert!(valid_monday("2026-11-23"));
+    assert!(!valid_monday("2026-11-24"));
+    assert!(!valid_monday("2026-02-30"));
+    assert!(clock_ok("08:00"));
+    assert!(!clock_ok("24:00"));
+    assert!(!clock_ok("8:00"));
+    let rec = Rec::new(200, &roster_body());
+    let port = http(rec.clone());
+    for (department, week) in [
+        ("bad id", ""),
+        ("dept-1", "2026-11-24"),
+        ("", "2026-02-30"),
+        ("dept/1", "2026-11-23"),
+    ] {
+        let err = run(port.get_roster(department, week)).expect_err("invalid stays local");
+        assert!(
+            matches!(err, PeopleError::Invalid(_)),
+            "gave {err:?} for {department} {week}"
+        );
+    }
+    assert_eq!(rec.calls().len(), 0);
+}
+
+#[test]
+fn http_roster_errors_map_honestly() {
+    for (status, want) in [
+        (401, "unauthorized"),
+        (403, "unauthorized"),
+        (404, "notfound"),
+    ] {
+        let body = r#"{"error":{"code":"ROSTER_SCOPE","message":"no"}}"#;
+        let port = http(Rec::new(status, body));
+        let err = run(port.get_roster("dept-1", "")).expect_err("error maps");
+        match want {
+            "unauthorized" => assert!(matches!(err, PeopleError::Unauthorized), "gave {err:?}"),
+            _ => assert!(matches!(err, PeopleError::NotFound), "gave {err:?}"),
+        }
+    }
+    let invalid_port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"ROSTER_WEEK","message":"Choose a valid Monday."}}"#,
+    ));
+    let err = run(invalid_port.get_roster("dept-1", "2026-11-23")).expect_err("422 invalid");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    let down = http(Rec::down("connection refused"));
+    let err = run(down.get_roster("", "")).expect_err("transport down");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    for body in [
+        r#"{"data":{"asOf":"soon"}}"#,
+        r#"{"data":[]}"#,
+        r#"{"data":{"asOf":1,"weekStart":"2026-11-23","week":{"id":"wk-1","department_id":"dept-1","week_start":"2026-11-23","timezone":"Asia/Bangkok","state":"bogus","version":1},"selfRosterRequired":false,"canManage":false,"canApprove":false}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_roster("", "")).expect_err("malformed roster");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "gave {err:?} for {body}"
+        );
+    }
+}
+
+#[test]
+fn http_command_roster_template_shape_replay_and_parse() {
+    let ok_body = r#"{"data":{"id":"roster-roster-template-1","version":1}}"#;
+    let rec = Rec::queued(vec![
+        Ok((200, ok_body.to_owned())),
+        Ok((200, ok_body.to_owned())),
+        Ok((200, r#"{"data":{"id":"t-1","version":3}}"#.to_owned())),
+    ]);
+    let port = http(rec.clone());
+    let first = run(port.command_roster(&roster_template_req(), "roster-template-1"))
+        .expect("template created");
+    assert_eq!(first.id, "roster-roster-template-1");
+    assert_eq!(first.version, 1);
+    assert_eq!(first.state, None);
+    let second = run(port.command_roster(&roster_template_req(), "roster-template-1"))
+        .expect("template replayed");
+    assert_eq!(second, first);
+    let mut update = roster_template_req();
+    update.id = Some("t-1".to_owned());
+    update.expected_version = Some(2);
+    let updated = run(port.command_roster(&update, "roster-template-2")).expect("template updated");
+    assert_eq!(updated.id, "t-1");
+    assert_eq!(updated.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/roster"
+    );
+    assert_eq!(
+        header_on(&calls[0], "idempotency-key"),
+        Some("roster-template-1")
+    );
+    assert_eq!(
+        header_on(&calls[1], "idempotency-key"),
+        Some("roster-template-1")
+    );
+    assert_eq!(calls[0].0, calls[1].0);
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["action"], "template.save");
+    assert_eq!(body["departmentId"], "dept-1");
+    assert_eq!(body["name"], "Morning");
+    assert_eq!(body["startTime"], "08:00");
+    assert_eq!(body["endTime"], "16:00");
+    assert_eq!(body["capacity"], 3);
+    assert_eq!(body["active"], true);
+    assert!(body.get("id").is_none());
+    assert!(body.get("expectedVersion").is_none());
+    let update_body = posted_body(&calls[2]);
+    assert_eq!(update_body["id"], "t-1");
+    assert_eq!(update_body["expectedVersion"], 2);
+}
+
+#[test]
+fn http_command_roster_week_and_publish() {
+    let rec = Rec::queued(vec![
+        Ok((
+            200,
+            r#"{"data":{"id":"roster-roster-week-1","version":1,"state":"draft"}}"#.to_owned(),
+        )),
+        Ok((
+            200,
+            r#"{"data":{"id":"wk-1","version":4,"state":"published"}}"#.to_owned(),
+        )),
+    ]);
+    let port = http(rec.clone());
+    let create = RosterCommand {
+        action: "week.create".to_owned(),
+        department_id: Some("dept-1".to_owned()),
+        week_start: Some("2026-11-23".to_owned()),
+        ..RosterCommand::default()
+    };
+    let created = run(port.command_roster(&create, "roster-week-1")).expect("week created");
+    assert_eq!(created.id, "roster-roster-week-1");
+    assert_eq!(created.version, 1);
+    assert_eq!(created.state.as_deref(), Some("draft"));
+    let publish = RosterCommand {
+        action: "week.publish".to_owned(),
+        id: Some("wk-1".to_owned()),
+        expected_version: Some(3),
+        ..RosterCommand::default()
+    };
+    let published = run(port.command_roster(&publish, "roster-publish-1")).expect("week published");
+    assert_eq!(published.id, "wk-1");
+    assert_eq!(published.version, 4);
+    assert_eq!(published.state.as_deref(), Some("published"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    let create_body = posted_body(&calls[0]);
+    assert_eq!(create_body["action"], "week.create");
+    assert_eq!(create_body["weekStart"], "2026-11-23");
+    assert!(create_body.get("timezone").is_none());
+    assert!(create_body.get("copyWeekId").is_none());
+    let publish_body = posted_body(&calls[1]);
+    assert_eq!(publish_body["action"], "week.publish");
+    assert_eq!(publish_body["id"], "wk-1");
+    assert_eq!(publish_body["expectedVersion"], 3);
+    assert_eq!(
+        header_on(&calls[1], "idempotency-key"),
+        Some("roster-publish-1")
+    );
+}
+
+#[test]
+fn http_command_roster_shift_save_and_cancel() {
+    let rec = Rec::queued(vec![
+        Ok((
+            200,
+            r#"{"data":{"id":"roster-roster-shift-1","version":1}}"#.to_owned(),
+        )),
+        Ok((
+            200,
+            r#"{"data":{"id":"s-1","version":3,"state":"cancelled"}}"#.to_owned(),
+        )),
+    ]);
+    let port = http(rec.clone());
+    let save = RosterCommand {
+        action: "shift.save".to_owned(),
+        week_id: Some("wk-1".to_owned()),
+        expected_version: Some(3),
+        template_id: Some("t-1".to_owned()),
+        date: Some("2026-11-23".to_owned()),
+        name: Some(" Morning ".to_owned()),
+        start_time: Some("08:00".to_owned()),
+        end_time: Some("16:00".to_owned()),
+        capacity: Some(2),
+        person_ids: vec!["p-1".to_owned()],
+        ..RosterCommand::default()
+    };
+    let saved = run(port.command_roster(&save, "roster-shift-1")).expect("shift saved");
+    assert_eq!(saved.id, "roster-roster-shift-1");
+    assert_eq!(saved.version, 1);
+    assert_eq!(saved.state, None);
+    let cancel = RosterCommand {
+        action: "shift.cancel".to_owned(),
+        id: Some("s-1".to_owned()),
+        expected_version: Some(2),
+        reason: Some("Cancelled for now".to_owned()),
+        ..RosterCommand::default()
+    };
+    let cancelled = run(port.command_roster(&cancel, "roster-cancel-1")).expect("shift cancelled");
+    assert_eq!(cancelled.id, "s-1");
+    assert_eq!(cancelled.version, 3);
+    assert_eq!(cancelled.state.as_deref(), Some("cancelled"));
+    let calls = rec.calls();
+    let save_body = posted_body(&calls[0]);
+    assert_eq!(save_body["action"], "shift.save");
+    assert_eq!(save_body["weekId"], "wk-1");
+    assert_eq!(save_body["expectedVersion"], 3);
+    assert_eq!(save_body["name"], "Morning");
+    assert_eq!(save_body["personIds"], serde_json::json!(["p-1"]));
+    assert!(save_body.get("reason").is_none());
+    let cancel_body = posted_body(&calls[1]);
+    assert_eq!(cancel_body["action"], "shift.cancel");
+    assert_eq!(cancel_body["expectedVersion"], 2);
+    assert_eq!(cancel_body["reason"], "Cancelled for now");
+}
+
+#[test]
+fn http_command_roster_request_create_and_decide() {
+    let rec = Rec::queued(vec![
+        Ok((
+            200,
+            r#"{"data":{"id":"roster-roster-swap-1","version":1,"state":"pending_coworker"}}"#
+                .to_owned(),
+        )),
+        Ok((
+            200,
+            r#"{"data":{"id":"roster-roster-extra-1","version":1,"state":"pending_manager"}}"#
+                .to_owned(),
+        )),
+        Ok((
+            200,
+            r#"{"data":{"id":"rq-1","version":2,"state":"approved"}}"#.to_owned(),
+        )),
+        Ok((
+            200,
+            r#"{"data":{"id":"rq-2","version":2,"state":"pending_manager"}}"#.to_owned(),
+        )),
+    ]);
+    let port = http(rec.clone());
+    let swap = RosterCommand {
+        action: "request.create".to_owned(),
+        kind: Some("swap".to_owned()),
+        source_assignment_id: Some("a-1".to_owned()),
+        target_shift_id: Some("s-2".to_owned()),
+        target_assignment_id: Some("a-2".to_owned()),
+        reason: Some("Please swap with me".to_owned()),
+        ..RosterCommand::default()
+    };
+    let created = run(port.command_roster(&swap, "roster-swap-1")).expect("swap created");
+    assert_eq!(created.id, "roster-roster-swap-1");
+    assert_eq!(created.state.as_deref(), Some("pending_coworker"));
+    let extra = RosterCommand {
+        action: "request.create".to_owned(),
+        kind: Some("extra".to_owned()),
+        target_shift_id: Some("s-1".to_owned()),
+        reason: Some("I can cover extra".to_owned()),
+        ..RosterCommand::default()
+    };
+    let extra_created = run(port.command_roster(&extra, "roster-extra-1")).expect("extra created");
+    assert_eq!(extra_created.state.as_deref(), Some("pending_manager"));
+    let approve = RosterCommand {
+        action: "request.decide".to_owned(),
+        id: Some("rq-1".to_owned()),
+        expected_version: Some(1),
+        decision: Some("approve".to_owned()),
+        ..RosterCommand::default()
+    };
+    let approved = run(port.command_roster(&approve, "roster-decide-1")).expect("approved");
+    assert_eq!(approved.version, 2);
+    assert_eq!(approved.state.as_deref(), Some("approved"));
+    let accept = RosterCommand {
+        action: "request.decide".to_owned(),
+        id: Some("rq-2".to_owned()),
+        expected_version: Some(1),
+        decision: Some("accept".to_owned()),
+        ..RosterCommand::default()
+    };
+    let accepted = run(port.command_roster(&accept, "roster-decide-2")).expect("accepted");
+    assert_eq!(accepted.state.as_deref(), Some("pending_manager"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4);
+    let swap_body = posted_body(&calls[0]);
+    assert_eq!(swap_body["kind"], "swap");
+    assert_eq!(swap_body["sourceAssignmentId"], "a-1");
+    assert_eq!(swap_body["targetShiftId"], "s-2");
+    assert_eq!(swap_body["targetAssignmentId"], "a-2");
+    let extra_body = posted_body(&calls[1]);
+    assert!(extra_body.get("sourceAssignmentId").is_none());
+    let decide_body = posted_body(&calls[2]);
+    assert_eq!(decide_body["decision"], "approve");
+    assert!(decide_body.get("reason").is_none());
+}
+
+#[test]
+fn http_roster_command_validation_stays_local() {
+    let rec = Rec::new(200, r#"{"data":{}}"#);
+    let port = http(rec.clone());
+    let mut cases: Vec<RosterCommand> = Vec::new();
+    cases.push(RosterCommand {
+        action: "bogus".to_owned(),
+        ..RosterCommand::default()
+    });
+    let mut bad_capacity = roster_template_req();
+    bad_capacity.capacity = Some(0);
+    cases.push(bad_capacity);
+    let mut bad_clock = roster_template_req();
+    bad_clock.start_time = Some("8am".to_owned());
+    cases.push(bad_clock);
+    cases.push(RosterCommand {
+        action: "week.create".to_owned(),
+        department_id: Some("dept-1".to_owned()),
+        week_start: Some("2026-11-24".to_owned()),
+        ..RosterCommand::default()
+    });
+    cases.push(RosterCommand {
+        action: "week.publish".to_owned(),
+        id: Some("wk-1".to_owned()),
+        ..RosterCommand::default()
+    });
+    let shift_base = RosterCommand {
+        action: "shift.save".to_owned(),
+        week_id: Some("wk-1".to_owned()),
+        expected_version: Some(3),
+        date: Some("2026-11-23".to_owned()),
+        name: Some("Morning".to_owned()),
+        start_time: Some("08:00".to_owned()),
+        end_time: Some("16:00".to_owned()),
+        capacity: Some(2),
+        ..RosterCommand::default()
+    };
+    let mut dup = shift_base.clone();
+    dup.person_ids = vec!["p-1".to_owned(), "p-1".to_owned()];
+    cases.push(dup);
+    let mut over = shift_base.clone();
+    over.person_ids = vec!["p-1".to_owned(), "p-2".to_owned(), "p-3".to_owned()];
+    cases.push(over);
+    cases.push(RosterCommand {
+        action: "shift.cancel".to_owned(),
+        expected_version: Some(1),
+        ..RosterCommand::default()
+    });
+    cases.push(RosterCommand {
+        action: "request.create".to_owned(),
+        kind: Some("extra".to_owned()),
+        source_assignment_id: Some("a-1".to_owned()),
+        target_shift_id: Some("s-1".to_owned()),
+        reason: Some("I can cover".to_owned()),
+        ..RosterCommand::default()
+    });
+    cases.push(RosterCommand {
+        action: "request.create".to_owned(),
+        kind: Some("move".to_owned()),
+        target_shift_id: Some("s-1".to_owned()),
+        reason: Some("Please move me".to_owned()),
+        ..RosterCommand::default()
+    });
+    cases.push(RosterCommand {
+        action: "request.create".to_owned(),
+        kind: Some("swap".to_owned()),
+        source_assignment_id: Some("a-1".to_owned()),
+        target_shift_id: Some("s-2".to_owned()),
+        reason: Some("Please swap".to_owned()),
+        ..RosterCommand::default()
+    });
+    cases.push(RosterCommand {
+        action: "request.create".to_owned(),
+        kind: Some("extra".to_owned()),
+        target_shift_id: Some("s-1".to_owned()),
+        reason: Some("ok".to_owned()),
+        ..RosterCommand::default()
+    });
+    cases.push(RosterCommand {
+        action: "request.decide".to_owned(),
+        id: Some("rq-1".to_owned()),
+        expected_version: Some(1),
+        decision: Some("reject".to_owned()),
+        ..RosterCommand::default()
+    });
+    cases.push(RosterCommand {
+        action: "request.decide".to_owned(),
+        id: Some("rq-1".to_owned()),
+        expected_version: Some(1),
+        decision: Some("maybe".to_owned()),
+        ..RosterCommand::default()
+    });
+    for req in &cases {
+        let err = run(port.command_roster(req, "roster-check-1")).expect_err("invalid stays local");
+        assert!(
+            matches!(err, PeopleError::Invalid(_)),
+            "gave {err:?} for {}",
+            req.action
+        );
+    }
+    let err = run(port.command_roster(&roster_template_req(), "bad key")).expect_err("bad key");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert_eq!(rec.calls().len(), 0);
+}
+
+#[test]
+fn http_roster_command_errors_and_receipts_fail_closed() {
+    let forbidden = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"no"}}"#,
+    ));
+    let err = run(forbidden.command_roster(&roster_template_req(), "roster-err-1"))
+        .expect_err("forbidden");
+    assert!(matches!(err, PeopleError::Unauthorized), "gave {err:?}");
+    let invalid = http(Rec::new(
+        422,
+        r#"{"error":{"code":"VALIDATION_FAILED","message":"Invalid roster command."}}"#,
+    ));
+    let err = run(invalid.command_roster(&roster_template_req(), "roster-err-2"))
+        .expect_err("server validation");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    let conflict = http(Rec::new(
+        409,
+        r#"{"error":{"code":"ROSTER_CHANGED","message":"changed"}}"#,
+    ));
+    let err = run(conflict.command_roster(&roster_template_req(), "roster-err-3"))
+        .expect_err("conflict is unavailable");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    for (req, key, body) in [
+        (
+            roster_template_req(),
+            "roster-bad-1",
+            r#"{"data":{"id":"other","version":1}}"#,
+        ),
+        (
+            roster_template_req(),
+            "roster-bad-2",
+            r#"{"data":{"id":"roster-roster-bad-2","version":2}}"#,
+        ),
+        (
+            RosterCommand {
+                action: "week.publish".to_owned(),
+                id: Some("wk-1".to_owned()),
+                expected_version: Some(3),
+                ..RosterCommand::default()
+            },
+            "roster-bad-3",
+            r#"{"data":{"id":"wk-1","version":99,"state":"published"}}"#,
+        ),
+        (
+            RosterCommand {
+                action: "request.decide".to_owned(),
+                id: Some("rq-1".to_owned()),
+                expected_version: Some(1),
+                decision: Some("approve".to_owned()),
+                ..RosterCommand::default()
+            },
+            "roster-bad-4",
+            r#"{"data":{"id":"rq-1","version":2,"state":"rejected"}}"#,
+        ),
+        (
+            RosterCommand {
+                action: "request.create".to_owned(),
+                kind: Some("swap".to_owned()),
+                source_assignment_id: Some("a-1".to_owned()),
+                target_shift_id: Some("s-2".to_owned()),
+                target_assignment_id: Some("a-2".to_owned()),
+                reason: Some("Please swap with me".to_owned()),
+                ..RosterCommand::default()
+            },
+            "roster-bad-5",
+            r#"{"data":{"id":"roster-roster-bad-5","version":1,"state":"pending_manager"}}"#,
+        ),
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.command_roster(&req, key)).expect_err("receipt must fail closed");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "gave {err:?} for {body}"
+        );
+    }
+    let down_rec = Rec::down("connection refused");
+    let down = http(down_rec.clone());
+    let err = run(down.command_roster(&roster_template_req(), "roster-down-1"))
+        .expect_err("transport down");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    assert_eq!(down_rec.calls().len(), 1);
+    assert_eq!(
+        header_on(&down_rec.calls()[0], "idempotency-key"),
+        Some("roster-down-1")
+    );
+}
+
+#[test]
+fn roster_gate_and_plan_matrix() {
+    let data = sample_roster_data("draft", true, true, None);
+    assert!(can_manage_roster(&data));
+    assert!(can_publish_roster(&data));
+    let publish = plan_roster_week_publish(&None, &data).expect("publish draft");
+    assert_eq!(publish.req.action, "week.publish");
+    assert_eq!(publish.req.id.as_deref(), Some("wk-1"));
+    assert_eq!(publish.req.expected_version, Some(3));
+    assert_eq!(
+        plan_roster_week_publish(&Some(publish.clone()), &data),
+        Some(publish)
+    );
+    let published = sample_roster_data("published", true, true, None);
+    assert!(!can_publish_roster(&published));
+    assert!(plan_roster_week_publish(&None, &published).is_none());
+    let template_form = roster_template_form();
+    assert!(template_form.ok());
+    let template_req = template_form.request();
+    assert_eq!(template_req.action, "template.save");
+    assert_eq!(template_req.department_id.as_deref(), Some("dept-1"));
+    assert_eq!(template_req.capacity, Some(2));
+    assert_eq!(template_req.active, Some(true));
+    let draft = plan_roster_template(&None, &template_form, &data).expect("template draft");
+    assert_eq!(
+        plan_roster_template(&Some(draft.clone()), &template_form, &data),
+        Some(draft.clone())
+    );
+    let mut changed = template_form.clone();
+    changed.name = "Evening".to_owned();
+    let reminted = plan_roster_template(&Some(draft.clone()), &changed, &data).expect("remint");
+    assert_ne!(reminted.key, draft.key);
+    assert_eq!(reminted.req.name.as_deref(), Some("Evening"));
+    let weak = RosterTemplateForm {
+        capacity: "0".to_owned(),
+        ..template_form.clone()
+    };
+    assert!(weak.error().is_some());
+    assert!(plan_roster_template(&None, &weak, &data).is_none());
+    let week_form = roster_week_form();
+    assert!(week_form.ok());
+    assert!(plan_roster_week_create(&None, &week_form, &data).is_some());
+    let bad_week = RosterWeekForm {
+        week_start: "2026-12-01".to_owned(),
+        ..week_form.clone()
+    };
+    assert!(bad_week.error().is_some());
+    assert!(plan_roster_week_create(&None, &bad_week, &data).is_none());
+    let shift_form = roster_shift_form();
+    assert!(shift_form.ok());
+    assert_eq!(shift_form.request().person_ids, vec!["p-1".to_owned()]);
+    let shift_draft = plan_roster_shift_save(&None, &shift_form, &data).expect("shift draft");
+    assert_eq!(shift_draft.req.action, "shift.save");
+    assert_eq!(shift_draft.req.expected_version, Some(3));
+    let dup_form = RosterShiftForm {
+        person_ids: "p-1, p-1".to_owned(),
+        ..shift_form.clone()
+    };
+    assert!(dup_form.error().is_some());
+    assert!(plan_roster_shift_save(&None, &dup_form, &data).is_none());
+    let shift = sample_roster_shift("active");
+    assert!(can_cancel_roster_shift(&data, &shift));
+    let cancel = plan_roster_shift_cancel(&None, &data, &shift, "team change").expect("cancel");
+    assert_eq!(cancel.req.action, "shift.cancel");
+    assert_eq!(cancel.req.expected_version, Some(2));
+    assert!(plan_roster_shift_cancel(&None, &published, &shift, "").is_none());
+    assert!(plan_roster_shift_cancel(&None, &published, &shift, "team change").is_some());
+    let cancelled = sample_roster_shift("cancelled");
+    assert!(!can_cancel_roster_shift(&data, &cancelled));
+    assert!(plan_roster_shift_cancel(&None, &data, &cancelled, "team change").is_none());
+    let request_form = roster_request_form();
+    assert!(request_form.ok());
+    assert!(can_create_roster_request(&data));
+    assert!(plan_roster_request_create(&None, &request_form, &data).is_some());
+    let ordinary = sample_roster_data("draft", false, false, None);
+    assert!(!can_manage_roster(&ordinary));
+    assert!(!can_create_roster_request(&ordinary));
+    assert!(plan_roster_template(&None, &template_form, &ordinary).is_none());
+    assert!(plan_roster_request_create(&None, &request_form, &ordinary).is_none());
+    let request = sample_roster_request();
+    assert_eq!(roster_decide_actions(&request), vec!["accept", "reject"]);
+    assert!(can_decide_roster(&data, &request, "accept"));
+    assert!(can_decide_roster(&data, &request, "reject"));
+    assert!(!can_decide_roster(&data, &request, "approve"));
+    assert!(!can_decide_roster(&data, &request, "withdraw"));
+    assert!(plan_roster_request_decide(&None, &data, &request, "reject", "").is_none());
+    let reject = plan_roster_request_decide(&None, &data, &request, "reject", "cannot cover")
+        .expect("reject");
+    assert_eq!(reject.req.decision.as_deref(), Some("reject"));
+    assert_eq!(reject.req.expected_version, Some(1));
+    let locked = sample_roster_data(
+        "draft",
+        true,
+        true,
+        Some(RosterPurchase {
+            new_work: false,
+            settle_existing: true,
+            history: true,
+            revision: "r1".to_owned(),
+        }),
+    );
+    assert!(!can_manage_roster(&locked));
+    assert!(!can_publish_roster(&locked));
+    assert!(!can_create_roster_request(&locked));
+    assert!(can_cancel_roster_shift(&locked, &shift));
+    assert!(can_decide_roster(&locked, &request, "accept"));
+    let read_only = sample_roster_data(
+        "draft",
+        true,
+        true,
+        Some(RosterPurchase {
+            new_work: false,
+            settle_existing: false,
+            history: true,
+            revision: "r1".to_owned(),
+        }),
+    );
+    assert!(!can_cancel_roster_shift(&read_only, &shift));
+    assert!(!can_decide_roster(&read_only, &request, "accept"));
+    assert_eq!(shifts_of_week(&data, "wk-1").len(), 1);
+    assert_eq!(shifts_of_week(&data, "wk-9").len(), 0);
+    let rows = roster_shift_rows(&data.shifts, &data.assignments);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Morning");
+    assert_eq!(rows[0].amount, "1/2");
+    assert!(rows[0].sub.contains("Anan"));
+    assert_eq!(filter_roster_shifts(&data.shifts, "morning", "").len(), 1);
+    assert_eq!(filter_roster_shifts(&data.shifts, "", "cancelled").len(), 0);
+    assert_eq!(filter_roster_shifts(&data.shifts, "", "active").len(), 1);
+    assert_eq!(roster_template_rows(&[]).len(), 0);
+}
+
+#[test]
+fn http_roster_result_unknown_lock_reuses_key() {
+    let data = sample_roster_data("draft", true, true, None);
+    let form = roster_template_form();
+    let draft = plan_roster_template(&None, &form, &data).expect("template draft");
+    let down_rec = Rec::down("connection refused");
+    let down_port = http(down_rec.clone());
+    let err = run(down_port.command_roster(&draft.req, &draft.key)).expect_err("result unknown");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    assert_eq!(down_rec.calls().len(), 1);
+    assert_eq!(
+        header_on(&down_rec.calls()[0], "idempotency-key"),
+        Some(draft.key.as_str())
+    );
+    assert_eq!(
+        plan_roster_template(&Some(draft.clone()), &form, &data),
+        Some(draft.clone())
+    );
+    let receipt = format!(r#"{{"data":{{"id":"roster-{}","version":1}}}}"#, draft.key);
+    let rec = Rec::new(200, &receipt);
+    let port = http(rec.clone());
+    let created = run(port.command_roster(&draft.req, &draft.key)).expect("retried create");
+    assert_eq!(created.id, format!("roster-{}", draft.key));
+    assert_eq!(
+        header_on(&rec.calls()[0], "idempotency-key"),
+        Some(draft.key.as_str())
+    );
+    let shift = sample_roster_shift("active");
+    let cancel_draft =
+        plan_roster_shift_cancel(&None, &data, &shift, "team change").expect("cancel draft");
+    let down_port = http(Rec::down("connection refused"));
+    let err = run(down_port.command_roster(&cancel_draft.req, &cancel_draft.key))
+        .expect_err("cancel unknown");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    assert_eq!(
+        plan_roster_shift_cancel(&Some(cancel_draft.clone()), &data, &shift, "team change",),
+        Some(cancel_draft)
+    );
+}
+
+fn rel_token() -> &'static str {
+    "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+}
+
+fn sample_relationships(can_manage: bool) -> RelationshipsSnapshot {
+    RelationshipsSnapshot {
+        can_manage,
+        organizations: vec![RelationshipOrganization {
+            id: "org-1".to_owned(),
+            name: "Contractor Co".to_owned(),
+            kind: "organization".to_owned(),
+            version: 2,
+        }],
+        teams: vec![RelationshipTeam {
+            id: "team-1".to_owned(),
+            name: "Delivery".to_owned(),
+            organization_id: "org-1".to_owned(),
+            department_id: Some("dep-1".to_owned()),
+            version: 1,
+        }],
+        units: vec![
+            RelationshipUnit {
+                id: "dep-1".to_owned(),
+                name: "Operations".to_owned(),
+                kind: "department".to_owned(),
+                branch_id: Some("branch-1".to_owned()),
+            },
+            RelationshipUnit {
+                id: "branch-1".to_owned(),
+                name: "Bangkok".to_owned(),
+                kind: "branch".to_owned(),
+                branch_id: None,
+            },
+        ],
+        subjects: vec![
+            RelationshipSubject {
+                id: "employee:person-1".to_owned(),
+                name: "Ada Employee".to_owned(),
+                email: "ada@example.invalid".to_owned(),
+                kind: "internal".to_owned(),
+                classification: "employee".to_owned(),
+                user_id: Some("user-1".to_owned()),
+                person_id: Some("person-1".to_owned()),
+                organization_id: None,
+                team_id: None,
+                sponsor_person_id: None,
+                expires_at: None,
+                status: "active".to_owned(),
+                version: 0,
+            },
+            RelationshipSubject {
+                id: "subject-1".to_owned(),
+                name: "Contractor A".to_owned(),
+                email: "a@example.invalid".to_owned(),
+                kind: "external".to_owned(),
+                classification: "external".to_owned(),
+                user_id: None,
+                person_id: None,
+                organization_id: Some("org-1".to_owned()),
+                team_id: Some("team-1".to_owned()),
+                sponsor_person_id: Some("person-1".to_owned()),
+                expires_at: Some(1_900_000_000_000),
+                status: "active".to_owned(),
+                version: 3,
+            },
+            RelationshipSubject {
+                id: "subject-9".to_owned(),
+                name: "New Account".to_owned(),
+                email: "new@example.invalid".to_owned(),
+                kind: "unclassified".to_owned(),
+                classification: "unclassified".to_owned(),
+                user_id: Some("user-9".to_owned()),
+                person_id: None,
+                organization_id: None,
+                team_id: None,
+                sponsor_person_id: None,
+                expires_at: None,
+                status: "active".to_owned(),
+                version: 1,
+            },
+        ],
+    }
+}
+
+fn rel_org_change() -> RelationshipChange {
+    RelationshipChange {
+        operation: "organization".to_owned(),
+        id: Some("org-1".to_owned()),
+        expected_version: 2,
+        name: "Partner Co".to_owned(),
+        kind: "independent".to_owned(),
+        organization_id: String::new(),
+        department_id: None,
+        email: String::new(),
+        team_id: None,
+        sponsor_person_id: None,
+        expires_at: None,
+        status: "active".to_owned(),
+        reason: "Record a new relationship".to_owned(),
+    }
+}
+
+fn rel_subject_change() -> RelationshipChange {
+    RelationshipChange {
+        operation: "subject".to_owned(),
+        id: Some("subject-9".to_owned()),
+        expected_version: 1,
+        name: "Contractor B".to_owned(),
+        kind: String::new(),
+        organization_id: "org-1".to_owned(),
+        department_id: None,
+        email: "b@example.invalid".to_owned(),
+        team_id: Some("team-1".to_owned()),
+        sponsor_person_id: Some("person-1".to_owned()),
+        expires_at: Some(1_900_000_000_000),
+        status: "active".to_owned(),
+        reason: "Classify this account as external".to_owned(),
+    }
+}
+
+fn rel_preview_body(operation: &str, name: &str, expected: i64, id: &str) -> String {
+    format!(
+        r#"{{"data":{{"token":"{tok}","summary":"{op}: {name}","change":{{"operation":"{op}","id":"{id}","name":"{name}","expectedVersion":{expected}}},"affected":[],"expiresAt":1800000000000}},"context":{{}}}}"#,
+        tok = rel_token(),
+        op = operation,
+        name = name,
+        id = id,
+        expected = expected,
+    )
+}
+
+fn relationships_body() -> String {
+    r#"{"data":{"canManage":true,"organizations":[{"id":"org-1","name":"Contractor Co","kind":"organization","version":2}],"teams":[{"id":"team-1","name":"Delivery","organizationId":"org-1","departmentId":"dep-1","version":1}],"units":[{"id":"dep-1","name":"Operations","kind":"department","branchId":"branch-1"},{"id":"branch-1","name":"Bangkok","kind":"branch","branchId":null}],"subjects":[{"id":"employee:person-1","name":"Ada Employee","email":"ada@example.invalid","kind":"internal","classification":"employee","userId":"user-1","personId":"person-1","organizationId":null,"teamId":null,"sponsorPersonId":null,"expiresAt":null,"status":"active","version":0},{"id":"subject-1","name":"Contractor A","email":"a@example.invalid","kind":"external","classification":"external","userId":null,"personId":null,"organizationId":"org-1","teamId":"team-1","sponsorPersonId":"person-1","expiresAt":1900000000000,"status":"active","version":3,"linkedUserIds":[]},{"id":"subject-9","name":"New Account","email":"new@example.invalid","kind":"unclassified","userId":"user-9","personId":null,"organizationId":null,"teamId":null,"sponsorPersonId":null,"expiresAt":null,"status":"active","version":1}]},"context":{}}"#
+        .to_owned()
+}
+
+struct RelStub {
+    snapshot: RelationshipsSnapshot,
+    fail: Option<PeopleError>,
+}
+
+impl PeoplePort for RelStub {
+    fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+        Box::pin(async { Ok(PersonPage { items: Vec::new() }) })
+    }
+
+    fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+        Box::pin(async { Ok(RunPage { items: Vec::new() }) })
+    }
+
+    fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn get_relationships<'a>(&'a self) -> Fut<'a, RelationshipsSnapshot> {
+        let snapshot = self.snapshot.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(snapshot),
+            }
+        })
+    }
+
+    fn preview_relationship<'a>(
+        &'a self,
+        req: &'a RelationshipChange,
+    ) -> Fut<'a, RelationshipPreview> {
+        let fail = self.fail.clone();
+        let preview = RelationshipPreview {
+            token: rel_token().to_owned(),
+            summary: format!("{}: {}", req.operation, req.name),
+            operation: req.operation.clone(),
+            name: req.name.clone(),
+            expected_version: req.expected_version,
+            expires_at: 1_800_000_000_000,
+        };
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(preview),
+            }
+        })
+    }
+
+    fn apply_relationship<'a>(
+        &'a self,
+        req: &'a RelationshipApply,
+        _key: &'a str,
+    ) -> Fut<'a, RelationshipApplied> {
+        let fail = self.fail.clone();
+        let applied = RelationshipApplied {
+            id: match req.operation.as_str() {
+                "team" => "team-1".to_owned(),
+                "subject" => "subject-9".to_owned(),
+                _ => "org-1".to_owned(),
+            },
+            operation: req.operation.clone(),
+            version: req.expected_version + 1,
+        };
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(applied),
+            }
+        })
+    }
+}
+
+#[test]
+fn http_get_relationships_parse_and_shape() {
+    let rec = Rec::new(200, &relationships_body());
+    let port = http(rec.clone());
+    let snapshot = run(port.get_relationships()).expect("relationships");
+    assert!(snapshot.can_manage);
+    assert_eq!(snapshot.organizations.len(), 1);
+    assert_eq!(snapshot.organizations[0].version, 2);
+    assert_eq!(snapshot.teams[0].department_id.as_deref(), Some("dep-1"));
+    assert_eq!(snapshot.units.len(), 2);
+    assert_eq!(snapshot.units[1].branch_id, None);
+    assert_eq!(snapshot.subjects.len(), 3);
+    let external = &snapshot.subjects[1];
+    assert_eq!(external.classification, "external");
+    assert_eq!(external.sponsor_person_id.as_deref(), Some("person-1"));
+    assert_eq!(external.expires_at, Some(1_900_000_000_000));
+    assert_eq!(snapshot.subjects[2].classification, "unclassified");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert!(
+        calls[0].1.ends_with("/iam/people-relationships"),
+        "{}",
+        calls[0].1
+    );
+    assert_eq!(
+        classifications_of(&snapshot),
+        vec!["employee", "external", "unclassified"]
+    );
+    let external_only = filter_relationships(&snapshot.subjects, "", "external");
+    assert_eq!(external_only.len(), 1);
+    assert_eq!(external_only[0].id, "subject-1");
+    assert_eq!(
+        filter_relationships(&snapshot.subjects, "contractor", "").len(),
+        1
+    );
+    assert_eq!(
+        filter_relationships(&snapshot.subjects, "ada@example", "").len(),
+        1
+    );
+    let rows = relationship_subject_rows(&snapshot.subjects);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].title, "Contractor A");
+    assert_eq!(rows[1].amount, "a@example.invalid");
+    assert_eq!(
+        relationship_subject_row(&snapshot.subjects[0])
+            .sub
+            .contains("employee"),
+        true
+    );
+    assert_eq!(
+        relationship_organization_row(&snapshot.organizations[0]).amount,
+        "v2"
+    );
+    assert!(
+        relationship_team_row(&snapshot.teams[0])
+            .sub
+            .contains("org-1")
+    );
+    assert!(selected_relationship_subject(
+        &snapshot.subjects[1],
+        "subject-1"
+    ));
+    assert!(!selected_relationship_subject(
+        &snapshot.subjects[1],
+        "subject-9"
+    ));
+    assert!(can_manage_relationships(&snapshot));
+    assert!(!can_manage_relationships(&sample_relationships(false)));
+    assert!(!can_edit_relationship_subject(&snapshot.subjects[0]));
+    assert!(can_edit_relationship_subject(&snapshot.subjects[1]));
+    assert!(can_edit_relationship_subject(&snapshot.subjects[2]));
+}
+
+#[test]
+fn http_get_relationships_errors_map_honestly() {
+    let cases: Vec<(u16, &str, fn(&PeopleError) -> bool)> = vec![
+        (403, "forbidden", |error| {
+            matches!(error, PeopleError::Unauthorized)
+        }),
+        (401, "unauthorized", |error| {
+            matches!(error, PeopleError::Unauthorized)
+        }),
+        (404, "missing", |error| {
+            matches!(error, PeopleError::NotFound)
+        }),
+        (500, "boom", |error| {
+            matches!(error, PeopleError::Unavailable(_))
+        }),
+    ];
+    for (status, body, check) in cases {
+        let port = http(Rec::new(status, body));
+        let error = run(port.get_relationships()).expect_err("relationships error");
+        assert!(check(&error), "status {status} gave {error:?}");
+    }
+    let down = http(Rec::down("connection refused"));
+    let error = run(down.get_relationships()).expect_err("transport error");
+    assert!(matches!(error, PeopleError::Unavailable(_)), "{error:?}");
+    let no_manage = http(Rec::new(
+        200,
+        r#"{"data":{"subjects":[],"organizations":[],"teams":[],"units":[]}}"#,
+    ));
+    let error = run(no_manage.get_relationships()).expect_err("malformed snapshot");
+    assert!(matches!(error, PeopleError::Unavailable(_)), "{error:?}");
+    let bad_version = http(Rec::new(
+        200,
+        r#"{"data":{"canManage":true,"subjects":[{"id":"s1","name":"A B","email":"a@example.invalid","kind":"external","status":"active","version":"3"}],"organizations":[],"teams":[],"units":[]}}"#,
+    ));
+    let error = run(bad_version.get_relationships()).expect_err("malformed subject");
+    assert!(matches!(error, PeopleError::Unavailable(_)), "{error:?}");
+}
+
+#[test]
+fn http_preview_relationship_shape_and_parse() {
+    let body = rel_preview_body("organization", "Partner Co", 2, "org-1");
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let preview = run(port.preview_relationship(&rel_org_change())).expect("preview");
+    assert_eq!(preview.token, rel_token());
+    assert_eq!(preview.summary, "organization: Partner Co");
+    assert_eq!(preview.operation, "organization");
+    assert_eq!(preview.name, "Partner Co");
+    assert_eq!(preview.expected_version, 2);
+    assert_eq!(preview.expires_at, 1_800_000_000_000);
+    assert_eq!(
+        relationship_preview_note(&preview),
+        "organization: Partner Co"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].1.ends_with("/iam/people-relationships/preview"),
+        "{}",
+        calls[0].1
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), None);
+    let sent = posted_body(&calls[0]);
+    assert_eq!(sent["change"]["operation"], "organization");
+    assert_eq!(sent["change"]["id"], "org-1");
+    assert_eq!(sent["change"]["expectedVersion"], 2);
+    assert_eq!(sent["change"]["name"], "Partner Co");
+    assert_eq!(sent["change"]["kind"], "independent");
+    assert_eq!(sent["change"]["reason"], "Record a new relationship");
+    assert!(sent["change"].get("email").is_none());
+    let mismatch = http(Rec::new(
+        200,
+        &rel_preview_body("organization", "Other Co", 2, "org-1"),
+    ));
+    let error = run(mismatch.preview_relationship(&rel_org_change())).expect_err("mismatch");
+    assert!(matches!(error, PeopleError::Unavailable(_)), "{error:?}");
+    let bad_token = http(Rec::new(
+        200,
+        r#"{"data":{"token":"nope","summary":"organization: Partner Co","change":{"operation":"organization","id":"org-1","name":"Partner Co","expectedVersion":2},"expiresAt":1800000000000}}"#,
+    ));
+    let error = run(bad_token.preview_relationship(&rel_org_change())).expect_err("bad token");
+    assert!(matches!(error, PeopleError::Unavailable(_)), "{error:?}");
+    let denied = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"no"}}"#,
+    ));
+    let error = run(denied.preview_relationship(&rel_org_change())).expect_err("denied preview");
+    assert!(matches!(error, PeopleError::Unauthorized), "{error:?}");
+}
+
+#[test]
+fn http_preview_relationship_validation_stays_local() {
+    let mut grant = rel_org_change();
+    grant.operation = "grant".to_owned();
+    let mut bad_kind = rel_org_change();
+    bad_kind.kind = "company".to_owned();
+    let mut short_name = rel_org_change();
+    short_name.name = "x".to_owned();
+    let mut short_reason = rel_org_change();
+    short_reason.reason = "no".to_owned();
+    let mut negative = rel_org_change();
+    negative.expected_version = -1;
+    let mut bad_email = rel_subject_change();
+    bad_email.email = "not-an-email".to_owned();
+    let mut bad_status = rel_subject_change();
+    bad_status.status = "retired".to_owned();
+    let mut bad_expiry = rel_subject_change();
+    bad_expiry.expires_at = Some(0);
+    let mut team_no_org = rel_subject_change();
+    team_no_org.operation = "team".to_owned();
+    team_no_org.organization_id = String::new();
+    let cases = [
+        grant,
+        bad_kind,
+        short_name,
+        short_reason,
+        negative,
+        bad_email,
+        bad_status,
+        bad_expiry,
+        team_no_org,
+    ];
+    for change in cases {
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let error = run(port.preview_relationship(&change)).expect_err("invalid preview");
+        assert!(
+            matches!(error, PeopleError::Invalid(_)),
+            "{error:?} for {change:?}"
+        );
+        assert!(
+            rec.calls().is_empty(),
+            "validation must stay local for {change:?}"
+        );
+    }
+}
+
+fn rel_apply_req() -> RelationshipApply {
+    RelationshipApply {
+        token: rel_token().to_owned(),
+        operation: "organization".to_owned(),
+        expected_version: 2,
+    }
+}
+
+fn rel_apply_body() -> String {
+    r#"{"data":{"id":"org-1","change":{"operation":"organization","id":"org-1","name":"Partner Co","expectedVersion":2,"kind":"independent","reason":"Record a new relationship"},"version":3},"context":{}}"#
+        .to_owned()
+}
+
+#[test]
+fn http_apply_relationship_shape_replay_and_parse() {
+    let rec = Rec::queued(vec![
+        Ok((200, rel_apply_body())),
+        Ok((200, rel_apply_body())),
+    ]);
+    let port = http(rec.clone());
+    let key = "people-relationship-apply:0123456789abcdef0123456789abcdef";
+    let first = run(port.apply_relationship(&rel_apply_req(), key)).expect("apply");
+    let replay = run(port.apply_relationship(&rel_apply_req(), key)).expect("replay");
+    assert_eq!(first, replay);
+    assert_eq!(first.id, "org-1");
+    assert_eq!(first.operation, "organization");
+    assert_eq!(first.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert!(
+            call.1.ends_with("/iam/people-relationships/apply"),
+            "{}",
+            call.1
+        );
+        assert_eq!(header_on(call, "idempotency-key"), Some(key));
+        let sent = posted_body(call);
+        assert_eq!(sent["previewToken"], rel_token());
+        assert_eq!(sent.as_object().map(|object| object.len()), Some(1));
+    }
+}
+
+#[test]
+fn http_apply_relationship_errors_and_receipts_fail_closed() {
+    let key = "people-relationship-apply:0123456789abcdef0123456789abcdef";
+    let denied = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"no"}}"#,
+    ));
+    let error = run(denied.apply_relationship(&rel_apply_req(), key)).expect_err("denied apply");
+    assert!(matches!(error, PeopleError::Unauthorized), "{error:?}");
+    let conflict = http(Rec::new(
+        409,
+        r#"{"error":{"code":"ACCESS_OBJECT_CHANGED","message":"changed"}}"#,
+    ));
+    let error =
+        run(conflict.apply_relationship(&rel_apply_req(), key)).expect_err("conflict apply");
+    assert!(matches!(error, PeopleError::Unavailable(_)), "{error:?}");
+    let wrong_version = http(Rec::new(
+        200,
+        r#"{"data":{"id":"org-1","change":{"operation":"organization"},"version":99}}"#,
+    ));
+    let error =
+        run(wrong_version.apply_relationship(&rel_apply_req(), key)).expect_err("wrong version");
+    assert!(matches!(error, PeopleError::Unavailable(_)), "{error:?}");
+    let wrong_operation = http(Rec::new(
+        200,
+        r#"{"data":{"id":"org-1","change":{"operation":"team"},"version":3}}"#,
+    ));
+    let error = run(wrong_operation.apply_relationship(&rel_apply_req(), key))
+        .expect_err("wrong operation");
+    assert!(matches!(error, PeopleError::Unavailable(_)), "{error:?}");
+    let empty_id = http(Rec::new(
+        200,
+        r#"{"data":{"id":"","change":{"operation":"organization"},"version":3}}"#,
+    ));
+    let error = run(empty_id.apply_relationship(&rel_apply_req(), key)).expect_err("empty id");
+    assert!(matches!(error, PeopleError::Unavailable(_)), "{error:?}");
+    let mut bad_token_req = rel_apply_req();
+    bad_token_req.token = "nope".to_owned();
+    let rec = Rec::new(200, &rel_apply_body());
+    let port = http(rec.clone());
+    let error = run(port.apply_relationship(&bad_token_req, key)).expect_err("bad token");
+    assert!(matches!(error, PeopleError::Invalid(_)), "{error:?}");
+    assert!(rec.calls().is_empty());
+    let rec = Rec::new(200, &rel_apply_body());
+    let port = http(rec.clone());
+    let error = run(port.apply_relationship(&rel_apply_req(), "x")).expect_err("bad key");
+    assert!(matches!(error, PeopleError::Invalid(_)), "{error:?}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn relationship_form_plan_gates_and_key_replay() {
+    let mut form = RelationshipForm::new();
+    form.id = "org-1".to_owned();
+    form.expected_version = "2".to_owned();
+    form.name = "Partner Co".to_owned();
+    form.kind = "independent".to_owned();
+    form.reason = "Record a new relationship".to_owned();
+    assert!(form.ok(), "{:?}", form.error());
+    assert_eq!(plan_relationship_preview(&form), Some(rel_org_change()));
+    let mut bad = form.clone();
+    bad.operation = "grant".to_owned();
+    assert!(!bad.ok());
+    assert_eq!(plan_relationship_preview(&bad), None);
+    let mut no_version = form.clone();
+    no_version.expected_version = String::new();
+    assert!(!no_version.ok());
+    let mut subject_form = RelationshipForm::new();
+    subject_form.operation = "subject".to_owned();
+    subject_form.kind = String::new();
+    subject_form.id = "subject-9".to_owned();
+    subject_form.expected_version = "1".to_owned();
+    subject_form.name = "Contractor B".to_owned();
+    subject_form.organization_id = "org-1".to_owned();
+    subject_form.email = "b@example.invalid".to_owned();
+    subject_form.team_id = "team-1".to_owned();
+    subject_form.sponsor_person_id = "person-1".to_owned();
+    subject_form.expires_at = "1900000000000".to_owned();
+    subject_form.reason = "Classify this account as external".to_owned();
+    assert!(subject_form.ok(), "{:?}", subject_form.error());
+    assert_eq!(
+        plan_relationship_preview(&subject_form),
+        Some(rel_subject_change())
+    );
+    let mut bad_email_form = subject_form.clone();
+    bad_email_form.email = "not-an-email".to_owned();
+    assert_eq!(plan_relationship_preview(&bad_email_form), None);
+    let mut bad_status_form = subject_form.clone();
+    bad_status_form.status = "retired".to_owned();
+    assert_eq!(plan_relationship_preview(&bad_status_form), None);
+    let preview = RelationshipPreview {
+        token: rel_token().to_owned(),
+        summary: "subject: Contractor B".to_owned(),
+        operation: "subject".to_owned(),
+        name: "Contractor B".to_owned(),
+        expected_version: 1,
+        expires_at: 1_800_000_000_000,
+    };
+    let change = rel_subject_change();
+    assert!(can_submit_relationship(&change, &preview));
+    let draft = plan_relationship_apply(&None, &change, &preview).expect("apply draft");
+    assert_eq!(draft.req.operation, "subject");
+    assert_eq!(draft.req.expected_version, 1);
+    assert_eq!(
+        plan_relationship_apply(&Some(draft.clone()), &change, &preview),
+        Some(draft.clone())
+    );
+    let mut other_preview = preview.clone();
+    other_preview.token = "3f2504e0-4f89-11d3-9a0c-0305e82c3302".to_owned();
+    let reminted =
+        plan_relationship_apply(&Some(draft.clone()), &change, &other_preview).expect("reminted");
+    assert_ne!(reminted.key, draft.key);
+    let mut mismatched = preview.clone();
+    mismatched.name = "Other Name".to_owned();
+    assert!(!can_submit_relationship(&change, &mismatched));
+    assert_eq!(plan_relationship_apply(&None, &change, &mismatched), None);
+    let mut changed = change.clone();
+    changed.name = "Changed Name".to_owned();
+    assert!(!can_submit_relationship(&changed, &preview));
+    assert_eq!(plan_relationship_apply(&None, &changed, &preview), None);
+}
+
+#[test]
+fn stub_relationships_populated_preview_apply_and_forbidden() {
+    let stub = RelStub {
+        snapshot: sample_relationships(true),
+        fail: None,
+    };
+    let snapshot = run(stub.get_relationships()).expect("stub relationships");
+    assert_eq!(snapshot.subjects.len(), 3);
+    assert_eq!(snapshot.organizations.len(), 1);
+    assert_eq!(snapshot.teams.len(), 1);
+    let change = rel_subject_change();
+    let preview = run(stub.preview_relationship(&change)).expect("stub preview");
+    assert_eq!(preview.summary, "subject: Contractor B");
+    assert!(can_submit_relationship(&change, &preview));
+    let draft = plan_relationship_apply(&None, &change, &preview).expect("stub draft");
+    let applied = run(stub.apply_relationship(&draft.req, &draft.key)).expect("stub apply");
+    assert_eq!(applied.id, "subject-9");
+    assert_eq!(applied.operation, "subject");
+    assert_eq!(applied.version, 2);
+    let denied = RelStub {
+        snapshot: sample_relationships(false),
+        fail: Some(PeopleError::Unauthorized),
+    };
+    let error = run(denied.get_relationships()).expect_err("denied read");
+    assert!(matches!(error, PeopleError::Unauthorized), "{error:?}");
+    let error = run(denied.preview_relationship(&change)).expect_err("denied preview");
+    assert!(matches!(error, PeopleError::Unauthorized), "{error:?}");
+    let error = run(denied.apply_relationship(&draft.req, &draft.key)).expect_err("denied apply");
+    assert!(matches!(error, PeopleError::Unauthorized), "{error:?}");
+}
