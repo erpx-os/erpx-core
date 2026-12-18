@@ -285,6 +285,201 @@ const ASSERTION_CONDITIONS: Readonly<Record<string, string>> = {
     ' "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status=\'active\'' +
     '\n      WHERE s.company_id=? AND s.kind=\'hr\' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000):' +
     ':bigint\n      AND iam_same_person(p.user_id,?,s.company_id))',
+  'learning.learning_guard_sensitive_attachment_course_version': 'EXISTS(SELECT 1 FROM learning_courses WHERE id=? AND company_id=? AND version=?)',
+  'learning.learning_guard_sensitive_attachment_assignment_version': 'EXISTS(SELECT 1 FROM learning_assignments WHERE id=? AND company_id=? AND version=?)',
+  'learning.learning_guard_attachment_purchase_course_source': 'EXISTS(SELECT 1 FROM (SELECT c.*,NULL::text branch_id,NULL::text department_id,(to_jsonb(c)-\'version\'-\'updated_at\')::text image FROM learning_courses c WHERE c.id=?' +
+    ' AND c.company_id=?) learning_file_source WHERE image=? AND TRUE AND iam_role_allows(?,?,\'learning.documents.manage\'))',
+  'learning.learning_guard_attachment_purchase_assignment_source': 'EXISTS(SELECT 1 FROM (SELECT a.*,jsonb_build_object(\'assignment\',to_jsonb(a)-\'version\'-\'updated_at\',\'course\',to_jsonb(c)-\'version\'-\'updated_at\')::text' +
+    ' image\n FROM learning_assignments a JOIN learning_courses c ON c.id=a.course_id AND c.company_id=a.company_id WHERE a.id=? AND a.company_id=?) learning_file_source' +
+    ' WHERE image=? AND (?::text IS NULL OR branch_id=?) AND (?::text IS NULL OR department_id=?) AND (iam_role_allows(?,?,\'learning.documents.manage\') OR' +
+    ' (iam_same_person(learning_file_source.learner_id,?,learning_file_source.company_id) AND learning_file_source.status IN (\'in_progress\',\'completed\'))))',
+  'ecommerce.ecommerce_guard_listing_version': 'EXISTS(SELECT 1 FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=? AND l.version=?)',
+  'ecommerce.ecommerce_guard_file_authority': '(SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=ecommerce_file_scope.company_id\n    AND' +
+    ' iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM' +
+    ' clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,\'commerce.sales\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND' +
+    ' g.scope_node_id=ecommerce_file_scope.branch_id OR g.scope_kind=\'department\' AND g.scope_node_id=ecommerce_file_scope.department_id)) FROM (SELECT ?::text' +
+    ' company_id,?::text branch_id,?::text department_id) ecommerce_file_scope)',
+  'ecommerce.ecommerce_guard_file_review': '(SELECT (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=ecommerce_file_review.company_id\n    AND' +
+    ' iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM' +
+    ' clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,\'records.review\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND' +
+    ' g.scope_node_id=ecommerce_file_review.branch_id OR g.scope_kind=\'department\' AND g.scope_node_id=ecommerce_file_review.department_id)) OR EXISTS(SELECT 1 FROM' +
+    ' assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=ecommerce_file_review.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM' +
+    ' clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND' +
+    ' iam_role_allows(g.role,g.company_id,\'commerce.approve\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND' +
+    ' g.scope_node_id=ecommerce_file_review.branch_id OR g.scope_kind=\'department\' AND g.scope_node_id=ecommerce_file_review.department_id))) FROM (SELECT ?::text' +
+    ' company_id,?::text branch_id,?::text department_id) ecommerce_file_review)',
+  'ecommerce.ecommerce_guard_file_module': 'EXISTS(SELECT 1 FROM assignments WHERE id=? AND company_id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> \'["ecommerce"]\'::jsonb)) AND' +
+    ' (SELECT FALSE FROM (SELECT ?::text company_id) ecommerce_file_release)',
+  'ecommerce.listing_witness_guard': '(SELECT jsonb_build_array(to_jsonb(listing)-\'version\'-\'updated_at\',to_jsonb(channel),product.id,product.company_id)::text witness FROM ecommerce_listings listing' +
+    ' JOIN ecommerce_channels channel ON channel.id=listing.channel_id JOIN commerce_products product ON product.id=listing.product_id AND' +
+    ' product.company_id=channel.company_id WHERE listing.id=? AND channel.company_id=?)::jsonb=?::jsonb',
+  'quality.quality_rd_attach_spec_cas': 'EXISTS(SELECT 1 FROM inventory_quality_specs WHERE id=? AND company_id=? AND version=?)',
+  'quality.quality_rd_attachment_purchase_guard_spec_release': 'EXISTS(SELECT 1 FROM (SELECT id,company_id,NULL::text branch_id,NULL::text department_id,\'advanced\' kind,(to_jsonb(s)-\'version\'-\'updated_at\')::text image FROM' +
+    ' inventory_quality_specs s WHERE id=? AND company_id=?) quality_file_source WHERE image=? AND (?::text IS NULL OR branch_id IS NULL OR branch_id=?) AND ?::text IS NULL' +
+    ' AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=quality_file_source.company_id\n    AND' +
+    ' iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM' +
+    ' clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,\'quality.read\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND' +
+    ' g.scope_node_id=quality_file_source.branch_id OR g.scope_kind=\'department\' AND g.scope_node_id=quality_file_source.department_id)) AND EXISTS(SELECT 1 FROM' +
+    ' assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=quality_file_source.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM' +
+    ' clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND' +
+    ' iam_role_allows(g.role,g.company_id,\'quality.release\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND g.scope_node_id=quality_file_source.branch_id' +
+    ' OR g.scope_kind=\'department\' AND g.scope_node_id=quality_file_source.department_id)))',
+  'quality.quality_rd_attachment_purchase_guard_hold_inspect': 'EXISTS(SELECT 1 FROM (SELECT id,company_id,branch_id,NULL::text department_id,kind,witness::text image FROM (WITH RECURSIVE lineage AS (\n SELECT id hold_id,id root_id,0' +
+    ' depth FROM inventory_quality_holds\n UNION ALL SELECT walk.hold_id,parent.id,walk.depth+1 FROM lineage walk JOIN inventory_quality_holds child ON child.id=walk.root_id' +
+    ' JOIN inventory_quality_holds parent ON parent.company_id=child.company_id AND parent.branch_id=child.branch_id AND parent.warehouse_id=child.warehouse_id AND' +
+    ' parent.product_id=child.product_id AND parent.lot_id IS NOT DISTINCT FROM child.lot_id AND parent.created_by=child.created_by AND parent.spec_id IS NOT DISTINCT FROM' +
+    ' child.spec_id AND parent.spec_version IS NOT DISTINCT FROM child.spec_version AND parent.source_type IS NOT DISTINCT FROM child.source_type AND' +
+    ' parent.status=\'disposed\'\n JOIN inventory_counts c ON c.id=parent.disposition_count_id AND c.quality_hold_id=parent.id AND c.company_id=parent.company_id AND' +
+    ' c.branch_id=parent.branch_id AND c.warehouse_id=parent.warehouse_id AND c.status=\'posted\'\n JOIN inventory_quality_disposition_events e ON e.hold_id=parent.id AND' +
+    ' e.count_id=c.id AND e.action=\'post\'\n WHERE walk.depth<64 AND child.id=parent.id||\'-remaining-\'||c.id AND child.source_id=parent.source_id||\':remaining:\'||c.id' +
+    ' AND child.held_quantity_milli=parent.held_quantity_milli-parent.disposition_quantity_milli AND child.held_quantity_milli>0\n ), roots AS (SELECT DISTINCT ON(hold_id)' +
+    ' hold_id,root_id FROM lineage ORDER BY hold_id,depth DESC)\n SELECT h.id,h.company_id,h.branch_id,h.warehouse_id,h.product_id,h.lot_id,root.id root_id,\n' +
+    ' COALESCE(origin.kind,\'advanced\') kind,CASE WHEN origin.kind=\'customer-return\' THEN \'inventory.stock-core\' ELSE \'supply.stock\' END stock_capability,\n CASE WHEN' +
+    ' origin.kind=\'customer-return\' THEN \'finance.sales-posting\' ELSE \'finance.inventory-valuation\' END finance_capability,\n' +
+    ' jsonb_build_array(jsonb_build_object(\'id\',h.id,\'company\',h.company_id,\'branch\',h.branch_id,\'warehouse\',h.warehouse_id,\'product\',h.product_id,\'lot\',h.lot_id,' +
+    '\'sourceType\',h.source_type,\'sourceId\',h.source_id,\'spec\',h.spec_id,\'specVersion\',h.spec_version,\'creator\',h.created_by,\'quantity\',h.held_quantity_milli),jsonb' +
+    '_build_object(\'id\',root.id,\'company\',root.company_id,\'branch\',root.branch_id,\'warehouse\',root.warehouse_id,\'product\',root.product_id,\'lot\',root.lot_id,\'sourc' +
+    'eType\',root.source_type,\'sourceId\',root.source_id,\'spec\',root.spec_id,\'specVersion\',root.spec_version,\'creator\',root.created_by,\'quantity\',root.held_quantity_m' +
+    'illi),to_jsonb(origin)) witness\n FROM roots JOIN inventory_quality_holds h ON h.id=roots.hold_id JOIN inventory_quality_holds root ON root.id=roots.root_id\n LEFT JOIN' +
+    ' (SELECT \'receipt\'::text kind,a.quality_hold_id hold_id,o.company_id,o.branch_id,o.warehouse_id,ol.product_id,a.lot_id,a.id source_id,o.id' +
+    ' owner_id,a.quantity_milli,a.value_minor,NULL::text created_by\n FROM inventory_fulfillment_lot_allocations a JOIN commerce_fulfillment_lines line ON' +
+    ' line.id=a.fulfillment_line_id\n JOIN commerce_order_lines ol ON ol.id=line.order_line_id AND ol.item_type<>\'service\'\n JOIN commerce_fulfillments f ON' +
+    ' f.id=line.fulfillment_id JOIN commerce_orders o ON o.id=f.order_id AND o.id=ol.order_id AND o.kind=\'purchase\'\n WHERE a.quality_hold_id IS NOT NULL AND' +
+    ' a.disposition=\'quarantine\' UNION ALL SELECT \'customer-return\'::text kind,\'quality-return-\'||receipt.command_id||\'-\'||line.ordinal::text' +
+    ' hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,NULL::text lot_id,line.id source_id,r.id owner_id,line.quantity_milli,line.value_minor,r.approved_by' +
+    ' created_by FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind=\'sales\'\n JOIN commerce_fulfillments f ON' +
+    ' f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id\n JOIN commerce_return_lines line ON line.return_id=r.id JOIN commerce_fulfillment_lines fl ON' +
+    ' fl.id=line.fulfillment_line_id AND fl.fulfillment_id=f.id\n JOIN commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND' +
+    ' ol.product_id=line.product_id AND ol.item_type<>\'service\'\n JOIN command_receipts receipt ON receipt.record_id=r.id AND receipt.operation=\'commerce.return.approve\'' +
+    ' AND receipt.actor_id=r.approved_by AND receipt.authority_json::jsonb->>\'companyId\'=r.company_id\n WHERE r.kind=\'customer_return\' AND r.status IN' +
+    ' (\'approved\',\'posted\') AND NOT EXISTS(SELECT 1 FROM commerce_return_lot_allocations allocation WHERE allocation.return_line_id=line.id) UNION ALL SELECT' +
+    ' \'customer-return\'::text kind,\'quality-return-\'||receipt.command_id||\'-\'||line.ordinal::text||\'-\'||allocation.lot_ordinal::text' +
+    ' hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,allocation.lot_id,allocation.id source_id,r.id' +
+    ' owner_id,allocation.quantity_milli,allocation.value_minor,r.approved_by created_by FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND' +
+    ' o.company_id=r.company_id AND o.kind=\'sales\'\n JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id\n JOIN' +
+    ' commerce_return_lines line ON line.return_id=r.id JOIN commerce_fulfillment_lines fl ON fl.id=line.fulfillment_line_id AND fl.fulfillment_id=f.id\n JOIN' +
+    ' commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND ol.product_id=line.product_id AND ol.item_type<>\'service\'\n JOIN command_receipts receipt' +
+    ' ON receipt.record_id=r.id AND receipt.operation=\'commerce.return.approve\' AND receipt.actor_id=r.approved_by AND' +
+    ' receipt.authority_json::jsonb->>\'companyId\'=r.company_id\n JOIN (SELECT *,row_number() OVER (PARTITION BY return_line_id ORDER BY id)-1 lot_ordinal FROM' +
+    ' commerce_return_lot_allocations) allocation ON allocation.return_line_id=line.id\n JOIN inventory_fulfillment_lot_allocations original ON' +
+    ' original.id=allocation.fulfillment_allocation_id AND original.fulfillment_line_id=fl.id AND original.lot_id=allocation.lot_id\n WHERE r.kind=\'customer_return\' AND' +
+    ' r.status IN (\'approved\',\'posted\')) origin ON root.spec_id IS NULL AND origin.hold_id=root.id AND origin.company_id=root.company_id AND' +
+    ' origin.branch_id=root.branch_id AND origin.warehouse_id=root.warehouse_id AND origin.product_id=root.product_id AND origin.lot_id IS NOT DISTINCT FROM root.lot_id AND' +
+    ' origin.quantity_milli=root.held_quantity_milli\n AND ((origin.kind=\'receipt\' AND root.source_type=\'goods_receipt\') OR (origin.kind=\'customer-return\' AND' +
+    ' root.source_type=\'customer_return\' AND origin.source_id=root.source_id AND origin.created_by=root.created_by))) actual_quality_source WHERE id=? AND company_id=?)' +
+    ' quality_file_source WHERE image=? AND (?::text IS NULL OR branch_id IS NULL OR branch_id=?) AND ?::text IS NULL AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND' +
+    ' g.user_id=? AND g.role=? AND g.company_id=quality_file_source.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM' +
+    ' clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND' +
+    ' iam_role_allows(g.role,g.company_id,\'quality.read\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND g.scope_node_id=quality_file_source.branch_id OR' +
+    ' g.scope_kind=\'department\' AND g.scope_node_id=quality_file_source.department_id)) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND' +
+    ' g.company_id=quality_file_source.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND' +
+    ' iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND' +
+    ' iam_role_allows(g.role,g.company_id,\'quality.inspect\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND g.scope_node_id=quality_file_source.branch_id' +
+    ' OR g.scope_kind=\'department\' AND g.scope_node_id=quality_file_source.department_id)))',
+  'quality.quality_rd_attachment_purchase_guard_hold_release': 'EXISTS(SELECT 1 FROM (SELECT id,company_id,branch_id,NULL::text department_id,kind,witness::text image FROM (WITH RECURSIVE lineage AS (\n SELECT id hold_id,id root_id,0' +
+    ' depth FROM inventory_quality_holds\n UNION ALL SELECT walk.hold_id,parent.id,walk.depth+1 FROM lineage walk JOIN inventory_quality_holds child ON child.id=walk.root_id' +
+    ' JOIN inventory_quality_holds parent ON parent.company_id=child.company_id AND parent.branch_id=child.branch_id AND parent.warehouse_id=child.warehouse_id AND' +
+    ' parent.product_id=child.product_id AND parent.lot_id IS NOT DISTINCT FROM child.lot_id AND parent.created_by=child.created_by AND parent.spec_id IS NOT DISTINCT FROM' +
+    ' child.spec_id AND parent.spec_version IS NOT DISTINCT FROM child.spec_version AND parent.source_type IS NOT DISTINCT FROM child.source_type AND' +
+    ' parent.status=\'disposed\'\n JOIN inventory_counts c ON c.id=parent.disposition_count_id AND c.quality_hold_id=parent.id AND c.company_id=parent.company_id AND' +
+    ' c.branch_id=parent.branch_id AND c.warehouse_id=parent.warehouse_id AND c.status=\'posted\'\n JOIN inventory_quality_disposition_events e ON e.hold_id=parent.id AND' +
+    ' e.count_id=c.id AND e.action=\'post\'\n WHERE walk.depth<64 AND child.id=parent.id||\'-remaining-\'||c.id AND child.source_id=parent.source_id||\':remaining:\'||c.id' +
+    ' AND child.held_quantity_milli=parent.held_quantity_milli-parent.disposition_quantity_milli AND child.held_quantity_milli>0\n ), roots AS (SELECT DISTINCT ON(hold_id)' +
+    ' hold_id,root_id FROM lineage ORDER BY hold_id,depth DESC)\n SELECT h.id,h.company_id,h.branch_id,h.warehouse_id,h.product_id,h.lot_id,root.id root_id,\n' +
+    ' COALESCE(origin.kind,\'advanced\') kind,CASE WHEN origin.kind=\'customer-return\' THEN \'inventory.stock-core\' ELSE \'supply.stock\' END stock_capability,\n CASE WHEN' +
+    ' origin.kind=\'customer-return\' THEN \'finance.sales-posting\' ELSE \'finance.inventory-valuation\' END finance_capability,\n' +
+    ' jsonb_build_array(jsonb_build_object(\'id\',h.id,\'company\',h.company_id,\'branch\',h.branch_id,\'warehouse\',h.warehouse_id,\'product\',h.product_id,\'lot\',h.lot_id,' +
+    '\'sourceType\',h.source_type,\'sourceId\',h.source_id,\'spec\',h.spec_id,\'specVersion\',h.spec_version,\'creator\',h.created_by,\'quantity\',h.held_quantity_milli),jsonb' +
+    '_build_object(\'id\',root.id,\'company\',root.company_id,\'branch\',root.branch_id,\'warehouse\',root.warehouse_id,\'product\',root.product_id,\'lot\',root.lot_id,\'sourc' +
+    'eType\',root.source_type,\'sourceId\',root.source_id,\'spec\',root.spec_id,\'specVersion\',root.spec_version,\'creator\',root.created_by,\'quantity\',root.held_quantity_m' +
+    'illi),to_jsonb(origin)) witness\n FROM roots JOIN inventory_quality_holds h ON h.id=roots.hold_id JOIN inventory_quality_holds root ON root.id=roots.root_id\n LEFT JOIN' +
+    ' (SELECT \'receipt\'::text kind,a.quality_hold_id hold_id,o.company_id,o.branch_id,o.warehouse_id,ol.product_id,a.lot_id,a.id source_id,o.id' +
+    ' owner_id,a.quantity_milli,a.value_minor,NULL::text created_by\n FROM inventory_fulfillment_lot_allocations a JOIN commerce_fulfillment_lines line ON' +
+    ' line.id=a.fulfillment_line_id\n JOIN commerce_order_lines ol ON ol.id=line.order_line_id AND ol.item_type<>\'service\'\n JOIN commerce_fulfillments f ON' +
+    ' f.id=line.fulfillment_id JOIN commerce_orders o ON o.id=f.order_id AND o.id=ol.order_id AND o.kind=\'purchase\'\n WHERE a.quality_hold_id IS NOT NULL AND' +
+    ' a.disposition=\'quarantine\' UNION ALL SELECT \'customer-return\'::text kind,\'quality-return-\'||receipt.command_id||\'-\'||line.ordinal::text' +
+    ' hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,NULL::text lot_id,line.id source_id,r.id owner_id,line.quantity_milli,line.value_minor,r.approved_by' +
+    ' created_by FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind=\'sales\'\n JOIN commerce_fulfillments f ON' +
+    ' f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id\n JOIN commerce_return_lines line ON line.return_id=r.id JOIN commerce_fulfillment_lines fl ON' +
+    ' fl.id=line.fulfillment_line_id AND fl.fulfillment_id=f.id\n JOIN commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND' +
+    ' ol.product_id=line.product_id AND ol.item_type<>\'service\'\n JOIN command_receipts receipt ON receipt.record_id=r.id AND receipt.operation=\'commerce.return.approve\'' +
+    ' AND receipt.actor_id=r.approved_by AND receipt.authority_json::jsonb->>\'companyId\'=r.company_id\n WHERE r.kind=\'customer_return\' AND r.status IN' +
+    ' (\'approved\',\'posted\') AND NOT EXISTS(SELECT 1 FROM commerce_return_lot_allocations allocation WHERE allocation.return_line_id=line.id) UNION ALL SELECT' +
+    ' \'customer-return\'::text kind,\'quality-return-\'||receipt.command_id||\'-\'||line.ordinal::text||\'-\'||allocation.lot_ordinal::text' +
+    ' hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,allocation.lot_id,allocation.id source_id,r.id' +
+    ' owner_id,allocation.quantity_milli,allocation.value_minor,r.approved_by created_by FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND' +
+    ' o.company_id=r.company_id AND o.kind=\'sales\'\n JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id\n JOIN' +
+    ' commerce_return_lines line ON line.return_id=r.id JOIN commerce_fulfillment_lines fl ON fl.id=line.fulfillment_line_id AND fl.fulfillment_id=f.id\n JOIN' +
+    ' commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND ol.product_id=line.product_id AND ol.item_type<>\'service\'\n JOIN command_receipts receipt' +
+    ' ON receipt.record_id=r.id AND receipt.operation=\'commerce.return.approve\' AND receipt.actor_id=r.approved_by AND' +
+    ' receipt.authority_json::jsonb->>\'companyId\'=r.company_id\n JOIN (SELECT *,row_number() OVER (PARTITION BY return_line_id ORDER BY id)-1 lot_ordinal FROM' +
+    ' commerce_return_lot_allocations) allocation ON allocation.return_line_id=line.id\n JOIN inventory_fulfillment_lot_allocations original ON' +
+    ' original.id=allocation.fulfillment_allocation_id AND original.fulfillment_line_id=fl.id AND original.lot_id=allocation.lot_id\n WHERE r.kind=\'customer_return\' AND' +
+    ' r.status IN (\'approved\',\'posted\')) origin ON root.spec_id IS NULL AND origin.hold_id=root.id AND origin.company_id=root.company_id AND' +
+    ' origin.branch_id=root.branch_id AND origin.warehouse_id=root.warehouse_id AND origin.product_id=root.product_id AND origin.lot_id IS NOT DISTINCT FROM root.lot_id AND' +
+    ' origin.quantity_milli=root.held_quantity_milli\n AND ((origin.kind=\'receipt\' AND root.source_type=\'goods_receipt\') OR (origin.kind=\'customer-return\' AND' +
+    ' root.source_type=\'customer_return\' AND origin.source_id=root.source_id AND origin.created_by=root.created_by))) actual_quality_source WHERE id=? AND company_id=?)' +
+    ' quality_file_source WHERE image=? AND (?::text IS NULL OR branch_id IS NULL OR branch_id=?) AND ?::text IS NULL AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND' +
+    ' g.user_id=? AND g.role=? AND g.company_id=quality_file_source.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM' +
+    ' clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND' +
+    ' iam_role_allows(g.role,g.company_id,\'quality.read\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND g.scope_node_id=quality_file_source.branch_id OR' +
+    ' g.scope_kind=\'department\' AND g.scope_node_id=quality_file_source.department_id)) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND' +
+    ' g.company_id=quality_file_source.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND' +
+    ' iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND' +
+    ' iam_role_allows(g.role,g.company_id,\'quality.release\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND g.scope_node_id=quality_file_source.branch_id' +
+    ' OR g.scope_kind=\'department\' AND g.scope_node_id=quality_file_source.department_id)))',
+  'quality.quality_rd_attachment_purchase_guard_hold_hold': 'EXISTS(SELECT 1 FROM (SELECT id,company_id,branch_id,NULL::text department_id,kind,witness::text image FROM (WITH RECURSIVE lineage AS (\n SELECT id hold_id,id root_id,0' +
+    ' depth FROM inventory_quality_holds\n UNION ALL SELECT walk.hold_id,parent.id,walk.depth+1 FROM lineage walk JOIN inventory_quality_holds child ON child.id=walk.root_id' +
+    ' JOIN inventory_quality_holds parent ON parent.company_id=child.company_id AND parent.branch_id=child.branch_id AND parent.warehouse_id=child.warehouse_id AND' +
+    ' parent.product_id=child.product_id AND parent.lot_id IS NOT DISTINCT FROM child.lot_id AND parent.created_by=child.created_by AND parent.spec_id IS NOT DISTINCT FROM' +
+    ' child.spec_id AND parent.spec_version IS NOT DISTINCT FROM child.spec_version AND parent.source_type IS NOT DISTINCT FROM child.source_type AND' +
+    ' parent.status=\'disposed\'\n JOIN inventory_counts c ON c.id=parent.disposition_count_id AND c.quality_hold_id=parent.id AND c.company_id=parent.company_id AND' +
+    ' c.branch_id=parent.branch_id AND c.warehouse_id=parent.warehouse_id AND c.status=\'posted\'\n JOIN inventory_quality_disposition_events e ON e.hold_id=parent.id AND' +
+    ' e.count_id=c.id AND e.action=\'post\'\n WHERE walk.depth<64 AND child.id=parent.id||\'-remaining-\'||c.id AND child.source_id=parent.source_id||\':remaining:\'||c.id' +
+    ' AND child.held_quantity_milli=parent.held_quantity_milli-parent.disposition_quantity_milli AND child.held_quantity_milli>0\n ), roots AS (SELECT DISTINCT ON(hold_id)' +
+    ' hold_id,root_id FROM lineage ORDER BY hold_id,depth DESC)\n SELECT h.id,h.company_id,h.branch_id,h.warehouse_id,h.product_id,h.lot_id,root.id root_id,\n' +
+    ' COALESCE(origin.kind,\'advanced\') kind,CASE WHEN origin.kind=\'customer-return\' THEN \'inventory.stock-core\' ELSE \'supply.stock\' END stock_capability,\n CASE WHEN' +
+    ' origin.kind=\'customer-return\' THEN \'finance.sales-posting\' ELSE \'finance.inventory-valuation\' END finance_capability,\n' +
+    ' jsonb_build_array(jsonb_build_object(\'id\',h.id,\'company\',h.company_id,\'branch\',h.branch_id,\'warehouse\',h.warehouse_id,\'product\',h.product_id,\'lot\',h.lot_id,' +
+    '\'sourceType\',h.source_type,\'sourceId\',h.source_id,\'spec\',h.spec_id,\'specVersion\',h.spec_version,\'creator\',h.created_by,\'quantity\',h.held_quantity_milli),jsonb' +
+    '_build_object(\'id\',root.id,\'company\',root.company_id,\'branch\',root.branch_id,\'warehouse\',root.warehouse_id,\'product\',root.product_id,\'lot\',root.lot_id,\'sourc' +
+    'eType\',root.source_type,\'sourceId\',root.source_id,\'spec\',root.spec_id,\'specVersion\',root.spec_version,\'creator\',root.created_by,\'quantity\',root.held_quantity_m' +
+    'illi),to_jsonb(origin)) witness\n FROM roots JOIN inventory_quality_holds h ON h.id=roots.hold_id JOIN inventory_quality_holds root ON root.id=roots.root_id\n LEFT JOIN' +
+    ' (SELECT \'receipt\'::text kind,a.quality_hold_id hold_id,o.company_id,o.branch_id,o.warehouse_id,ol.product_id,a.lot_id,a.id source_id,o.id' +
+    ' owner_id,a.quantity_milli,a.value_minor,NULL::text created_by\n FROM inventory_fulfillment_lot_allocations a JOIN commerce_fulfillment_lines line ON' +
+    ' line.id=a.fulfillment_line_id\n JOIN commerce_order_lines ol ON ol.id=line.order_line_id AND ol.item_type<>\'service\'\n JOIN commerce_fulfillments f ON' +
+    ' f.id=line.fulfillment_id JOIN commerce_orders o ON o.id=f.order_id AND o.id=ol.order_id AND o.kind=\'purchase\'\n WHERE a.quality_hold_id IS NOT NULL AND' +
+    ' a.disposition=\'quarantine\' UNION ALL SELECT \'customer-return\'::text kind,\'quality-return-\'||receipt.command_id||\'-\'||line.ordinal::text' +
+    ' hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,NULL::text lot_id,line.id source_id,r.id owner_id,line.quantity_milli,line.value_minor,r.approved_by' +
+    ' created_by FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind=\'sales\'\n JOIN commerce_fulfillments f ON' +
+    ' f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id\n JOIN commerce_return_lines line ON line.return_id=r.id JOIN commerce_fulfillment_lines fl ON' +
+    ' fl.id=line.fulfillment_line_id AND fl.fulfillment_id=f.id\n JOIN commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND' +
+    ' ol.product_id=line.product_id AND ol.item_type<>\'service\'\n JOIN command_receipts receipt ON receipt.record_id=r.id AND receipt.operation=\'commerce.return.approve\'' +
+    ' AND receipt.actor_id=r.approved_by AND receipt.authority_json::jsonb->>\'companyId\'=r.company_id\n WHERE r.kind=\'customer_return\' AND r.status IN' +
+    ' (\'approved\',\'posted\') AND NOT EXISTS(SELECT 1 FROM commerce_return_lot_allocations allocation WHERE allocation.return_line_id=line.id) UNION ALL SELECT' +
+    ' \'customer-return\'::text kind,\'quality-return-\'||receipt.command_id||\'-\'||line.ordinal::text||\'-\'||allocation.lot_ordinal::text' +
+    ' hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,allocation.lot_id,allocation.id source_id,r.id' +
+    ' owner_id,allocation.quantity_milli,allocation.value_minor,r.approved_by created_by FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND' +
+    ' o.company_id=r.company_id AND o.kind=\'sales\'\n JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id\n JOIN' +
+    ' commerce_return_lines line ON line.return_id=r.id JOIN commerce_fulfillment_lines fl ON fl.id=line.fulfillment_line_id AND fl.fulfillment_id=f.id\n JOIN' +
+    ' commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND ol.product_id=line.product_id AND ol.item_type<>\'service\'\n JOIN command_receipts receipt' +
+    ' ON receipt.record_id=r.id AND receipt.operation=\'commerce.return.approve\' AND receipt.actor_id=r.approved_by AND' +
+    ' receipt.authority_json::jsonb->>\'companyId\'=r.company_id\n JOIN (SELECT *,row_number() OVER (PARTITION BY return_line_id ORDER BY id)-1 lot_ordinal FROM' +
+    ' commerce_return_lot_allocations) allocation ON allocation.return_line_id=line.id\n JOIN inventory_fulfillment_lot_allocations original ON' +
+    ' original.id=allocation.fulfillment_allocation_id AND original.fulfillment_line_id=fl.id AND original.lot_id=allocation.lot_id\n WHERE r.kind=\'customer_return\' AND' +
+    ' r.status IN (\'approved\',\'posted\')) origin ON root.spec_id IS NULL AND origin.hold_id=root.id AND origin.company_id=root.company_id AND' +
+    ' origin.branch_id=root.branch_id AND origin.warehouse_id=root.warehouse_id AND origin.product_id=root.product_id AND origin.lot_id IS NOT DISTINCT FROM root.lot_id AND' +
+    ' origin.quantity_milli=root.held_quantity_milli\n AND ((origin.kind=\'receipt\' AND root.source_type=\'goods_receipt\') OR (origin.kind=\'customer-return\' AND' +
+    ' root.source_type=\'customer_return\' AND origin.source_id=root.source_id AND origin.created_by=root.created_by))) actual_quality_source WHERE id=? AND company_id=?)' +
+    ' quality_file_source WHERE image=? AND (?::text IS NULL OR branch_id IS NULL OR branch_id=?) AND ?::text IS NULL AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND' +
+    ' g.user_id=? AND g.role=? AND g.company_id=quality_file_source.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM' +
+    ' clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND' +
+    ' iam_role_allows(g.role,g.company_id,\'quality.read\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND g.scope_node_id=quality_file_source.branch_id OR' +
+    ' g.scope_kind=\'department\' AND g.scope_node_id=quality_file_source.department_id)) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND' +
+    ' g.company_id=quality_file_source.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND' +
+    ' iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,\'quality.hold\')\n ' +
+    '   AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND g.scope_node_id=quality_file_source.branch_id OR g.scope_kind=\'department\' AND' +
+    ' g.scope_node_id=quality_file_source.department_id)))',
 };
 function assertionIdentifier(condition: string): string {
   if (Object.prototype.hasOwnProperty.call(ASSERTION_CONDITIONS, condition)) return condition;
