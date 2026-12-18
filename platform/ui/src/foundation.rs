@@ -8682,14 +8682,211 @@ fn live_learn_port() -> LearnPort {
     LearnPort(Arc::new(http))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LearnScreen {
+    Home,
+    Courses,
+    Course,
+    Assignments,
+    Assignment,
+    Mine,
+    LearnerSettings,
+    LearnerRecord,
+}
+
+fn learn_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn learn_id_trims_and_rejects_empty() {
+    assert_eq!(learn_id("  course-1  "), Some("course-1".to_owned()));
+    assert_eq!(learn_id(""), None);
+    assert_eq!(learn_id("   "), None);
+}
+
 #[component]
 fn LearnPanel(port: LearnPort, slug: String) -> Element {
     let port = port.0.clone();
+    let mut screen = use_signal(|| LearnScreen::Home);
+    let mut course_text = use_signal(String::new);
+    let mut course_id = use_signal(|| None::<String>);
+    let mut assignment_text = use_signal(String::new);
+    let mut assignment_id = use_signal(|| None::<String>);
+    let mut learner_text = use_signal(String::new);
+    let mut learner_id = use_signal(|| None::<String>);
+    let now = *screen.read();
+    let course_value = course_text.read().clone();
+    let assignment_value = assignment_text.read().clone();
+    let learner_value = learner_text.read().clone();
+    let course = course_id.read().clone();
+    let assignment = assignment_id.read().clone();
+    let learner = learner_id.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Learn",
-            { erpx_learn_product_ui::LearnHome(port.clone(), slug.clone()) }
-            { erpx_learn_product_ui::CourseList(port.clone(), slug.clone()) }
-            { erpx_learn_product_ui::AssignmentList(port.clone(), slug.clone()) }
+            nav { class: "fx-tiles", aria_label: "Learn screens",
+                button {
+                    class: if now == LearnScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LearnScreen::Home { "true" } else { "false" },
+                    aria_label: "Open learn home",
+                    onclick: move |_| screen.set(LearnScreen::Home),
+                    span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LearnScreen::Courses { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LearnScreen::Courses { "true" } else { "false" },
+                    aria_label: "Open courses",
+                    onclick: move |_| screen.set(LearnScreen::Courses),
+                    span { class: "fx-tile-label", "Courses" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LearnScreen::Course { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LearnScreen::Course { "true" } else { "false" },
+                    aria_label: "Open course record",
+                    onclick: move |_| screen.set(LearnScreen::Course),
+                    span { class: "fx-tile-label", "Course record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LearnScreen::Assignments { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LearnScreen::Assignments { "true" } else { "false" },
+                    aria_label: "Open assignments",
+                    onclick: move |_| screen.set(LearnScreen::Assignments),
+                    span { class: "fx-tile-label", "Assignments" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LearnScreen::Assignment { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LearnScreen::Assignment { "true" } else { "false" },
+                    aria_label: "Open assignment record",
+                    onclick: move |_| screen.set(LearnScreen::Assignment),
+                    span { class: "fx-tile-label", "Assignment record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LearnScreen::Mine { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LearnScreen::Mine { "true" } else { "false" },
+                    aria_label: "Open my learning",
+                    onclick: move |_| screen.set(LearnScreen::Mine),
+                    span { class: "fx-tile-label", "My learning" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LearnScreen::LearnerSettings { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LearnScreen::LearnerSettings { "true" } else { "false" },
+                    aria_label: "Open learner settings",
+                    onclick: move |_| screen.set(LearnScreen::LearnerSettings),
+                    span { class: "fx-tile-label", "Learner settings" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == LearnScreen::LearnerRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LearnScreen::LearnerRecord { "true" } else { "false" },
+                    aria_label: "Open learner record",
+                    onclick: move |_| screen.set(LearnScreen::LearnerRecord),
+                    span { class: "fx-tile-label", "Learner record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+            }
+            match now {
+                LearnScreen::Home => rsx! {
+                    { erpx_learn_product_ui::LearnHome(port.clone(), slug.clone()) }
+                },
+                LearnScreen::Courses => rsx! {
+                    { erpx_learn_product_ui::CourseList(port.clone(), slug.clone()) }
+                },
+                LearnScreen::Course => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{course_value}",
+                            placeholder: "Course number or ID",
+                            aria_label: "Course number or ID",
+                            oninput: move |evt| course_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: learn_id(&course_value).is_none(),
+                            onclick: move |_| course_id.set(learn_id(&course_text.read())),
+                            "Open course"
+                        }
+                    }
+                    if let Some(id) = &course {
+                        div { key: "lrn-course-{id}",
+                            { erpx_learn_product_ui::CourseRecord(port.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a course number or ID to open the course." }
+                    }
+                },
+                LearnScreen::Assignments => rsx! {
+                    { erpx_learn_product_ui::AssignmentList(port.clone(), slug.clone()) }
+                },
+                LearnScreen::Assignment => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{assignment_value}",
+                            placeholder: "Assignment number or ID",
+                            aria_label: "Assignment number or ID",
+                            oninput: move |evt| assignment_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: learn_id(&assignment_value).is_none(),
+                            onclick: move |_| assignment_id.set(learn_id(&assignment_text.read())),
+                            "Open assignment"
+                        }
+                    }
+                    if let Some(id) = &assignment {
+                        div { key: "lrn-assignment-{id}",
+                            { erpx_learn_product_ui::AssignmentRecord(port.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an assignment number or ID to open the assignment." }
+                    }
+                },
+                LearnScreen::Mine => rsx! {
+                    { erpx_learn_product_ui::MineList(port.clone(), slug.clone()) }
+                },
+                LearnScreen::LearnerSettings => rsx! {
+                    { erpx_learn_product_ui::LearnerSettings(port.clone(), slug.clone(), None) }
+                },
+                LearnScreen::LearnerRecord => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{learner_value}",
+                            placeholder: "Learner number or ID",
+                            aria_label: "Learner number or ID",
+                            oninput: move |evt| learner_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: learn_id(&learner_value).is_none(),
+                            onclick: move |_| learner_id.set(learn_id(&learner_text.read())),
+                            "Open learner"
+                        }
+                    }
+                    if let Some(id) = &learner {
+                        div { key: "lrn-learner-{id}",
+                            { erpx_learn_product_ui::LearnerRecord(port.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a learner number or ID to open the learner record." }
+                    }
+                },
+            }
         }
     }
 }
