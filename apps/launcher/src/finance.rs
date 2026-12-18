@@ -293,6 +293,63 @@ fn AppView(port: Port, slug: String) -> Element {
     FinanceApp(port.0, slug)
 }
 
+const SCREEN_TAB_IDS: [&str; 12] = [
+    "fx-fin-launcher-tab-0",
+    "fx-fin-launcher-tab-1",
+    "fx-fin-launcher-tab-2",
+    "fx-fin-launcher-tab-3",
+    "fx-fin-launcher-tab-4",
+    "fx-fin-launcher-tab-5",
+    "fx-fin-launcher-tab-6",
+    "fx-fin-launcher-tab-7",
+    "fx-fin-launcher-tab-8",
+    "fx-fin-launcher-tab-9",
+    "fx-fin-launcher-tab-10",
+    "fx-fin-launcher-tab-11",
+];
+
+fn trap_next(current: usize, count: usize, reverse: bool) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    if reverse {
+        if current == 0 || current >= count {
+            count - 1
+        } else {
+            current - 1
+        }
+    } else if current + 1 >= count {
+        0
+    } else {
+        current + 1
+    }
+}
+
+fn rove(current: usize, count: usize, key: &Key) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::ArrowDown | NamedKey::ArrowRight) => {
+            Some(trap_next(current, count, false))
+        }
+        Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) => {
+            Some(trap_next(current, count, true))
+        }
+        Key::Named(NamedKey::Home) => Some(0),
+        Key::Named(NamedKey::End) => Some(count - 1),
+        _ => None,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn focus_id(id: &str) {
+    document::eval(&format!("document.getElementById({id:?})?.focus();"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_id(_id: &str) {}
+
 #[component]
 pub fn FinanceStandalone() -> Element {
     let stand = crate::select::stand("FINANCE");
@@ -332,6 +389,7 @@ pub fn FinanceStandalone() -> Element {
         _ => None,
     };
     let mut screen = use_signal(|| linked_screen);
+    let mut tab_focus = use_signal(|| 0usize);
     let invoice_text = use_signal(|| linked_invoice.clone().unwrap_or_default());
     let invoice_id = use_signal(|| linked_invoice.clone());
     let journal_text = use_signal(|| linked_journal.clone().unwrap_or_default());
@@ -432,12 +490,23 @@ pub fn FinanceStandalone() -> Element {
     };
     rsx! {
         nav { class: "fin-tabs", aria_label: "Finance screens",
-            for tab in Screen::all() {
+            onkeydown: move |evt| {
+                let key = evt.key();
+                let current = *tab_focus.read();
+                if let Some(i) = rove(current, SCREEN_TAB_IDS.len(), &key) {
+                    evt.prevent_default();
+                    tab_focus.set(i);
+                    focus_id(SCREEN_TAB_IDS[i]);
+                }
+            },
+            for (i, tab) in Screen::all().into_iter().enumerate() {
                 button {
                     key: "{tab.key()}",
+                    id: SCREEN_TAB_IDS[i],
                     class: if tab == active { "fin-tab fin-tab-active" } else { "fin-tab" },
                     type: "button",
                     aria_pressed: if tab == active { "true" } else { "false" },
+                    onfocus: move |_| tab_focus.set(i),
                     onclick: move |_| screen.set(tab),
                     "{tab.label()}"
                 }
@@ -449,7 +518,8 @@ pub fn FinanceStandalone() -> Element {
 
 #[cfg(test)]
 mod screen_tests {
-    use super::{Entry, Link, Screen, clean_id, entry_for, id_ok};
+    use super::{Entry, Link, SCREEN_TAB_IDS, Screen, clean_id, entry_for, id_ok, rove};
+    use dioxus::prelude::{Key, NamedKey};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -548,5 +618,117 @@ mod screen_tests {
             ),
             Entry::Unavailable
         );
+    }
+
+    #[test]
+    fn rove_arrow_down_and_right_move_to_the_next_tab() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let right = Key::Named(NamedKey::ArrowRight);
+
+        assert_eq!(rove(0, 3, &down), Some(1));
+        assert_eq!(rove(1, 3, &down), Some(2));
+        assert_eq!(rove(0, 3, &right), Some(1));
+        assert_eq!(rove(1, 3, &right), Some(2));
+    }
+
+    #[test]
+    fn rove_arrow_down_and_right_wrap_from_the_last_tab_to_the_first() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let right = Key::Named(NamedKey::ArrowRight);
+
+        assert_eq!(rove(2, 3, &down), Some(0));
+        assert_eq!(rove(2, 3, &right), Some(0));
+    }
+
+    #[test]
+    fn rove_arrow_up_and_left_move_to_the_previous_tab() {
+        let up = Key::Named(NamedKey::ArrowUp);
+        let left = Key::Named(NamedKey::ArrowLeft);
+
+        assert_eq!(rove(2, 3, &up), Some(1));
+        assert_eq!(rove(1, 3, &left), Some(0));
+    }
+
+    #[test]
+    fn rove_arrow_up_and_left_wrap_from_the_first_tab_to_the_last() {
+        let up = Key::Named(NamedKey::ArrowUp);
+        let left = Key::Named(NamedKey::ArrowLeft);
+
+        assert_eq!(rove(0, 3, &up), Some(2));
+        assert_eq!(rove(0, 3, &left), Some(2));
+    }
+
+    #[test]
+    fn rove_home_and_end_move_to_the_first_and_last_tab() {
+        let home = Key::Named(NamedKey::Home);
+        let end = Key::Named(NamedKey::End);
+
+        assert_eq!(rove(1, 3, &home), Some(0));
+        assert_eq!(rove(1, 3, &end), Some(2));
+        assert_eq!(rove(0, 3, &home), Some(0));
+        assert_eq!(rove(2, 3, &end), Some(2));
+    }
+
+    #[test]
+    fn rove_ignores_keys_that_keep_their_existing_meaning() {
+        for key in [
+            Key::Named(NamedKey::Tab),
+            Key::Named(NamedKey::Escape),
+            Key::Named(NamedKey::Enter),
+        ] {
+            assert_eq!(rove(1, 3, &key), None);
+        }
+    }
+
+    #[test]
+    fn rove_on_empty_and_single_tab_groups() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let up = Key::Named(NamedKey::ArrowUp);
+        let home = Key::Named(NamedKey::Home);
+        let end = Key::Named(NamedKey::End);
+
+        assert_eq!(rove(0, 0, &down), None);
+        assert_eq!(rove(0, 0, &home), None);
+        assert_eq!(rove(0, 1, &down), Some(0));
+        assert_eq!(rove(0, 1, &up), Some(0));
+        assert_eq!(rove(0, 1, &end), Some(0));
+    }
+
+    #[test]
+    fn rove_with_a_stale_current_index_restarts_from_an_edge() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let up = Key::Named(NamedKey::ArrowUp);
+
+        assert_eq!(rove(9, 3, &down), Some(0));
+        assert_eq!(rove(9, 3, &up), Some(2));
+    }
+
+    #[test]
+    fn rove_walks_the_screen_tab_bar_and_back() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let up = Key::Named(NamedKey::ArrowUp);
+        let mut current = 0usize;
+
+        for expected in (1..SCREEN_TAB_IDS.len()).chain([0]) {
+            current = rove(current, SCREEN_TAB_IDS.len(), &down).unwrap();
+            assert_eq!(current, expected);
+        }
+        for expected in (0..SCREEN_TAB_IDS.len()).rev() {
+            current = rove(current, SCREEN_TAB_IDS.len(), &up).unwrap();
+            assert_eq!(current, expected);
+        }
+    }
+
+    #[test]
+    fn screen_tab_button_ids_are_unique_for_every_tab() {
+        assert_eq!(SCREEN_TAB_IDS.len(), Screen::all().len());
+        let mut seen = std::collections::HashSet::new();
+        for id in SCREEN_TAB_IDS {
+            assert!(
+                id.starts_with("fx-fin-launcher-tab-"),
+                "tab id {id} lacks fx-fin-launcher-tab- prefix"
+            );
+            assert!(seen.insert(id), "duplicate screen tab id {id}");
+        }
     }
 }
