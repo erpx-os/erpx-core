@@ -734,6 +734,117 @@ pub struct PlView {
     pub has_more: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlLeadIn {
+    pub branch_id: String,
+    pub title: String,
+    pub contact_name: String,
+    pub contact_detail: String,
+    pub source: String,
+    pub source_evidence: Option<String>,
+    pub source_kind: Option<String>,
+    pub source_id: Option<String>,
+    pub campaign_id: Option<String>,
+    pub account_id: Option<String>,
+    pub contact_id: Option<String>,
+    pub brief: String,
+    pub due_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlLeadReceipt {
+    pub id: String,
+    pub version: i64,
+    pub opportunity_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlQualifyIn {
+    pub customer_id: String,
+    pub expected_value: String,
+    pub close_date: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlLeadAct {
+    Reassign,
+    Disqualify,
+    Reopen,
+}
+
+impl PlLeadAct {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlLeadAct::Reassign => "reassign",
+            PlLeadAct::Disqualify => "disqualify",
+            PlLeadAct::Reopen => "reopen",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlLeadChange {
+    pub action: PlLeadAct,
+    pub owner_id: Option<String>,
+    pub due_date: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlOppAct {
+    LinkQuote,
+    Negotiate,
+    Lose,
+    Reopen,
+    Win,
+    WinPms,
+}
+
+impl PlOppAct {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlOppAct::LinkQuote => "link-quote",
+            PlOppAct::Negotiate => "negotiate",
+            PlOppAct::Lose => "lose",
+            PlOppAct::Reopen => "reopen",
+            PlOppAct::Win => "win",
+            PlOppAct::WinPms => "win-pms",
+        }
+    }
+
+    pub fn stage(self) -> &'static str {
+        match self {
+            PlOppAct::LinkQuote => "proposal",
+            PlOppAct::Negotiate => "negotiation",
+            PlOppAct::Lose => "lost",
+            PlOppAct::Reopen => "discovery",
+            PlOppAct::Win | PlOppAct::WinPms => "won",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlOppIn {
+    pub action: PlOppAct,
+    pub quote_id: Option<String>,
+    pub quote_version: Option<i64>,
+    pub loss_reason: Option<String>,
+    pub sales_id: Option<String>,
+    pub sales_version: Option<i64>,
+    pub reservation_id: Option<String>,
+    pub property_id: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlOppReceipt {
+    pub id: String,
+    pub version: i64,
+    pub lead_version: i64,
+    pub stage: String,
+}
+
 pub const PL_STAGE_FILTERS: [&str; 8] = [
     "open",
     "qualified",
@@ -1683,6 +1794,57 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "customer notification reconciliation is not available from this source".into(),
+            ))
+        })
+    }
+    fn create_lead<'a>(
+        &'a self,
+        _input: &'a PlLeadIn,
+        _key: &'a str,
+    ) -> Fut<'a, PlLeadReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "lead creation is not available from this source".into(),
+            ))
+        })
+    }
+    fn qualify_lead<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _input: &'a PlQualifyIn,
+        _key: &'a str,
+    ) -> Fut<'a, PlLeadReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "lead qualification is not available from this source".into(),
+            ))
+        })
+    }
+    fn change_lead<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _input: &'a PlLeadChange,
+        _key: &'a str,
+    ) -> Fut<'a, PlLeadReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "lead changes are not available from this source".into(),
+            ))
+        })
+    }
+    fn change_opportunity<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _lead_version: i64,
+        _input: &'a PlOppIn,
+        _key: &'a str,
+    ) -> Fut<'a, PlOppReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "opportunity changes are not available from this source".into(),
             ))
         })
     }
@@ -4651,6 +4813,227 @@ fn pl_view_of(
         purchase,
         next_cursor,
         has_more,
+    })
+}
+
+pub const PL_LOSS_REASONS: [&str; 6] = [
+    "price",
+    "availability",
+    "competitor",
+    "timing",
+    "no_response",
+    "other",
+];
+
+fn pl_bounded_text(value: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&value.trim().chars().count())
+}
+
+fn pl_expected_value_ok(value: &str) -> bool {
+    if value.is_empty() || value.chars().count() > 15 {
+        return false;
+    }
+    let mut seen_dot = false;
+    let mut int_digits = 0usize;
+    let mut frac_digits = 0usize;
+    for byte in value.bytes() {
+        if byte == b'.' {
+            if seen_dot {
+                return false;
+            }
+            seen_dot = true;
+        } else if byte.is_ascii_digit() {
+            if seen_dot {
+                frac_digits += 1;
+                if frac_digits > 2 {
+                    return false;
+                }
+            } else {
+                int_digits += 1;
+                if int_digits > 12 {
+                    return false;
+                }
+            }
+        } else {
+            return false;
+        }
+    }
+    int_digits >= 1 && (!seen_dot || frac_digits >= 1)
+}
+
+fn pl_lead_body(input: &PlLeadIn) -> Result<Value, SalesError> {
+    let bad = |message: &str| SalesError::Invalid(message.to_owned());
+    if !pl_id_ok(&input.branch_id) {
+        return Err(bad("lead branch is required"));
+    }
+    if !pl_bounded_text(&input.title, 3, 160) {
+        return Err(bad("lead title must be 3 to 160 characters"));
+    }
+    if !pl_bounded_text(&input.contact_name, 2, 160) {
+        return Err(bad("lead contact name must be 2 to 160 characters"));
+    }
+    if !pl_bounded_text(&input.contact_detail, 3, 2000) {
+        return Err(bad("lead contact detail must be 3 to 2,000 characters"));
+    }
+    if !pl_bounded_text(&input.source, 3, 2000) {
+        return Err(bad("lead source must be 3 to 2,000 characters"));
+    }
+    if !pl_bounded_text(&input.brief, 3, 2000) {
+        return Err(bad("lead brief must be 3 to 2,000 characters"));
+    }
+    if !valid_date(input.due_date.trim()) {
+        return Err(bad("lead due date must be a valid date"));
+    }
+    if let Some(value) = &input.source_evidence {
+        if !pl_bounded_text(value, 3, 2000) {
+            return Err(bad("lead source evidence must be 3 to 2,000 characters"));
+        }
+    }
+    if let Some(kind) = &input.source_kind {
+        if !matches!(kind.as_str(), "staff" | "form" | "pms") {
+            return Err(bad("lead source kind is invalid"));
+        }
+    }
+    for value in [
+        &input.source_id,
+        &input.campaign_id,
+        &input.account_id,
+        &input.contact_id,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !pl_id_ok(value) {
+            return Err(bad("lead linked identifier is invalid"));
+        }
+    }
+    if input.account_id.is_none() && input.contact_id.is_some() {
+        return Err(bad("lead account is required for a contact"));
+    }
+    let mut body = serde_json::json!({
+        "branchId": input.branch_id,
+        "title": input.title.trim(),
+        "contactName": input.contact_name.trim(),
+        "contactDetail": input.contact_detail.trim(),
+        "source": input.source.trim(),
+        "brief": input.brief.trim(),
+        "dueDate": input.due_date.trim(),
+    });
+    let put = |body: &mut Value, name: &str, value: &Option<String>, trim: bool| {
+        if let Some(held) = value {
+            let text = if trim { held.trim() } else { held.as_str() };
+            body[name] = Value::String(text.to_owned());
+        }
+    };
+    put(&mut body, "sourceEvidence", &input.source_evidence, true);
+    put(&mut body, "sourceKind", &input.source_kind, false);
+    put(&mut body, "sourceId", &input.source_id, false);
+    put(&mut body, "campaignId", &input.campaign_id, false);
+    put(&mut body, "accountId", &input.account_id, false);
+    put(&mut body, "contactId", &input.contact_id, false);
+    Ok(body)
+}
+
+fn pl_reply_of(body: &str) -> Result<Value, SalesError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|error| SalesError::Unavailable(error.to_string()))?;
+    match root.get("data") {
+        Some(Value::Object(_)) => Ok(root.get("data").cloned().unwrap_or(Value::Null)),
+        _ => Ok(root),
+    }
+}
+
+fn pl_create_receipt_of(data: &Value) -> Result<PlLeadReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed lead receipt".into());
+    if !exact_keys(data, &["id", "version"]) {
+        return Err(bad());
+    }
+    let id = text_req(data, &["id"]).ok_or_else(bad)?;
+    if !pl_id_ok(&id) {
+        return Err(bad());
+    }
+    let version = num_req(data, "version").ok_or_else(bad)?;
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
+        return Err(bad());
+    }
+    Ok(PlLeadReceipt {
+        id,
+        version,
+        opportunity_id: None,
+    })
+}
+
+fn pl_lead_receipt_of(
+    data: &Value,
+    id: &str,
+    version: i64,
+    need_opportunity: bool,
+) -> Result<PlLeadReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed lead receipt".into());
+    if !exact_keys(data, &["id", "opportunityId", "version"]) {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if rid != id {
+        return Err(SalesError::Unavailable("lead receipt id mismatch".into()));
+    }
+    let held = num_req(data, "version").ok_or_else(bad)?;
+    if held != version {
+        return Err(SalesError::Unavailable("lead receipt version mismatch".into()));
+    }
+    let opportunity_id = match data.get("opportunityId") {
+        Some(Value::Null) => None,
+        Some(Value::String(text)) if pl_id_ok(text) => Some(text.clone()),
+        _ => return Err(bad()),
+    };
+    if need_opportunity && opportunity_id.is_none() {
+        return Err(bad());
+    }
+    Ok(PlLeadReceipt {
+        id: rid,
+        version: held,
+        opportunity_id,
+    })
+}
+
+fn pl_opp_receipt_of(
+    data: &Value,
+    id: &str,
+    version: i64,
+    lead_version: i64,
+    stage: &str,
+) -> Result<PlOppReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed opportunity receipt".into());
+    if !exact_keys(data, &["id", "version", "leadVersion", "stage"]) {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if rid != id {
+        return Err(SalesError::Unavailable(
+            "opportunity receipt id mismatch".into(),
+        ));
+    }
+    let held = num_req(data, "version").ok_or_else(bad)?;
+    if held != version {
+        return Err(SalesError::Unavailable(
+            "opportunity receipt version mismatch".into(),
+        ));
+    }
+    let held_lead = num_req(data, "leadVersion").ok_or_else(bad)?;
+    if held_lead != lead_version {
+        return Err(SalesError::Unavailable(
+            "opportunity receipt lead version mismatch".into(),
+        ));
+    }
+    let held_stage = text_req(data, &["stage"]).ok_or_else(bad)?;
+    if held_stage != stage {
+        return Err(bad());
+    }
+    Ok(PlOppReceipt {
+        id: rid,
+        version: held,
+        lead_version: held_lead,
+        stage: held_stage,
     })
 }
 
@@ -7661,6 +8044,240 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         })
     }
 
+    fn create_lead<'a>(
+        &'a self,
+        input: &'a PlLeadIn,
+        key: &'a str,
+    ) -> Fut<'a, PlLeadReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = pl_lead_body(input)?;
+            let reply = self.post(
+                "/crm/leads",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            pl_create_receipt_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn qualify_lead<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        input: &'a PlQualifyIn,
+        key: &'a str,
+    ) -> Fut<'a, PlLeadReceipt> {
+        Box::pin(async move {
+            if !pl_id_ok(id) || !seg_ok(id) {
+                return Err(SalesError::Invalid("invalid lead id".into()));
+            }
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            if !pl_id_ok(&input.customer_id) {
+                return Err(SalesError::Invalid("qualify customer is required".into()));
+            }
+            if !pl_expected_value_ok(&input.expected_value) {
+                return Err(SalesError::Invalid(
+                    "expected value must be an amount with up to two decimals".into(),
+                ));
+            }
+            if !valid_date(input.close_date.trim()) {
+                return Err(SalesError::Invalid("close date must be a valid date".into()));
+            }
+            if !pl_bounded_text(&input.reason, 3, 2000) {
+                return Err(SalesError::Invalid(
+                    "qualification reason must be 3 to 2,000 characters".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "action": "qualify",
+                "expectedVersion": expected_version,
+                "customerId": input.customer_id,
+                "expectedValue": input.expected_value,
+                "closeDate": input.close_date.trim(),
+                "reason": input.reason.trim(),
+            });
+            let suffix = format!("/crm/leads/{}/qualification/changes", escape(id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            let want = expected_version.checked_add(1).ok_or_else(|| {
+                SalesError::Unavailable("lead receipt version mismatch".into())
+            })?;
+            pl_lead_receipt_of(&data_of(&reply.body)?, id, want, true)
+        })
+    }
+
+    fn change_lead<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        input: &'a PlLeadChange,
+        key: &'a str,
+    ) -> Fut<'a, PlLeadReceipt> {
+        Box::pin(async move {
+            if !pl_id_ok(id) || !seg_ok(id) {
+                return Err(SalesError::Invalid("invalid lead id".into()));
+            }
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            if !pl_bounded_text(&input.reason, 3, 2000) {
+                return Err(SalesError::Invalid(
+                    "lead change reason must be 3 to 2,000 characters".into(),
+                ));
+            }
+            let mut body = serde_json::json!({
+                "action": input.action.as_str(),
+                "expectedVersion": expected_version,
+                "reason": input.reason.trim(),
+            });
+            if input.action == PlLeadAct::Reassign {
+                let owner = input.owner_id.as_deref().unwrap_or("");
+                let due = input.due_date.as_deref().unwrap_or("");
+                if !pl_id_ok(owner) || !valid_date(due.trim()) {
+                    return Err(SalesError::Invalid(
+                        "reassign owner and a valid due date are required".into(),
+                    ));
+                }
+                body["ownerId"] = Value::String(owner.to_owned());
+                body["dueDate"] = Value::String(due.trim().to_owned());
+            }
+            let suffix = format!("/crm/leads/{}/changes", escape(id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            let want = expected_version.checked_add(1).ok_or_else(|| {
+                SalesError::Unavailable("lead receipt version mismatch".into())
+            })?;
+            pl_lead_receipt_of(&pl_reply_of(&reply.body)?, id, want, false)
+        })
+    }
+
+    fn change_opportunity<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        lead_version: i64,
+        input: &'a PlOppIn,
+        key: &'a str,
+    ) -> Fut<'a, PlOppReceipt> {
+        Box::pin(async move {
+            if !pl_id_ok(id) || !seg_ok(id) {
+                return Err(SalesError::Invalid("invalid lead id".into()));
+            }
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version)
+                || !(1..=MAX_SAFE_VERSION).contains(&lead_version)
+            {
+                return Err(SalesError::Invalid("expected versions are required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            if !pl_bounded_text(&input.reason, 3, 2000) {
+                return Err(SalesError::Invalid(
+                    "opportunity reason must be 3 to 2,000 characters".into(),
+                ));
+            }
+            let mut body = serde_json::json!({
+                "action": input.action.as_str(),
+                "expectedVersion": expected_version,
+                "leadVersion": lead_version,
+                "reason": input.reason.trim(),
+            });
+            match input.action {
+                PlOppAct::LinkQuote => {
+                    let quote = input.quote_id.as_deref().unwrap_or("");
+                    let version = input.quote_version.unwrap_or(0);
+                    if !pl_id_ok(quote) || !(1..=MAX_SAFE_VERSION).contains(&version) {
+                        return Err(SalesError::Invalid(
+                            "link quote id and version are required".into(),
+                        ));
+                    }
+                    body["quoteId"] = Value::String(quote.to_owned());
+                    body["quoteVersion"] = Value::from(version);
+                }
+                PlOppAct::Win => {
+                    let sales = input.sales_id.as_deref().unwrap_or("");
+                    let version = input.sales_version.unwrap_or(0);
+                    if !pl_id_ok(sales) || !(1..=MAX_SAFE_VERSION).contains(&version) {
+                        return Err(SalesError::Invalid(
+                            "win sales order id and version are required".into(),
+                        ));
+                    }
+                    body["salesId"] = Value::String(sales.to_owned());
+                    body["salesVersion"] = Value::from(version);
+                }
+                PlOppAct::WinPms => {
+                    let reservation = input.reservation_id.as_deref().unwrap_or("");
+                    let property = input.property_id.as_deref().unwrap_or("");
+                    if !pl_id_ok(reservation) || !pl_id_ok(property) {
+                        return Err(SalesError::Invalid(
+                            "win reservation and property are required".into(),
+                        ));
+                    }
+                    body["reservationId"] = Value::String(reservation.to_owned());
+                    body["propertyId"] = Value::String(property.to_owned());
+                }
+                PlOppAct::Lose => {
+                    let loss = input.loss_reason.as_deref().unwrap_or("other");
+                    if !PL_LOSS_REASONS.contains(&loss) {
+                        return Err(SalesError::Invalid(
+                            "opportunity loss reason is invalid".into(),
+                        ));
+                    }
+                    body["lossReason"] = Value::String(loss.to_owned());
+                }
+                PlOppAct::Negotiate | PlOppAct::Reopen => {}
+            }
+            let suffix = format!("/crm/leads/{}/opportunity/changes", escape(id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            let want = expected_version.checked_add(1).ok_or_else(|| {
+                SalesError::Unavailable("opportunity receipt version mismatch".into())
+            })?;
+            let want_lead = lead_version.checked_add(1).ok_or_else(|| {
+                SalesError::Unavailable("opportunity receipt lead version mismatch".into())
+            })?;
+            pl_opp_receipt_of(
+                &pl_reply_of(&reply.body)?,
+                id,
+                want,
+                want_lead,
+                input.action.stage(),
+            )
+        })
+    }
+
     fn posting_view<'a>(&'a self) -> Fut<'a, PsView> {
         Box::pin(async move {
             let reply = self.get("/commerce/sales-posting-setup")?;
@@ -9453,5 +10070,446 @@ mod dl_tests {
         let err = run(Stub.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY))
             .expect_err("default must fail closed");
         assert!(matches!(err, SalesError::Unavailable(_)));
+    }
+}
+
+#[cfg(test)]
+mod pl_write_tests {
+    use super::*;
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Rec {
+        log: Arc<std::sync::Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        reply: Arc<(u16, String)>,
+    }
+
+    impl Rec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: Arc::new(std::sync::Mutex::new(Vec::new())),
+                reply: Arc::new((status, body.to_owned())),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used".to_owned())
+        }
+    }
+
+    fn http(rec: Rec) -> HttpSalesPort<Rec> {
+        HttpSalesPort::new(
+            "https://sales.example.test",
+            "acme",
+            vec![("authorization".to_owned(), "Bearer test".to_owned())],
+            rec,
+        )
+    }
+
+    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(held, _)| held.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn lead_in() -> PlLeadIn {
+        PlLeadIn {
+            branch_id: "branch-1".to_owned(),
+            title: "Office installation".to_owned(),
+            contact_name: "Synthetic contact".to_owned(),
+            contact_detail: "contact@example.test".to_owned(),
+            source: "referral".to_owned(),
+            source_evidence: None,
+            source_kind: None,
+            source_id: None,
+            campaign_id: None,
+            account_id: None,
+            contact_id: None,
+            brief: "Install office".to_owned(),
+            due_date: "2026-11-20".to_owned(),
+        }
+    }
+
+    const KEY: &str = "sales-lead-new-0123456789abcdef0123456789ab";
+
+    #[test]
+    fn pl_create_shape_and_receipt() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"lead-1","version":1},"context":{"companyId":"co"}}"#,
+        );
+        let port = http(rec.clone());
+        let receipt = run(port.create_lead(&lead_in(), KEY)).expect("create must succeed");
+        assert_eq!(receipt.id, "lead-1");
+        assert_eq!(receipt.version, 1);
+        assert_eq!(receipt.opportunity_id, None);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let (method, url, headers, body) = &calls[0];
+        assert_eq!(method, "POST");
+        assert!(url.ends_with("/crm/leads"), "{url}");
+        assert_eq!(header(headers, "idempotency-key"), Some(KEY));
+        assert_eq!(header(headers, "content-type"), Some("application/json"));
+        let sent: Value = serde_json::from_str(body).expect("json body");
+        assert_eq!(sent.get("branchId").and_then(Value::as_str), Some("branch-1"));
+        assert_eq!(
+            sent.get("title").and_then(Value::as_str),
+            Some("Office installation")
+        );
+        assert_eq!(sent.get("dueDate").and_then(Value::as_str), Some("2026-11-20"));
+        assert!(sent.get("sourceKind").is_none(), "absent optionals stay absent");
+        assert!(sent.get("accountId").is_none());
+        assert!(sent.get("unknown").is_none());
+    }
+
+    #[test]
+    fn pl_create_validation_stays_local() {
+        let rec = Rec::new(200, r#"{"data":{"id":"lead-1","version":1}}"#);
+        let port = http(rec.clone());
+        let mut bad_title = lead_in();
+        bad_title.title = "ab".to_owned();
+        assert!(matches!(
+            run(port.create_lead(&bad_title, KEY)),
+            Err(SalesError::Invalid(_))
+        ));
+        let mut contact_only = lead_in();
+        contact_only.contact_id = Some("contact-1".to_owned());
+        assert!(matches!(
+            run(port.create_lead(&contact_only, KEY)),
+            Err(SalesError::Invalid(_))
+        ));
+        let mut bad_due = lead_in();
+        bad_due.due_date = "2026-02-30".to_owned();
+        assert!(matches!(
+            run(port.create_lead(&bad_due, KEY)),
+            Err(SalesError::Invalid(_))
+        ));
+        let mut bad_kind = lead_in();
+        bad_kind.source_kind = Some("carrier-pigeon".to_owned());
+        assert!(matches!(
+            run(port.create_lead(&bad_kind, KEY)),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty(), "invalid creates must not send");
+    }
+
+    #[test]
+    fn pl_qualify_shape_and_receipt() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"lead-1","opportunityId":"opp-1","version":2},"context":{}}"#,
+        );
+        let port = http(rec.clone());
+        let input = PlQualifyIn {
+            customer_id: "customer-1".to_owned(),
+            expected_value: "1000.00".to_owned(),
+            close_date: "2026-11-30".to_owned(),
+            reason: "Reviewed customer".to_owned(),
+        };
+        let receipt = run(port.qualify_lead("lead-1", 1, &input, KEY)).expect("qualify");
+        assert_eq!(receipt.opportunity_id.as_deref(), Some("opp-1"));
+        assert_eq!(receipt.version, 2);
+        let calls = rec.calls();
+        let (method, url, _, body) = &calls[0];
+        assert_eq!(method, "POST");
+        assert!(url.ends_with("/crm/leads/lead-1/qualification/changes"), "{url}");
+        let sent: Value = serde_json::from_str(body).expect("json body");
+        assert_eq!(sent.get("action").and_then(Value::as_str), Some("qualify"));
+        assert_eq!(sent.get("expectedVersion").and_then(Value::as_i64), Some(1));
+        assert_eq!(sent.get("customerId").and_then(Value::as_str), Some("customer-1"));
+        assert_eq!(
+            sent.get("expectedValue").and_then(Value::as_str),
+            Some("1000.00")
+        );
+    }
+
+    #[test]
+    fn pl_qualify_validation_and_mismatch_fail_closed() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"lead-1","opportunityId":"opp-1","version":2}}"#,
+        );
+        let port = http(rec.clone());
+        let bad_value = PlQualifyIn {
+            customer_id: "customer-1".to_owned(),
+            expected_value: "1.005".to_owned(),
+            close_date: "2026-11-30".to_owned(),
+            reason: "Reviewed customer".to_owned(),
+        };
+        assert!(matches!(
+            run(port.qualify_lead("lead-1", 1, &bad_value, KEY)),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+        let good = PlQualifyIn {
+            expected_value: "1000.00".to_owned(),
+            ..bad_value
+        };
+        let wrong_version = Rec::new(
+            200,
+            r#"{"data":{"id":"lead-1","opportunityId":"opp-1","version":9}}"#,
+        );
+        let port2 = http(wrong_version);
+        assert!(matches!(
+            run(port2.qualify_lead("lead-1", 1, &good, KEY)),
+            Err(SalesError::Unavailable(_))
+        ));
+        let no_opportunity = Rec::new(
+            200,
+            r#"{"data":{"id":"lead-1","opportunityId":null,"version":2}}"#,
+        );
+        let port3 = http(no_opportunity);
+        assert!(matches!(
+            run(port3.qualify_lead("lead-1", 1, &good, KEY)),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn pl_change_lead_shapes_bare_receipt() {
+        let rec = Rec::new(
+            200,
+            r#"{"id":"lead-1","opportunityId":null,"version":2}"#,
+        );
+        let port = http(rec.clone());
+        let change = PlLeadChange {
+            action: PlLeadAct::Reassign,
+            owner_id: Some("user-2".to_owned()),
+            due_date: Some("2026-12-01".to_owned()),
+            reason: "Owner on leave".to_owned(),
+        };
+        let receipt = run(port.change_lead("lead-1", 1, &change, KEY)).expect("reassign");
+        assert_eq!(receipt.version, 2);
+        assert_eq!(receipt.opportunity_id, None);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/crm/leads/lead-1/changes"), "{}", calls[0].1);
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("json body");
+        assert_eq!(sent.get("action").and_then(Value::as_str), Some("reassign"));
+        assert_eq!(sent.get("ownerId").and_then(Value::as_str), Some("user-2"));
+        assert_eq!(sent.get("dueDate").and_then(Value::as_str), Some("2026-12-01"));
+        let disqualify = PlLeadChange {
+            action: PlLeadAct::Disqualify,
+            owner_id: None,
+            due_date: None,
+            reason: "Not a fit".to_owned(),
+        };
+        let rec2 = Rec::new(
+            200,
+            r#"{"data":{"id":"lead-1","opportunityId":null,"version":2},"context":{}}"#,
+        );
+        let port2 = http(rec2.clone());
+        run(port2.change_lead("lead-1", 1, &disqualify, KEY)).expect("disqualify");
+        let sent2: Value = serde_json::from_str(&rec2.calls()[0].3).expect("json body");
+        assert_eq!(
+            sent2.get("action").and_then(Value::as_str),
+            Some("disqualify")
+        );
+        assert!(sent2.get("ownerId").is_none());
+        assert!(sent2.get("dueDate").is_none());
+        let bad = PlLeadChange {
+            action: PlLeadAct::Reassign,
+            owner_id: None,
+            due_date: None,
+            reason: "Owner on leave".to_owned(),
+        };
+        assert!(matches!(
+            run(port.change_lead("lead-1", 1, &bad, KEY)),
+            Err(SalesError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn pl_change_opportunity_shapes_and_local_validation() {
+        let link = PlOppIn {
+            action: PlOppAct::LinkQuote,
+            quote_id: Some("quote-1".to_owned()),
+            quote_version: Some(3),
+            loss_reason: None,
+            sales_id: None,
+            sales_version: None,
+            reservation_id: None,
+            property_id: None,
+            reason: "Quotation approved".to_owned(),
+        };
+        let rec = Rec::new(
+            200,
+            r#"{"id":"lead-1","version":5,"leadVersion":2,"stage":"proposal"}"#,
+        );
+        let port = http(rec.clone());
+        let receipt = run(port.change_opportunity("lead-1", 4, 1, &link, KEY)).expect("link");
+        assert_eq!(receipt.stage, "proposal");
+        assert_eq!(receipt.lead_version, 2);
+        let sent: Value = serde_json::from_str(&rec.calls()[0].3).expect("json body");
+        assert_eq!(sent.get("action").and_then(Value::as_str), Some("link-quote"));
+        assert_eq!(sent.get("quoteId").and_then(Value::as_str), Some("quote-1"));
+        assert_eq!(sent.get("quoteVersion").and_then(Value::as_i64), Some(3));
+        assert_eq!(sent.get("expectedVersion").and_then(Value::as_i64), Some(4));
+        assert_eq!(sent.get("leadVersion").and_then(Value::as_i64), Some(1));
+        let win_pms = PlOppIn {
+            action: PlOppAct::WinPms,
+            quote_id: None,
+            quote_version: None,
+            loss_reason: None,
+            sales_id: None,
+            sales_version: None,
+            reservation_id: Some("reservation-1".to_owned()),
+            property_id: None,
+            reason: "Stay confirmed".to_owned(),
+        };
+        assert!(matches!(
+            run(port.change_opportunity("lead-1", 4, 1, &win_pms, KEY)),
+            Err(SalesError::Invalid(_))
+        ));
+        assert_eq!(rec.calls().len(), 1, "invalid win-pms must not send");
+        let lose = PlOppIn {
+            action: PlOppAct::Lose,
+            loss_reason: None,
+            reason: "Budget cut".to_owned(),
+            ..win_pms
+        };
+        let rec2 = Rec::new(
+            200,
+            r#"{"id":"lead-1","version":5,"leadVersion":2,"stage":"lost"}"#,
+        );
+        let port2 = http(rec2.clone());
+        run(port2.change_opportunity("lead-1", 4, 1, &lose, KEY)).expect("lose");
+        let sent2: Value = serde_json::from_str(&rec2.calls()[0].3).expect("json body");
+        assert_eq!(sent2.get("lossReason").and_then(Value::as_str), Some("other"));
+    }
+
+    #[test]
+    fn pl_write_forbidden_and_receipt_mismatch() {
+        let denied = Rec::new(
+            403,
+            r#"{"error":{"code":"CRM_LEAD_SALES_REQUIRED","message":"no sales"}}"#,
+        );
+        let port = http(denied);
+        assert!(matches!(
+            run(port.create_lead(&lead_in(), KEY)),
+            Err(SalesError::Forbidden)
+        ));
+        let extra = Rec::new(
+            200,
+            r#"{"data":{"id":"lead-1","version":1,"unexpected":true}}"#,
+        );
+        let port2 = http(extra);
+        assert!(matches!(
+            run(port2.create_lead(&lead_in(), KEY)),
+            Err(SalesError::Unavailable(_))
+        ));
+        let opp_stage = Rec::new(
+            200,
+            r#"{"id":"lead-1","version":5,"leadVersion":2,"stage":"won"}"#,
+        );
+        let port3 = http(opp_stage);
+        let link = PlOppIn {
+            action: PlOppAct::LinkQuote,
+            quote_id: Some("quote-1".to_owned()),
+            quote_version: Some(3),
+            loss_reason: None,
+            sales_id: None,
+            sales_version: None,
+            reservation_id: None,
+            property_id: None,
+            reason: "Quotation approved".to_owned(),
+        };
+        assert!(matches!(
+            run(port3.change_opportunity("lead-1", 4, 1, &link, KEY)),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn pl_write_default_port_is_unavailable() {
+        struct Stub;
+        impl SalesPort for Stub {
+            fn list_quotes<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, DocPage> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn get_quote<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn list_orders<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, DocPage> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn get_order<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+        }
+        assert!(matches!(
+            run(Stub.create_lead(&lead_in(), KEY)),
+            Err(SalesError::Unavailable(_))
+        ));
+        let qualify = PlQualifyIn {
+            customer_id: "customer-1".to_owned(),
+            expected_value: "10.00".to_owned(),
+            close_date: "2026-11-30".to_owned(),
+            reason: "Reviewed customer".to_owned(),
+        };
+        assert!(matches!(
+            run(Stub.qualify_lead("lead-1", 1, &qualify, KEY)),
+            Err(SalesError::Unavailable(_))
+        ));
     }
 }

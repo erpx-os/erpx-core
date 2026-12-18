@@ -11,13 +11,14 @@ use crate::port::{
     IsAct, IsBranch, IsProduct, IsRecord, IsReceipt, IsSeedIn, IsSeedReceipt,
     IsTransitionIn, IsView, IsWarehouse, Line,
     NotesView, NtAct, NtChange, NtCreate, NtHistory, NtNote, NtReceipt, PlFilters, PlForecast,
-    PlRow, PlView, PriceAct, PriceInput,
+    PlLeadAct, PlLeadChange, PlLeadIn, PlLeadReceipt, PlOppAct, PlOppIn, PlOppReceipt,
+    PlQualifyIn, PlRow, PlView, PriceAct, PriceInput,
     PriceItem, PriceItemIn, PriceList, PriceReceipt, PriceWorkspace, PsAccount, PsAccountIn,
     PsChart, PsChartIn, PsDecide, PsDecideIn, PsDefault, PsDefaultsIn, PsPeriod, PsPeriodIn,
     PsRate, PsRateIn, PsReceipt, PsView, Receipt, RepAccess, RepBreak, RepFilters, RepMetric,
     RepOption, RepOutcome, RepValue, RepView, ReserveAction, ReserveReceipt, SalesError,
     SalesPort, SvcInput, SvcProduct, SvcReceipt, SvcView, TdFilters, TdItem, TdView,
-    MAX_SAFE_VERSION, NT_CHANNELS, PL_STAGE_FILTERS, PS_CATEGORIES,
+    MAX_SAFE_VERSION, NT_CHANNELS, PL_LOSS_REASONS, PL_STAGE_FILTERS, PS_CATEGORIES,
     PS_CONTROL_KINDS, valid_date,
 };
 
@@ -10053,6 +10054,390 @@ pub fn pl_next_tail(fetched_for: &str, page: &PlView) -> Option<String> {
     }
 }
 
+pub fn pl_open_lead(row: &PlRow) -> bool {
+    row.stage.is_none() && row.status == "open"
+}
+
+pub fn pl_can_reassign(row: &PlRow) -> bool {
+    row.status != "disqualified" && row.stage.as_deref() != Some("won")
+}
+
+pub fn pl_can_reopen_lead(row: &PlRow) -> bool {
+    row.status == "disqualified"
+}
+
+pub fn pl_can_move_opp(row: &PlRow) -> bool {
+    matches!(
+        row.stage.as_deref(),
+        Some("discovery" | "proposal" | "negotiation")
+    )
+}
+
+pub fn pl_can_reopen_opp(row: &PlRow) -> bool {
+    row.stage.as_deref() == Some("lost")
+}
+
+pub fn pl_act_text(act: PlOppAct) -> &'static str {
+    match act {
+        PlOppAct::LinkQuote => "Link approved quotation",
+        PlOppAct::Negotiate => "Record negotiation",
+        PlOppAct::Lose => "Record lost opportunity",
+        PlOppAct::Reopen => "Reopen opportunity",
+        PlOppAct::Win => "Record won opportunity",
+        PlOppAct::WinPms => "Record win from reservation",
+    }
+}
+
+pub fn pl_loss_text(loss: &str) -> &'static str {
+    match loss {
+        "price" => "Price",
+        "availability" => "Availability",
+        "competitor" => "Competitor",
+        "timing" => "Timing",
+        "no_response" => "No response",
+        _ => "Other",
+    }
+}
+
+fn pl_text_reason_ok(text: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&text.trim().chars().count())
+}
+
+fn pl_id_reason_ok(text: &str) -> bool {
+    let held = text.trim();
+    !held.is_empty() && held.chars().count() <= 200 && !held.chars().any(char::is_control)
+}
+
+fn pl_value_ok(text: &str) -> bool {
+    let held = text.trim();
+    if held.is_empty() || held.chars().count() > 15 {
+        return false;
+    }
+    let mut seen_dot = false;
+    let mut int_digits = 0usize;
+    let mut frac_digits = 0usize;
+    for byte in held.bytes() {
+        if byte == b'.' {
+            if seen_dot {
+                return false;
+            }
+            seen_dot = true;
+        } else if byte.is_ascii_digit() {
+            if seen_dot {
+                frac_digits += 1;
+                if frac_digits > 2 {
+                    return false;
+                }
+            } else {
+                int_digits += 1;
+                if int_digits > 12 {
+                    return false;
+                }
+            }
+        } else {
+            return false;
+        }
+    }
+    int_digits >= 1 && (!seen_dot || frac_digits >= 1)
+}
+
+fn pl_version_of(text: &str) -> Option<i64> {
+    text.trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
+}
+
+fn pl_opt_id(text: &str) -> Option<String> {
+    let held = text.trim();
+    if held.is_empty() {
+        None
+    } else {
+        Some(held.to_owned())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn pl_lead_form_input(
+    branch: &str,
+    title: &str,
+    contact_name: &str,
+    contact_detail: &str,
+    source: &str,
+    source_evidence: &str,
+    account_id: &str,
+    contact_id: &str,
+    campaign_id: &str,
+    brief: &str,
+    due_date: &str,
+) -> Result<PlLeadIn, String> {
+    if !pl_id_reason_ok(branch) {
+        return Err("Add the branch for this lead.".to_owned());
+    }
+    if !pl_text_reason_ok(title, 3, 160) {
+        return Err("Add a lead title of 3 to 160 characters.".to_owned());
+    }
+    if !pl_text_reason_ok(contact_name, 2, 160) {
+        return Err("Add a contact name of 2 to 160 characters.".to_owned());
+    }
+    if !pl_text_reason_ok(contact_detail, 3, 2000) {
+        return Err("Add contact details of 3 to 2,000 characters.".to_owned());
+    }
+    if !pl_text_reason_ok(source, 3, 2000) {
+        return Err("Add a lead source of 3 to 2,000 characters.".to_owned());
+    }
+    if !pl_text_reason_ok(brief, 3, 2000) {
+        return Err("Add customer needs of 3 to 2,000 characters.".to_owned());
+    }
+    if !valid_date(due_date.trim()) {
+        return Err("Add a follow-up due date (YYYY-MM-DD).".to_owned());
+    }
+    let evidence = pl_opt_id(source_evidence);
+    if evidence
+        .as_ref()
+        .is_some_and(|held| !pl_text_reason_ok(held, 3, 2000))
+    {
+        return Err("Source evidence must be 3 to 2,000 characters.".to_owned());
+    }
+    let account = pl_opt_id(account_id);
+    let contact = pl_opt_id(contact_id);
+    let campaign = pl_opt_id(campaign_id);
+    for held in [&account, &contact, &campaign].into_iter().flatten() {
+        if !pl_id_reason_ok(held) {
+            return Err("Use a valid linked identifier.".to_owned());
+        }
+    }
+    if account.is_none() && contact.is_some() {
+        return Err("Choose the account for this contact first.".to_owned());
+    }
+    Ok(PlLeadIn {
+        branch_id: branch.trim().to_owned(),
+        title: title.trim().to_owned(),
+        contact_name: contact_name.trim().to_owned(),
+        contact_detail: contact_detail.trim().to_owned(),
+        source: source.trim().to_owned(),
+        source_evidence: evidence,
+        source_kind: None,
+        source_id: None,
+        campaign_id: campaign,
+        account_id: account,
+        contact_id: contact,
+        brief: brief.trim().to_owned(),
+        due_date: due_date.trim().to_owned(),
+    })
+}
+
+pub fn pl_qualify_input(
+    customer: &str,
+    expected_value: &str,
+    close_date: &str,
+    reason: &str,
+) -> Result<PlQualifyIn, String> {
+    if !pl_id_reason_ok(customer) {
+        return Err("Add the reviewed customer for this lead.".to_owned());
+    }
+    if !pl_value_ok(expected_value) {
+        return Err(
+            "Add an expected value with up to two decimal places.".to_owned(),
+        );
+    }
+    if !valid_date(close_date.trim()) {
+        return Err("Add an expected close date (YYYY-MM-DD).".to_owned());
+    }
+    if !pl_text_reason_ok(reason, 3, 2000) {
+        return Err("Add a qualification reason of 3 to 2,000 characters.".to_owned());
+    }
+    Ok(PlQualifyIn {
+        customer_id: customer.trim().to_owned(),
+        expected_value: expected_value.trim().to_owned(),
+        close_date: close_date.trim().to_owned(),
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn pl_lead_change_input(
+    action: PlLeadAct,
+    owner: &str,
+    due_date: &str,
+    reason: &str,
+) -> Result<PlLeadChange, String> {
+    if !pl_text_reason_ok(reason, 3, 2000) {
+        return Err("Add a reason of 3 to 2,000 characters.".to_owned());
+    }
+    if action == PlLeadAct::Reassign {
+        if !pl_id_reason_ok(owner) {
+            return Err("Add the new lead owner.".to_owned());
+        }
+        if !valid_date(due_date.trim()) {
+            return Err("Add a follow-up due date (YYYY-MM-DD).".to_owned());
+        }
+        return Ok(PlLeadChange {
+            action,
+            owner_id: Some(owner.trim().to_owned()),
+            due_date: Some(due_date.trim().to_owned()),
+            reason: reason.trim().to_owned(),
+        });
+    }
+    Ok(PlLeadChange {
+        action,
+        owner_id: None,
+        due_date: None,
+        reason: reason.trim().to_owned(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn pl_opp_input(
+    action: PlOppAct,
+    quote_id: &str,
+    quote_version: &str,
+    sales_id: &str,
+    sales_version: &str,
+    reservation_id: &str,
+    property_id: &str,
+    loss_reason: &str,
+    reason: &str,
+) -> Result<PlOppIn, String> {
+    if !pl_text_reason_ok(reason, 3, 2000) {
+        return Err("Add a reason of 3 to 2,000 characters.".to_owned());
+    }
+    let mut input = PlOppIn {
+        action,
+        quote_id: None,
+        quote_version: None,
+        loss_reason: None,
+        sales_id: None,
+        sales_version: None,
+        reservation_id: None,
+        property_id: None,
+        reason: reason.trim().to_owned(),
+    };
+    match action {
+        PlOppAct::LinkQuote => {
+            if !pl_id_reason_ok(quote_id) {
+                return Err("Add the approved quotation id.".to_owned());
+            }
+            input.quote_id = Some(quote_id.trim().to_owned());
+            input.quote_version = Some(
+                pl_version_of(quote_version)
+                    .ok_or_else(|| "Add the quotation version (1 or higher).".to_owned())?,
+            );
+        }
+        PlOppAct::Win => {
+            if !pl_id_reason_ok(sales_id) {
+                return Err("Add the confirmed sales order id.".to_owned());
+            }
+            input.sales_id = Some(sales_id.trim().to_owned());
+            input.sales_version = Some(
+                pl_version_of(sales_version)
+                    .ok_or_else(|| "Add the sales order version (1 or higher).".to_owned())?,
+            );
+        }
+        PlOppAct::WinPms => {
+            if !pl_id_reason_ok(reservation_id) || !pl_id_reason_ok(property_id) {
+                return Err("Add the confirmed reservation and property.".to_owned());
+            }
+            input.reservation_id = Some(reservation_id.trim().to_owned());
+            input.property_id = Some(property_id.trim().to_owned());
+        }
+        PlOppAct::Lose => {
+            let loss = loss_reason.trim();
+            if !PL_LOSS_REASONS.contains(&loss) {
+                return Err("Choose a supported loss reason.".to_owned());
+            }
+            input.loss_reason = Some(loss.to_owned());
+        }
+        PlOppAct::Negotiate | PlOppAct::Reopen => {}
+    }
+    Ok(input)
+}
+
+pub fn pl_create_key(nonce: &str) -> String {
+    bounded_key("sales-lead-", "new", nonce.to_owned())
+}
+
+pub fn pl_qualify_key(id: &str, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-qualify-",
+        id,
+        format!("v{}-{}", version, nonce),
+    )
+}
+
+pub fn pl_lead_act_key(id: &str, act: PlLeadAct, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-lead-",
+        id,
+        format!("{}-v{}-{}", act.as_str(), version, nonce),
+    )
+}
+
+pub fn pl_opp_act_key(id: &str, act: PlOppAct, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-opp-",
+        id,
+        format!("{}-v{}-{}", act.as_str(), version, nonce),
+    )
+}
+
+pub fn pl_create_done(receipt: &PlLeadReceipt) -> String {
+    format!(
+        "Lead {} created (version {}). It now appears in the pipeline list.",
+        receipt.id, receipt.version
+    )
+}
+
+pub fn pl_qualify_done(receipt: &PlLeadReceipt) -> String {
+    match &receipt.opportunity_id {
+        Some(opportunity) => format!(
+            "Lead {} qualified — opportunity {} created (version {}).",
+            receipt.id, opportunity, receipt.version
+        ),
+        None => format!(
+            "Lead {} qualified (version {}).",
+            receipt.id, receipt.version
+        ),
+    }
+}
+
+pub fn pl_lead_done(act: PlLeadAct, receipt: &PlLeadReceipt) -> String {
+    let text = match act {
+        PlLeadAct::Reassign => "reassigned",
+        PlLeadAct::Disqualify => "disqualified",
+        PlLeadAct::Reopen => "reopened",
+    };
+    format!(
+        "Lead {} {text} (version {}).",
+        receipt.id, receipt.version
+    )
+}
+
+pub fn pl_opp_done(receipt: &PlOppReceipt) -> String {
+    format!(
+        "Lead {} opportunity updated — {} (version {}, lead version {}).",
+        receipt.id, receipt.stage, receipt.version, receipt.lead_version
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PlAttempt {
+    Create { key: String, input: PlLeadIn },
+    Qualify { key: String, id: String, version: i64, input: PlQualifyIn },
+    Lead { key: String, id: String, version: i64, input: PlLeadChange },
+    Opp { key: String, id: String, version: i64, lead_version: i64, input: PlOppIn },
+}
+
+impl PlAttempt {
+    fn key(&self) -> &str {
+        match self {
+            PlAttempt::Create { key, .. }
+            | PlAttempt::Qualify { key, .. }
+            | PlAttempt::Lead { key, .. }
+            | PlAttempt::Opp { key, .. } => key,
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
     let f_search = use_signal(String::new);
@@ -10186,6 +10571,129 @@ pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
             m.set(Some(cursor));
         }
     });
+    let pl_notice = use_signal(|| None::<String>);
+    let pl_attempt = use_signal(|| None::<PlAttempt>);
+    let pl_c_failed = use_signal(|| None::<SalesError>);
+    let pl_a_failed = use_signal(|| None::<SalesError>);
+    let c_branch = use_signal(String::new);
+    let c_title = use_signal(String::new);
+    let c_contact_name = use_signal(String::new);
+    let c_contact_detail = use_signal(String::new);
+    let c_source = use_signal(String::new);
+    let c_evidence = use_signal(String::new);
+    let c_account = use_signal(String::new);
+    let c_contact = use_signal(String::new);
+    let c_campaign = use_signal(String::new);
+    let c_brief = use_signal(String::new);
+    let c_due = use_signal(String::new);
+    let picked_row = use_signal(|| None::<PlRow>);
+    let q_customer = use_signal(String::new);
+    let q_value = use_signal(String::new);
+    let q_close = use_signal(String::new);
+    let q_reason = use_signal(String::new);
+    let r_owner = use_signal(String::new);
+    let r_due = use_signal(String::new);
+    let r_reason = use_signal(String::new);
+    let l_reason = use_signal(String::new);
+    let o_quote = use_signal(String::new);
+    let o_quote_ver = use_signal(String::new);
+    let o_sales = use_signal(String::new);
+    let o_sales_ver = use_signal(String::new);
+    let o_reservation = use_signal(String::new);
+    let o_property = use_signal(String::new);
+    let o_loss = use_signal(|| "price".to_owned());
+    let o_reason = use_signal(String::new);
+    let eighth = port.clone();
+    let plrun = use_resource(move || {
+        let p = eighth.clone();
+        async move {
+            let a = pl_attempt.read().clone();
+            match a {
+                Some(PlAttempt::Create { key, input }) => {
+                    let text = p
+                        .create_lead(&input, &key)
+                        .await
+                        .map(|receipt| pl_create_done(&receipt));
+                    Some((key, text))
+                }
+                Some(PlAttempt::Qualify {
+                    key,
+                    id,
+                    version,
+                    input,
+                }) => {
+                    let text = p
+                        .qualify_lead(&id, version, &input, &key)
+                        .await
+                        .map(|receipt| pl_qualify_done(&receipt));
+                    Some((key, text))
+                }
+                Some(PlAttempt::Lead {
+                    key,
+                    id,
+                    version,
+                    input,
+                }) => {
+                    let act = input.action;
+                    let text = p
+                        .change_lead(&id, version, &input, &key)
+                        .await
+                        .map(|receipt| pl_lead_done(act, &receipt));
+                    Some((key, text))
+                }
+                Some(PlAttempt::Opp {
+                    key,
+                    id,
+                    version,
+                    lead_version,
+                    input,
+                }) => {
+                    let text = p
+                        .change_opportunity(&id, version, lead_version, &input, &key)
+                        .await
+                        .map(|receipt| pl_opp_done(&receipt));
+                    Some((key, text))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = pl_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*plrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key() {
+            return;
+        }
+        match result {
+            Ok(text) => {
+                let mut a = pl_attempt;
+                a.set(None);
+                let mut cf = pl_c_failed;
+                cf.set(None);
+                let mut af = pl_a_failed;
+                af.set(None);
+                let mut m = pl_notice;
+                m.set(Some(text));
+                let mut v = view_resource;
+                v.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = pl_attempt;
+                    a.set(None);
+                }
+                let mut f = pl_c_failed;
+                f.set(Some(error.clone()));
+                let mut g = pl_a_failed;
+                g.set(Some(error));
+            }
+        }
+    });
     let got = view_resource.read();
     let ready_view: Option<PlView> = match &*got {
         Some(Ok(held)) => Some(held.clone()),
@@ -10222,6 +10730,238 @@ pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
     let applied_value = applied.read().clone();
     let filter_active = !applied_value.search.is_empty() || applied_value.stage.is_some();
     let filter_error = filter_failed.read().clone();
+    let displays: Vec<(PlRow, Row)> = all_items
+        .iter()
+        .map(|item| (item.clone(), pl_row(item)))
+        .collect();
+    let can_sales = ready_view.as_ref().is_some_and(|held| held.can_create);
+    let picked = picked_row.read().clone();
+    let pl_busy = pl_attempt.read().is_some();
+    let pl_c_error = pl_c_failed.read().clone();
+    let pl_a_error = pl_a_failed.read().clone();
+    let pl_notice_text = pl_notice.read().clone();
+    let c_branch_text = c_branch.read().clone();
+    let c_title_text = c_title.read().clone();
+    let c_contact_name_text = c_contact_name.read().clone();
+    let c_contact_detail_text = c_contact_detail.read().clone();
+    let c_source_text = c_source.read().clone();
+    let c_evidence_text = c_evidence.read().clone();
+    let c_account_text = c_account.read().clone();
+    let c_contact_text = c_contact.read().clone();
+    let c_campaign_text = c_campaign.read().clone();
+    let c_brief_text = c_brief.read().clone();
+    let c_due_text = c_due.read().clone();
+    let q_customer_text = q_customer.read().clone();
+    let q_value_text = q_value.read().clone();
+    let q_close_text = q_close.read().clone();
+    let q_reason_text = q_reason.read().clone();
+    let r_owner_text = r_owner.read().clone();
+    let r_due_text = r_due.read().clone();
+    let r_reason_text = r_reason.read().clone();
+    let l_reason_text = l_reason.read().clone();
+    let o_quote_text = o_quote.read().clone();
+    let o_quote_ver_text = o_quote_ver.read().clone();
+    let o_sales_text = o_sales.read().clone();
+    let o_sales_ver_text = o_sales_ver.read().clone();
+    let o_reservation_text = o_reservation.read().clone();
+    let o_property_text = o_property.read().clone();
+    let o_loss_text = o_loss.read().clone();
+    let o_reason_text = o_reason.read().clone();
+    let retry_pl_act = Callback::new(move |_: ()| {
+        let mut cf = pl_c_failed;
+        cf.set(None);
+        let mut af = pl_a_failed;
+        af.set(None);
+        if pl_attempt.read().is_some() {
+            let mut r = plrun;
+            r.restart();
+        }
+    });
+    let on_create_lead = Callback::new(move |_: ()| {
+        if pl_attempt.read().is_some() {
+            return;
+        }
+        let input = match pl_lead_form_input(
+            &c_branch.read().clone(),
+            &c_title.read().clone(),
+            &c_contact_name.read().clone(),
+            &c_contact_detail.read().clone(),
+            &c_source.read().clone(),
+            &c_evidence.read().clone(),
+            &c_account.read().clone(),
+            &c_contact.read().clone(),
+            &c_campaign.read().clone(),
+            &c_brief.read().clone(),
+            &c_due.read().clone(),
+        ) {
+            Ok(held) => held,
+            Err(message) => {
+                let mut f = pl_c_failed;
+                f.set(Some(SalesError::Invalid(message)));
+                return;
+            }
+        };
+        let Some(nonce) = mint_nonce() else {
+            let mut f = pl_c_failed;
+            f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = pl_attempt;
+        a.set(Some(PlAttempt::Create {
+            key: pl_create_key(&nonce),
+            input,
+        }));
+        let mut f = pl_c_failed;
+        f.set(None);
+        let mut m = pl_notice;
+        m.set(None);
+    });
+    let pick_row = Callback::new(move |item: PlRow| {
+        let current = picked_row.read().clone();
+        let mut p = picked_row;
+        if current.as_ref().is_some_and(|held| held.id == item.id) {
+            p.set(None);
+            return;
+        }
+        let mut qc = q_customer;
+        qc.set(item.customer_id.clone().unwrap_or_default());
+        let mut ro = r_owner;
+        ro.set(item.owner_id.clone());
+        let mut rd = r_due;
+        rd.set(item.due_date.clone());
+        p.set(Some(item));
+    });
+    let on_qualify = Callback::new(move |_: ()| {
+        if pl_attempt.read().is_some() {
+            return;
+        }
+        let Some(row) = picked_row.read().clone() else {
+            return;
+        };
+        let input = match pl_qualify_input(
+            &q_customer.read().clone(),
+            &q_value.read().clone(),
+            &q_close.read().clone(),
+            &q_reason.read().clone(),
+        ) {
+            Ok(held) => held,
+            Err(message) => {
+                let mut f = pl_a_failed;
+                f.set(Some(SalesError::Invalid(message)));
+                return;
+            }
+        };
+        let Some(nonce) = mint_nonce() else {
+            let mut f = pl_a_failed;
+            f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = pl_attempt;
+        a.set(Some(PlAttempt::Qualify {
+            key: pl_qualify_key(&row.id, row.version, &nonce),
+            id: row.id.clone(),
+            version: row.version,
+            input,
+        }));
+        let mut f = pl_a_failed;
+        f.set(None);
+        let mut m = pl_notice;
+        m.set(None);
+    });
+    let on_lead_act = Callback::new(move |act: PlLeadAct| {
+        if pl_attempt.read().is_some() {
+            return;
+        }
+        let Some(row) = picked_row.read().clone() else {
+            return;
+        };
+        let (owner, due, reason) = match act {
+            PlLeadAct::Reassign => (
+                r_owner.read().clone(),
+                r_due.read().clone(),
+                r_reason.read().clone(),
+            ),
+            _ => (
+                String::new(),
+                String::new(),
+                l_reason.read().clone(),
+            ),
+        };
+        let input = match pl_lead_change_input(act, &owner, &due, &reason) {
+            Ok(held) => held,
+            Err(message) => {
+                let mut f = pl_a_failed;
+                f.set(Some(SalesError::Invalid(message)));
+                return;
+            }
+        };
+        let Some(nonce) = mint_nonce() else {
+            let mut f = pl_a_failed;
+            f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = pl_attempt;
+        a.set(Some(PlAttempt::Lead {
+            key: pl_lead_act_key(&row.id, act, row.version, &nonce),
+            id: row.id.clone(),
+            version: row.version,
+            input,
+        }));
+        let mut f = pl_a_failed;
+        f.set(None);
+        let mut m = pl_notice;
+        m.set(None);
+    });
+    let on_opp_act = Callback::new(move |act: PlOppAct| {
+        if pl_attempt.read().is_some() {
+            return;
+        }
+        let Some(row) = picked_row.read().clone() else {
+            return;
+        };
+        let Some(opp_version) = row.opportunity_version else {
+            let mut f = pl_a_failed;
+            f.set(Some(SalesError::Invalid(
+                "This lead has no opportunity to update yet.".to_owned(),
+            )));
+            return;
+        };
+        let input = match pl_opp_input(
+            act,
+            &o_quote.read().clone(),
+            &o_quote_ver.read().clone(),
+            &o_sales.read().clone(),
+            &o_sales_ver.read().clone(),
+            &o_reservation.read().clone(),
+            &o_property.read().clone(),
+            &o_loss.read().clone(),
+            &o_reason.read().clone(),
+        ) {
+            Ok(held) => held,
+            Err(message) => {
+                let mut f = pl_a_failed;
+                f.set(Some(SalesError::Invalid(message)));
+                return;
+            }
+        };
+        let Some(nonce) = mint_nonce() else {
+            let mut f = pl_a_failed;
+            f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = pl_attempt;
+        a.set(Some(PlAttempt::Opp {
+            key: pl_opp_act_key(&row.id, act, opp_version, &nonce),
+            id: row.id.clone(),
+            version: opp_version,
+            lead_version: row.version,
+            input,
+        }));
+        let mut f = pl_a_failed;
+        f.set(None);
+        let mut m = pl_notice;
+        m.set(None);
+    });
     rsx! {
         div { class: "sal-root",
             style { "{CSS}" }
@@ -10230,7 +10970,10 @@ pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
                 h2 { class: "sal-h2", "Sales pipeline" }
                 p { class: "sal-hint", "Open leads and opportunities for this workspace, newest first. Reading requires a CRM-enabled role; your permission is checked again when the pipeline is loaded." }
                 if can_create {
-                    p { class: "sal-hint", "Your role can also create leads in CRM. Lead detail and qualification live in CRM." }
+                    p { class: "sal-hint", "Your role can also capture and manage leads here. Choose Manage on a row to qualify it or update its opportunity; your permission is checked again when a change is recorded." }
+                }
+                if let Some(text) = &pl_notice_text {
+                    p { class: "sal-notice", role: "status", "{text}" }
                 }
                 label { class: "sal-label",
                     "Search opportunities"
@@ -10286,6 +11029,160 @@ pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
                     p { class: "sal-error", role: "alert", "{message}" }
                 }
             }
+            if can_create {
+                section { class: "sal-card", aria_label: "Capture lead",
+                    h2 { class: "sal-h2", "Capture lead" }
+                    p { class: "sal-hint", "A new lead is assigned to you. Branch, account, contact and campaign ids come from your workspace records; leave the optional links empty for a new prospect." }
+                    label { class: "sal-label",
+                        "Branch ID"
+                        input {
+                            class: "sal-input",
+                            value: "{c_branch_text}",
+                            aria_label: "Lead branch",
+                            oninput: move |e| {
+                                let mut s = c_branch;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Inquiry title"
+                        input {
+                            class: "sal-input",
+                            value: "{c_title_text}",
+                            aria_label: "Lead title",
+                            oninput: move |e| {
+                                let mut s = c_title;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Contact name"
+                        input {
+                            class: "sal-input",
+                            value: "{c_contact_name_text}",
+                            aria_label: "Lead contact name",
+                            oninput: move |e| {
+                                let mut s = c_contact_name;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Contact details and requested channel"
+                        input {
+                            class: "sal-input",
+                            value: "{c_contact_detail_text}",
+                            aria_label: "Lead contact detail",
+                            oninput: move |e| {
+                                let mut s = c_contact_detail;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Inquiry source"
+                        input {
+                            class: "sal-input",
+                            value: "{c_source_text}",
+                            aria_label: "Lead source",
+                            oninput: move |e| {
+                                let mut s = c_source;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Source evidence (optional)"
+                        input {
+                            class: "sal-input",
+                            value: "{c_evidence_text}",
+                            aria_label: "Lead source evidence",
+                            oninput: move |e| {
+                                let mut s = c_evidence;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Existing account ID (optional)"
+                        input {
+                            class: "sal-input",
+                            value: "{c_account_text}",
+                            aria_label: "Lead account ID",
+                            oninput: move |e| {
+                                let mut s = c_account;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Existing contact ID (optional)"
+                        input {
+                            class: "sal-input",
+                            value: "{c_contact_text}",
+                            aria_label: "Lead contact ID",
+                            oninput: move |e| {
+                                let mut s = c_contact;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Campaign ID (optional)"
+                        input {
+                            class: "sal-input",
+                            value: "{c_campaign_text}",
+                            aria_label: "Lead campaign ID",
+                            oninput: move |e| {
+                                let mut s = c_campaign;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Customer needs and conditions"
+                        input {
+                            class: "sal-input",
+                            value: "{c_brief_text}",
+                            aria_label: "Lead brief",
+                            oninput: move |e| {
+                                let mut s = c_brief;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Follow-up due date"
+                        input {
+                            class: "sal-input",
+                            value: "{c_due_text}",
+                            r#type: "date",
+                            aria_label: "Lead due date",
+                            oninput: move |e| {
+                                let mut s = c_due;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    div { class: "sal-action-row",
+                        button {
+                            class: "sal-btn",
+                            disabled: pl_busy,
+                            aria_label: "Create lead",
+                            onclick: move |_| on_create_lead.call(()),
+                            "Create lead assigned to me"
+                        }
+                    }
+                    if pl_busy {
+                        p { class: "sal-muted", role: "status", "Working…" }
+                    }
+                    if let Some(error) = &pl_c_error {
+                        { fail_block(error, retry_pl_act) }
+                    }
+                }
+            }
             section { class: "sal-card", aria_label: "Sales pipeline results",
                 if waiting {
                     p { class: "sal-muted", "Loading…" }
@@ -10317,7 +11214,7 @@ pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
                         }
                     }
                     div { class: "sal-rows",
-                        for row in rows.iter() {
+                        for (item, row) in displays.into_iter() {
                             div {
                                 key: "{row.id}",
                                 class: "sal-line",
@@ -10326,6 +11223,344 @@ pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
                                     span { class: "sal-row-sub", "{row.sub}" }
                                 }
                                 span { class: "sal-row-amount", "{row.amount}" }
+                                if can_sales {
+                                    button {
+                                        class: "sal-btn sal-btn-ghost",
+                                        aria_label: "Manage lead {row.title}",
+                                        onclick: move |_| pick_row.call(item.clone()),
+                                        "Manage"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(held_row) = &picked {
+                        if can_sales {
+                            section { class: "sal-actions", aria_label: "Lead actions",
+                                h3 { class: "sal-h3", "Lead actions" }
+                                p { class: "sal-hint", "Changes use the version shown when this list loaded. If someone changed this lead or opportunity after you opened it, ERPX keeps their work and asks you to reload. Reassignment, reopening and reservation wins need extra permission; it is checked again when the change is recorded." }
+                                if pl_open_lead(held_row) {
+                                    label { class: "sal-label",
+                                        "Reviewed customer ID"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{q_customer_text}",
+                                            aria_label: "Qualify customer",
+                                            oninput: move |e| {
+                                                let mut s = q_customer;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Expected net value"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{q_value_text}",
+                                            inputmode: "decimal",
+                                            aria_label: "Expected value",
+                                            oninput: move |e| {
+                                                let mut s = q_value;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Expected close date"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{q_close_text}",
+                                            r#type: "date",
+                                            aria_label: "Close date",
+                                            oninput: move |e| {
+                                                let mut s = q_close;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Qualification reason"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{q_reason_text}",
+                                            aria_label: "Qualification reason",
+                                            oninput: move |e| {
+                                                let mut s = q_reason;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    div { class: "sal-action-row",
+                                        button {
+                                            class: "sal-btn",
+                                            disabled: pl_busy,
+                                            aria_label: "Qualify lead",
+                                            onclick: move |_| on_qualify.call(()),
+                                            "Qualify and create opportunity"
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Disqualify reason"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{l_reason_text}",
+                                            aria_label: "Disqualify reason",
+                                            oninput: move |e| {
+                                                let mut s = l_reason;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    div { class: "sal-action-row",
+                                        button {
+                                            class: "sal-btn sal-btn-ghost",
+                                            disabled: pl_busy,
+                                            aria_label: "Disqualify lead",
+                                            onclick: move |_| on_lead_act.call(PlLeadAct::Disqualify),
+                                            "Disqualify lead"
+                                        }
+                                    }
+                                }
+                                if pl_can_reassign(held_row) {
+                                    label { class: "sal-label",
+                                        "New owner ID"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{r_owner_text}",
+                                            aria_label: "New lead owner",
+                                            oninput: move |e| {
+                                                let mut s = r_owner;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Follow-up due date"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{r_due_text}",
+                                            r#type: "date",
+                                            aria_label: "Reassign due date",
+                                            oninput: move |e| {
+                                                let mut s = r_due;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Reassignment reason"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{r_reason_text}",
+                                            aria_label: "Reassignment reason",
+                                            oninput: move |e| {
+                                                let mut s = r_reason;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    div { class: "sal-action-row",
+                                        button {
+                                            class: "sal-btn sal-btn-ghost",
+                                            disabled: pl_busy,
+                                            aria_label: "Reassign lead",
+                                            onclick: move |_| on_lead_act.call(PlLeadAct::Reassign),
+                                            "Record reassignment"
+                                        }
+                                    }
+                                }
+                                if pl_can_reopen_lead(held_row) {
+                                    label { class: "sal-label",
+                                        "Reopen reason"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{l_reason_text}",
+                                            aria_label: "Reopen lead reason",
+                                            oninput: move |e| {
+                                                let mut s = l_reason;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    div { class: "sal-action-row",
+                                        button {
+                                            class: "sal-btn",
+                                            disabled: pl_busy,
+                                            aria_label: "Reopen lead",
+                                            onclick: move |_| on_lead_act.call(PlLeadAct::Reopen),
+                                            "Reopen with reason"
+                                        }
+                                    }
+                                }
+                                if pl_can_move_opp(held_row) {
+                                    label { class: "sal-label",
+                                        "Approved quotation ID"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{o_quote_text}",
+                                            aria_label: "Linked quotation ID",
+                                            oninput: move |e| {
+                                                let mut s = o_quote;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Quotation version"
+                                        input {
+                                            class: "sal-input sal-res-qty",
+                                            value: "{o_quote_ver_text}",
+                                            inputmode: "numeric",
+                                            aria_label: "Linked quotation version",
+                                            oninput: move |e| {
+                                                let mut s = o_quote_ver;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Confirmed sales order ID"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{o_sales_text}",
+                                            aria_label: "Winning sales order ID",
+                                            oninput: move |e| {
+                                                let mut s = o_sales;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Sales order version"
+                                        input {
+                                            class: "sal-input sal-res-qty",
+                                            value: "{o_sales_ver_text}",
+                                            inputmode: "numeric",
+                                            aria_label: "Winning sales order version",
+                                            oninput: move |e| {
+                                                let mut s = o_sales_ver;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Confirmed reservation ID"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{o_reservation_text}",
+                                            aria_label: "Winning reservation ID",
+                                            oninput: move |e| {
+                                                let mut s = o_reservation;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Property ID"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{o_property_text}",
+                                            aria_label: "Winning property ID",
+                                            oninput: move |e| {
+                                                let mut s = o_property;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Loss reason"
+                                        select {
+                                            class: "sal-input",
+                                            value: "{o_loss_text}",
+                                            aria_label: "Opportunity loss reason",
+                                            onchange: move |e| {
+                                                let mut s = o_loss;
+                                                s.set(e.value());
+                                            },
+                                            for loss in PL_LOSS_REASONS.iter() {
+                                                option { key: "{loss}", value: "{loss}", "{pl_loss_text(loss)}" }
+                                            }
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Opportunity reason"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{o_reason_text}",
+                                            aria_label: "Opportunity reason",
+                                            oninput: move |e| {
+                                                let mut s = o_reason;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    div { class: "sal-action-row",
+                                        button {
+                                            class: "sal-btn",
+                                            disabled: pl_busy,
+                                            aria_label: "{pl_act_text(PlOppAct::LinkQuote)}",
+                                            onclick: move |_| on_opp_act.call(PlOppAct::LinkQuote),
+                                            "{pl_act_text(PlOppAct::LinkQuote)}"
+                                        }
+                                        button {
+                                            class: "sal-btn sal-btn-ghost",
+                                            disabled: pl_busy,
+                                            aria_label: "{pl_act_text(PlOppAct::Negotiate)}",
+                                            onclick: move |_| on_opp_act.call(PlOppAct::Negotiate),
+                                            "{pl_act_text(PlOppAct::Negotiate)}"
+                                        }
+                                        button {
+                                            class: "sal-btn",
+                                            disabled: pl_busy,
+                                            aria_label: "{pl_act_text(PlOppAct::Win)}",
+                                            onclick: move |_| on_opp_act.call(PlOppAct::Win),
+                                            "{pl_act_text(PlOppAct::Win)}"
+                                        }
+                                        button {
+                                            class: "sal-btn sal-btn-ghost",
+                                            disabled: pl_busy,
+                                            aria_label: "{pl_act_text(PlOppAct::Lose)}",
+                                            onclick: move |_| on_opp_act.call(PlOppAct::Lose),
+                                            "{pl_act_text(PlOppAct::Lose)}"
+                                        }
+                                        button {
+                                            class: "sal-btn sal-btn-ghost",
+                                            disabled: pl_busy,
+                                            aria_label: "{pl_act_text(PlOppAct::WinPms)}",
+                                            onclick: move |_| on_opp_act.call(PlOppAct::WinPms),
+                                            "{pl_act_text(PlOppAct::WinPms)}"
+                                        }
+                                    }
+                                }
+                                if pl_can_reopen_opp(held_row) {
+                                    label { class: "sal-label",
+                                        "Opportunity reopen reason"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{o_reason_text}",
+                                            aria_label: "Reopen opportunity reason",
+                                            oninput: move |e| {
+                                                let mut s = o_reason;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    div { class: "sal-action-row",
+                                        button {
+                                            class: "sal-btn",
+                                            disabled: pl_busy,
+                                            aria_label: "{pl_act_text(PlOppAct::Reopen)}",
+                                            onclick: move |_| on_opp_act.call(PlOppAct::Reopen),
+                                            "{pl_act_text(PlOppAct::Reopen)}"
+                                        }
+                                    }
+                                }
+                                if pl_busy {
+                                    p { class: "sal-muted", role: "status", "Working…" }
+                                }
+                                if let Some(error) = &pl_a_error {
+                                    { fail_block(error, retry_pl_act) }
+                                }
                             }
                         }
                     }
@@ -14496,5 +15731,354 @@ mod dl_screen_tests {
         assert!(key.starts_with("sales-deliver-"));
         assert!(key.len() <= 200, "key too long: {}", key.len());
         assert_ne!(dl_key("o1", 2, "abc123"), dl_key("o1", 3, "abc123"));
+    }
+}
+
+#[cfg(test)]
+mod pl_write_screen_tests {
+    use super::*;
+
+    fn row(status: &str, stage: Option<&str>) -> PlRow {
+        PlRow {
+            id: "lead-1".to_owned(),
+            company_id: "co-1".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            department_id: None,
+            title: "Office installation".to_owned(),
+            contact_name: "Synthetic contact".to_owned(),
+            status: status.to_owned(),
+            stage: stage.map(str::to_owned),
+            opportunity_id: stage.map(|_| "opp-1".to_owned()),
+            expected_minor: None,
+            currency: None,
+            close_date: None,
+            due_date: "2026-11-20".to_owned(),
+            owner_id: "user-1".to_owned(),
+            owner_name: Some("Owner One".to_owned()),
+            customer_id: Some("customer-1".to_owned()),
+            customer_name: Some("Customer".to_owned()),
+            version: 2,
+            opportunity_version: stage.map(|_| 4),
+            updated_at: 1_700_000_000_000,
+        }
+    }
+
+    #[test]
+    fn pl_lead_form_builds_and_rejects() {
+        let built = pl_lead_form_input(
+            " branch-1 ",
+            "Office installation",
+            "Synthetic contact",
+            "contact@example.test",
+            "referral",
+            "",
+            "",
+            "",
+            "",
+            "Install office",
+            "2026-11-20",
+        )
+        .expect("valid lead form");
+        assert_eq!(built.branch_id, "branch-1");
+        assert_eq!(built.account_id, None);
+        assert_eq!(built.contact_id, None);
+        assert_eq!(built.source_evidence, None);
+        assert_eq!(built.source_kind, None);
+        for (title, contact, account, contact_id) in [
+            ("ab", "Synthetic contact", "", ""),
+            ("Office installation", "x", "", ""),
+            ("Office installation", "Synthetic contact", "", "contact-1"),
+        ] {
+            assert!(
+                pl_lead_form_input(
+                    "branch-1",
+                    title,
+                    contact,
+                    "contact@example.test",
+                    "referral",
+                    "",
+                    account,
+                    contact_id,
+                    "",
+                    "Install office",
+                    "2026-11-20",
+                )
+                .is_err(),
+                "must reject title={title:?} contact={contact:?} account={account:?} contact_id={contact_id:?}"
+            );
+        }
+        assert!(pl_lead_form_input(
+            "branch-1",
+            "Office installation",
+            "Synthetic contact",
+            "contact@example.test",
+            "referral",
+            "ok",
+            "",
+            "",
+            "",
+            "Install office",
+            "2026-11-20",
+        )
+        .is_err());
+        assert!(pl_lead_form_input(
+            "branch-1",
+            "Office installation",
+            "Synthetic contact",
+            "contact@example.test",
+            "referral",
+            "",
+            "",
+            "",
+            "",
+            "Install office",
+            "2026-02-30",
+        )
+        .is_err());
+        let linked = pl_lead_form_input(
+            "branch-1",
+            "Office installation",
+            "Synthetic contact",
+            "contact@example.test",
+            "referral",
+            "Partner introduction",
+            "account-9",
+            "contact-9",
+            "campaign-3",
+            "Install office",
+            "2026-11-20",
+        )
+        .expect("linked lead form");
+        assert_eq!(linked.account_id.as_deref(), Some("account-9"));
+        assert_eq!(linked.contact_id.as_deref(), Some("contact-9"));
+        assert_eq!(linked.campaign_id.as_deref(), Some("campaign-3"));
+        assert_eq!(linked.source_evidence.as_deref(), Some("Partner introduction"));
+    }
+
+    #[test]
+    fn pl_qualify_and_lead_change_inputs_validate() {
+        let built = pl_qualify_input("customer-1", "1000.00", "2026-11-30", "Reviewed customer")
+            .expect("valid qualify");
+        assert_eq!(built.expected_value, "1000.00");
+        for value in ["", "1.005", ".5", "1000.", "12a", "-5", "1234567890123", "1,000.00"] {
+            assert!(
+                pl_qualify_input("customer-1", value, "2026-11-30", "Reviewed customer").is_err(),
+                "must reject value {value:?}"
+            );
+        }
+        assert!(pl_qualify_input("customer-1", "1000", "2026-11-30", "Reviewed customer").is_ok());
+        assert!(pl_qualify_input("customer-1", "1000", "2026-11-30", "no").is_err());
+        assert!(pl_qualify_input("", "1000", "2026-11-30", "Reviewed customer").is_err());
+        let reassign = pl_lead_change_input(
+            PlLeadAct::Reassign,
+            "user-2",
+            "2026-12-01",
+            "Owner on leave",
+        )
+        .expect("valid reassign");
+        assert_eq!(reassign.owner_id.as_deref(), Some("user-2"));
+        assert_eq!(reassign.due_date.as_deref(), Some("2026-12-01"));
+        assert!(
+            pl_lead_change_input(PlLeadAct::Reassign, "", "2026-12-01", "Owner on leave")
+                .is_err()
+        );
+        assert!(
+            pl_lead_change_input(PlLeadAct::Reassign, "user-2", "2026-13-01", "Owner on leave")
+                .is_err()
+        );
+        let disqualify =
+            pl_lead_change_input(PlLeadAct::Disqualify, "", "", "Not a fit").expect("disqualify");
+        assert_eq!(disqualify.owner_id, None);
+        assert!(pl_lead_change_input(PlLeadAct::Reopen, "", "", "ab").is_err());
+    }
+
+    #[test]
+    fn pl_opp_input_validates_per_action() {
+        let link = pl_opp_input(
+            PlOppAct::LinkQuote,
+            "quote-1",
+            "3",
+            "",
+            "",
+            "",
+            "",
+            "price",
+            "Quotation approved",
+        )
+        .expect("valid link");
+        assert_eq!(link.quote_version, Some(3));
+        assert_eq!(link.loss_reason, None);
+        assert!(pl_opp_input(
+            PlOppAct::LinkQuote,
+            "quote-1",
+            "0",
+            "",
+            "",
+            "",
+            "",
+            "price",
+            "Quotation approved",
+        )
+        .is_err());
+        assert!(pl_opp_input(
+            PlOppAct::Win,
+            "",
+            "",
+            "",
+            "2",
+            "",
+            "",
+            "price",
+            "Order confirmed",
+        )
+        .is_err());
+        let win_pms = pl_opp_input(
+            PlOppAct::WinPms,
+            "",
+            "",
+            "",
+            "",
+            "reservation-1",
+            "property-1",
+            "price",
+            "Stay confirmed",
+        )
+        .expect("valid win-pms");
+        assert_eq!(win_pms.reservation_id.as_deref(), Some("reservation-1"));
+        assert!(pl_opp_input(
+            PlOppAct::WinPms,
+            "",
+            "",
+            "",
+            "",
+            "reservation-1",
+            "",
+            "price",
+            "Stay confirmed",
+        )
+        .is_err());
+        let lose = pl_opp_input(
+            PlOppAct::Lose,
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "competitor",
+            "Budget cut",
+        )
+        .expect("valid lose");
+        assert_eq!(lose.loss_reason.as_deref(), Some("competitor"));
+        assert!(pl_opp_input(
+            PlOppAct::Lose,
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "weather",
+            "Budget cut",
+        )
+        .is_err());
+        assert!(pl_opp_input(
+            PlOppAct::Negotiate,
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "In talks",
+        )
+        .is_ok());
+        assert!(pl_opp_input(
+            PlOppAct::Reopen,
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "no",
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn pl_gates_follow_row_state() {
+        let open = row("open", None);
+        assert!(pl_open_lead(&open));
+        assert!(pl_can_reassign(&open));
+        assert!(!pl_can_reopen_lead(&open));
+        assert!(!pl_can_move_opp(&open));
+        assert!(!pl_can_reopen_opp(&open));
+        let discovery = row("qualified", Some("discovery"));
+        assert!(!pl_open_lead(&discovery));
+        assert!(pl_can_move_opp(&discovery));
+        assert!(pl_can_reassign(&discovery));
+        let negotiation = row("qualified", Some("negotiation"));
+        assert!(pl_can_move_opp(&negotiation));
+        let won = row("qualified", Some("won"));
+        assert!(!pl_can_reassign(&won));
+        assert!(!pl_can_move_opp(&won));
+        assert!(!pl_can_reopen_opp(&won));
+        let lost = row("qualified", Some("lost"));
+        assert!(pl_can_reopen_opp(&lost));
+        assert!(!pl_can_move_opp(&lost));
+        assert!(pl_can_reassign(&lost));
+        let disqualified = row("disqualified", None);
+        assert!(pl_can_reopen_lead(&disqualified));
+        assert!(!pl_can_reassign(&disqualified));
+        assert!(!pl_open_lead(&disqualified));
+    }
+
+    #[test]
+    fn pl_write_keys_are_bounded_and_scoped() {
+        let nonce = "abcdef0123456789abcdef0123456789";
+        let create = pl_create_key(nonce);
+        assert!(create.starts_with("sales-lead-new-"), "{create}");
+        assert!(create.len() <= 180, "{create}");
+        let qualify = pl_qualify_key("lead-1", 2, nonce);
+        assert!(qualify.starts_with("sales-qualify-lead-1-"), "{qualify}");
+        assert_ne!(qualify, pl_qualify_key("lead-1", 3, nonce));
+        let reassign = pl_lead_act_key("lead-1", PlLeadAct::Reassign, 2, nonce);
+        assert_ne!(reassign, pl_lead_act_key("lead-1", PlLeadAct::Disqualify, 2, nonce));
+        let link = pl_opp_act_key("lead-1", PlOppAct::LinkQuote, 4, nonce);
+        assert!(link.starts_with("sales-opp-lead-1-"), "{link}");
+        assert_ne!(link, pl_opp_act_key("lead-1", PlOppAct::Win, 4, nonce));
+        assert_ne!(create, qualify);
+        let long_id = "l".repeat(400);
+        assert!(pl_qualify_key(&long_id, 2, nonce).len() <= 180);
+        assert!(pl_opp_act_key(&long_id, PlOppAct::WinPms, 2, nonce).len() <= 180);
+    }
+
+    #[test]
+    fn pl_done_texts_name_receipts() {
+        let created = PlLeadReceipt {
+            id: "lead-9".to_owned(),
+            version: 1,
+            opportunity_id: None,
+        };
+        assert!(pl_create_done(&created).contains("lead-9"));
+        let qualified = PlLeadReceipt {
+            opportunity_id: Some("opp-9".to_owned()),
+            ..created.clone()
+        };
+        let qualified_text = pl_qualify_done(&qualified);
+        assert!(qualified_text.contains("opp-9"), "{qualified_text}");
+        assert!(pl_lead_done(PlLeadAct::Disqualify, &created).contains("disqualified"));
+        let opp = PlOppReceipt {
+            id: "lead-9".to_owned(),
+            version: 5,
+            lead_version: 3,
+            stage: "proposal".to_owned(),
+        };
+        assert!(pl_opp_done(&opp).contains("proposal"));
+        assert_eq!(pl_act_text(PlOppAct::WinPms), "Record win from reservation");
+        assert_eq!(pl_loss_text("no_response"), "No response");
     }
 }
