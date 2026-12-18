@@ -4,7 +4,8 @@ use dioxus::prelude::*;
 
 use crate::port::{
     BindEvidence, CreateIncident, CreatePortalBinding, CreateSession, CreateSlaPolicy,
-    CreateTicket, EvidenceItem, EvidenceWorkspace, Incident, IncidentChangeInput,
+    CreateTicket, EVIDENCE_MAX_BYTES, EvidenceItem, EvidencePurpose, EvidenceUploadFile,
+    EvidenceWorkspace, Incident, IncidentChangeInput, evidence_media_ok,
     IncidentDetail, IncidentEvent, IncidentPage, IncidentTicketSource, IncidentWorkspace,
     OrderSource,
     PortalBinding, PortalDecisionInput, PortalRespond, PortalWorkspace, RevokeEvidence,
@@ -2067,6 +2068,145 @@ pub fn build_revoke_evidence(
         attachment_id: item.id.clone(),
         reason: reason.trim().to_owned(),
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceStageRequest {
+    pub purpose: EvidencePurpose,
+    pub expected_version: i64,
+    pub filename: String,
+    pub media_type: String,
+    pub bytes_len: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvidenceStageIntent {
+    pub request: EvidenceStageRequest,
+    pub file: EvidenceUploadFile,
+    pub create_key: String,
+    pub reserve_key: String,
+    pub scan_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceStageOutcome {
+    pub set_id: String,
+    pub purpose: EvidencePurpose,
+    pub scan_state: String,
+    pub source_id: String,
+}
+
+pub fn upload_media_type(name: &str, content_type: Option<&str>) -> Option<String> {
+    const MEDIA: [&str; 6] = [
+        "application/pdf",
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/heic",
+        "image/heif",
+    ];
+    if let Some(content_type) = content_type {
+        let lowered = content_type.trim().to_lowercase();
+        if MEDIA.contains(&lowered.as_str()) {
+            return Some(lowered);
+        }
+    }
+    let lowered = name.to_lowercase();
+    if lowered.ends_with(".pdf") {
+        Some("application/pdf".to_owned())
+    } else if lowered.ends_with(".jpg") || lowered.ends_with(".jpeg") {
+        Some("image/jpeg".to_owned())
+    } else if lowered.ends_with(".png") {
+        Some("image/png".to_owned())
+    } else if lowered.ends_with(".webp") {
+        Some("image/webp".to_owned())
+    } else if lowered.ends_with(".heic") {
+        Some("image/heic".to_owned())
+    } else if lowered.ends_with(".heif") {
+        Some("image/heif".to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn build_upload_file(
+    name: &str,
+    content_type: Option<&str>,
+    bytes: Vec<u8>,
+) -> Result<EvidenceUploadFile, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 255 || name.chars().any(char::is_control) {
+        return Err("Select a file with a name of at most 255 characters.".to_owned());
+    }
+    if bytes.is_empty() || bytes.len() as i64 > EVIDENCE_MAX_BYTES {
+        return Err("Select an evidence file between 1 byte and 10 MB.".to_owned());
+    }
+    let media_type = upload_media_type(name, content_type)
+        .ok_or_else(|| "Choose a PDF, JPEG, PNG, WebP, HEIC or HEIF image up to 10 MB.".to_owned())?;
+    Ok(EvidenceUploadFile {
+        name: name.to_owned(),
+        media_type,
+        bytes: Arc::new(bytes),
+    })
+}
+
+pub fn build_evidence_stage(
+    ticket: &Ticket,
+    workspace: &EvidenceWorkspace,
+    purpose_key: &str,
+    file: &EvidenceUploadFile,
+) -> Result<EvidenceStageRequest, String> {
+    evidence_gate(ticket, workspace)?;
+    let purpose = EvidencePurpose::from_key(purpose_key)
+        .ok_or_else(|| "Choose a supported evidence purpose.".to_owned())?;
+    if purpose == EvidencePurpose::CustomerShareable && !workspace.can_share {
+        return Err(
+            "Only a Support manager may stage customer-shareable evidence for this case."
+                .to_owned(),
+        );
+    }
+    let filename = file.name.trim();
+    if filename.is_empty()
+        || filename.chars().count() > 255
+        || filename.chars().any(char::is_control)
+    {
+        return Err("Select a file with a name of at most 255 characters.".to_owned());
+    }
+    if !evidence_media_ok(&file.media_type) {
+        return Err("Choose a PDF, JPEG, PNG, WebP, HEIC or HEIF image up to 10 MB.".to_owned());
+    }
+    if file.bytes.is_empty() || file.len_bytes() > EVIDENCE_MAX_BYTES {
+        return Err("Select an evidence file between 1 byte and 10 MB.".to_owned());
+    }
+    Ok(EvidenceStageRequest {
+        purpose,
+        expected_version: ticket.version,
+        filename: filename.to_owned(),
+        media_type: file.media_type.trim().to_owned(),
+        bytes_len: file.len_bytes(),
+    })
+}
+
+pub fn same_evidence_stage(a: &EvidenceStageIntent, b: &EvidenceStageIntent) -> bool {
+    a.request == b.request && a.file == b.file
+}
+
+pub fn staged_scan_ready(state: &str) -> bool {
+    state == "available"
+}
+
+pub fn evidence_stage_message(outcome: &EvidenceStageOutcome) -> String {
+    if staged_scan_ready(&outcome.scan_state) {
+        format!(
+            "File scanned and ready. File set {} is entered below for binding.",
+            outcome.set_id
+        )
+    } else {
+        format!(
+            "File uploaded. Scan state: {}. It can be bound only after the scan passes.",
+            outcome.scan_state
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4527,6 +4667,90 @@ fn evidence_panel(
             }
         }
     });
+    let mut stage_purpose = use_signal(|| "internal_evidence".to_owned());
+    let mut stage_picked = use_signal(|| None::<dioxus::html::FileData>);
+    let mut stage_file = use_signal(|| None::<EvidenceUploadFile>);
+    let mut stage_pick_error = use_signal(|| None::<String>);
+    let mut stage_intent = use_signal(|| None::<EvidenceStageIntent>);
+    let mut stage_seq = use_signal(|| 0u64);
+    let mut stage_validation = use_signal(|| None::<String>);
+    let mut stage_applied = use_signal(String::new);
+    let stage_read = use_resource(move || {
+        let picked = stage_picked;
+        async move {
+            match picked.read().clone() {
+                Some(data) => {
+                    let name = data.name();
+                    let content_type = data.content_type();
+                    match data.read_bytes().await {
+                        Ok(bytes) => match build_upload_file(
+                            &name,
+                            content_type.as_deref(),
+                            bytes.to_vec(),
+                        ) {
+                            Ok(file) => Ok(Some(file)),
+                            Err(message) => Err(message),
+                        },
+                        Err(_) => Err("The selected file could not be read.".to_owned()),
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let fourth = port.clone();
+    let stage_ticket = detail.ticket.id.clone();
+    let stage_submit = use_resource(move || {
+        let p = fourth.clone();
+        let stage_ticket = stage_ticket.clone();
+        async move {
+            match stage_intent.read().clone() {
+                Some(intent) => {
+                    let outcome = async {
+                        let set = p
+                            .create_evidence_set_with_key(
+                                &stage_ticket,
+                                &intent.request.purpose,
+                                intent.request.expected_version,
+                                &intent.create_key,
+                            )
+                            .await?;
+                        let reservation = p
+                            .reserve_evidence_file_with_key(
+                                &set.id,
+                                &intent.file.name,
+                                &intent.file.media_type,
+                                intent.file.len_bytes(),
+                                &intent.reserve_key,
+                            )
+                            .await?;
+                        p.upload_evidence_file(
+                            &set.id,
+                            &reservation,
+                            &intent.file.media_type,
+                            &intent.file.bytes,
+                        )
+                        .await?;
+                        let scan = p
+                            .scan_evidence_upload_with_key(
+                                &reservation.upload_intent_id,
+                                &intent.scan_key,
+                            )
+                            .await?;
+                        Ok::<EvidenceStageOutcome, SupportError>(EvidenceStageOutcome {
+                            set_id: set.id,
+                            purpose: intent.request.purpose,
+                            scan_state: scan.state,
+                            source_id: scan.source_id,
+                        })
+                    }
+                    .await;
+                    outcome.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
     let got_load = load.read();
     let (load_error, workspace) = match view((*got_load).as_ref()) {
         View::Ready(found) => (None, Some(found.clone())),
@@ -4579,6 +4803,75 @@ fn evidence_panel(
             refresh_for_revoke.call(());
         }
     });
+    let got_stage = stage_submit.read();
+    let (stage_outcome, stage_error) =
+        match ((*got_stage).as_ref(), stage_intent.read().clone()) {
+            (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+            (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        };
+    let stage_submitting = stage_intent.read().is_some() && (*got_stage).is_none();
+    let stage_uncertain = matches!(&stage_error, Some(SupportError::Unavailable(_)));
+    let refresh_for_stage = on_refresh.clone();
+    let retry_stage = Callback::new(move |_: ()| {
+        stage_validation.set(None);
+        if stage_uncertain {
+            let mut s = stage_submit;
+            s.restart();
+        } else {
+            stage_intent.set(None);
+            let mut s = stage_submit;
+            s.restart();
+            refresh_for_stage.call(());
+        }
+    });
+    {
+        let outcome_now = stage_outcome.clone();
+        let intent_now = stage_intent.read().clone();
+        use_effect(move || {
+            let Some(outcome) = outcome_now.clone() else {
+                return;
+            };
+            if !staged_scan_ready(&outcome.scan_state) {
+                return;
+            }
+            let stamp = match &intent_now {
+                Some(intent) => format!(
+                    "{}:{}:{}:{}",
+                    intent.create_key,
+                    intent.request.purpose.as_str(),
+                    intent.file.name,
+                    intent.file.len_bytes()
+                ),
+                None => return,
+            };
+            if stage_applied.read().clone() != stamp {
+                stage_applied.set(stamp);
+                set_id.set(outcome.set_id.clone());
+            }
+        });
+    }
+    {
+        let read_outcome = (*stage_read.read()).clone();
+        use_effect(move || {
+            match read_outcome.clone() {
+                Some(Ok(Some(file))) => {
+                    if stage_file.read().as_ref() != Some(&file) {
+                        stage_file.set(Some(file));
+                    }
+                    if stage_pick_error.read().is_some() {
+                        stage_pick_error.set(None);
+                    }
+                }
+                Some(Err(message)) => {
+                    if stage_pick_error.read().as_deref() != Some(message.as_str()) {
+                        stage_pick_error.set(Some(message.clone()));
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
     let retry_load = Callback::new(move |_: ()| {
         let mut r = load;
         r.restart();
@@ -4597,6 +4890,15 @@ fn evidence_panel(
                 .collect()
         })
         .unwrap_or_default();
+    let stage_purpose_now = stage_purpose.read().clone();
+    let stage_file_now = stage_file.read().clone();
+    let stage_pick_error_now = stage_pick_error.read().clone();
+    let stage_validation_now = stage_validation.read().clone();
+    let stage_outcome_done = stage_outcome.clone();
+    let stage_uploads_ready = port.evidence_upload_available();
+    let stage_can_share = workspace
+        .as_ref()
+        .is_some_and(|found| found.can_share);
     let set_now = set_id.read().clone();
     let bind_reason_now = bind_reason.read().clone();
     let bind_validation_now = bind_validation.read().clone();
@@ -4606,7 +4908,9 @@ fn evidence_panel(
     let bind_receipt_done = bind_receipt.clone();
     let revoke_receipt_done = revoke_receipt.clone();
     let detail_for_bind = detail.clone();
+    let detail_for_stage = detail.clone();
     let detail_for_revoke = detail.clone();
+    let workspace_for_stage = workspace.clone();
     let workspace_for_bind = workspace.clone();
     let workspace_for_revoke = workspace.clone();
     let withdrawable_for_revoke = withdrawable.clone();
@@ -4641,6 +4945,149 @@ fn evidence_panel(
             if ready_now {
                 if let Some(message) = workspace.as_ref().and_then(evidence_share_message) {
                     p { class: "sup-muted", role: "status", "{message}" }
+                }
+                p { class: "sup-empty-title", "Prepare evidence files" }
+                if stage_uploads_ready {
+                    label { class: "sup-form-label", for: "sup-evidence-purpose",
+                        "File audience to review"
+                        select {
+                            id: "sup-evidence-purpose",
+                            class: "sup-input",
+                            value: "{stage_purpose_now}",
+                            onchange: move |event| {
+                                stage_purpose.set(event.value());
+                                stage_picked.set(None);
+                                stage_file.set(None);
+                                stage_pick_error.set(None);
+                                stage_intent.set(None);
+                                stage_validation.set(None);
+                                stage_applied.set(String::new());
+                            },
+                            option { value: "internal_evidence", "Internal Support only" }
+                            option {
+                                value: "customer_shareable",
+                                disabled: !stage_can_share,
+                                "Customer-shareable files"
+                            }
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-evidence-file",
+                        "Photo or document (PDF or image, up to 10 MB)"
+                        input {
+                            id: "sup-evidence-file",
+                            class: "sup-input",
+                            r#type: "file",
+                            accept: ".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif",
+                            disabled: stage_submitting,
+                            onchange: move |event| {
+                                if let Some(data) = event.files().into_iter().next() {
+                                    stage_picked.set(Some(data));
+                                    let mut read = stage_read;
+                                    read.restart();
+                                }
+                            },
+                        }
+                    }
+                    if let Some(file) = &stage_file_now {
+                        p { class: "sup-muted", "{file.name} · {file.bytes.len()} bytes" }
+                    }
+                    if let Some(message) = &stage_pick_error_now {
+                        p { class: "sup-error", role: "alert", "{message}" }
+                    }
+                    if let Some(message) = &stage_validation_now {
+                        p { class: "sup-error", role: "alert", "{message}" }
+                    }
+                    if stage_uncertain {
+                        {outcome_unknown_block()}
+                    }
+                    if let Some(error) = &stage_error {
+                        {fail_block(error, retry_stage)}
+                    }
+                    if let Some(done) = &stage_outcome_done {
+                        p { class: "sup-muted", role: "status", "{evidence_stage_message(done)}" }
+                    }
+                    if stage_outcome_done
+                        .as_ref()
+                        .map_or(true, |done| !staged_scan_ready(&done.scan_state))
+                    {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: stage_submitting || stage_file_now.is_none(),
+                            onclick: move |_| {
+                                let Some(found) = &workspace_for_stage else {
+                                    return;
+                                };
+                                let Some(file) = stage_file.read().clone() else {
+                                    return;
+                                };
+                                match build_evidence_stage(
+                                    &detail_for_stage.ticket,
+                                    found,
+                                    &stage_purpose.read(),
+                                    &file,
+                                ) {
+                                    Ok(request) => {
+                                        stage_validation.set(None);
+                                        let candidate = EvidenceStageIntent {
+                                            request: request.clone(),
+                                            file: file.clone(),
+                                            create_key: String::new(),
+                                            reserve_key: String::new(),
+                                            scan_key: String::new(),
+                                        };
+                                        let held = stage_intent.read().clone();
+                                        match held {
+                                            Some(prev)
+                                                if stage_uncertain
+                                                    && same_evidence_stage(&candidate, &prev) =>
+                                            {
+                                                stage_intent.set(Some(prev));
+                                            }
+                                            Some(prev)
+                                                if stage_uncertain
+                                                    && !same_evidence_stage(&candidate, &prev) =>
+                                            {
+                                                stage_validation.set(Some(
+                                                    EDIT_AFTER_UNCERTAIN.to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            _ => {
+                                                let seq = stage_seq.read().saturating_add(1);
+                                                stage_seq.set(seq);
+                                                let Some(create_key) = mint("evidence-create", seq) else {
+                                                    stage_validation.set(Some(ENTROPY_ERROR.to_owned()));
+                                                    return;
+                                                };
+                                                let Some(reserve_key) = mint("evidence-reserve", seq) else {
+                                                    stage_validation.set(Some(ENTROPY_ERROR.to_owned()));
+                                                    return;
+                                                };
+                                                let Some(scan_key) = mint("evidence-scan", seq) else {
+                                                    stage_validation.set(Some(ENTROPY_ERROR.to_owned()));
+                                                    return;
+                                                };
+                                                stage_intent.set(Some(EvidenceStageIntent {
+                                                    request,
+                                                    file,
+                                                    create_key,
+                                                    reserve_key,
+                                                    scan_key,
+                                                }));
+                                            }
+                                        }
+                                        let mut s = stage_submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => stage_validation.set(Some(message)),
+                                }
+                            },
+                            if stage_submitting { "Preparing…" } else { "Prepare evidence file" }
+                        }
+                    }
+                } else {
+                    p { class: "sup-muted", "Preparing evidence files is not available in this workspace. Enter a reviewed file set ID below." }
                 }
                 label { class: "sup-form-label", for: "sup-evidence-set",
                     "Reviewed file set"
@@ -9328,5 +9775,168 @@ mod tests {
         let mut stale_session = session.clone();
         stale_session.ticket_version = 3;
         assert!(!same_session_create(&session, &stale_session));
+    }
+
+    fn stage_ticket(status: &str, managed: bool) -> Ticket {
+        Ticket {
+            id: "t1".to_owned(),
+            title: "Printer down".to_owned(),
+            issue: "Branch printer is down".to_owned(),
+            status: status.to_owned(),
+            due_date: "2026-12-21".to_owned(),
+            owner_id: "u7".to_owned(),
+            owner_name: "Ann".to_owned(),
+            customer_name: "Acme".to_owned(),
+            order_number: "SO-1".to_owned(),
+            resolution: String::new(),
+            source_kind: "general".to_owned(),
+            version: 4,
+            managed,
+        }
+    }
+
+    fn stage_workspace(can_change: bool, can_share: bool) -> EvidenceWorkspace {
+        EvidenceWorkspace {
+            items: Vec::new(),
+            can_change,
+            can_share,
+        }
+    }
+
+    fn stage_file(name: &str, media_type: &str, bytes: &[u8]) -> EvidenceUploadFile {
+        EvidenceUploadFile {
+            name: name.to_owned(),
+            media_type: media_type.to_owned(),
+            bytes: Arc::new(bytes.to_vec()),
+        }
+    }
+
+    #[test]
+    fn evidence_stage_follows_role_and_state_gates() {
+        let ticket = stage_ticket("open", false);
+        let file = stage_file("photo.jpg", "image/jpeg", b"jpeg-bytes");
+        let internal = build_evidence_stage(
+            &ticket,
+            &stage_workspace(true, false),
+            "internal_evidence",
+            &file,
+        )
+        .expect("assigned colleague stages internal evidence");
+        assert_eq!(internal.purpose, EvidencePurpose::Internal);
+        assert_eq!(internal.expected_version, 4);
+        assert_eq!(internal.filename, "photo.jpg");
+        assert_eq!(internal.media_type, "image/jpeg");
+        assert_eq!(internal.bytes_len, 10);
+        assert!(build_evidence_stage(
+            &ticket,
+            &stage_workspace(true, false),
+            "customer_shareable",
+            &file,
+        )
+        .is_err());
+        let shared = build_evidence_stage(
+            &ticket,
+            &stage_workspace(true, true),
+            "customer_shareable",
+            &file,
+        )
+        .expect("manager stages customer-shareable evidence");
+        assert_eq!(shared.purpose, EvidencePurpose::CustomerShareable);
+        assert!(build_evidence_stage(
+            &ticket,
+            &stage_workspace(false, false),
+            "internal_evidence",
+            &file,
+        )
+        .is_err());
+        assert!(build_evidence_stage(
+            &stage_ticket("resolved", false),
+            &stage_workspace(true, true),
+            "internal_evidence",
+            &file,
+        )
+        .is_err());
+        assert!(build_evidence_stage(
+            &stage_ticket("open", true),
+            &stage_workspace(true, true),
+            "internal_evidence",
+            &file,
+        )
+        .is_err());
+        assert!(build_evidence_stage(
+            &ticket,
+            &stage_workspace(true, true),
+            "support_evidence",
+            &file,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn upload_file_builder_matches_server_media_and_size() {
+        let by_name = build_upload_file("scan.pdf", None, b"%PDF-1".to_vec()).expect("pdf");
+        assert_eq!(by_name.media_type, "application/pdf");
+        let by_type =
+            build_upload_file("photo", Some("image/heic"), b"heic-bytes".to_vec()).expect("heic");
+        assert_eq!(by_type.media_type, "image/heic");
+        assert!(build_upload_file("notes.txt", None, b"text".to_vec()).is_err());
+        assert!(build_upload_file("photo.jpg", Some("text/plain"), b"jpeg".to_vec()).is_ok());
+        assert!(build_upload_file("photo.jpg", None, Vec::new()).is_err());
+        assert!(build_upload_file("  ", None, b"x".to_vec()).is_err());
+        assert_eq!(upload_media_type("a.PNG", None).as_deref(), Some("image/png"));
+        assert_eq!(upload_media_type("a.zip", None), None);
+    }
+
+    #[test]
+    fn staged_outcome_ready_only_after_scan_passes() {
+        assert!(staged_scan_ready("available"));
+        assert!(!staged_scan_ready("quarantined"));
+        assert!(!staged_scan_ready("malware_rejected"));
+        let ready = EvidenceStageOutcome {
+            set_id: "set-1".to_owned(),
+            purpose: EvidencePurpose::Internal,
+            scan_state: "available".to_owned(),
+            source_id: "source-1".to_owned(),
+        };
+        assert!(evidence_stage_message(&ready).contains("set-1"));
+        let pending = EvidenceStageOutcome {
+            scan_state: "scan_error".to_owned(),
+            ..ready
+        };
+        assert!(evidence_stage_message(&pending).contains("scan_error"));
+    }
+
+    #[test]
+    fn same_stage_intent_tracks_file_and_purpose() {
+        let ticket = stage_ticket("open", false);
+        let workspace = stage_workspace(true, true);
+        let file = stage_file("photo.jpg", "image/jpeg", b"jpeg-bytes");
+        let request =
+            build_evidence_stage(&ticket, &workspace, "internal_evidence", &file).expect("stage");
+        let intent = EvidenceStageIntent {
+            request: request.clone(),
+            file: file.clone(),
+            create_key: "k-create".to_owned(),
+            reserve_key: "k-reserve".to_owned(),
+            scan_key: "k-scan".to_owned(),
+        };
+        let held = EvidenceStageIntent {
+            create_key: "other-create".to_owned(),
+            ..intent.clone()
+        };
+        assert!(same_evidence_stage(&intent, &held));
+        let other_file = EvidenceStageIntent {
+            file: stage_file("photo.jpg", "image/jpeg", b"other-bytes!"),
+            ..intent.clone()
+        };
+        assert!(!same_evidence_stage(&intent, &other_file));
+        let other_request = EvidenceStageIntent {
+            request: EvidenceStageRequest {
+                purpose: EvidencePurpose::CustomerShareable,
+                ..request
+            },
+            ..intent
+        };
+        assert!(!same_evidence_stage(&other_request, &held));
     }
 }

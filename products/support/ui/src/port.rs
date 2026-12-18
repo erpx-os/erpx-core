@@ -272,6 +272,112 @@ pub struct RevokeEvidence {
     pub reason: String,
 }
 
+pub const EVIDENCE_MAX_BYTES: i64 = 10 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceUploadFile {
+    pub name: String,
+    pub media_type: String,
+    pub bytes: std::sync::Arc<Vec<u8>>,
+}
+
+impl EvidenceUploadFile {
+    pub fn len_bytes(&self) -> i64 {
+        self.bytes.len() as i64
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvidencePurpose {
+    Internal,
+    CustomerShareable,
+}
+
+impl EvidencePurpose {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Internal => "internal_evidence",
+            Self::CustomerShareable => "customer_shareable",
+        }
+    }
+
+    pub fn component_ref(&self) -> &'static str {
+        match self {
+            Self::Internal => "support-evidence:internal_evidence",
+            Self::CustomerShareable => "support-evidence:customer_shareable",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim() {
+            "internal_evidence" => Some(Self::Internal),
+            "customer_shareable" => Some(Self::CustomerShareable),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceSetLink {
+    pub id: String,
+    pub source_id: Option<String>,
+    pub filename: String,
+    pub media_type: String,
+    pub bytes: Option<i64>,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub preview_available: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceSet {
+    pub id: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub component_kind: String,
+    pub component_ref: Option<String>,
+    pub purpose_key: String,
+    pub expected_target_version: i64,
+    pub required_count: i64,
+    pub max_files: i64,
+    pub state: String,
+    pub links: Vec<EvidenceSetLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceReservation {
+    pub upload_intent_id: String,
+    pub attachment_link_id: String,
+    pub expires_at: i64,
+    pub replay: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceCompletion {
+    pub upload_intent_id: String,
+    pub attachment_link_id: String,
+    pub attachment_set_id: String,
+    pub source_id: String,
+    pub state: String,
+    pub status: String,
+    pub replay: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceScan {
+    pub source_id: String,
+    pub state: String,
+}
+
+pub trait BytesTransport: Send + Sync {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String>;
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortalTicket {
     pub id: String,
@@ -1308,6 +1414,69 @@ pub trait SupportPort: Send + Sync {
             ))
         })
     }
+    fn create_evidence_set_with_key<'a>(
+        &'a self,
+        _ticket_id: &'a str,
+        _purpose: &'a EvidencePurpose,
+        _expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, EvidenceSet> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "evidence file sets with a held key are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn reserve_evidence_file_with_key<'a>(
+        &'a self,
+        _set_id: &'a str,
+        _filename: &'a str,
+        _media_type: &'a str,
+        _bytes_len: i64,
+        key: &'a str,
+    ) -> Fut<'a, EvidenceReservation> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "evidence file reservations with a held key are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn upload_evidence_file<'a>(
+        &'a self,
+        _set_id: &'a str,
+        _reservation: &'a EvidenceReservation,
+        _media_type: &'a str,
+        _bytes: &'a [u8],
+    ) -> Fut<'a, EvidenceCompletion> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "evidence file uploads are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn scan_evidence_upload_with_key<'a>(
+        &'a self,
+        _upload_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, EvidenceScan> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "evidence file scans with a held key are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn evidence_upload_available(&self) -> bool {
+        false
+    }
     fn service_team_options<'a>(&'a self) -> Fut<'a, ServiceTeamOptions> {
         Box::pin(async move {
             Err(SupportError::Unavailable(
@@ -1365,6 +1534,7 @@ pub struct HttpSupportPort<T: Transport> {
     headers: Vec<(String, String)>,
     context: Option<Context>,
     transport: T,
+    upload_transport: Option<std::sync::Arc<dyn BytesTransport>>,
 }
 
 impl<T: Transport> HttpSupportPort<T> {
@@ -1380,7 +1550,16 @@ impl<T: Transport> HttpSupportPort<T> {
             headers,
             context: None,
             transport,
+            upload_transport: None,
         }
+    }
+
+    pub fn with_upload_transport(
+        mut self,
+        transport: std::sync::Arc<dyn BytesTransport>,
+    ) -> Self {
+        self.upload_transport = Some(transport);
+        self
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
@@ -1429,6 +1608,15 @@ impl<T: Transport> HttpSupportPort<T> {
     fn url(&self, suffix: &str) -> String {
         format!(
             "{}/api/v1/holdings/{}/support{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn staging_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/support-attachments{}",
             self.base,
             escape(&self.slug),
             suffix
@@ -1522,6 +1710,44 @@ impl<T: Transport> HttpSupportPort<T> {
         let reply = self
             .transport
             .post(url, &headers, body)
+            .map_err(SupportError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let message =
+            error_message(&reply.body).unwrap_or_else(|| format!("http {}", reply.status));
+        Err(match reply.status {
+            401 => SupportError::Unauthorized,
+            403 => SupportError::Denied(message),
+            404 => SupportError::NotFound,
+            409 => SupportError::Conflict(message),
+            400 | 422 => SupportError::Invalid(message),
+            _ => SupportError::Unavailable(message),
+        })
+    }
+
+    fn put_bytes_at(
+        &self,
+        url: &str,
+        media_type: &str,
+        body: &[u8],
+    ) -> Result<TransportResponse, SupportError> {
+        if self.slug.is_empty() {
+            return Err(SupportError::Invalid("holding slug is required".into()));
+        }
+        let Some(transport) = &self.upload_transport else {
+            return Err(SupportError::Unavailable(
+                "Evidence uploads are not available in this workspace.".into(),
+            ));
+        };
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
+        headers.push(("content-type".to_owned(), media_type.to_owned()));
+        let reply = transport
+            .put_bytes(url, &headers, body)
             .map_err(SupportError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -2870,6 +3096,255 @@ fn revoke_evidence_body(ticket_id: &str, input: &RevokeEvidence) -> Result<Strin
     .to_string())
 }
 
+fn stage_id_ok(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty()
+        && value.chars().count() <= 180
+        && !value.chars().any(char::is_control)
+        && !value.contains('/')
+        && !value.contains('\\')
+}
+
+fn stage_id_of(row: &Value, key: &str, kind: &str) -> Result<String, SupportError> {
+    let value = req_text(row, key, kind)?;
+    if !stage_id_ok(&value) {
+        return Err(malformed(kind));
+    }
+    Ok(value.trim().to_owned())
+}
+
+fn validate_create_evidence_set(
+    ticket_id: &str,
+    expected_version: i64,
+) -> Result<(), SupportError> {
+    if !stage_id_ok(ticket_id) {
+        return Err(invalid("ticket id is required"));
+    }
+    if !version_ok(expected_version) {
+        return Err(invalid("Reload the ticket before preparing evidence files."));
+    }
+    Ok(())
+}
+
+fn create_evidence_set_body(
+    ticket_id: &str,
+    purpose: &EvidencePurpose,
+    expected_version: i64,
+) -> Result<String, SupportError> {
+    validate_create_evidence_set(ticket_id, expected_version)?;
+    Ok(serde_json::json!({
+        "targetType": "support_ticket",
+        "targetId": ticket_id.trim(),
+        "componentKind": "action",
+        "componentRef": purpose.component_ref(),
+        "purposeKey": purpose.as_str(),
+        "expectedTargetVersion": expected_version,
+    })
+    .to_string())
+}
+
+fn evidence_set_link_of(row: &Value) -> Result<EvidenceSetLink, SupportError> {
+    let source_id = match row.get("sourceId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if stage_id_ok(value) => Some(value.trim().to_owned()),
+        Some(_) => return Err(malformed("evidence file set")),
+    };
+    let source_state = match row.get("sourceState") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if bounded(value, 1, 64) => {
+            Some(value.trim().to_owned())
+        }
+        Some(_) => return Err(malformed("evidence file set")),
+    };
+    let bytes = match row.get("bytes") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(value)) => Some(
+            value
+                .as_i64()
+                .filter(|count| (0..=EVIDENCE_MAX_BYTES).contains(count))
+                .ok_or_else(|| malformed("evidence file set"))?,
+        ),
+        Some(_) => return Err(malformed("evidence file set")),
+    };
+    let preview_available = match row.get("previewAvailable") {
+        Some(Value::Bool(value)) => *value,
+        _ => return Err(malformed("evidence file set")),
+    };
+    Ok(EvidenceSetLink {
+        id: stage_id_of(row, "id", "evidence file set")?,
+        source_id,
+        filename: req_text(row, "filename", "evidence file set")?,
+        media_type: req_text(row, "mediaType", "evidence file set")?,
+        bytes,
+        source_state,
+        link_state: req_text(row, "linkState", "evidence file set")?,
+        preview_available,
+    })
+}
+
+fn evidence_set_of(
+    data: &Value,
+    ticket_id: &str,
+    purpose: &EvidencePurpose,
+    expected_version: i64,
+) -> Result<EvidenceSet, SupportError> {
+    if req_text(data, "targetType", "evidence file set")? != "support_ticket"
+        || stage_id_of(data, "targetId", "evidence file set")? != ticket_id.trim()
+        || req_text(data, "componentKind", "evidence file set")? != "action"
+        || req_text(data, "purposeKey", "evidence file set")? != purpose.as_str()
+    {
+        return Err(malformed("evidence file set"));
+    }
+    let component_ref = match data.get("componentRef") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => return Err(malformed("evidence file set")),
+    };
+    if component_ref.as_deref() != Some(purpose.component_ref()) {
+        return Err(malformed("evidence file set"));
+    }
+    let seen_version = req_num(data, "expectedTargetVersion", "evidence file set")?;
+    if seen_version != expected_version {
+        return Err(malformed("evidence file set"));
+    }
+    let state = req_text(data, "state", "evidence file set")?;
+    if state != "draft" {
+        return Err(malformed("evidence file set"));
+    }
+    let rows = data
+        .get("links")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed("evidence file set"))?;
+    if rows.len() > 100 {
+        return Err(malformed("evidence file set"));
+    }
+    let mut links = Vec::with_capacity(rows.len());
+    for row in rows {
+        links.push(evidence_set_link_of(row)?);
+    }
+    Ok(EvidenceSet {
+        id: stage_id_of(data, "id", "evidence file set")?,
+        target_type: "support_ticket".to_owned(),
+        target_id: ticket_id.trim().to_owned(),
+        component_kind: "action".to_owned(),
+        component_ref,
+        purpose_key: purpose.as_str().to_owned(),
+        expected_target_version: seen_version,
+        required_count: req_num(data, "requiredCount", "evidence file set")?,
+        max_files: req_num(data, "maxFiles", "evidence file set")?,
+        state,
+        links,
+    })
+}
+
+fn validate_reserve_evidence_file(
+    set_id: &str,
+    filename: &str,
+    media_type: &str,
+    bytes_len: i64,
+) -> Result<(), SupportError> {
+    if !stage_id_ok(set_id) {
+        return Err(invalid("evidence file set is required"));
+    }
+    let filename = filename.trim();
+    if filename.is_empty()
+        || filename.chars().count() > 255
+        || filename.chars().any(char::is_control)
+    {
+        return Err(invalid(
+            "Select a file with a name of at most 255 characters.",
+        ));
+    }
+    if !evidence_media_ok(media_type) {
+        return Err(invalid("Choose a supported evidence file."));
+    }
+    if !(1..=EVIDENCE_MAX_BYTES).contains(&bytes_len) {
+        return Err(invalid(
+            "Select an evidence file between 1 byte and 10 MB.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn evidence_media_ok(media_type: &str) -> bool {
+    matches!(
+        media_type.trim(),
+        "image/jpeg" | "image/png" | "image/webp" | "image/heic" | "image/heif" | "application/pdf"
+    )
+}
+
+fn reserve_evidence_file_body(
+    filename: &str,
+    media_type: &str,
+    bytes_len: i64,
+) -> Result<String, SupportError> {
+    Ok(serde_json::json!({
+        "filename": filename.trim(),
+        "mediaType": media_type.trim(),
+        "bytes": bytes_len,
+    })
+    .to_string())
+}
+
+fn evidence_reservation_of(data: &Value) -> Result<EvidenceReservation, SupportError> {
+    let replay = match data.get("replay") {
+        Some(Value::Bool(value)) => *value,
+        _ => return Err(malformed("evidence file reservation")),
+    };
+    Ok(EvidenceReservation {
+        upload_intent_id: stage_id_of(data, "upload_intent_id", "evidence file reservation")?,
+        attachment_link_id: stage_id_of(
+            data,
+            "attachment_link_id",
+            "evidence file reservation",
+        )?,
+        expires_at: req_num(data, "expires_at", "evidence file reservation")?,
+        replay,
+    })
+}
+
+fn evidence_completion_of(
+    data: &Value,
+    reservation: &EvidenceReservation,
+    set_id: &str,
+) -> Result<EvidenceCompletion, SupportError> {
+    let completion = EvidenceCompletion {
+        upload_intent_id: stage_id_of(data, "uploadIntentId", "evidence file upload")?,
+        attachment_link_id: stage_id_of(data, "attachmentLinkId", "evidence file upload")?,
+        attachment_set_id: stage_id_of(data, "attachmentSetId", "evidence file upload")?,
+        source_id: stage_id_of(data, "sourceId", "evidence file upload")?,
+        state: req_text(data, "state", "evidence file upload")?,
+        status: req_text(data, "status", "evidence file upload")?,
+        replay: match data.get("replay") {
+            Some(Value::Bool(value)) => *value,
+            _ => return Err(malformed("evidence file upload")),
+        },
+    };
+    if completion.upload_intent_id != reservation.upload_intent_id
+        || completion.attachment_link_id != reservation.attachment_link_id
+        || completion.attachment_set_id != set_id.trim()
+        || !matches!(
+            completion.status.as_str(),
+            "scan_pending" | "available" | "scan_error" | "malware_rejected" | "destroyed"
+                | "scan_receipt_invalid"
+        )
+    {
+        return Err(malformed("evidence file upload"));
+    }
+    Ok(completion)
+}
+
+fn evidence_scan_of(data: &Value) -> Result<EvidenceScan, SupportError> {
+    let state = req_text(data, "state", "evidence file scan")?;
+    if state.is_empty() || state.chars().count() > 64 {
+        return Err(malformed("evidence file scan"));
+    }
+    Ok(EvidenceScan {
+        source_id: stage_id_of(data, "sourceId", "evidence file scan")?,
+        state,
+    })
+}
+
 fn portal_email_ok(value: &str) -> bool {
     let value = value.trim();
     if value.len() > 254 || value.contains(char::is_whitespace) {
@@ -4041,6 +4516,102 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
         })
     }
 
+    fn create_evidence_set_with_key<'a>(
+        &'a self,
+        ticket_id: &'a str,
+        purpose: &'a EvidencePurpose,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, EvidenceSet> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            let body = create_evidence_set_body(ticket_id, purpose, expected_version)?;
+            let url = self.staging_url("/attachment-sets");
+            let reply = self.post_at(&url, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            evidence_set_of(&data, ticket_id, purpose, expected_version)
+        })
+    }
+    fn reserve_evidence_file_with_key<'a>(
+        &'a self,
+        set_id: &'a str,
+        filename: &'a str,
+        media_type: &'a str,
+        bytes_len: i64,
+        key: &'a str,
+    ) -> Fut<'a, EvidenceReservation> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            validate_reserve_evidence_file(set_id, filename, media_type, bytes_len)?;
+            let body = reserve_evidence_file_body(filename, media_type, bytes_len)?;
+            let url = self.staging_url(&format!(
+                "/attachment-sets/{}/files",
+                escape(set_id.trim())
+            ));
+            let reply = self.post_at(&url, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            evidence_reservation_of(&data)
+        })
+    }
+    fn upload_evidence_file<'a>(
+        &'a self,
+        set_id: &'a str,
+        reservation: &'a EvidenceReservation,
+        media_type: &'a str,
+        bytes: &'a [u8],
+    ) -> Fut<'a, EvidenceCompletion> {
+        Box::pin(async move {
+            if !stage_id_ok(set_id)
+                || !stage_id_ok(&reservation.upload_intent_id)
+                || !stage_id_ok(&reservation.attachment_link_id)
+            {
+                return Err(invalid("evidence file is required"));
+            }
+            if !evidence_media_ok(media_type) {
+                return Err(invalid("Choose a supported evidence file."));
+            }
+            if bytes.is_empty() || bytes.len() as i64 > EVIDENCE_MAX_BYTES {
+                return Err(invalid(
+                    "Select an evidence file between 1 byte and 10 MB.",
+                ));
+            }
+            let url = self.staging_url(&format!(
+                "/uploads/{}/content",
+                escape(reservation.upload_intent_id.trim())
+            ));
+            let reply = self.put_bytes_at(&url, media_type.trim(), bytes)?;
+            let data = data_of(&reply.body)?;
+            evidence_completion_of(&data, reservation, set_id)
+        })
+    }
+    fn scan_evidence_upload_with_key<'a>(
+        &'a self,
+        upload_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, EvidenceScan> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            if !stage_id_ok(upload_id) {
+                return Err(invalid("evidence file is required"));
+            }
+            let url = self.staging_url(&format!(
+                "/uploads/{}/scan",
+                escape(upload_id.trim())
+            ));
+            let reply = self.post_at(&url, "", Some(key))?;
+            let data = data_of(&reply.body)?;
+            evidence_scan_of(&data)
+        })
+    }
+    fn evidence_upload_available(&self) -> bool {
+        self.upload_transport.is_some()
+    }
     fn service_team_options<'a>(&'a self) -> Fut<'a, ServiceTeamOptions> {
         Box::pin(async move {
             let reply = self.get_at(&self.teams_url(""))?;
@@ -4107,5 +4678,376 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let data = data_of(&reply.body)?;
             sla_result_bound(&data, &want_id, want_version)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Rec {
+        log: std::sync::Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+        reply: std::sync::Arc<Result<(u16, String), String>>,
+    }
+
+    impl Rec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: std::sync::Arc::new(Mutex::new(Vec::new())),
+                reply: std::sync::Arc::new(Ok((status, body.to_owned()))),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            match self.reply.as_ref() {
+                Ok((status, body)) => Ok(TransportResponse {
+                    status: *status,
+                    body: body.clone(),
+                }),
+                Err(message) => Err(message.clone()),
+            }
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                format!("POST {body}"),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            match self.reply.as_ref() {
+                Ok((status, body)) => Ok(TransportResponse {
+                    status: *status,
+                    body: body.clone(),
+                }),
+                Err(message) => Err(message.clone()),
+            }
+        }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.post(url, headers, body)
+        }
+    }
+
+    struct BytesRec {
+        log: std::sync::Arc<Mutex<Vec<(String, Vec<(String, String)>, Vec<u8>)>>>,
+        reply: TransportResponse,
+    }
+
+    impl BytesTransport for BytesRec {
+        fn put_bytes(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &[u8],
+        ) -> Result<TransportResponse, String> {
+            self.log
+                .lock()
+                .expect("log lock")
+                .push((url.to_owned(), headers.to_vec(), body.to_vec()));
+            Ok(TransportResponse {
+                status: self.reply.status,
+                body: self.reply.body.clone(),
+            })
+        }
+    }
+
+    fn ctx() -> Context {
+        Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+    }
+
+    fn http(transport: Rec) -> HttpSupportPort<Rec> {
+        HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            transport,
+        )
+        .with_context(ctx())
+    }
+
+    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    const SET_BODY: &str = r#"{"data":{"id":"set-1","targetType":"support_ticket","targetId":"t1","componentKind":"action","componentRef":"support-evidence:internal_evidence","purposeKey":"internal_evidence","expectedTargetVersion":4,"policyVersion":1,"classification":"restricted","requiredCount":1,"maxFiles":5,"state":"draft","createdAt":10,"updatedAt":10,"links":[]}}"#;
+
+    #[test]
+    fn http_create_evidence_set_request_and_result() {
+        let rec = Rec::new(201, SET_BODY);
+        let port = http(rec.clone());
+        let set = run(port.create_evidence_set_with_key(
+            "t1",
+            &EvidencePurpose::Internal,
+            4,
+            "support-evidence-create-001",
+        ))
+        .expect("create set");
+        assert_eq!(set.id, "set-1");
+        assert_eq!(set.purpose_key, "internal_evidence");
+        assert_eq!(set.expected_target_version, 4);
+        assert!(set.links.is_empty());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.contains(r#""targetType":"support_ticket""#), "{}", calls[0].0);
+        assert!(calls[0].0.contains(r#""targetId":"t1""#), "{}", calls[0].0);
+        assert!(calls[0].0.contains(r#""componentKind":"action""#), "{}", calls[0].0);
+        assert!(
+            calls[0].0.contains(r#""componentRef":"support-evidence:internal_evidence""#),
+            "{}",
+            calls[0].0
+        );
+        assert!(calls[0].0.contains(r#""purposeKey":"internal_evidence""#), "{}", calls[0].0);
+        assert!(calls[0].0.contains(r#""expectedTargetVersion":4"#), "{}", calls[0].0);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/support-attachments/attachment-sets"
+        );
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("support-evidence-create-001")
+        );
+        assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    }
+
+    #[test]
+    fn http_create_evidence_set_rejects_mismatched_reply() {
+        let rec = Rec::new(
+            201,
+            r#"{"data":{"id":"set-1","targetType":"support_ticket","targetId":"t1","componentKind":"action","componentRef":"support-evidence:customer_shareable","purposeKey":"customer_shareable","expectedTargetVersion":4,"requiredCount":1,"maxFiles":5,"state":"draft","links":[]}}"#,
+        );
+        let port = http(rec);
+        let err = run(port.create_evidence_set_with_key(
+            "t1",
+            &EvidencePurpose::Internal,
+            4,
+            "support-evidence-create-001",
+        ))
+        .expect_err("mismatched purpose must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
+    #[test]
+    fn http_reserve_evidence_file_request_and_result() {
+        let rec = Rec::new(
+            201,
+            r#"{"data":{"upload_intent_id":"upload-1","attachment_link_id":"link-1","expires_at":999,"replay":false}}"#,
+        );
+        let port = http(rec.clone());
+        let reservation = run(port.reserve_evidence_file_with_key(
+            "set-1",
+            "photo.jpg",
+            "image/jpeg",
+            1234,
+            "support-evidence-reserve-001",
+        ))
+        .expect("reserve");
+        assert_eq!(reservation.upload_intent_id, "upload-1");
+        assert_eq!(reservation.attachment_link_id, "link-1");
+        assert!(!reservation.replay);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.contains(r#""filename":"photo.jpg""#), "{}", calls[0].0);
+        assert!(calls[0].0.contains(r#""mediaType":"image/jpeg""#), "{}", calls[0].0);
+        assert!(calls[0].0.contains(r#""bytes":1234"#), "{}", calls[0].0);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/support-attachments/attachment-sets/set-1/files"
+        );
+    }
+
+    #[test]
+    fn http_upload_evidence_file_puts_bytes_and_bounds_reply() {
+        let bytes = BytesRec {
+            log: std::sync::Arc::new(Mutex::new(Vec::new())),
+            reply: TransportResponse {
+                status: 202,
+                body: r#"{"data":{"uploadIntentId":"upload-1","attachmentLinkId":"link-1","attachmentSetId":"set-1","sourceId":"source-1","state":"quarantined","status":"scan_pending","scan":{"attempts":0,"lastResult":null},"replay":false}}"#
+                    .to_owned(),
+            },
+        };
+        let log = bytes.log.clone();
+        let rec = Rec::new(200, r#"{"data":{}}"#);
+        let port = http(rec).with_upload_transport(std::sync::Arc::new(bytes));
+        assert!(port.evidence_upload_available());
+        let reservation = EvidenceReservation {
+            upload_intent_id: "upload-1".to_owned(),
+            attachment_link_id: "link-1".to_owned(),
+            expires_at: 999,
+            replay: false,
+        };
+        let done = run(port.upload_evidence_file(
+            "set-1",
+            &reservation,
+            "image/jpeg",
+            b"jpeg-bytes",
+        ))
+        .expect("upload");
+        assert_eq!(done.source_id, "source-1");
+        assert_eq!(done.status, "scan_pending");
+        let calls = log.lock().expect("log lock").clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].0,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/support-attachments/uploads/upload-1/content"
+        );
+        assert_eq!(header(&calls[0].1, "content-type"), Some("image/jpeg"));
+        assert_eq!(calls[0].2, b"jpeg-bytes".to_vec());
+    }
+
+    #[test]
+    fn http_upload_evidence_file_without_bytes_transport_is_unavailable() {
+        let rec = Rec::new(200, r#"{"data":{}}"#);
+        let port = http(rec);
+        assert!(!port.evidence_upload_available());
+        let reservation = EvidenceReservation {
+            upload_intent_id: "upload-1".to_owned(),
+            attachment_link_id: "link-1".to_owned(),
+            expires_at: 999,
+            replay: false,
+        };
+        let err = run(port.upload_evidence_file(
+            "set-1",
+            &reservation,
+            "image/jpeg",
+            b"jpeg-bytes",
+        ))
+        .expect_err("upload must fail closed without bytes transport");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
+    #[test]
+    fn http_scan_evidence_upload_request_and_result() {
+        let rec = Rec::new(200, r#"{"data":{"sourceId":"source-1","state":"available"}}"#);
+        let port = http(rec.clone());
+        let scan = run(
+            port.scan_evidence_upload_with_key("upload-1", "support-evidence-scan-001"),
+        )
+        .expect("scan");
+        assert_eq!(scan.source_id, "source-1");
+        assert_eq!(scan.state, "available");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.starts_with("POST "), "{}", calls[0].0);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/support-attachments/uploads/upload-1/scan"
+        );
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("support-evidence-scan-001")
+        );
+    }
+
+    #[test]
+    fn evidence_stage_validation_stays_local() {
+        let rec = Rec::new(201, SET_BODY);
+        let port = http(rec.clone());
+        let err = run(port.create_evidence_set_with_key(
+            "t1",
+            &EvidencePurpose::Internal,
+            4,
+            "short",
+        ))
+        .expect_err("bad key must fail locally");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+        let err = run(port.create_evidence_set_with_key(
+            "t1",
+            &EvidencePurpose::Internal,
+            0,
+            "support-evidence-create-001",
+        ))
+        .expect_err("bad version must fail locally");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+        let err = run(port.reserve_evidence_file_with_key(
+            "set-1",
+            "notes.txt",
+            "text/plain",
+            10,
+            "support-evidence-reserve-001",
+        ))
+        .expect_err("unsupported media must fail locally");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+        let err = run(port.reserve_evidence_file_with_key(
+            "set-1",
+            "photo.jpg",
+            "image/jpeg",
+            0,
+            "support-evidence-reserve-001",
+        ))
+        .expect_err("empty file must fail locally");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+        let err = run(port.scan_evidence_upload_with_key("", "support-evidence-scan-001"))
+            .expect_err("missing upload must fail locally");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn purpose_keys_and_evidence_media_match_server_contract() {
+        assert_eq!(EvidencePurpose::Internal.as_str(), "internal_evidence");
+        assert_eq!(
+            EvidencePurpose::Internal.component_ref(),
+            "support-evidence:internal_evidence"
+        );
+        assert_eq!(
+            EvidencePurpose::CustomerShareable.as_str(),
+            "customer_shareable"
+        );
+        assert_eq!(
+            EvidencePurpose::CustomerShareable.component_ref(),
+            "support-evidence:customer_shareable"
+        );
+        assert_eq!(
+            EvidencePurpose::from_key("customer_shareable"),
+            Some(EvidencePurpose::CustomerShareable)
+        );
+        assert_eq!(EvidencePurpose::from_key("support_evidence"), None);
+        assert!(evidence_media_ok("image/heic"));
+        assert!(evidence_media_ok("application/pdf"));
+        assert!(!evidence_media_ok("text/plain"));
+        assert!(!evidence_media_ok("application/zip"));
     }
 }
