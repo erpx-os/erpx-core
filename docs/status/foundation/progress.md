@@ -10,7 +10,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 2/5 | 0 | 1 | 1 | 1 | 0 |
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
-| P05 | 34/95 | 0 | 0 | 1 | 56 | 4 |
+| P05 | 18/95 | 0 | 0 | 1 | 72 | 4 |
 | P06 | 0/5 | 0 | 0 | 3 | 1 | 1 |
 | P07 | 0/4 | 0 | 0 | 1 | 3 | 0 |
 | P08 | 0/4 | 0 | 0 | 1 | 2 | 1 |
@@ -81,82 +81,82 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-PMS-01 · [done](delivery/p05-pms.md) · Define scope
 - [ ] P05-PMS-02 · [review](delivery/p05-pms.md) · Standalone use
 - [ ] P05-PMS-03 · [review](delivery/p05-pms.md) · Open in ERPX
-- [x] P05-PMS-04 · [done](delivery/p05-pms.md) · Verify correctness
+- [ ] P05-PMS-04 · [review](delivery/p05-pms.md) · Verify correctness
 - [ ] P05-PMS-05 · [review](delivery/p05-pms.md) · Submit for release review
 - [x] P05-FINANCE-01 · [done](delivery/p05-finance.md) · Define scope
 - [ ] P05-FINANCE-02 · [review](delivery/p05-finance.md) · Standalone use
 - [ ] P05-FINANCE-03 · [review](delivery/p05-finance.md) · Open in ERPX
-- [x] P05-FINANCE-04 · [done](delivery/p05-finance.md) · Verify correctness
+- [ ] P05-FINANCE-04 · [review](delivery/p05-finance.md) · Verify correctness
 - [ ] P05-FINANCE-05 · [review](delivery/p05-finance.md) · Submit for release review
 - [x] P05-PEOPLE-01 · [done](delivery/p05-people.md) · Define scope
 - [ ] P05-PEOPLE-02 · [review](delivery/p05-people.md) · Standalone use
 - [ ] P05-PEOPLE-03 · [review](delivery/p05-people.md) · Open in ERPX
-- [x] P05-PEOPLE-04 · [done](delivery/p05-people.md) · Verify correctness
+- [ ] P05-PEOPLE-04 · [review](delivery/p05-people.md) · Verify correctness
 - [ ] P05-PEOPLE-05 · [review](delivery/p05-people.md) · Submit for release review
 - [x] P05-SALES-01 · [done](delivery/p05-sales.md) · Define scope
 - [ ] P05-SALES-02 · [review](delivery/p05-sales.md) · Standalone use
 - [ ] P05-SALES-03 · [review](delivery/p05-sales.md) · Open in ERPX
-- [x] P05-SALES-04 · [done](delivery/p05-sales.md) · Verify correctness
+- [ ] P05-SALES-04 · [review](delivery/p05-sales.md) · Verify correctness
 - [ ] P05-SALES-05 · [review](delivery/p05-sales.md) · Submit for release review
 - [x] P05-SUPPLY-01 · [done](delivery/p05-supply.md) · Define scope
 - [ ] P05-SUPPLY-02 · [review](delivery/p05-supply.md) · Standalone use
 - [ ] P05-SUPPLY-03 · [review](delivery/p05-supply.md) · Open in ERPX
-- [x] P05-SUPPLY-04 · [done](delivery/p05-supply.md) · Verify correctness
+- [ ] P05-SUPPLY-04 · [review](delivery/p05-supply.md) · Verify correctness
 - [ ] P05-SUPPLY-05 · [review](delivery/p05-supply.md) · Submit for release review
 - [x] P05-ASSETS-01 · [done](delivery/p05-assets.md) · Define scope
 - [ ] P05-ASSETS-02 · [review](delivery/p05-assets.md) · Standalone use
 - [ ] P05-ASSETS-03 · [review](delivery/p05-assets.md) · Open in ERPX
-- [x] P05-ASSETS-04 · [done](delivery/p05-assets.md) · Verify correctness
+- [ ] P05-ASSETS-04 · [review](delivery/p05-assets.md) · Verify correctness
 - [ ] P05-ASSETS-05 · [review](delivery/p05-assets.md) · Submit for release review
 - [x] P05-PROJECTS-01 · [done](delivery/p05-projects.md) · Define scope
 - [ ] P05-PROJECTS-02 · [review](delivery/p05-projects.md) · Standalone use
 - [ ] P05-PROJECTS-03 · [review](delivery/p05-projects.md) · Open in ERPX
-- [x] P05-PROJECTS-04 · [done](delivery/p05-projects.md) · Verify correctness
+- [ ] P05-PROJECTS-04 · [review](delivery/p05-projects.md) · Verify correctness
 - [ ] P05-PROJECTS-05 · [review](delivery/p05-projects.md) · Submit for release review
 - [x] P05-RECRUIT-01 · [done](delivery/p05-recruit.md) · Define scope
 - [ ] P05-RECRUIT-02 · [review](delivery/p05-recruit.md) · Standalone use
 - [ ] P05-RECRUIT-03 · [review](delivery/p05-recruit.md) · Open in ERPX
-- [x] P05-RECRUIT-04 · [done](delivery/p05-recruit.md) · Verify correctness
+- [ ] P05-RECRUIT-04 · [review](delivery/p05-recruit.md) · Verify correctness
 - [ ] P05-RECRUIT-05 · [review](delivery/p05-recruit.md) · Submit for release review
 - [x] P05-LEARN-01 · [done](delivery/p05-learn.md) · Define scope
 - [ ] P05-LEARN-02 · [review](delivery/p05-learn.md) · Standalone use
 - [ ] P05-LEARN-03 · [review](delivery/p05-learn.md) · Open in ERPX
-- [x] P05-LEARN-04 · [done](delivery/p05-learn.md) · Verify correctness
+- [ ] P05-LEARN-04 · [review](delivery/p05-learn.md) · Verify correctness
 - [ ] P05-LEARN-05 · [review](delivery/p05-learn.md) · Submit for release review
 - [x] P05-SUPPORT-01 · [done](delivery/p05-support.md) · Define scope
 - [ ] P05-SUPPORT-02 · [review](delivery/p05-support.md) · Standalone use
 - [ ] P05-SUPPORT-03 · [review](delivery/p05-support.md) · Open in ERPX
-- [x] P05-SUPPORT-04 · [done](delivery/p05-support.md) · Verify correctness
+- [ ] P05-SUPPORT-04 · [review](delivery/p05-support.md) · Verify correctness
 - [ ] P05-SUPPORT-05 · [review](delivery/p05-support.md) · Submit for release review
 - [x] P05-SERVICE-01 · [done](delivery/p05-service.md) · Define scope
 - [ ] P05-SERVICE-02 · [review](delivery/p05-service.md) · Standalone use
 - [ ] P05-SERVICE-03 · [review](delivery/p05-service.md) · Open in ERPX
-- [x] P05-SERVICE-04 · [done](delivery/p05-service.md) · Verify correctness
+- [ ] P05-SERVICE-04 · [review](delivery/p05-service.md) · Verify correctness
 - [ ] P05-SERVICE-05 · [review](delivery/p05-service.md) · Submit for release review
 - [x] P05-LEGAL-01 · [done](delivery/p05-legal.md) · Define scope
 - [ ] P05-LEGAL-02 · [review](delivery/p05-legal.md) · Standalone use
 - [ ] P05-LEGAL-03 · [review](delivery/p05-legal.md) · Open in ERPX
-- [x] P05-LEGAL-04 · [done](delivery/p05-legal.md) · Verify correctness
+- [ ] P05-LEGAL-04 · [review](delivery/p05-legal.md) · Verify correctness
 - [ ] P05-LEGAL-05 · [review](delivery/p05-legal.md) · Submit for release review
 - [x] P05-MANUFACTURING-01 · [done](delivery/p05-manufacturing.md) · Define scope
 - [ ] P05-MANUFACTURING-02 · [review](delivery/p05-manufacturing.md) · Standalone use
 - [ ] P05-MANUFACTURING-03 · [review](delivery/p05-manufacturing.md) · Open in ERPX
-- [x] P05-MANUFACTURING-04 · [done](delivery/p05-manufacturing.md) · Verify correctness
+- [ ] P05-MANUFACTURING-04 · [review](delivery/p05-manufacturing.md) · Verify correctness
 - [ ] P05-MANUFACTURING-05 · [review](delivery/p05-manufacturing.md) · Submit for release review
 - [x] P05-IT-01 · [done](delivery/p05-it.md) · Define scope
 - [ ] P05-IT-02 · [review](delivery/p05-it.md) · Standalone use
 - [ ] P05-IT-03 · [review](delivery/p05-it.md) · Open in ERPX
-- [x] P05-IT-04 · [done](delivery/p05-it.md) · Verify correctness
+- [ ] P05-IT-04 · [review](delivery/p05-it.md) · Verify correctness
 - [ ] P05-IT-05 · [review](delivery/p05-it.md) · Submit for release review
 - [x] P05-CRM-01 · [done](delivery/p05-crm.md) · Define scope
 - [ ] P05-CRM-02 · [review](delivery/p05-crm.md) · Standalone use
 - [ ] P05-CRM-03 · [review](delivery/p05-crm.md) · Open in ERPX
-- [x] P05-CRM-04 · [done](delivery/p05-crm.md) · Verify correctness
+- [ ] P05-CRM-04 · [review](delivery/p05-crm.md) · Verify correctness
 - [ ] P05-CRM-05 · [review](delivery/p05-crm.md) · Submit for release review
 - [x] P05-CUSTOMER-01 · [done](delivery/p05-customer.md) · Define scope
 - [ ] P05-CUSTOMER-02 · [review](delivery/p05-customer.md) · Standalone use
 - [ ] P05-CUSTOMER-03 · [review](delivery/p05-customer.md) · Open in ERPX
-- [x] P05-CUSTOMER-04 · [done](delivery/p05-customer.md) · Verify correctness
+- [ ] P05-CUSTOMER-04 · [review](delivery/p05-customer.md) · Verify correctness
 - [ ] P05-CUSTOMER-05 · [review](delivery/p05-customer.md) · Submit for release review
 - [ ] P05-EXIT-NEXT-MAP · [in_progress](delivery/p05-exit-next.md) · Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement
 - [ ] P05-EXIT-NEXT-RUNTIME · planned · Remove active Next.js and React runtimes after replacements are proven
