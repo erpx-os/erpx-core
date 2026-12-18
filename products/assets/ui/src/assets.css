@@ -13,6 +13,7 @@
 .ast-rows{display:flex;flex-direction:column}
 .ast-row{display:flex;justify-content:space-between;gap:16px;align-items:center;background:none;border:0;border-top:1px solid var(--ui-line,#e6ecf2);padding:12px 8px;cursor:pointer;text-align:left;width:100%;min-height:var(--ui-control-height,44px);font:inherit;color:inherit}
 .ast-row-active{background:var(--ui-brand-soft,#eef4fc)}
+.ast-row-static{cursor:default}
 .ast-row-title{display:block;font-weight:600}
 .ast-row-sub{display:block;font-size:13px;color:var(--ui-muted,#62748a)}
 .ast-row-amount{font-variant-numeric:tabular-nums;white-space:nowrap}

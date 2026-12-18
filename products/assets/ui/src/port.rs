@@ -57,6 +57,7 @@ pub struct FinanceOption {
     pub cost_minor: i64,
     pub version: i64,
     pub status: String,
+    pub activation_journal_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +113,7 @@ pub struct LinkedFinance {
     pub cost_minor: i64,
     pub accumulated_depreciation_minor: Option<i64>,
     pub version: i64,
+    pub activation_journal_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,6 +217,8 @@ pub struct CreateOutcome {
     pub id: String,
     pub version: i64,
     pub status: String,
+    pub cost: String,
+    pub currency: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -366,6 +370,35 @@ pub struct WorkOutcome {
     pub id: String,
     pub version: i64,
     pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DowntimeEvidence {
+    pub id: String,
+    pub version: String,
+    pub status: String,
+    pub title: String,
+    pub asset_code: String,
+    pub asset_name: String,
+    pub started_at: i64,
+    pub ended_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DowntimeQuery {
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub text: String,
+    pub limit: i32,
+    pub cursor_ended_at: Option<i64>,
+    pub cursor_id: Option<String>,
+    pub record_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DowntimePage {
+    pub items: Vec<DowntimeEvidence>,
+    pub has_next: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -865,6 +898,7 @@ pub enum AssetsError {
     Unauthorized,
     Forbidden,
     NotFound,
+    Conflict(String),
     Unavailable(String),
     Invalid(String),
 }
@@ -875,6 +909,7 @@ impl fmt::Display for AssetsError {
             AssetsError::Unauthorized => write!(f, "unauthorized"),
             AssetsError::Forbidden => write!(f, "forbidden"),
             AssetsError::NotFound => write!(f, "not found"),
+            AssetsError::Conflict(message) => write!(f, "conflict: {message}"),
             AssetsError::Unavailable(message) => write!(f, "unavailable: {message}"),
             AssetsError::Invalid(message) => write!(f, "invalid request: {message}"),
         }
@@ -986,10 +1021,7 @@ pub trait AssetsPort: Send + Sync {
         })
     }
 
-    fn create_asset<'a>(
-        &'a self,
-        _request: &'a CreateRequest,
-    ) -> Fut<'a, CreateOutcome> {
+    fn create_asset<'a>(&'a self, _request: &'a CreateRequest) -> Fut<'a, CreateOutcome> {
         Box::pin(async move {
             Err(AssetsError::Unavailable(
                 "Asset registration is unavailable in this view.".to_owned(),
@@ -1013,10 +1045,7 @@ pub trait AssetsPort: Send + Sync {
         })
     }
 
-    fn create_work<'a>(
-        &'a self,
-        _request: &'a CreateWorkRequest,
-    ) -> Fut<'a, WorkOutcome> {
+    fn create_work<'a>(&'a self, _request: &'a CreateWorkRequest) -> Fut<'a, WorkOutcome> {
         Box::pin(async move {
             Err(AssetsError::Unavailable(
                 "Opening work is unavailable in this view.".to_owned(),
@@ -1108,6 +1137,14 @@ pub trait AssetsPort: Send + Sync {
         })
     }
 
+    fn list_downtime<'a>(&'a self, _query: &'a DowntimeQuery) -> Fut<'a, DowntimePage> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Downtime evidence is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
     fn list_plans<'a>(&'a self) -> Fut<'a, PlanPage> {
         Box::pin(async move {
             Err(AssetsError::Unavailable(
@@ -1133,10 +1170,7 @@ pub trait AssetsPort: Send + Sync {
         })
     }
 
-    fn create_plan<'a>(
-        &'a self,
-        _request: &'a CreatePlanRequest,
-    ) -> Fut<'a, PlanOutcome> {
+    fn create_plan<'a>(&'a self, _request: &'a CreatePlanRequest) -> Fut<'a, PlanOutcome> {
         Box::pin(async move {
             Err(AssetsError::Unavailable(
                 "Creating preventive plans is unavailable in this view.".to_owned(),
@@ -1212,10 +1246,7 @@ pub trait AssetsPort: Send + Sync {
         })
     }
 
-    fn get_financial_detail<'a>(
-        &'a self,
-        _id: &'a str,
-    ) -> Fut<'a, Option<FinancialDetailView>> {
+    fn get_financial_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<FinancialDetailView>> {
         Box::pin(async move {
             Err(AssetsError::Unavailable(
                 "Financial asset detail is unavailable in this view.".to_owned(),
@@ -1395,10 +1426,7 @@ impl<T: Transport> HttpAssetsPort<T> {
         if let Some(context) = &self.context {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
+            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
             out.push((
                 CTX_HEADERS[3].to_owned(),
                 context.assignment_version().to_string(),
@@ -1452,8 +1480,7 @@ impl<T: Transport> HttpAssetsPort<T> {
         Err(FetchError::Http {
             status,
             code: error_code(&reply.body),
-            message: error_message(&reply.body)
-                .unwrap_or_else(|| format!("http {status}")),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
         })
     }
 
@@ -1584,8 +1611,26 @@ impl<T: Transport> HttpAssetsPort<T> {
         let cost = cost.trim();
         let residual = residual.trim();
         if !valid_money(cost) || !valid_money(residual) {
+            return Err(AssetsError::Invalid("Enter decimal money amounts.".into()));
+        }
+        let cost_minor = decimal_minor_exact(cost).ok_or_else(|| {
+            AssetsError::Invalid(
+                "Enter cost and residual with at most two decimal places.".into(),
+            )
+        })?;
+        let residual_minor = decimal_minor_exact(residual).ok_or_else(|| {
+            AssetsError::Invalid(
+                "Enter cost and residual with at most two decimal places.".into(),
+            )
+        })?;
+        if cost_minor < 0 || residual_minor < 0 {
             return Err(AssetsError::Invalid(
-                "Enter decimal money amounts.".into(),
+                "Enter cost and residual of zero or more.".into(),
+            ));
+        }
+        if residual_minor > cost_minor {
+            return Err(AssetsError::Invalid(
+                "Enter a residual no greater than the cost.".into(),
             ));
         }
         if !(1..=1200).contains(&useful_life_months) {
@@ -1640,7 +1685,11 @@ impl<T: Transport> HttpAssetsPort<T> {
         let cost_ok = decimal_minor_exact(want_cost.trim())
             .zip(decimal_minor_exact(&outcome.cost))
             .is_some_and(|(want, got)| want == got);
-        if outcome.id != want_id || outcome.status != "draft" || outcome.version != want_version || !cost_ok {
+        if outcome.id != want_id
+            || outcome.status != "draft"
+            || outcome.version != want_version
+            || !cost_ok
+        {
             return Err(AssetsError::Unavailable(
                 "financial asset command receipt mismatch".into(),
             ));
@@ -1694,12 +1743,14 @@ impl<T: Transport> HttpAssetsPort<T> {
             &request.in_service_date,
         )?;
         let body = format!("{{{fields}}}");
-        let reply = self.financial_post(
-            "/assets/financial-assets",
-            &request.idempotency_key,
-            &body,
-        )?;
+        let reply =
+            self.financial_post("/assets/financial-assets", &request.idempotency_key, &body)?;
         let data = data_of(&reply.body)?;
+        if !self.fin_company_ok(&data) {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
         let want_id = format!("asset-{}", request.idempotency_key);
         Self::fin_asset_outcome(&data, &want_id, 1, &request.cost)
     }
@@ -1710,7 +1761,9 @@ impl<T: Transport> HttpAssetsPort<T> {
         request: &FinancialEditRequest,
     ) -> Result<FinancialAssetOutcome, AssetsError> {
         if id.is_empty() {
-            return Err(AssetsError::Invalid("financial asset id is required".into()));
+            return Err(AssetsError::Invalid(
+                "financial asset id is required".into(),
+            ));
         }
         Self::fin_version_ok(request.expected_version)?;
         let reason = Self::fin_reason_ok(&request.reason)?;
@@ -1735,10 +1788,14 @@ impl<T: Transport> HttpAssetsPort<T> {
         let suffix = format!("/assets/financial-assets/{}/edit", escape(id));
         let reply = self.financial_post(&suffix, &request.idempotency_key, &body)?;
         let data = data_of(&reply.body)?;
-        let next = request
-            .expected_version
-            .checked_add(1)
-            .ok_or_else(|| AssetsError::Unavailable("financial asset command receipt mismatch".into()))?;
+        if !self.fin_company_ok(&data) {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        let next = request.expected_version.checked_add(1).ok_or_else(|| {
+            AssetsError::Unavailable("financial asset command receipt mismatch".into())
+        })?;
         Self::fin_asset_outcome(&data, id, next, &request.cost)
     }
 
@@ -1748,7 +1805,9 @@ impl<T: Transport> HttpAssetsPort<T> {
         request: &FinancialDecisionRequest,
     ) -> Result<FinancialCancelOutcome, AssetsError> {
         if id.is_empty() {
-            return Err(AssetsError::Invalid("financial asset id is required".into()));
+            return Err(AssetsError::Invalid(
+                "financial asset id is required".into(),
+            ));
         }
         Self::fin_version_ok(request.expected_version)?;
         let reason = Self::fin_reason_ok(&request.reason)?;
@@ -1761,6 +1820,11 @@ impl<T: Transport> HttpAssetsPort<T> {
         let suffix = format!("/assets/financial-assets/{}/cancel", escape(id));
         let reply = self.financial_post(&suffix, &request.idempotency_key, &body)?;
         let data = data_of(&reply.body)?;
+        if !self.fin_company_ok(&data) {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
         let outcome = FinancialCancelOutcome {
             id: req_text(&data, "id", "financial asset command")?,
             status: req_text(&data, "status", "financial asset command")?,
@@ -1770,11 +1834,14 @@ impl<T: Transport> HttpAssetsPort<T> {
                 .and_then(Value::as_bool)
                 .ok_or_else(|| malformed("financial asset command"))?,
         };
-        let next = request
-            .expected_version
-            .checked_add(1)
-            .ok_or_else(|| AssetsError::Unavailable("financial asset command receipt mismatch".into()))?;
-        if outcome.id != id || outcome.status != "retired" || outcome.version != next || !outcome.cancelled {
+        let next = request.expected_version.checked_add(1).ok_or_else(|| {
+            AssetsError::Unavailable("financial asset command receipt mismatch".into())
+        })?;
+        if outcome.id != id
+            || outcome.status != "retired"
+            || outcome.version != next
+            || !outcome.cancelled
+        {
             return Err(AssetsError::Unavailable(
                 "financial asset command receipt mismatch".into(),
             ));
@@ -1788,7 +1855,9 @@ impl<T: Transport> HttpAssetsPort<T> {
         request: &FinancialRecognizeRequest,
     ) -> Result<FinancialRecognizeOutcome, AssetsError> {
         if id.is_empty() {
-            return Err(AssetsError::Invalid("financial asset id is required".into()));
+            return Err(AssetsError::Invalid(
+                "financial asset id is required".into(),
+            ));
         }
         Self::fin_version_ok(request.expected_version)?;
         if request.period_id.trim().is_empty() {
@@ -1825,16 +1894,20 @@ impl<T: Transport> HttpAssetsPort<T> {
         let suffix = format!("/assets/financial-assets/{}/recognize", escape(id));
         let reply = self.financial_post(&suffix, &request.idempotency_key, &body)?;
         let data = data_of(&reply.body)?;
+        if !self.fin_company_ok(&data) {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
         let outcome = FinancialRecognizeOutcome {
             id: req_text(&data, "id", "financial asset command")?,
             status: req_text(&data, "status", "financial asset command")?,
             version: req_minor(&data, "version", "financial asset command")?,
             journal_id: req_text(&data, "journalId", "financial asset command")?,
         };
-        let next = request
-            .expected_version
-            .checked_add(1)
-            .ok_or_else(|| AssetsError::Unavailable("financial asset command receipt mismatch".into()))?;
+        let next = request.expected_version.checked_add(1).ok_or_else(|| {
+            AssetsError::Unavailable("financial asset command receipt mismatch".into())
+        })?;
         if outcome.id != id
             || outcome.status != "in_service"
             || outcome.version != next
@@ -1853,7 +1926,9 @@ impl<T: Transport> HttpAssetsPort<T> {
         request: &FinancialDisposalRequest,
     ) -> Result<FinancialPrepareOutcome, AssetsError> {
         if id.is_empty() {
-            return Err(AssetsError::Invalid("financial asset id is required".into()));
+            return Err(AssetsError::Invalid(
+                "financial asset id is required".into(),
+            ));
         }
         Self::fin_version_ok(request.expected_version)?;
         if request.period_id.trim().is_empty() {
@@ -1911,6 +1986,11 @@ impl<T: Transport> HttpAssetsPort<T> {
         let suffix = format!("/assets/financial-assets/{}/disposals", escape(id));
         let reply = self.financial_post(&suffix, &request.idempotency_key, &body)?;
         let data = data_of(&reply.body)?;
+        if !self.fin_company_ok(&data) {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
         let outcome = FinancialPrepareOutcome {
             id: req_text(&data, "id", "financial asset command")?,
             asset_id: req_text(&data, "assetId", "financial asset command")?,
@@ -1953,12 +2033,14 @@ impl<T: Transport> HttpAssetsPort<T> {
             quoted(&reason),
         );
         let verb = if post { "post" } else { "cancel" };
-        let suffix = format!(
-            "/assets/financial-assets/disposals/{}/{verb}",
-            escape(id)
-        );
+        let suffix = format!("/assets/financial-assets/disposals/{}/{verb}", escape(id));
         let reply = self.financial_post(&suffix, &request.idempotency_key, &body)?;
         let data = data_of(&reply.body)?;
+        if !self.fin_company_ok(&data) {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
         let journal_id = match (post, data.get("journalId")) {
             (true, Some(Value::String(value))) => {
                 if value.is_empty() {
@@ -1989,14 +2071,15 @@ impl<T: Transport> HttpAssetsPort<T> {
             asset_version: req_minor(&data, "assetVersion", "financial asset command")?,
             secondary_journal_ids: secondary,
         };
-        let next = request
-            .expected_version
-            .checked_add(1)
-            .ok_or_else(|| AssetsError::Unavailable("financial asset command receipt mismatch".into()))?;
+        let next = request.expected_version.checked_add(1).ok_or_else(|| {
+            AssetsError::Unavailable("financial asset command receipt mismatch".into())
+        })?;
         let want_asset_version = request
             .asset_version
             .checked_add(i64::from(post))
-            .ok_or_else(|| AssetsError::Unavailable("financial asset command receipt mismatch".into()))?;
+            .ok_or_else(|| {
+                AssetsError::Unavailable("financial asset command receipt mismatch".into())
+            })?;
         let want_status = if post { "posted" } else { "cancelled" };
         if outcome.id != id
             || outcome.asset_id != request.asset_id.trim()
@@ -2109,7 +2192,12 @@ impl<T: Transport> HttpAssetsPort<T> {
         }
         if !matches!(
             request.category.as_str(),
-            "asset" | "liability" | "equity" | "revenue" | "expense" | "other_income"
+            "asset"
+                | "liability"
+                | "equity"
+                | "revenue"
+                | "expense"
+                | "other_income"
                 | "other_expense"
         ) {
             return Err(AssetsError::Invalid("Choose an account category.".into()));
@@ -2117,9 +2205,7 @@ impl<T: Transport> HttpAssetsPort<T> {
         let currency = match &request.currency {
             None => None,
             Some(value) if value.trim().is_empty() => None,
-            Some(value) if value.trim().chars().count() == 3 => {
-                Some(value.trim().to_uppercase())
-            }
+            Some(value) if value.trim().chars().count() == 3 => Some(value.trim().to_uppercase()),
             Some(_) => {
                 return Err(AssetsError::Invalid(
                     "Enter a three-letter currency code.".into(),
@@ -2270,9 +2356,7 @@ impl<T: Transport> HttpAssetsPort<T> {
         }
         let effective = request.effective_date.trim();
         if !valid_date(effective) {
-            return Err(AssetsError::Invalid(
-                "Enter a valid effective date.".into(),
-            ));
+            return Err(AssetsError::Invalid("Enter a valid effective date.".into()));
         }
         let quote = request.currency_per_usd.trim();
         if !valid_rate_quote(quote) {
@@ -2303,6 +2387,11 @@ impl<T: Transport> HttpAssetsPort<T> {
             &body,
         )?;
         let data = data_of(&reply.body)?;
+        if !self.fin_company_ok(&data) {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
         let outcome = FinancialRateOutcome {
             id: req_text(&data, "id", "financial command")?,
             currency: req_text(&data, "currency", "financial command")?,
@@ -2336,8 +2425,7 @@ impl<T: Transport> HttpAssetsPort<T> {
                 "Refresh to load the current asset version.".into(),
             ));
         }
-        if request.reason.trim().chars().count() < 3
-            || request.reason.trim().chars().count() > 2000
+        if request.reason.trim().chars().count() < 3 || request.reason.trim().chars().count() > 2000
         {
             return Err(AssetsError::Invalid(
                 "Enter a reason between 3 and 2000 characters.".into(),
@@ -2371,7 +2459,9 @@ impl<T: Transport> HttpAssetsPort<T> {
             || request.expected_version.checked_add(1) != Some(outcome.version)
             || outcome.status != expected_status
         {
-            return Err(AssetsError::Unavailable("asset command receipt mismatch".into()));
+            return Err(AssetsError::Unavailable(
+                "asset command receipt mismatch".into(),
+            ));
         }
         Ok(outcome)
     }
@@ -2392,8 +2482,7 @@ impl<T: Transport> HttpAssetsPort<T> {
         if !matches!(request.condition.as_str(), "good" | "degraded" | "unsafe") {
             return Err(AssetsError::Invalid("Choose a condition.".into()));
         }
-        if request.reason.trim().chars().count() < 3
-            || request.reason.trim().chars().count() > 2000
+        if request.reason.trim().chars().count() < 3 || request.reason.trim().chars().count() > 2000
         {
             return Err(AssetsError::Invalid(
                 "Enter a reason between 3 and 2000 characters.".into(),
@@ -2425,7 +2514,9 @@ impl<T: Transport> HttpAssetsPort<T> {
                 "registered" | "in_service" | "maintenance" | "retirement_pending"
             )
         {
-            return Err(AssetsError::Unavailable("asset command receipt mismatch".into()));
+            return Err(AssetsError::Unavailable(
+                "asset command receipt mismatch".into(),
+            ));
         }
         Ok(outcome)
     }
@@ -2446,8 +2537,7 @@ impl<T: Transport> HttpAssetsPort<T> {
         if request.finance_asset_id.trim().is_empty() || request.finance_asset_version < 1 {
             return Err(AssetsError::Invalid("Choose a Finance asset.".into()));
         }
-        if request.reason.trim().chars().count() < 3
-            || request.reason.trim().chars().count() > 2000
+        if request.reason.trim().chars().count() < 3 || request.reason.trim().chars().count() > 2000
         {
             return Err(AssetsError::Invalid(
                 "Enter a reason between 3 and 2000 characters.".into(),
@@ -2473,8 +2563,16 @@ impl<T: Transport> HttpAssetsPort<T> {
             version: req_minor(&data, "version", "asset command")?,
             status: req_text(&data, "status", "asset command")?,
         };
-        if outcome.id != id || request.expected_version.checked_add(1) != Some(outcome.version) {
-            return Err(AssetsError::Unavailable("asset command receipt mismatch".into()));
+        if outcome.id != id
+            || request.expected_version.checked_add(1) != Some(outcome.version)
+            || !matches!(
+                outcome.status.as_str(),
+                "registered" | "in_service" | "maintenance" | "retirement_pending"
+            )
+        {
+            return Err(AssetsError::Unavailable(
+                "asset command receipt mismatch".into(),
+            ));
         }
         Ok(outcome)
     }
@@ -2526,7 +2624,9 @@ impl<T: Transport> HttpAssetsPort<T> {
             || expected_version.checked_add(1) != Some(outcome.version)
             || outcome.status != expected_status
         {
-            return Err(AssetsError::Unavailable("work command receipt mismatch".into()));
+            return Err(AssetsError::Unavailable(
+                "work command receipt mismatch".into(),
+            ));
         }
         Ok(outcome)
     }
@@ -2607,11 +2707,7 @@ impl<T: Transport> HttpAssetsPort<T> {
         };
         let next_due_at = match data.get("nextDueAt") {
             None | Some(Value::Null) => None,
-            Some(value) => Some(
-                value
-                    .as_i64()
-                    .ok_or_else(|| malformed("plan command"))?,
-            ),
+            Some(value) => Some(value.as_i64().ok_or_else(|| malformed("plan command"))?),
         };
         let next_due_local = match data.get("nextDueLocal") {
             None | Some(Value::Null) => None,
@@ -2643,8 +2739,7 @@ impl<T: Transport> HttpAssetsPort<T> {
                 "Refresh to load the current plan version.".into(),
             ));
         }
-        if request.reason.trim().chars().count() < 3
-            || request.reason.trim().chars().count() > 2000
+        if request.reason.trim().chars().count() < 3 || request.reason.trim().chars().count() > 2000
         {
             return Err(AssetsError::Invalid(
                 "Enter a reason between 3 and 2000 characters.".into(),
@@ -2669,7 +2764,9 @@ impl<T: Transport> HttpAssetsPort<T> {
             || request.expected_version.checked_add(1) != Some(outcome.version)
             || outcome.status != expected_status
         {
-            return Err(AssetsError::Unavailable("plan command receipt mismatch".into()));
+            return Err(AssetsError::Unavailable(
+                "plan command receipt mismatch".into(),
+            ));
         }
         Ok(outcome)
     }
@@ -2687,7 +2784,9 @@ impl<T: Transport> HttpAssetsPort<T> {
                 ..
             }) if not_found_codes.contains(&code.as_str()) => Ok(None),
             Err(FetchError::Http {
-                status: 404, message, ..
+                status: 404,
+                message,
+                ..
             }) => Err(AssetsError::Unavailable(message)),
             Err(error) => Err(error.into_error()),
         }
@@ -2710,23 +2809,25 @@ impl FetchError {
             FetchError::Transport(message) => AssetsError::Unavailable(message),
             FetchError::Invalid(message) => AssetsError::Invalid(message),
             FetchError::Http {
-                status, code, message,
+                status,
+                code,
+                message,
             } => match status {
                 401 => AssetsError::Unauthorized,
                 403 => AssetsError::Forbidden,
-                404
-                    if matches!(
-                        code.as_deref(),
-                        Some(
-                            "ASSET_NOT_FOUND"
-                                | "MAINTENANCE_WORK_NOT_FOUND"
-                                | "MAINTENANCE_PLAN_NOT_FOUND"
-                        )
-                    ) =>
+                404 if matches!(
+                    code.as_deref(),
+                    Some(
+                        "ASSET_NOT_FOUND"
+                            | "MAINTENANCE_WORK_NOT_FOUND"
+                            | "MAINTENANCE_PLAN_NOT_FOUND"
+                    )
+                ) =>
                 {
                     AssetsError::NotFound
                 }
                 404 => AssetsError::Unavailable(message),
+                409 => AssetsError::Conflict(message),
                 400 | 422 => AssetsError::Invalid(message),
                 _ => AssetsError::Unavailable(message),
             },
@@ -2740,9 +2841,7 @@ fn command_error(status: u16, body: &str) -> AssetsError {
         401 => AssetsError::Unauthorized,
         403 => AssetsError::Forbidden,
         404 => AssetsError::NotFound,
-        409 => AssetsError::Invalid(format!(
-            "{message} Refresh to load the current record, then try again."
-        )),
+        409 => AssetsError::Conflict(message),
         400 | 422 => AssetsError::Invalid(message),
         _ => AssetsError::Unavailable(message),
     }
@@ -2776,28 +2875,36 @@ fn req_minor(row: &Value, key: &str, kind: &str) -> Result<i64, AssetsError> {
 fn opt_minor(row: &Value, key: &str, kind: &str) -> Result<Option<i64>, AssetsError> {
     match row.get(key) {
         Some(Value::Null) => Ok(None),
-        Some(value) => value
-            .as_i64()
-            .map(Some)
-            .ok_or_else(|| malformed(kind)),
+        Some(value) => value.as_i64().map(Some).ok_or_else(|| malformed(kind)),
         None => Err(malformed(kind)),
     }
 }
 
 fn asset_of(row: &Value) -> Result<Asset, AssetsError> {
     let id = req_text(row, "id", "asset")?;
-    if id.is_empty() {
+    let code = req_text(row, "code", "asset")?;
+    let currency = req_text(row, "currency", "asset")?;
+    let condition = req_text(row, "condition", "asset")?;
+    let state = req_text(row, "lifecycle_status", "asset")?;
+    let cost_minor = req_minor(row, "cost_minor", "asset")?;
+    if id.is_empty()
+        || code.trim().is_empty()
+        || currency.trim().is_empty()
+        || condition.trim().is_empty()
+        || state.trim().is_empty()
+        || cost_minor < 0
+    {
         return Err(malformed("asset"));
     }
     Ok(Asset {
         id,
-        code: req_text(row, "code", "asset")?,
+        code,
         name: req_text(row, "name", "asset")?,
         category: req_text(row, "category", "asset")?,
-        cost_minor: req_minor(row, "cost_minor", "asset")?,
-        currency: req_text(row, "currency", "asset")?,
-        condition: req_text(row, "condition", "asset")?,
-        state: req_text(row, "lifecycle_status", "asset")?,
+        cost_minor,
+        currency,
+        condition,
+        state,
         placement: opt_text(row, "placement", "asset")?,
         custodian: opt_text(row, "custodian_name", "asset")?,
     })
@@ -2810,20 +2917,45 @@ fn person_of(row: &Value) -> Result<PersonOption, AssetsError> {
     })
 }
 
+fn finance_journal_of(row: &Value, kind: &str) -> Result<Option<String>, AssetsError> {
+    match row.get("activation_journal_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(malformed(kind)),
+    }
+}
+
+fn journal_missing(journal: &Option<String>) -> bool {
+    journal.as_deref().is_none_or(|value| value.trim().is_empty())
+}
+
 fn finance_of(row: &Value) -> Result<FinanceOption, AssetsError> {
     let id = req_text(row, "id", "finance asset")?;
     let version = req_minor(row, "version", "finance asset")?;
-    if id.is_empty() || version < 1 {
+    let asset_number = req_text(row, "asset_number", "finance asset")?;
+    let currency = req_text(row, "currency", "finance asset")?;
+    let cost_minor = req_minor(row, "cost_minor", "finance asset")?;
+    let status = req_text(row, "status", "finance asset")?;
+    let activation_journal_id = finance_journal_of(row, "finance asset")?;
+    if id.is_empty()
+        || version < 1
+        || asset_number.trim().is_empty()
+        || currency.trim().is_empty()
+        || status.trim().is_empty()
+        || cost_minor < 0
+        || (status == "in_service" && journal_missing(&activation_journal_id))
+    {
         return Err(malformed("finance asset"));
     }
     Ok(FinanceOption {
         id,
-        asset_number: req_text(row, "asset_number", "finance asset")?,
+        asset_number,
         name: opt_text(row, "name", "finance asset")?,
-        currency: req_text(row, "currency", "finance asset")?,
-        cost_minor: req_minor(row, "cost_minor", "finance asset")?,
+        currency,
+        cost_minor,
         version,
-        status: req_text(row, "status", "finance asset")?,
+        status,
+        activation_journal_id,
     })
 }
 
@@ -2869,22 +3001,34 @@ fn maintenance_reference_of(row: &Value) -> Result<MaintenanceReference, AssetsE
 fn linked_finance_of(row: &Value) -> Result<LinkedFinance, AssetsError> {
     let id = req_text(row, "id", "finance asset")?;
     let version = req_minor(row, "version", "finance asset")?;
-    if id.is_empty() || version < 1 {
+    let asset_number = req_text(row, "asset_number", "finance asset")?;
+    let status = req_text(row, "status", "finance asset")?;
+    let currency = req_text(row, "currency", "finance asset")?;
+    let cost_minor = req_minor(row, "cost_minor", "finance asset")?;
+    let accumulated_depreciation_minor =
+        opt_minor(row, "accumulated_depreciation_minor", "finance asset")?;
+    let activation_journal_id = finance_journal_of(row, "finance asset")?;
+    if id.is_empty()
+        || version < 1
+        || asset_number.trim().is_empty()
+        || status.trim().is_empty()
+        || currency.trim().is_empty()
+        || cost_minor < 0
+        || accumulated_depreciation_minor.is_some_and(|value| value < 0)
+        || (status == "in_service" && journal_missing(&activation_journal_id))
+    {
         return Err(malformed("finance asset"));
     }
     Ok(LinkedFinance {
         id,
-        asset_number: req_text(row, "asset_number", "finance asset")?,
+        asset_number,
         name: opt_reason(row, "name", "finance asset")?,
-        status: req_text(row, "status", "finance asset")?,
-        currency: req_text(row, "currency", "finance asset")?,
-        cost_minor: req_minor(row, "cost_minor", "finance asset")?,
-        accumulated_depreciation_minor: opt_minor(
-            row,
-            "accumulated_depreciation_minor",
-            "finance asset",
-        )?,
+        status,
+        currency,
+        cost_minor,
+        accumulated_depreciation_minor,
         version,
+        activation_journal_id,
     })
 }
 
@@ -3031,18 +3175,7 @@ fn context_key_of(row: &Value, kind: &str) -> Result<Option<String>, AssetsError
 }
 
 pub(crate) fn decimal_cost_ok(value: &str) -> bool {
-    let mut parts = value.split('.');
-    let whole = parts.next().unwrap_or_default();
-    let fractional = parts.next();
-    !whole.is_empty()
-        && whole.bytes().all(|byte| byte.is_ascii_digit())
-        && (fractional.is_none()
-            || fractional.is_some_and(|part| {
-                !part.is_empty()
-                    && part.len() <= 12
-                    && part.bytes().all(|byte| byte.is_ascii_digit())
-            }))
-        && parts.next().is_none()
+    decimal_minor_exact(value).is_some_and(|minor| minor >= 0)
 }
 
 fn work_of(row: &Value) -> Result<Work, AssetsError> {
@@ -3115,7 +3248,11 @@ fn spare_stock_of(row: &Value) -> Result<SpareStockOption, AssetsError> {
     let product_id = req_text(row, "product_id", "spare stock")?;
     let tracking_mode = req_text(row, "tracking_mode", "spare stock")?;
     let available_milli = req_minor(row, "available_milli", "spare stock")?;
-    if warehouse_id.is_empty() || product_id.is_empty() || tracking_mode.is_empty() || available_milli < 0 {
+    if warehouse_id.is_empty()
+        || product_id.is_empty()
+        || tracking_mode.is_empty()
+        || available_milli < 0
+    {
         return Err(malformed("spare stock"));
     }
     Ok(SpareStockOption {
@@ -3136,7 +3273,12 @@ fn spare_lot_of(row: &Value) -> Result<SpareLotOption, AssetsError> {
     let product_id = req_text(row, "product_id", "spare lot")?;
     let quantity_milli = req_minor(row, "quantity_milli", "spare lot")?;
     let version = req_minor(row, "version", "spare lot")?;
-    if lot_id.is_empty() || warehouse_id.is_empty() || product_id.is_empty() || quantity_milli < 0 || version < 1 {
+    if lot_id.is_empty()
+        || warehouse_id.is_empty()
+        || product_id.is_empty()
+        || quantity_milli < 0
+        || version < 1
+    {
         return Err(malformed("spare lot"));
     }
     let expiry_date = match row.get("expiry_date") {
@@ -3168,6 +3310,35 @@ fn consumption_of(row: &Value) -> Result<Consumption, AssetsError> {
         value_minor: req_minor(row, "value_minor", "consumption")?,
         currency: req_text(row, "currency", "consumption")?,
         journal_status: req_text(row, "journal_status", "consumption")?,
+    })
+}
+
+fn downtime_of(row: &Value) -> Result<DowntimeEvidence, AssetsError> {
+    let id = req_text(row, "id", "downtime")?;
+    let version = req_text(row, "version", "downtime")?;
+    let status = req_text(row, "status", "downtime")?;
+    let started_at: i64 = req_text(row, "downtime_started_at", "downtime")?
+        .parse()
+        .map_err(|_| malformed("downtime"))?;
+    let ended_at: i64 = req_text(row, "downtime_ended_at", "downtime")?
+        .parse()
+        .map_err(|_| malformed("downtime"))?;
+    if id.is_empty()
+        || version.is_empty()
+        || !matches!(status.as_str(), "completed" | "cancelled")
+        || ended_at <= started_at
+    {
+        return Err(malformed("downtime"));
+    }
+    Ok(DowntimeEvidence {
+        id,
+        version,
+        status,
+        title: req_text(row, "title", "downtime")?,
+        asset_code: req_text(row, "asset_code", "downtime")?,
+        asset_name: req_text(row, "asset_name", "downtime")?,
+        started_at,
+        ended_at,
     })
 }
 
@@ -3259,6 +3430,15 @@ fn opt_reason(row: &Value, key: &str, kind: &str) -> Result<Option<String>, Asse
 
 fn opt_field(row: &Value, key: &str, kind: &str) -> Result<Option<String>, AssetsError> {
     match row.get(key) {
+        None => Err(malformed(kind)),
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(malformed(kind)),
+    }
+}
+
+fn opt_field_maybe(row: &Value, key: &str, kind: &str) -> Result<Option<String>, AssetsError> {
+    match row.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) => Ok(Some(value.clone())),
         Some(_) => Err(malformed(kind)),
@@ -3274,53 +3454,92 @@ fn fin_rows<'a>(data: &'a Value, key: &str, kind: &str) -> Result<&'a Vec<Value>
 fn financial_asset_of(row: &Value) -> Result<FinancialAsset, AssetsError> {
     let id = req_text(row, "id", "financial asset")?;
     let version = req_minor(row, "version", "financial asset")?;
-    if id.is_empty() || version < 1 {
+    let asset_number = req_text(row, "assetNumber", "financial asset")?;
+    let status = req_text(row, "status", "financial asset")?;
+    let currency = req_text(row, "currency", "financial asset")?;
+    let cost_minor = req_minor(row, "costMinor", "financial asset")?;
+    let book_value_minor = req_minor(row, "bookValueMinor", "financial asset")?;
+    if id.is_empty()
+        || version < 1
+        || asset_number.trim().is_empty()
+        || status.trim().is_empty()
+        || currency.trim().is_empty()
+        || cost_minor < 0
+        || book_value_minor < 0
+    {
         return Err(malformed("financial asset"));
     }
     Ok(FinancialAsset {
         id,
-        asset_number: req_text(row, "assetNumber", "financial asset")?,
+        asset_number,
         name: opt_text(row, "name", "financial asset")?,
-        status: req_text(row, "status", "financial asset")?,
+        status,
         version,
-        currency: req_text(row, "currency", "financial asset")?,
-        cost_minor: req_minor(row, "costMinor", "financial asset")?,
-        book_value_minor: req_minor(row, "bookValueMinor", "financial asset")?,
+        currency,
+        cost_minor,
+        book_value_minor,
     })
 }
 
 fn financial_detail_of(row: &Value) -> Result<FinancialDetail, AssetsError> {
     let id = req_text(row, "id", "financial asset")?;
     let version = req_minor(row, "version", "financial asset")?;
-    if id.is_empty() || version < 1 {
+    let asset_number = req_text(row, "assetNumber", "financial asset")?;
+    let status = req_text(row, "status", "financial asset")?;
+    let currency = req_text(row, "currency", "financial asset")?;
+    let cost_minor = req_minor(row, "costMinor", "financial asset")?;
+    let book_value_minor = req_minor(row, "bookValueMinor", "financial asset")?;
+    let chart_id = req_text(row, "chartId", "financial asset")?;
+    let account_id = req_text(row, "accountId", "financial asset")?;
+    let residual_minor = req_minor(row, "residualMinor", "financial asset")?;
+    let useful_life_months = req_minor(row, "usefulLifeMonths", "financial asset")?;
+    let in_service_date = req_text(row, "inServiceDate", "financial asset")?;
+    let accumulated_depreciation_minor =
+        req_minor(row, "accumulatedDepreciationMinor", "financial asset")?;
+    let activation_journal_id = opt_field(row, "activationJournalId", "financial asset")?;
+    if id.is_empty()
+        || version < 1
+        || asset_number.trim().is_empty()
+        || status.trim().is_empty()
+        || currency.trim().is_empty()
+        || chart_id.trim().is_empty()
+        || account_id.trim().is_empty()
+        || in_service_date.trim().is_empty()
+        || cost_minor < 0
+        || book_value_minor < 0
+        || residual_minor < 0
+        || residual_minor > cost_minor
+        || accumulated_depreciation_minor < 0
+        || !(1..=1200).contains(&useful_life_months)
+        || (status == "in_service" && journal_missing(&activation_journal_id))
+        || activation_journal_id
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+    {
         return Err(malformed("financial asset"));
     }
     Ok(FinancialDetail {
         id,
-        asset_number: req_text(row, "assetNumber", "financial asset")?,
+        asset_number,
         name: opt_text(row, "name", "financial asset")?,
-        status: req_text(row, "status", "financial asset")?,
+        status,
         version,
-        currency: req_text(row, "currency", "financial asset")?,
-        cost_minor: req_minor(row, "costMinor", "financial asset")?,
-        book_value_minor: req_minor(row, "bookValueMinor", "financial asset")?,
-        chart_id: req_text(row, "chartId", "financial asset")?,
-        account_id: req_text(row, "accountId", "financial asset")?,
+        currency,
+        cost_minor,
+        book_value_minor,
+        chart_id,
+        account_id,
         depreciation_account_id: opt_field(row, "depreciationAccountId", "financial asset")?,
         depreciation_expense_account_id: opt_field(
             row,
             "depreciationExpenseAccountId",
             "financial asset",
         )?,
-        residual_minor: req_minor(row, "residualMinor", "financial asset")?,
-        useful_life_months: req_minor(row, "usefulLifeMonths", "financial asset")?,
-        in_service_date: req_text(row, "inServiceDate", "financial asset")?,
-        accumulated_depreciation_minor: req_minor(
-            row,
-            "accumulatedDepreciationMinor",
-            "financial asset",
-        )?,
-        activation_journal_id: opt_field(row, "activationJournalId", "financial asset")?,
+        residual_minor,
+        useful_life_months,
+        in_service_date,
+        accumulated_depreciation_minor,
+        activation_journal_id,
         can_edit: bool_of(row, "canEdit", "financial asset")?,
         can_cancel: bool_of(row, "canCancel", "financial asset")?,
         can_recognize: bool_of(row, "canRecognize", "financial asset")?,
@@ -3330,49 +3549,100 @@ fn financial_detail_of(row: &Value) -> Result<FinancialDetail, AssetsError> {
 
 fn disposal_of(row: &Value) -> Result<FinancialDisposal, AssetsError> {
     let id = req_text(row, "id", "disposal")?;
-    if id.is_empty() {
+    let asset_id = req_text(row, "assetId", "disposal")?;
+    let status = req_text(row, "status", "disposal")?;
+    let version = req_minor(row, "version", "disposal")?;
+    let asset_version = req_minor(row, "assetVersion", "disposal")?;
+    let entry_date = req_text(row, "entryDate", "disposal")?;
+    let proceeds_minor = req_minor(row, "proceedsMinor", "disposal")?;
+    let journal_id = opt_field(row, "journalId", "disposal")?;
+    if id.is_empty()
+        || asset_id.trim().is_empty()
+        || status.trim().is_empty()
+        || entry_date.trim().is_empty()
+        || version < 1
+        || asset_version < 1
+        || proceeds_minor < 0
+        || (status == "posted" && journal_missing(&journal_id))
+        || journal_id.as_deref().is_some_and(|value| value.trim().is_empty())
+    {
         return Err(malformed("disposal"));
     }
     Ok(FinancialDisposal {
         id,
-        asset_id: req_text(row, "assetId", "disposal")?,
-        status: req_text(row, "status", "disposal")?,
-        version: req_minor(row, "version", "disposal")?,
-        asset_version: req_minor(row, "assetVersion", "disposal")?,
-        entry_date: req_text(row, "entryDate", "disposal")?,
-        proceeds_minor: req_minor(row, "proceedsMinor", "disposal")?,
-        journal_id: opt_field(row, "journalId", "disposal")?,
+        asset_id,
+        status,
+        version,
+        asset_version,
+        entry_date,
+        proceeds_minor,
+        journal_id,
         can_post: bool_of(row, "canPost", "disposal")?,
         can_cancel: bool_of(row, "canCancel", "disposal")?,
     })
 }
 
 fn financial_event_of(row: &Value) -> Result<FinancialEvent, AssetsError> {
+    let id = req_text(row, "id", "financial event")?;
+    let action = req_text(row, "action", "financial event")?;
+    let asset_version = req_minor(row, "assetVersion", "financial event")?;
+    let created_at = req_minor(row, "createdAt", "financial event")?;
+    if id.is_empty()
+        || action.trim().is_empty()
+        || asset_version < 1
+        || created_at < 0
+    {
+        return Err(malformed("financial event"));
+    }
     Ok(FinancialEvent {
-        id: req_text(row, "id", "financial event")?,
-        action: req_text(row, "action", "financial event")?,
-        asset_version: req_minor(row, "assetVersion", "financial event")?,
-        created_at: req_minor(row, "createdAt", "financial event")?,
+        id,
+        action,
+        asset_version,
+        created_at,
     })
 }
 
 fn depreciation_of(row: &Value) -> Result<FinancialDepreciation, AssetsError> {
+    let id = req_text(row, "id", "depreciation")?;
+    let month = req_text(row, "month", "depreciation")?;
+    let entry_date = req_text(row, "entryDate", "depreciation")?;
+    let amount_minor = req_minor(row, "amountMinor", "depreciation")?;
+    let journal_id = req_text(row, "journalId", "depreciation")?;
+    if id.is_empty()
+        || month.trim().is_empty()
+        || entry_date.trim().is_empty()
+        || journal_id.trim().is_empty()
+        || amount_minor < 0
+    {
+        return Err(malformed("depreciation"));
+    }
     Ok(FinancialDepreciation {
-        id: req_text(row, "id", "depreciation")?,
-        month: req_text(row, "month", "depreciation")?,
-        entry_date: req_text(row, "entryDate", "depreciation")?,
-        amount_minor: req_minor(row, "amountMinor", "depreciation")?,
-        journal_id: req_text(row, "journalId", "depreciation")?,
+        id,
+        month,
+        entry_date,
+        amount_minor,
+        journal_id,
     })
 }
 
 fn financial_link_of(row: &Value) -> Result<FinancialLink, AssetsError> {
+    let id = req_text(row, "id", "physical link")?;
+    let code = req_text(row, "code", "physical link")?;
+    let status = req_text(row, "status", "physical link")?;
+    let version = req_minor(row, "version", "physical link")?;
+    if id.is_empty()
+        || code.trim().is_empty()
+        || status.trim().is_empty()
+        || version < 1
+    {
+        return Err(malformed("physical link"));
+    }
     Ok(FinancialLink {
-        id: req_text(row, "id", "physical link")?,
-        code: req_text(row, "code", "physical link")?,
+        id,
+        code,
         name: opt_text(row, "name", "physical link")?,
-        status: req_text(row, "status", "physical link")?,
-        version: req_minor(row, "version", "physical link")?,
+        status,
+        version,
     })
 }
 
@@ -3392,8 +3662,8 @@ fn account_of(row: &Value) -> Result<AccountOption, AssetsError> {
         name: opt_text(row, "name", "account")?,
         category: req_text(row, "category", "account")?,
         currency: opt_field(row, "currency", "account")?,
-        control_kind: opt_field(row, "controlKind", "account")?,
-        status: opt_field(row, "status", "account")?,
+        control_kind: opt_field_maybe(row, "controlKind", "account")?,
+        status: opt_field_maybe(row, "status", "account")?,
     })
 }
 
@@ -3474,22 +3744,14 @@ fn financial_page_of(
     Ok(FinancialPage {
         available: bool_of(workspace, "available", "financial workspace")?,
         context_key: context_key_of(workspace, "financial workspace")?,
-        unavailable_reason: opt_reason(
-            workspace,
-            "unavailableReason",
-            "financial workspace",
-        )?,
+        unavailable_reason: opt_reason(workspace, "unavailableReason", "financial workspace")?,
         can_create: bool_of(workspace, "canCreate", "financial workspace")?,
         can_read_physical_register: bool_of(
             workspace,
             "canReadPhysicalRegister",
             "financial workspace",
         )?,
-        can_register_physical: bool_of(
-            workspace,
-            "canRegisterPhysical",
-            "financial workspace",
-        )?,
+        can_register_physical: bool_of(workspace, "canRegisterPhysical", "financial workspace")?,
         items: fin_rows(workspace, "assets", "financial asset")?
             .iter()
             .map(financial_asset_of)
@@ -3562,7 +3824,10 @@ fn financial_detail_view_of(
 fn actor_of(body: &str) -> Result<String, AssetsError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| AssetsError::Unavailable(error.to_string()))?;
-    match root.get("context").and_then(|context| context.get("userId")) {
+    match root
+        .get("context")
+        .and_then(|context| context.get("userId"))
+    {
         Some(Value::String(value)) => Ok(value.clone()),
         Some(Value::Null) | None => Ok(String::new()),
         Some(_) => Err(malformed("work")),
@@ -3734,11 +3999,7 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
         })
     }
 
-    fn place_asset<'a>(
-        &'a self,
-        id: &'a str,
-        request: &'a PlaceRequest,
-    ) -> Fut<'a, PlaceOutcome> {
+    fn place_asset<'a>(&'a self, id: &'a str, request: &'a PlaceRequest) -> Fut<'a, PlaceOutcome> {
         Box::pin(async move {
             if id.is_empty() {
                 return Err(AssetsError::Invalid("asset id is required".into()));
@@ -3789,7 +4050,9 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 || request.expected_version.checked_add(1) != Some(outcome.version)
                 || outcome.status != "in_service"
             {
-                return Err(AssetsError::Unavailable("asset command receipt mismatch".into()));
+                return Err(AssetsError::Unavailable(
+                    "asset command receipt mismatch".into(),
+                ));
             }
             Ok(outcome)
         })
@@ -3867,10 +4130,7 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
         })
     }
 
-    fn create_asset<'a>(
-        &'a self,
-        request: &'a CreateRequest,
-    ) -> Fut<'a, CreateOutcome> {
+    fn create_asset<'a>(&'a self, request: &'a CreateRequest) -> Fut<'a, CreateOutcome> {
         Box::pin(async move {
             if request.branch_id.trim().is_empty() {
                 return Err(AssetsError::Invalid("Choose a branch.".into()));
@@ -3967,10 +4227,27 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 id: req_text(&data, "id", "asset command")?,
                 version: req_minor(&data, "version", "asset command")?,
                 status: req_text(&data, "status", "asset command")?,
+                cost: req_text(&data, "cost", "asset command")?,
+                currency: req_text(&data, "currency", "asset command")?,
             };
             let expected_id = format!("asset-{}", request.idempotency_key);
-            if outcome.id != expected_id || outcome.version != 1 || outcome.status != "registered" {
-                return Err(AssetsError::Unavailable("asset command receipt mismatch".into()));
+            let cost_ok = decimal_minor_exact(request.cost.trim())
+                .zip(decimal_minor_exact(&outcome.cost))
+                .is_some_and(|(want, got)| want == got);
+            let currency_ok = !outcome.currency.trim().is_empty()
+                && outcome
+                    .currency
+                    .trim()
+                    .eq_ignore_ascii_case(request.currency.trim());
+            if outcome.id != expected_id
+                || outcome.version != 1
+                || outcome.status != "registered"
+                || !cost_ok
+                || !currency_ok
+            {
+                return Err(AssetsError::Unavailable(
+                    "asset command receipt mismatch".into(),
+                ));
             }
             Ok(outcome)
         })
@@ -4116,10 +4393,7 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
         })
     }
 
-    fn create_work<'a>(
-        &'a self,
-        request: &'a CreateWorkRequest,
-    ) -> Fut<'a, WorkOutcome> {
+    fn create_work<'a>(&'a self, request: &'a CreateWorkRequest) -> Fut<'a, WorkOutcome> {
         Box::pin(async move {
             if request.asset_id.trim().is_empty() || request.asset_version < 1 {
                 return Err(AssetsError::Invalid("Choose an asset.".into()));
@@ -4177,8 +4451,13 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
             } else {
                 "open"
             };
-            if outcome.id != expected_id || outcome.version != 1 || outcome.status != expected_status {
-                return Err(AssetsError::Unavailable("work command receipt mismatch".into()));
+            if outcome.id != expected_id
+                || outcome.version != 1
+                || outcome.status != expected_status
+            {
+                return Err(AssetsError::Unavailable(
+                    "work command receipt mismatch".into(),
+                ));
             }
             Ok(outcome)
         })
@@ -4345,9 +4624,7 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 ));
             }
             if request.allocations.len() > 200 {
-                return Err(AssetsError::Invalid(
-                    "Allocate at most 200 lots.".into(),
-                ));
+                return Err(AssetsError::Invalid("Allocate at most 200 lots.".into()));
             }
             for allocation in &request.allocations {
                 if allocation.lot_id.trim().is_empty() {
@@ -4394,6 +4671,85 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 &request.idempotency_key,
                 &extra,
             )?)
+        })
+    }
+
+    fn list_downtime<'a>(&'a self, query: &'a DowntimeQuery) -> Fut<'a, DowntimePage> {
+        Box::pin(async move {
+            if query.from_ms >= query.to_ms {
+                return Err(AssetsError::Invalid(
+                    "Choose a downtime window that ends after it starts.".into(),
+                ));
+            }
+            if query.text.chars().count() > 200 {
+                return Err(AssetsError::Invalid(
+                    "Search text must be 200 characters or fewer.".into(),
+                ));
+            }
+            if !(1..=50).contains(&query.limit) {
+                return Err(AssetsError::Invalid(
+                    "Choose a page size between 1 and 50.".into(),
+                ));
+            }
+            let cursor_id = match (&query.cursor_ended_at, &query.cursor_id) {
+                (None, None) => None,
+                (Some(ended_at), Some(id)) => {
+                    if id.is_empty() || id.chars().count() > 200 {
+                        return Err(AssetsError::Invalid(
+                            "Refresh the downtime evidence, then try again.".into(),
+                        ));
+                    }
+                    Some((*ended_at, id.clone()))
+                }
+                _ => {
+                    return Err(AssetsError::Invalid(
+                        "Refresh the downtime evidence, then try again.".into(),
+                    ));
+                }
+            };
+            if query
+                .record_id
+                .as_ref()
+                .is_some_and(|id| id.is_empty() || id.chars().count() > 200)
+            {
+                return Err(AssetsError::Invalid("Choose a valid work order.".into()));
+            }
+            let mut suffix = format!(
+                "/maintenance/downtime-evidence?from={}&to={}&query={}&limit={}",
+                query.from_ms,
+                query.to_ms,
+                escape(query.text.trim()),
+                query.limit,
+            );
+            if let Some((ended_at, id)) = &cursor_id {
+                suffix.push_str(&format!(
+                    "&cursorEndedAt={}&cursorId={}",
+                    ended_at,
+                    escape(id)
+                ));
+            }
+            if let Some(record_id) = &query.record_id {
+                suffix.push_str(&format!("&recordId={}", escape(record_id)));
+            }
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .as_array()
+                .ok_or_else(|| AssetsError::Unavailable("missing downtime list".into()))?;
+            let mut items = rows
+                .iter()
+                .map(downtime_of)
+                .collect::<Result<Vec<DowntimeEvidence>, AssetsError>>()?;
+            if query.record_id.is_some() && items.len() > 1 {
+                return Err(malformed("downtime"));
+            }
+            let cap = usize::try_from(query.limit).unwrap_or(usize::MAX);
+            if items.len() > cap.saturating_add(1) {
+                return Err(malformed("downtime"));
+            }
+            let has_next = items.len() > cap;
+            items.truncate(cap);
+            Ok(DowntimePage { items, has_next })
         })
     }
 
@@ -4477,10 +4833,7 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
         })
     }
 
-    fn create_plan<'a>(
-        &'a self,
-        request: &'a CreatePlanRequest,
-    ) -> Fut<'a, PlanOutcome> {
+    fn create_plan<'a>(&'a self, request: &'a CreatePlanRequest) -> Fut<'a, PlanOutcome> {
         Box::pin(async move {
             let fields = Self::plan_save_fields(
                 &request.asset_id,
@@ -4501,7 +4854,9 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
             let outcome = Self::plan_outcome_of(&data)?;
             let expected_id = format!("maintenance-plan-{}", request.idempotency_key);
             if outcome.id != expected_id || outcome.version != 1 || outcome.status != "draft" {
-                return Err(AssetsError::Unavailable("plan command receipt mismatch".into()));
+                return Err(AssetsError::Unavailable(
+                    "plan command receipt mismatch".into(),
+                ));
             }
             Ok(outcome)
         })
@@ -4547,7 +4902,9 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 || request.expected_version.checked_add(1) != Some(outcome.version)
                 || !matches!(outcome.status.as_str(), "draft" | "paused")
             {
-                return Err(AssetsError::Unavailable("plan command receipt mismatch".into()));
+                return Err(AssetsError::Unavailable(
+                    "plan command receipt mismatch".into(),
+                ));
             }
             Ok(outcome)
         })
@@ -4595,10 +4952,7 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
         })
     }
 
-    fn get_financial_detail<'a>(
-        &'a self,
-        id: &'a str,
-    ) -> Fut<'a, Option<FinancialDetailView>> {
+    fn get_financial_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<FinancialDetailView>> {
         Box::pin(async move {
             if id.is_empty() {
                 return Err(AssetsError::Invalid(
@@ -4696,5 +5050,188 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
         request: &'a FinancialRateRequest,
     ) -> Fut<'a, FinancialRateOutcome> {
         Box::pin(async move { self.confirm_financial_rate_post(request) })
+    }
+}
+
+#[cfg(test)]
+mod downtime_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Fake {
+        status: u16,
+        body: String,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Fake {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                status,
+                body: body.to_owned(),
+                calls: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn urls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls lock").clone()
+        }
+    }
+
+    impl Transport for Fake {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push(url.to_owned());
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("post is not used by downtime reads".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by downtime reads".to_owned())
+        }
+    }
+
+    fn port(fake: Fake) -> HttpAssetsPort<Fake> {
+        let context =
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context");
+        HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            fake,
+        )
+        .with_context(context)
+    }
+
+    fn query() -> DowntimeQuery {
+        DowntimeQuery {
+            from_ms: 1000,
+            to_ms: 2000,
+            text: "Bearing seal".to_owned(),
+            limit: 2,
+            cursor_ended_at: Some(9000),
+            cursor_id: Some("w9".to_owned()),
+            record_id: None,
+        }
+    }
+
+    fn row(id: &str, started: i64, ended: i64) -> String {
+        format!(
+            "{{\"id\":\"{id}\",\"version\":\"3\",\"status\":\"completed\",\"title\":\"Fix {id}\",\"asset_code\":\"AST-1\",\"asset_name\":\"Pump\",\"downtime_started_at\":\"{started}\",\"downtime_ended_at\":\"{ended}\"}}"
+        )
+    }
+
+    #[test]
+    fn downtime_request_shape_and_probe_trim() {
+        let body = format!(
+            "{{\"data\":[{},{} ,{}],\"context\":{{}}}}",
+            row("w3", 1000, 9000),
+            row("w2", 2000, 8000),
+            row("w1", 3000, 7000)
+        );
+        let fake = Fake::new(200, &body);
+        let calls = fake.calls.clone();
+        let page = run(port(fake).list_downtime(&query())).expect("downtime page");
+        assert_eq!(page.items.len(), 2);
+        assert!(page.has_next);
+        assert_eq!(page.items[0].id, "w3");
+        assert_eq!(page.items[0].started_at, 1000);
+        assert_eq!(page.items[0].ended_at, 9000);
+        let urls = calls.lock().expect("calls lock").clone();
+        assert_eq!(
+            urls,
+            vec![
+                "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance/downtime-evidence?from=1000&to=2000&query=Bearing%20seal&limit=2&cursorEndedAt=9000&cursorId=w9"
+                    .to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn downtime_validation_rejects_before_send() {
+        let mut bad_limit = query();
+        bad_limit.limit = 0;
+        let mut big_limit = query();
+        big_limit.limit = 51;
+        let mut bad_window = query();
+        bad_window.to_ms = bad_window.from_ms;
+        let mut long_text = query();
+        long_text.text = "x".repeat(201);
+        let mut half_cursor = query();
+        half_cursor.cursor_id = None;
+        for request in [bad_limit, big_limit, bad_window, long_text, half_cursor] {
+            let fake = Fake::new(200, r#"{"data":[],"context":{}}"#);
+            let err = run(port(fake.clone()).list_downtime(&request))
+                .expect_err("invalid downtime query");
+            assert!(matches!(err, AssetsError::Invalid(_)));
+            assert!(fake.urls().is_empty());
+        }
+    }
+
+    #[test]
+    fn downtime_forbidden_maps_to_forbidden() {
+        let fake = Fake::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+        );
+        let err = run(port(fake).list_downtime(&query())).expect_err("denied downtime");
+        assert_eq!(err, AssetsError::Forbidden);
+    }
+
+    #[test]
+    fn downtime_record_id_reads_single_row() {
+        let body = format!("{{\"data\":[{}],\"context\":{{}}}}", row("w7", 1000, 5000));
+        let fake = Fake::new(200, &body);
+        let calls = fake.calls.clone();
+        let mut request = query();
+        request.record_id = Some("w7".to_owned());
+        request.cursor_ended_at = None;
+        request.cursor_id = None;
+        let page = run(port(fake).list_downtime(&request)).expect("single downtime");
+        assert_eq!(page.items.len(), 1);
+        assert!(!page.has_next);
+        let urls = calls.lock().expect("calls lock").clone();
+        assert!(urls[0].ends_with("&recordId=w7"));
+    }
+
+    #[test]
+    fn downtime_malformed_status_fails_closed() {
+        let body = r#"{"data":[{"id":"w1","version":"1","status":"open","title":"Fix","asset_code":"A","asset_name":"Pump","downtime_started_at":"1000","downtime_ended_at":"2000"}],"context":{}}"#;
+        let fake = Fake::new(200, body);
+        let err = run(port(fake).list_downtime(&query())).expect_err("malformed downtime");
+        assert!(matches!(err, AssetsError::Unavailable(_)));
     }
 }

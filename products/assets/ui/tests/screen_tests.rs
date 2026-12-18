@@ -7,50 +7,44 @@ use erpx_assets_product_ui::port::{
     AccountOption, Asset, AssetDetailView, AssetEvent, AssetPage, AssetWorkspaceView, AssetsError,
     AssetsPort, ChartOption, CompleteRequest, ConditionRequest, Consumption, CreatePlanRequest,
     CreateRequest, CreateWorkRequest, DimensionOption, DimensionValueOption, FinanceOption,
-    LinkedFinance, MaintenanceReference,
     FinancialAccountRequest, FinancialAsset, FinancialChartRequest, FinancialCreateRequest,
     FinancialDecideRequest, FinancialDecisionRequest, FinancialDepreciation, FinancialDetail,
     FinancialDetailView, FinancialDisposal, FinancialDisposalRequest, FinancialEditRequest,
-    FinancialEvent, FinancialLink, FinancialPage, FinancialPeriodRequest,
-    FinancialPrerequisites, FinancialRateRequest, FinancialRecognizeRequest,
-    Fut, HttpAssetsPort, IssuePartRequest, LIST_PAGE_SIZE, LinkFinanceRequest, LotAllocation,
-    NodeOption, PeriodOption, PersonOption, PlaceRequest, Plan, PlanChangeRequest,
-    PlanDetailView, PlanPage, RateOption, RetireRequest, RevisePlanRequest, ScheduleRequest,
-    SpareLotOption, page_items,
+    FinancialEvent, FinancialLink, FinancialPage, FinancialPeriodRequest, FinancialPrerequisites,
+    FinancialRateRequest, FinancialRecognizeRequest, Fut, HttpAssetsPort, IssuePartRequest,
+    LIST_PAGE_SIZE, LinkFinanceRequest, LinkedFinance, LotAllocation, MaintenanceReference,
+    NodeOption, PeriodOption, PersonOption, PlaceRequest, Plan, PlanChangeRequest, PlanDetailView,
+    PlanPage, RateOption, RetireRequest, RevisePlanRequest, ScheduleRequest, SpareLotOption,
     SpareStockOption, Work, WorkAssetOption, WorkChangeRequest, WorkDetail, WorkDetailView,
-    WorkPage, WorkWorkspaceView,
+    WorkPage, WorkWorkspaceView, page_items,
 };
 use erpx_assets_product_ui::screens::{
-    FinancialIntent, FinancialSetupIntent, PlanIntent, WorkIntent, account_row, approve_blocker,
-    asset_event_row, asset_page_rows, asset_rows, chart_row, finance_card_visible,
-    has_next_page, maintenance_reference_row, next_shown, plan_page_rows, shown_count,
-    work_page_rows,
-    complete_input_error, condition_blocker, condition_input_error, condition_key,
-    consumption_row, create_blocker, create_branches, create_departments, create_finance_options,
-    create_input_error, create_key, create_plan_blocker, create_work_blocker,
-    create_work_input_error, custody_assets, custody_counts, custody_label, custody_row,
-    datetime_input_text,
-    depreciation_row, disposal_blocker, disposal_row, error_line, finance_candidate,
+    Custody, FinancialIntent, FinancialSetupIntent, PlanIntent, WorkIntent, account_row,
+    approve_blocker, asset_event_row, asset_page_rows, asset_rows, chart_row, complete_input_error,
+    condition_blocker, condition_input_error, condition_key, consumption_row, create_blocker,
+    create_branches, create_departments, create_finance_options, create_input_error, create_key,
+    create_plan_blocker, create_work_blocker, create_work_input_error, custody_assets,
+    custody_counts, custody_label, custody_row, datetime_input_text, depreciation_row,
+    disposal_blocker, disposal_row, error_line, finance_candidate, finance_card_visible,
     financial_account_input_error, financial_account_label, financial_account_options,
     financial_action_blocker, financial_action_label, financial_asset_input_error,
     financial_chart_input_error, financial_create_blocker, financial_decision_label,
-    financial_disposal_input_error, financial_event_row, financial_key,
-    financial_link_row, financial_open_periods, financial_period_input_error,
-    financial_rate_input_error, financial_recognize_input_error, financial_row, financial_rows,
-    financial_setup_blocker, financial_setup_label, issue_blocker, issue_input_error,
-    link_blocker, link_candidates, link_input_error, link_key, lot_label, milli_text,
-    minor_decimal, money, named_detail, period_row,
-    place_blocker, place_input_error, place_intent_error, place_key, plan_action_blocker,
-    plan_action_label, plan_after_status, plan_allowed_actions, plan_blocker, plan_is_owner,
-    plan_key, plan_row, plan_rows, plan_save_input_error,
-    prerequisites_blocker, quantity_milli_of, rate_row, retire_blocker, retire_input_error,
-    retire_key, retire_renewable, retryable, revise_blocker, same_create_financial,
-    same_create_plan, same_create_work, same_financial_intent, same_financial_setup_intent,
-    same_plan_intent, same_revise_plan, same_work_intent, schedule_input_error, scheduled_label,
-    scheduled_text, spare_choice_label, spare_choices, spare_lots_for, work_action_blocker,
-    work_action_label, work_after_status, work_allowed_actions, work_asset_label, work_blocker,
-    work_can_act, work_datetime_ms, work_is_owner, work_key, work_reason_error, work_rows,
-    Custody,
+    financial_disposal_input_error, financial_event_row, financial_key, financial_link_row,
+    financial_open_periods, financial_period_input_error, financial_rate_input_error,
+    financial_recognize_input_error, financial_row, financial_rows, financial_setup_blocker,
+    financial_setup_label, has_next_page, issue_blocker, issue_input_error, link_blocker,
+    link_candidates, link_input_error, link_key, lot_label, maintenance_reference_row, milli_text,
+    minor_decimal, money, named_detail, next_shown, period_row, place_blocker, place_input_error,
+    place_intent_error, place_key, plan_action_blocker, plan_action_label, plan_after_status,
+    plan_allowed_actions, plan_blocker, plan_is_owner, plan_key, plan_page_rows, plan_row,
+    plan_rows, plan_save_input_error, prerequisites_blocker, quantity_milli_of, rate_row,
+    retire_blocker, retire_input_error, retire_key, retire_renewable, retryable, revise_blocker,
+    same_create_financial, same_create_plan, same_create_work, same_financial_intent,
+    same_financial_setup_intent, same_plan_intent, same_revise_plan, same_work_intent,
+    schedule_input_error, scheduled_label, scheduled_text, shown_count, spare_choice_label,
+    spare_choices, spare_lots_for, work_action_blocker, work_action_label, work_after_status,
+    work_allowed_actions, work_asset_label, work_blocker, work_can_act, work_datetime_ms,
+    work_is_owner, work_key, work_page_rows, work_reason_error, work_rows,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
@@ -312,6 +306,11 @@ fn error_lines_and_retry_flags() {
     );
     assert!(retryable(&AssetsError::Unavailable("down".to_owned())));
     assert!(!retryable(&AssetsError::Invalid("bad".to_owned())));
+    assert_eq!(
+        error_line(&AssetsError::Conflict("Stale version.".to_owned())),
+        "Stale version. Refresh to load the current record, then try again."
+    );
+    assert!(retryable(&AssetsError::Conflict("Stale version.".to_owned())));
 }
 
 #[test]
@@ -332,10 +331,7 @@ fn http(transport: Rec) -> HttpAssetsPort<Rec> {
         "acme",
         vec![
             ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
-            (
-                "x-erpx-context-company".to_owned(),
-                "stale".to_owned(),
-            ),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
         ],
         transport,
     )
@@ -532,15 +528,9 @@ fn http_validation_errors_stay_local() {
     assert!(rec.calls().is_empty());
     let port = http(Rec::new(200, "{}"));
     let err = run(port.get_asset("")).expect_err("empty id must fail");
-    assert_eq!(
-        err,
-        AssetsError::Invalid("asset id is required".to_owned())
-    );
+    assert_eq!(err, AssetsError::Invalid("asset id is required".to_owned()));
     let err = run(port.get_work("")).expect_err("empty id must fail");
-    assert_eq!(
-        err,
-        AssetsError::Invalid("work id is required".to_owned())
-    );
+    assert_eq!(err, AssetsError::Invalid("work id is required".to_owned()));
 }
 
 #[test]
@@ -688,12 +678,18 @@ fn http_denied_lists_are_errors_not_empty_pages() {
 
 #[test]
 fn http_missing_list_key_is_unavailable_not_empty() {
-    let port = http(Rec::new(200, r#"{"data":{"canCreate":false},"context":{}}"#));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"canCreate":false},"context":{}}"#,
+    ));
     assert_eq!(
         run(port.list_assets()).expect_err("missing asset list must fail"),
         AssetsError::Unavailable("missing asset list".to_owned())
     );
-    let port = http(Rec::new(200, r#"{"data":{"canCreate":false},"context":{}}"#));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"canCreate":false},"context":{}}"#,
+    ));
     assert_eq!(
         run(port.list_work()).expect_err("missing work list must fail"),
         AssetsError::Unavailable("missing work list".to_owned())
@@ -801,7 +797,7 @@ fn http_null_optional_names_are_empty_not_identifier_fallbacks() {
 }
 
 fn detail_body() -> &'static str {
-    r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":"Bangkok bay 1","custodian_id":"u1","custodian_name":"Nok","version":3,"can_review":true,"finance_asset_id":null,"finance_asset_version":null},"canCreate":true,"canLinkFinance":true,"people":[{"id":"u1","name":"Nok"}],"financeAssets":[{"id":"fin1","asset_number":"FA-1","name":"Pump FA","currency":"THB","cost_minor":186400,"version":2,"status":"in_service"}],"actorId":"u9","history":[{"id":"ev3","asset_id":"ast1","version":3,"action":"retire-request","actor_id":"u9","reason":"End of life","condition":"degraded","lifecycle_status":"retirement_pending","placement":"Bangkok bay 1","custodian_id":"u1","created_at":1735689600000}],"maintenance":[],"finance":null},"context":{}}"#
+    r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":"Bangkok bay 1","custodian_id":"u1","custodian_name":"Nok","version":3,"can_review":true,"finance_asset_id":null,"finance_asset_version":null},"canCreate":true,"canLinkFinance":true,"people":[{"id":"u1","name":"Nok"}],"financeAssets":[{"id":"fin1","asset_number":"FA-1","name":"Pump FA","currency":"THB","cost_minor":186400,"version":2,"status":"in_service","activation_journal_id":"jrn-fin1"}],"actorId":"u9","history":[{"id":"ev3","asset_id":"ast1","version":3,"action":"retire-request","actor_id":"u9","reason":"End of life","condition":"degraded","lifecycle_status":"retirement_pending","placement":"Bangkok bay 1","custodian_id":"u1","created_at":1735689600000}],"maintenance":[],"finance":null},"context":{}}"#
 }
 
 #[test]
@@ -953,12 +949,16 @@ fn populated_maintenance() -> &'static str {
 }
 
 fn populated_finance() -> &'static str {
-    r#"{"id":"fin1","asset_number":"FA-1","name":"Pump FA","status":"in_service","currency":"THB","cost_minor":186400,"accumulated_depreciation_minor":93100,"version":2}"#
+    r#"{"id":"fin1","asset_number":"FA-1","name":"Pump FA","status":"in_service","currency":"THB","cost_minor":186400,"accumulated_depreciation_minor":93100,"version":2,"activation_journal_id":"jrn-fin1"}"#
 }
 
 #[test]
 fn http_get_asset_detail_sections_parse_populated() {
-    let body = sections_body(populated_history(), populated_maintenance(), populated_finance());
+    let body = sections_body(
+        populated_history(),
+        populated_maintenance(),
+        populated_finance(),
+    );
     let rec = Rec::new(200, &body);
     let port = http(rec.clone());
     let view = run(port.get_asset_detail("ast1"))
@@ -1054,7 +1054,7 @@ fn http_get_asset_detail_sections_malformed_fail_closed() {
             sections_body(
                 good_history,
                 good_maintenance,
-                r#"{"id":"fin2","asset_number":"FA-2","name":null,"status":"in_service","currency":"THB","cost_minor":186400,"accumulated_depreciation_minor":null,"version":2}"#,
+                r#"{"id":"fin2","asset_number":"FA-2","name":null,"status":"in_service","currency":"THB","cost_minor":186400,"accumulated_depreciation_minor":null,"version":2,"activation_journal_id":"jrn-fin2"}"#,
             ),
             "linked finance asset mismatch",
         ),
@@ -1074,13 +1074,12 @@ fn http_get_asset_detail_sections_malformed_fail_closed() {
     for (body, message) in cases {
         let port = http(Rec::new(200, &body));
         assert_eq!(
-            run(port.get_asset_detail("ast1"))
-                .expect_err("malformed sections must fail closed"),
+            run(port.get_asset_detail("ast1")).expect_err("malformed sections must fail closed"),
             AssetsError::Unavailable(message.to_owned())
         );
     }
-    let missing_finance =
-        sections_body(good_history, good_maintenance, good_finance).replace("\"finance\":{", "\"financeX\":{");
+    let missing_finance = sections_body(good_history, good_maintenance, good_finance)
+        .replace("\"finance\":{", "\"financeX\":{");
     let port = http(Rec::new(200, &missing_finance));
     assert_eq!(
         run(port.get_asset_detail("ast1")).expect_err("missing finance must fail"),
@@ -1098,7 +1097,11 @@ fn http_get_asset_detail_sections_forbidden_and_replay() {
         run(port.get_asset_detail("ast1")).expect_err("denied sections must fail"),
         AssetsError::Forbidden
     );
-    let body = sections_body(populated_history(), populated_maintenance(), populated_finance());
+    let body = sections_body(
+        populated_history(),
+        populated_maintenance(),
+        populated_finance(),
+    );
     let rec = Rec::new(200, &body);
     let port = http(rec.clone());
     let first = run(port.get_asset_detail("ast1")).expect("first read");
@@ -1151,6 +1154,7 @@ fn asset_detail_section_rows_and_finance_gate() {
         cost_minor: 186_400,
         accumulated_depreciation_minor: None,
         version: 2,
+        activation_journal_id: Some("jrn-fin1".to_owned()),
     });
     assert!(finance_card_visible(&view));
 }
@@ -1188,7 +1192,7 @@ fn http_by_id_denied_and_down_are_errors_not_none() {
 fn http_get_workspace_parse() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"items":[{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":null,"custodian_id":"u1","custodian_name":null}],"canCreate":true,"canLinkFinance":false,"nodes":[{"id":"b1","kind":"branch","display_name":"Bangkok","branch_id":null},{"id":"d1","kind":"department","display_name":"Ops","branch_id":"b1"}],"financeAssets":[{"id":"fin1","asset_number":"FA-1","name":"Pump FA","currency":"THB","cost_minor":186400,"version":2,"status":"in_service"}]},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":null,"custodian_id":"u1","custodian_name":null}],"canCreate":true,"canLinkFinance":false,"nodes":[{"id":"b1","kind":"branch","display_name":"Bangkok","branch_id":null},{"id":"d1","kind":"department","display_name":"Ops","branch_id":"b1"}],"financeAssets":[{"id":"fin1","asset_number":"FA-1","name":"Pump FA","currency":"THB","cost_minor":186400,"version":2,"status":"in_service","activation_journal_id":"jrn-fin1"}]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let view = run(port.get_workspace()).expect("workspace");
@@ -1257,10 +1261,12 @@ impl CmdRec {
 
 impl Transport for CmdRec {
     fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
-        self.log
-            .lock()
-            .expect("log lock")
-            .push(("GET".to_owned(), url.to_owned(), headers.to_vec(), String::new()));
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            String::new(),
+        ));
         Err("reads are not used by command tests".to_owned())
     }
 
@@ -1338,7 +1344,10 @@ fn http_place_asset_posts_real_command_and_receipt() {
         header(&calls[0].2, "idempotency-key"),
         Some("assets-test-key-0001")
     );
-    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
     let body: serde_json::Value =
         serde_json::from_str(&calls[0].3).expect("command body must be json");
@@ -1512,7 +1521,7 @@ fn http_condition_and_link_finance_post_real_commands() {
 fn http_create_asset_posts_real_registration() {
     let key = "assets-create-testkey1";
     let body = format!(
-        r#"{{"data":{{"id":"asset-{key}","version":1,"status":"registered"}},"context":{{}}}}"#
+        r#"{{"data":{{"id":"asset-{key}","version":1,"status":"registered","cost":"1250.50","currency":"THB"}},"context":{{}}}}"#
     );
     let rec = CmdRec::new(200, &body);
     let port = cmd_http(rec.clone());
@@ -1534,6 +1543,8 @@ fn http_create_asset_posts_real_registration() {
     assert_eq!(outcome.id, format!("asset-{key}"));
     assert_eq!(outcome.version, 1);
     assert_eq!(outcome.status, "registered");
+    assert_eq!(outcome.cost, "1250.50");
+    assert_eq!(outcome.currency, "THB");
     let calls = rec.calls();
     assert_eq!(calls[0].0, "POST");
     assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
@@ -1591,7 +1602,7 @@ fn http_create_asset_validation_and_receipt_mismatch_fail_locally() {
     assert!(rec.calls().is_empty());
     let port = cmd_http(CmdRec::new(
         200,
-        r#"{"data":{"id":"asset-other","version":1,"status":"registered"},"context":{}}"#,
+        r#"{"data":{"id":"asset-other","version":1,"status":"registered","cost":"10.00","currency":"THB"},"context":{}}"#,
     ));
     let good = CreateRequest {
         cost: "10.00".to_owned(),
@@ -1624,7 +1635,14 @@ fn http_command_errors_map_by_status() {
         r#"{"error":{"code":"VERSION_CONFLICT","message":"Stale version."}}"#,
     ));
     let err = run(port.request_retirement("ast1", &request)).expect_err("conflict command");
-    assert!(matches!(err, AssetsError::Invalid(ref message) if message.contains("Refresh to load the current record")));
+    assert!(
+        matches!(err, AssetsError::Conflict(ref message) if message.contains("Stale version"))
+    );
+    assert!(!matches!(err, AssetsError::Invalid(_)));
+    assert!(
+        error_line(&err).contains("Refresh to load the current record"),
+        "conflict copy must direct a refresh"
+    );
     let port = cmd_http(CmdRec::new(
         503,
         r#"{"error":{"code":"NATIVE_ASSETS_UNAVAILABLE","message":"The asset register is unavailable."}}"#,
@@ -1664,6 +1682,7 @@ fn sample_detail() -> AssetDetailView {
             cost_minor: 186_400,
             version: 2,
             status: "in_service".to_owned(),
+            activation_journal_id: Some("jrn-fin1".to_owned()),
         }],
         people: vec![PersonOption {
             id: "u1".to_owned(),
@@ -1677,16 +1696,47 @@ fn sample_detail() -> AssetDetailView {
     }
 }
 
+fn sample_linked_finance() -> LinkedFinance {
+    LinkedFinance {
+        id: "fin1".to_owned(),
+        asset_number: "FA-1".to_owned(),
+        name: Some("Pump FA".to_owned()),
+        status: "in_service".to_owned(),
+        currency: "THB".to_owned(),
+        cost_minor: 186_400,
+        accumulated_depreciation_minor: Some(0),
+        version: 2,
+        activation_journal_id: Some("jrn-fin1".to_owned()),
+    }
+}
+
 #[test]
 fn role_blockers_match_server_permissions() {
     let mut view = sample_detail();
     view.finance_asset_id = "fin1".to_owned();
+    view.linked_finance = Some(sample_linked_finance());
     assert_eq!(place_blocker(&view), None);
     view.can_create = false;
-    assert!(place_blocker(&view).expect("blocker").contains("permission"));
-    assert!(condition_blocker(&view).expect("blocker").contains("permission"));
-    assert!(retire_blocker(&view).expect("blocker").contains("permission"));
-    assert!(approve_blocker(&view).expect("blocker").contains("permission"));
+    assert!(
+        place_blocker(&view)
+            .expect("blocker")
+            .contains("permission")
+    );
+    assert!(
+        condition_blocker(&view)
+            .expect("blocker")
+            .contains("permission")
+    );
+    assert!(
+        retire_blocker(&view)
+            .expect("blocker")
+            .contains("permission")
+    );
+    assert!(
+        approve_blocker(&view)
+            .expect("blocker")
+            .contains("permission")
+    );
     let mut view = sample_detail();
     view.can_link_finance = false;
     assert!(link_blocker(&view).expect("blocker").contains("permission"));
@@ -1695,19 +1745,44 @@ fn role_blockers_match_server_permissions() {
     assert!(place_blocker(&view).expect("blocker").contains("unsafe"));
     let mut view = sample_detail();
     view.asset.state = "retired".to_owned();
-    assert!(place_blocker(&view).expect("blocker").contains("Only available"));
-    assert!(condition_blocker(&view).expect("blocker").contains("retired"));
-    assert!(retire_blocker(&view).expect("blocker").contains("cannot be requested"));
+    assert!(
+        place_blocker(&view)
+            .expect("blocker")
+            .contains("Only available")
+    );
+    assert!(
+        condition_blocker(&view)
+            .expect("blocker")
+            .contains("retired")
+    );
+    assert!(
+        retire_blocker(&view)
+            .expect("blocker")
+            .contains("cannot be requested")
+    );
     let mut view = sample_detail();
     view.finance_asset_id = "fin1".to_owned();
+    view.linked_finance = Some(sample_linked_finance());
     view.people.clear();
-    assert!(place_blocker(&view).expect("blocker").contains("No active people"));
+    assert!(
+        place_blocker(&view)
+            .expect("blocker")
+            .contains("No active people")
+    );
     let mut view = sample_detail();
     view.finance_asset_id = "fin1".to_owned();
-    assert!(link_blocker(&view).expect("blocker").contains("cannot be replaced"));
+    assert!(
+        link_blocker(&view)
+            .expect("blocker")
+            .contains("cannot be replaced")
+    );
     let mut view = sample_detail();
     view.finance_options.clear();
-    assert!(link_blocker(&view).expect("blocker").contains("No recognized Finance asset"));
+    assert!(
+        link_blocker(&view)
+            .expect("blocker")
+            .contains("No recognized Finance asset")
+    );
 }
 
 #[test]
@@ -1717,7 +1792,7 @@ fn place_intent_guard_blocks_changed_retry() {
         placement: "Bay 1".to_owned(),
         custodian_id: "u1".to_owned(),
         reason: "Reason ok".to_owned(),
-        idempotency_key: place_key("ast1", 3, "Bay 1", "u1", "Reason ok"),
+        idempotency_key: place_key().expect("place key"),
     };
     assert_eq!(
         place_intent_error(&held, "Bay 1", "u1", "Reason ok", 3),
@@ -1751,6 +1826,7 @@ fn place_blocker_requires_finance_link_for_cost_bearing_asset() {
             .contains("Finance asset")
     );
     view.finance_asset_id = "fin1".to_owned();
+    view.linked_finance = Some(sample_linked_finance());
     assert_eq!(place_blocker(&view), None);
     let mut blank = sample_detail();
     blank.finance_asset_id = "  ".to_owned();
@@ -1770,6 +1846,11 @@ fn link_candidates_match_server_accepted_set() {
         cost_minor,
         version: 2,
         status: status.to_owned(),
+        activation_journal_id: if id == "fin6" {
+            None
+        } else {
+            Some(format!("jrn-{id}"))
+        },
     };
     let mut view = sample_detail();
     view.finance_options = vec![
@@ -1778,6 +1859,7 @@ fn link_candidates_match_server_accepted_set() {
         fin("fin3", "THB", 1, "in_service"),
         fin("fin4", "THB", 186_400, "retired"),
         fin("fin5", "THB", 186_400, "draft"),
+        fin("fin6", "THB", 186_400, "in_service"),
     ];
     fn ids<'a>(view: &'a AssetDetailView) -> Vec<&'a str> {
         link_candidates(view)
@@ -1802,17 +1884,41 @@ fn link_candidates_match_server_accepted_set() {
 #[test]
 fn retirement_review_blockers_enforce_independent_reviewer() {
     let mut view = sample_detail();
-    assert!(approve_blocker(&view).expect("not pending").contains("not awaiting review"));
+    assert!(
+        approve_blocker(&view)
+            .expect("not pending")
+            .contains("not awaiting review")
+    );
     view.asset.state = "retirement_pending".to_owned();
     view.retire_requester = "u2".to_owned();
     assert_eq!(approve_blocker(&view), None);
-    assert!(retire_blocker(&view).expect("requester only").contains("original retirement requester"));
+    assert!(
+        retire_blocker(&view)
+            .expect("requester only")
+            .contains("original retirement requester")
+    );
     view.retire_requester = "u9".to_owned();
     assert!(retire_renewable(&view));
     assert_eq!(retire_blocker(&view), None);
-    assert!(approve_blocker(&view).expect("self approval").contains("different reviewer"));
+    assert!(
+        approve_blocker(&view)
+            .expect("self approval")
+            .contains("different reviewer")
+    );
     view.can_review = false;
-    assert!(approve_blocker(&view).expect("review permission").contains("review retirements"));
+    assert!(
+        approve_blocker(&view)
+            .expect("review permission")
+            .contains("review retirements")
+    );
+    view.can_review = true;
+    view.retire_requester = "u2".to_owned();
+    view.actor_id = "  ".to_owned();
+    assert!(
+        approve_blocker(&view)
+            .expect("unknown reviewer")
+            .contains("confirm the current reviewer")
+    );
 }
 
 #[test]
@@ -1838,23 +1944,40 @@ fn input_errors_and_command_keys_hold_boundaries() {
     );
     assert_eq!(
         create_input_error(
-            "b1", "AST-9", "Compressor", "machinery", "THB", "10.00", "2026-01-15", "", "", 0
+            "b1",
+            "AST-9",
+            "Compressor",
+            "machinery",
+            "THB",
+            "10.00",
+            "2026-01-15",
+            "",
+            "",
+            0
         ),
         None
     );
-    assert!(create_input_error(
-        "", "AST-9", "Compressor", "machinery", "THB", "10.00", "2026-01-15", "", "", 0
-    )
-    .is_some());
-    assert_eq!(
-        place_key("ast1", 3, "Bay 1", "u1", "Reason ok"),
-        place_key("ast1", 3, "Bay 1", "u1", "Reason ok")
+    assert!(
+        create_input_error(
+            "",
+            "AST-9",
+            "Compressor",
+            "machinery",
+            "THB",
+            "10.00",
+            "2026-01-15",
+            "",
+            "",
+            0
+        )
+        .is_some()
     );
     assert_ne!(
-        place_key("ast1", 3, "Bay 1", "u1", "Reason ok"),
-        place_key("ast1", 3, "Bay 2", "u1", "Reason ok")
+        place_key().expect("place key"),
+        place_key().expect("place key")
     );
     for (key, prefix) in [
+        (place_key().expect("place key"), "assets-place-"),
         (retire_key().expect("retire key"), "assets-retire-"),
         (condition_key().expect("condition key"), "assets-condition-"),
         (link_key().expect("link key"), "assets-link-finance-"),
@@ -1910,6 +2033,7 @@ fn workspace_filters_and_custody_counts_use_real_rows() {
                 cost_minor: 1,
                 version: 2,
                 status: "in_service".to_owned(),
+                activation_journal_id: Some("jrn-fin1".to_owned()),
             },
             FinanceOption {
                 id: "fin2".to_owned(),
@@ -1919,6 +2043,7 @@ fn workspace_filters_and_custody_counts_use_real_rows() {
                 cost_minor: 1,
                 version: 1,
                 status: "retired".to_owned(),
+                activation_journal_id: Some("jrn-fin2".to_owned()),
             },
         ],
     };
@@ -1931,10 +2056,18 @@ fn workspace_filters_and_custody_counts_use_real_rows() {
         can_create: false,
         ..workspace.clone()
     };
-    assert!(create_blocker(&denied).expect("blocker").contains("permission"));
+    assert!(
+        create_blocker(&denied)
+            .expect("blocker")
+            .contains("permission")
+    );
     denied.can_create = true;
     denied.nodes.clear();
-    assert!(create_blocker(&denied).expect("blocker").contains("No branch"));
+    assert!(
+        create_blocker(&denied)
+            .expect("blocker")
+            .contains("No branch")
+    );
     let page = AssetPage {
         items: workspace.items.clone(),
     };
@@ -2020,10 +2153,7 @@ fn http_context_headers_carry_full_selection_and_strip_stale() {
     assert_eq!(header(sent, "x-erpx-context-company"), Some("co9"));
     assert_eq!(header(sent, "x-erpx-context-assignment"), Some("asg9"));
     assert_eq!(header(sent, "x-erpx-context-revision"), Some("11"));
-    assert_eq!(
-        header(sent, "x-erpx-context-assignment-version"),
-        Some("5")
-    );
+    assert_eq!(header(sent, "x-erpx-context-assignment-version"), Some("5"));
     assert_eq!(header(sent, "x-erpx-workspace-branch"), Some("cnx"));
     assert_eq!(header(sent, "x-erpx-workspace-department"), Some("ops"));
     assert_eq!(header(sent, "x-erpx-context-module"), Some("assets"));
@@ -2042,32 +2172,22 @@ fn http_two_windows_keep_separate_company_and_branch_contexts() {
     let body = r#"{"data":{"items":[],"canCreate":false},"context":{}}"#;
     let rec_a = Rec::new(200, body);
     let rec_b = Rec::new(200, body);
-    let port_a = HttpAssetsPort::new(
-        "http://127.0.0.1:4100",
-        "acme",
-        vec![],
-        rec_a.clone(),
-    )
-    .with_context(
-        Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None).expect("context a"),
-    );
-    let port_b = HttpAssetsPort::new(
-        "http://127.0.0.1:4100",
-        "northstar",
-        vec![],
-        rec_b.clone(),
-    )
-    .with_context(
-        Context::new(
-            "co-b",
-            "asg-b",
-            2,
-            4,
-            Some("cnx".to_owned()),
-            Some("ops".to_owned()),
-        )
-        .expect("context b"),
-    );
+    let port_a = HttpAssetsPort::new("http://127.0.0.1:4100", "acme", vec![], rec_a.clone())
+        .with_context(
+            Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None).expect("context a"),
+        );
+    let port_b = HttpAssetsPort::new("http://127.0.0.1:4100", "northstar", vec![], rec_b.clone())
+        .with_context(
+            Context::new(
+                "co-b",
+                "asg-b",
+                2,
+                4,
+                Some("cnx".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context b"),
+        );
     run(port_a.list_assets()).expect("page a");
     run(port_b.list_assets()).expect("page b");
     let sent_a = &rec_a.calls()[0];
@@ -2085,7 +2205,10 @@ fn http_two_windows_keep_separate_company_and_branch_contexts() {
     assert_eq!(header(&sent_a.2, "x-erpx-workspace-department"), None);
     assert_eq!(header(&sent_b.2, "x-erpx-context-company"), Some("co-b"));
     assert_eq!(header(&sent_b.2, "x-erpx-workspace-branch"), Some("cnx"));
-    assert_eq!(header(&sent_b.2, "x-erpx-workspace-department"), Some("ops"));
+    assert_eq!(
+        header(&sent_b.2, "x-erpx-workspace-department"),
+        Some("ops")
+    );
 }
 
 #[test]
@@ -2235,9 +2358,7 @@ fn http_work_lifecycle_posts_real_commands() {
     for (action, status) in cases {
         let rec = CmdRec::new(
             200,
-            &format!(
-                r#"{{"data":{{"id":"w1","version":4,"status":"{status}"}},"context":{{}}}}"#
-            ),
+            &format!(r#"{{"data":{{"id":"w1","version":4,"status":"{status}"}},"context":{{}}}}"#),
         );
         let port = cmd_http(rec.clone());
         let request = change_request();
@@ -2551,9 +2672,7 @@ fn http_work_receipt_mismatch_and_conflict_map() {
     ));
     assert_eq!(
         run(port.start_work("w1", &change_request())).expect_err("conflict"),
-        AssetsError::Invalid(
-            "The record changed. Refresh to load the current record, then try again.".to_owned()
-        )
+        AssetsError::Conflict("The record changed.".to_owned())
     );
     let port = cmd_http(CmdRec::new(
         403,
@@ -2607,17 +2726,21 @@ fn work_role_blockers_match_owner_and_reviewer_policy() {
     assert_eq!(work_action_blocker(&owner, "start"), None);
     assert_eq!(work_action_blocker(&owner, "schedule"), None);
     assert_eq!(work_action_blocker(&owner, "cancel"), None);
-    assert!(work_action_blocker(&owner, "complete")
-        .expect("wrong-state blocker")
-        .contains("cannot be complete"));
+    assert!(
+        work_action_blocker(&owner, "complete")
+            .expect("wrong-state blocker")
+            .contains("cannot be complete")
+    );
 
     let reviewer = work_view("in_progress", "u9", false, true, true);
     assert!(work_can_act(&reviewer));
     assert_eq!(work_action_blocker(&reviewer, "block"), None);
     assert_eq!(work_action_blocker(&reviewer, "complete"), None);
-    assert!(work_action_blocker(&reviewer, "start")
-        .expect("wrong-state blocker")
-        .contains("in_progress"));
+    assert!(
+        work_action_blocker(&reviewer, "start")
+            .expect("wrong-state blocker")
+            .contains("in_progress")
+    );
 
     let blocked = work_view("blocked", "u9", false, true, true);
     assert_eq!(work_action_blocker(&blocked, "resume"), None);
@@ -2625,30 +2748,44 @@ fn work_role_blockers_match_owner_and_reviewer_policy() {
 
     let stranger = work_view("open", "u9", false, false, true);
     assert!(!work_can_act(&stranger));
-    assert!(work_blocker(&stranger)
-        .expect("owner blocker")
-        .contains("current owner or an eligible reviewer"));
-    assert!(work_action_blocker(&stranger, "start")
-        .expect("owner blocker")
-        .contains("current owner or an eligible reviewer"));
+    assert!(
+        work_blocker(&stranger)
+            .expect("owner blocker")
+            .contains("current owner or an eligible reviewer")
+    );
+    assert!(
+        work_action_blocker(&stranger, "start")
+            .expect("owner blocker")
+            .contains("current owner or an eligible reviewer")
+    );
 
     let lapsed_owner = work_view("open", "u1", false, false, true);
     assert!(!work_can_act(&lapsed_owner));
 
     let read_only = work_view("open", "u9", false, true, false);
     assert!(!work_can_act(&read_only));
-    assert!(work_blocker(&read_only)
-        .expect("permission blocker")
-        .contains("permission to change work"));
+    assert!(
+        work_blocker(&read_only)
+            .expect("permission blocker")
+            .contains("permission to change work")
+    );
 
     let done = work_view("completed", "u9", false, true, true);
-    assert!(work_blocker(&done)
-        .expect("terminal blocker")
-        .contains("cannot change further"));
+    assert!(
+        work_blocker(&done)
+            .expect("terminal blocker")
+            .contains("cannot change further")
+    );
     assert!(work_allowed_actions("completed").is_empty());
     assert!(work_allowed_actions("cancelled").is_empty());
-    assert_eq!(work_allowed_actions("open"), ["schedule", "start", "cancel"]);
-    assert_eq!(work_allowed_actions("scheduled"), ["schedule", "start", "cancel"]);
+    assert_eq!(
+        work_allowed_actions("open"),
+        ["schedule", "start", "cancel"]
+    );
+    assert_eq!(
+        work_allowed_actions("scheduled"),
+        ["schedule", "start", "cancel"]
+    );
     assert_eq!(
         work_allowed_actions("in_progress"),
         ["block", "issue-part", "complete", "cancel"]
@@ -2663,7 +2800,10 @@ fn work_input_errors_hold_server_boundaries() {
         work_reason_error("no"),
         Some("Enter a reason between 3 and 2000 characters.")
     );
-    assert_eq!(schedule_input_error("u2", 1_735_689_600_000, "Valid reason"), None);
+    assert_eq!(
+        schedule_input_error("u2", 1_735_689_600_000, "Valid reason"),
+        None
+    );
     assert_eq!(
         schedule_input_error("", 1_735_689_600_000, "Valid reason"),
         Some("Choose an owner.")
@@ -2672,20 +2812,35 @@ fn work_input_errors_hold_server_boundaries() {
         schedule_input_error("u2", 0, "Valid reason"),
         Some("Enter a valid scheduled time.")
     );
-    assert_eq!(complete_input_error("good", "Verified on site", "Repair done"), None);
+    assert_eq!(
+        complete_input_error("good", "Verified on site", "Repair done"),
+        None
+    );
     assert_eq!(
         complete_input_error("broken", "Verified on site", "Repair done"),
         Some("Choose a resulting condition.")
     );
-    assert!(complete_input_error("good", "ok", "Repair done")
-        .expect("evidence error")
-        .contains("evidence"));
-    assert!(complete_input_error("good", "Verified on site", "no")
-        .expect("reason error")
-        .contains("reason"));
+    assert!(
+        complete_input_error("good", "ok", "Repair done")
+            .expect("evidence error")
+            .contains("evidence")
+    );
+    assert!(
+        complete_input_error("good", "Verified on site", "no")
+            .expect("reason error")
+            .contains("reason")
+    );
 
     assert_eq!(
-        create_work_input_error("ast1", 4, "Fix pump seal", "high", "u1", "", "Seal is leaking"),
+        create_work_input_error(
+            "ast1",
+            4,
+            "Fix pump seal",
+            "high",
+            "u1",
+            "",
+            "Seal is leaking"
+        ),
         None
     );
     assert_eq!(
@@ -2705,43 +2860,77 @@ fn work_input_errors_hold_server_boundaries() {
         Some("Choose an asset.")
     );
     assert_eq!(
-        create_work_input_error("ast1", 0, "Fix pump seal", "high", "u1", "", "Seal is leaking"),
+        create_work_input_error(
+            "ast1",
+            0,
+            "Fix pump seal",
+            "high",
+            "u1",
+            "",
+            "Seal is leaking"
+        ),
         Some("Choose an asset.")
     );
-    assert!(create_work_input_error("ast1", 4, "no", "high", "u1", "", "Seal is leaking")
-        .expect("title error")
-        .contains("title"));
+    assert!(
+        create_work_input_error("ast1", 4, "no", "high", "u1", "", "Seal is leaking")
+            .expect("title error")
+            .contains("title")
+    );
     assert_eq!(
-        create_work_input_error("ast1", 4, "Fix pump seal", "urgent", "u1", "", "Seal is leaking"),
+        create_work_input_error(
+            "ast1",
+            4,
+            "Fix pump seal",
+            "urgent",
+            "u1",
+            "",
+            "Seal is leaking"
+        ),
         Some("Choose a priority.")
     );
     assert_eq!(
-        create_work_input_error("ast1", 4, "Fix pump seal", "high", "", "", "Seal is leaking"),
+        create_work_input_error(
+            "ast1",
+            4,
+            "Fix pump seal",
+            "high",
+            "",
+            "",
+            "Seal is leaking"
+        ),
         Some("Choose an owner.")
     );
-    assert!(create_work_input_error(
-        "ast1",
-        4,
-        "Fix pump seal",
-        "high",
-        "u1",
-        "not a time",
-        "Seal is leaking"
-    )
-    .expect("scheduled error")
-    .contains("scheduled time"));
+    assert!(
+        create_work_input_error(
+            "ast1",
+            4,
+            "Fix pump seal",
+            "high",
+            "u1",
+            "not a time",
+            "Seal is leaking"
+        )
+        .expect("scheduled error")
+        .contains("scheduled time")
+    );
 }
 
 #[test]
 fn work_datetime_ms_converts_utc_wall_time() {
     assert_eq!(work_datetime_ms("1970-01-01T00:01"), Some(60_000));
     assert_eq!(work_datetime_ms("1970-01-02T00:00"), Some(86_400_000));
-    assert_eq!(work_datetime_ms("2025-01-01T00:00"), Some(1_735_689_600_000));
+    assert_eq!(
+        work_datetime_ms("2025-01-01T00:00"),
+        Some(1_735_689_600_000)
+    );
     assert_eq!(
         work_datetime_ms("2025-01-01T00:00:30"),
         Some(1_735_689_600_000 + 30_000)
     );
-    assert_eq!(work_datetime_ms("2026-11-06T09:30"), Some(1_793_957_400_000));
+    assert_eq!(
+        work_datetime_ms("2026-11-06T09:30"),
+        Some(1_793_957_400_000)
+    );
     assert_eq!(work_datetime_ms("1970-01-01T00:00"), None);
     assert_eq!(work_datetime_ms("1969-12-31T23:59"), None);
     assert_eq!(work_datetime_ms("2025-02-30T10:00"), None);
@@ -2750,7 +2939,10 @@ fn work_datetime_ms_converts_utc_wall_time() {
     assert_eq!(work_datetime_ms("2025-01-01T10:60"), None);
     assert_eq!(work_datetime_ms(""), None);
     assert_eq!(work_datetime_ms("2025-01-01"), None);
-    assert_eq!(scheduled_text(Some(1_735_689_600_000)), "2025-01-01 00:00 UTC");
+    assert_eq!(
+        scheduled_text(Some(1_735_689_600_000)),
+        "2025-01-01 00:00 UTC"
+    );
     assert_eq!(scheduled_text(None), "Not scheduled");
 }
 
@@ -2844,32 +3036,40 @@ fn create_work_blocker_gates_on_options() {
         can_create: false,
         ..ready.clone()
     };
-    assert!(create_work_blocker(&denied)
-        .expect("permission blocker")
-        .contains("permission to open work"));
+    assert!(
+        create_work_blocker(&denied)
+            .expect("permission blocker")
+            .contains("permission to open work")
+    );
     let occupied = WorkWorkspaceView {
         can_create: true,
         people,
         assets: Vec::new(),
     };
-    assert!(create_work_blocker(&occupied)
-        .expect("asset blocker")
-        .contains("No available asset"));
+    assert!(
+        create_work_blocker(&occupied)
+            .expect("asset blocker")
+            .contains("No available asset")
+    );
     let unstaffed = WorkWorkspaceView {
         can_create: true,
         people: Vec::new(),
         assets,
     };
-    assert!(create_work_blocker(&unstaffed)
-        .expect("people blocker")
-        .contains("No active people"));
+    assert!(
+        create_work_blocker(&unstaffed)
+            .expect("people blocker")
+            .contains("No active people")
+    );
 }
 
 #[test]
 fn work_key_shape_is_action_prefixed_nonce() {
     let key = work_key("complete").expect("command key");
     assert!(key.starts_with("assets-work-complete-"));
-    let nonce = key.strip_prefix("assets-work-complete-").expect("nonce part");
+    let nonce = key
+        .strip_prefix("assets-work-complete-")
+        .expect("nonce part");
     assert_eq!(nonce.len(), 32);
     assert!(nonce.bytes().all(|byte| byte.is_ascii_hexdigit()));
 }
@@ -2921,9 +3121,7 @@ fn http_list_plans_malformed_is_unavailable_not_empty() {
         run(port.list_plans()).expect_err("object data must fail"),
         AssetsError::Unavailable("missing plan list".to_owned())
     );
-    let body = format!(
-        r#"{{"data":[{{"id":"plan1","asset_id":"ast1"}}],"context":{{}}}}"#
-    );
+    let body = format!(r#"{{"data":[{{"id":"plan1","asset_id":"ast1"}}],"context":{{}}}}"#);
     let port = http(Rec::new(200, &body));
     assert_eq!(
         run(port.list_plans()).expect_err("short row must fail"),
@@ -3036,7 +3234,10 @@ fn http_create_plan_posts_real_command_and_receipt() {
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance/plans"
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("assets-test-key-0001"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("assets-test-key-0001")
+    );
     let body: serde_json::Value =
         serde_json::from_str(&calls[0].3).expect("command body must be json");
     assert!(body.get("id").is_none());
@@ -3090,10 +3291,26 @@ fn http_revise_plan_posts_id_and_expected_version() {
 #[test]
 fn http_plan_actions_post_each_action() {
     let cases: [(&str, &str, &str); 4] = [
-        ("activate", "active", r#"{"data":{"id":"plan1","version":3,"status":"active"},"context":{}}"#),
-        ("generate", "active", r#"{"data":{"id":"plan1","version":3,"status":"active","workOrderId":"maintenance-assets-test-key-0001","nextDueAt":1767836400000,"nextDueLocal":"2026-01-12T09:00"},"context":{}}"#),
-        ("pause", "paused", r#"{"data":{"id":"plan1","version":3,"status":"paused"},"context":{}}"#),
-        ("cancel", "cancelled", r#"{"data":{"id":"plan1","version":3,"status":"cancelled"},"context":{}}"#),
+        (
+            "activate",
+            "active",
+            r#"{"data":{"id":"plan1","version":3,"status":"active"},"context":{}}"#,
+        ),
+        (
+            "generate",
+            "active",
+            r#"{"data":{"id":"plan1","version":3,"status":"active","workOrderId":"maintenance-assets-test-key-0001","nextDueAt":1767836400000,"nextDueLocal":"2026-01-12T09:00"},"context":{}}"#,
+        ),
+        (
+            "pause",
+            "paused",
+            r#"{"data":{"id":"plan1","version":3,"status":"paused"},"context":{}}"#,
+        ),
+        (
+            "cancel",
+            "cancelled",
+            r#"{"data":{"id":"plan1","version":3,"status":"cancelled"},"context":{}}"#,
+        ),
     ];
     for (action, status, reply) in cases {
         let rec = CmdRec::new(200, reply);
@@ -3227,9 +3444,11 @@ fn plan_role_gates_match_server_policy() {
     assert_eq!(plan_blocker(&reviewer), None);
     let editor = plan_view("draft", "u9", true, true, true);
     assert!(!plan_allowed_actions(&editor).contains(&"activate"));
-    assert!(plan_action_blocker(&editor, "activate")
-        .expect("self activation blocker")
-        .contains("other than the editor"));
+    assert!(
+        plan_action_blocker(&editor, "activate")
+            .expect("self activation blocker")
+            .contains("other than the editor")
+    );
     let writer = plan_view("draft", "rev9", true, false, true);
     assert!(plan_allowed_actions(&writer).is_empty());
     let stale_owner = plan_view("draft", "rev9", true, true, false);
@@ -3244,9 +3463,11 @@ fn plan_role_gates_match_server_policy() {
     );
     let stranger = plan_view("active", "u7", true, false, true);
     assert!(plan_allowed_actions(&stranger).is_empty());
-    assert!(plan_action_blocker(&stranger, "generate")
-        .expect("generate blocker")
-        .contains("assigned owner or an eligible reviewer"));
+    assert!(
+        plan_action_blocker(&stranger, "generate")
+            .expect("generate blocker")
+            .contains("assigned owner or an eligible reviewer")
+    );
     let draft_owner = plan_view("draft", "u2", true, false, true);
     assert!(!plan_allowed_actions(&draft_owner).contains(&"generate"));
     let paused_reviewer = plan_view("paused", "rev9", true, true, true);
@@ -3254,14 +3475,18 @@ fn plan_role_gates_match_server_policy() {
     assert!(!plan_allowed_actions(&paused_reviewer).contains(&"pause"));
     let cancelled = plan_view("cancelled", "rev9", true, true, true);
     assert!(plan_allowed_actions(&cancelled).is_empty());
-    assert!(plan_blocker(&cancelled)
-        .expect("cancelled blocker")
-        .contains("cancelled"));
+    assert!(
+        plan_blocker(&cancelled)
+            .expect("cancelled blocker")
+            .contains("cancelled")
+    );
     let read_only = plan_view("active", "u2", false, false, true);
     assert!(plan_allowed_actions(&read_only).is_empty());
-    assert!(plan_action_blocker(&read_only, "generate")
-        .expect("write blocker")
-        .contains("permission to change preventive plans"));
+    assert!(
+        plan_action_blocker(&read_only, "generate")
+            .expect("write blocker")
+            .contains("permission to change preventive plans")
+    );
     let blank_actor = plan_view("draft", "", true, true, true);
     assert!(!plan_allowed_actions(&blank_actor).contains(&"activate"));
 }
@@ -3273,22 +3498,30 @@ fn revise_and_create_plan_blockers_follow_server_admission() {
     let reviewer = plan_view("draft", "rev9", true, true, true);
     assert_eq!(revise_blocker(&reviewer), None);
     let stranger = plan_view("draft", "u7", true, false, true);
-    assert!(revise_blocker(&stranger)
-        .expect("requester blocker")
-        .contains("requester or an eligible reviewer"));
+    assert!(
+        revise_blocker(&stranger)
+            .expect("requester blocker")
+            .contains("requester or an eligible reviewer")
+    );
     let active = plan_view("active", "u9", true, true, true);
-    assert!(revise_blocker(&active)
-        .expect("pause first blocker")
-        .contains("Pause this plan before revising"));
+    assert!(
+        revise_blocker(&active)
+            .expect("pause first blocker")
+            .contains("Pause this plan before revising")
+    );
     let mut no_asset_version = plan_view("draft", "u9", true, false, true);
     no_asset_version.asset_version = None;
-    assert!(revise_blocker(&no_asset_version)
-        .expect("asset version blocker")
-        .contains("no current asset version"));
+    assert!(
+        revise_blocker(&no_asset_version)
+            .expect("asset version blocker")
+            .contains("no current asset version")
+    );
     let read_only = plan_view("draft", "u9", false, false, true);
-    assert!(revise_blocker(&read_only)
-        .expect("write blocker")
-        .contains("permission to revise preventive plans"));
+    assert!(
+        revise_blocker(&read_only)
+            .expect("write blocker")
+            .contains("permission to revise preventive plans")
+    );
     let workspace = WorkWorkspaceView {
         can_create: true,
         people: vec![PersonOption {
@@ -3307,17 +3540,21 @@ fn revise_and_create_plan_blockers_follow_server_admission() {
         can_create: false,
         ..workspace.clone()
     };
-    assert!(create_plan_blocker(&denied)
-        .expect("permission blocker")
-        .contains("permission to create preventive plans"));
+    assert!(
+        create_plan_blocker(&denied)
+            .expect("permission blocker")
+            .contains("permission to create preventive plans")
+    );
     let unstaffed = WorkWorkspaceView {
         can_create: true,
         people: Vec::new(),
         ..workspace
     };
-    assert!(create_plan_blocker(&unstaffed)
-        .expect("people blocker")
-        .contains("No active people"));
+    assert!(
+        create_plan_blocker(&unstaffed)
+            .expect("people blocker")
+            .contains("No active people")
+    );
 }
 
 #[test]
@@ -3336,56 +3573,177 @@ fn plan_save_input_errors_hold_server_boundaries() {
     );
     assert_eq!(valid, None);
     assert_eq!(
-        plan_save_input_error("", 4, "Weekly inspection", "high", "u2", "7", "2026-01-05T09:00", "Asia/Bangkok", "7", "Routine care"),
+        plan_save_input_error(
+            "",
+            4,
+            "Weekly inspection",
+            "high",
+            "u2",
+            "7",
+            "2026-01-05T09:00",
+            "Asia/Bangkok",
+            "7",
+            "Routine care"
+        ),
         Some("Choose an asset.")
     );
     assert_eq!(
-        plan_save_input_error("ast1", 0, "Weekly inspection", "high", "u2", "7", "2026-01-05T09:00", "Asia/Bangkok", "7", "Routine care"),
+        plan_save_input_error(
+            "ast1",
+            0,
+            "Weekly inspection",
+            "high",
+            "u2",
+            "7",
+            "2026-01-05T09:00",
+            "Asia/Bangkok",
+            "7",
+            "Routine care"
+        ),
         Some("Choose an asset.")
     );
     assert_eq!(
-        plan_save_input_error("ast1", 4, "ab", "high", "u2", "7", "2026-01-05T09:00", "Asia/Bangkok", "7", "Routine care"),
+        plan_save_input_error(
+            "ast1",
+            4,
+            "ab",
+            "high",
+            "u2",
+            "7",
+            "2026-01-05T09:00",
+            "Asia/Bangkok",
+            "7",
+            "Routine care"
+        ),
         Some("Enter a title between 3 and 160 characters.")
     );
     assert_eq!(
-        plan_save_input_error("ast1", 4, "Weekly inspection", "urgent", "u2", "7", "2026-01-05T09:00", "Asia/Bangkok", "7", "Routine care"),
+        plan_save_input_error(
+            "ast1",
+            4,
+            "Weekly inspection",
+            "urgent",
+            "u2",
+            "7",
+            "2026-01-05T09:00",
+            "Asia/Bangkok",
+            "7",
+            "Routine care"
+        ),
         Some("Choose a priority.")
     );
     assert_eq!(
-        plan_save_input_error("ast1", 4, "Weekly inspection", "high", "", "7", "2026-01-05T09:00", "Asia/Bangkok", "7", "Routine care"),
+        plan_save_input_error(
+            "ast1",
+            4,
+            "Weekly inspection",
+            "high",
+            "",
+            "7",
+            "2026-01-05T09:00",
+            "Asia/Bangkok",
+            "7",
+            "Routine care"
+        ),
         Some("Choose an owner.")
     );
     for interval in ["0", "3651", "abc", ""] {
         assert_eq!(
-            plan_save_input_error("ast1", 4, "Weekly inspection", "high", "u2", interval, "2026-01-05T09:00", "Asia/Bangkok", "7", "Routine care"),
+            plan_save_input_error(
+                "ast1",
+                4,
+                "Weekly inspection",
+                "high",
+                "u2",
+                interval,
+                "2026-01-05T09:00",
+                "Asia/Bangkok",
+                "7",
+                "Routine care"
+            ),
             Some("Enter a repeat interval between 1 and 3650 days."),
             "interval {interval}"
         );
     }
     assert_eq!(
-        plan_save_input_error("ast1", 4, "Weekly inspection", "high", "u2", "3650", "2026-01-05T09:00", "Asia/Bangkok", "60", "Routine care"),
+        plan_save_input_error(
+            "ast1",
+            4,
+            "Weekly inspection",
+            "high",
+            "u2",
+            "3650",
+            "2026-01-05T09:00",
+            "Asia/Bangkok",
+            "60",
+            "Routine care"
+        ),
         None
     );
     for due in ["2025-02-30T09:00", "not-a-date", ""] {
         assert_eq!(
-            plan_save_input_error("ast1", 4, "Weekly inspection", "high", "u2", "7", due, "Asia/Bangkok", "7", "Routine care"),
+            plan_save_input_error(
+                "ast1",
+                4,
+                "Weekly inspection",
+                "high",
+                "u2",
+                "7",
+                due,
+                "Asia/Bangkok",
+                "7",
+                "Routine care"
+            ),
             Some("Enter a valid first due time."),
             "due {due}"
         );
     }
     assert_eq!(
-        plan_save_input_error("ast1", 4, "Weekly inspection", "high", "u2", "7", "2026-01-05T09:00", "", "7", "Routine care"),
+        plan_save_input_error(
+            "ast1",
+            4,
+            "Weekly inspection",
+            "high",
+            "u2",
+            "7",
+            "2026-01-05T09:00",
+            "",
+            "7",
+            "Routine care"
+        ),
         Some("Enter a plan time zone.")
     );
     for lead in ["-1", "61", "abc"] {
         assert_eq!(
-            plan_save_input_error("ast1", 4, "Weekly inspection", "high", "u2", "7", "2026-01-05T09:00", "Asia/Bangkok", lead, "Routine care"),
+            plan_save_input_error(
+                "ast1",
+                4,
+                "Weekly inspection",
+                "high",
+                "u2",
+                "7",
+                "2026-01-05T09:00",
+                "Asia/Bangkok",
+                lead,
+                "Routine care"
+            ),
             Some("Enter a planning window between 0 and 60 days."),
             "lead {lead}"
         );
     }
     assert_eq!(
-        plan_save_input_error("ast1", 4, "Weekly inspection", "high", "u2", "7", "2026-01-05T09:00", "Asia/Bangkok", "7", "ab"),
+        plan_save_input_error(
+            "ast1",
+            4,
+            "Weekly inspection",
+            "high",
+            "u2",
+            "7",
+            "2026-01-05T09:00",
+            "Asia/Bangkok",
+            "7",
+            "ab"
+        ),
         Some("Enter a reason between 3 and 2000 characters.")
     );
 }
@@ -3441,7 +3799,9 @@ fn plan_intent_guards_block_changed_retry() {
 fn plan_key_shape_and_datetime_input_round_trip() {
     let key = plan_key("generate").expect("command key");
     assert!(key.starts_with("assets-plan-generate-"));
-    let nonce = key.strip_prefix("assets-plan-generate-").expect("nonce part");
+    let nonce = key
+        .strip_prefix("assets-plan-generate-")
+        .expect("nonce part");
     assert_eq!(nonce.len(), 32);
     assert!(nonce.bytes().all(|byte| byte.is_ascii_hexdigit()));
     let ms = work_datetime_ms("2026-03-07T02:30").expect("wall time");
@@ -3493,7 +3853,10 @@ fn http_issue_part_posts_real_command_and_receipt() {
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance"
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(ok_key().as_str()));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(ok_key().as_str())
+    );
     let body = &calls[0].3;
     for fragment in [
         r#""action":"issue-part""#,
@@ -3594,8 +3957,10 @@ fn http_work_detail_malformed_spares_are_unavailable_not_dropped() {
         run(port.get_work_detail("w1")).expect_err("negative stock must fail"),
         AssetsError::Unavailable("malformed spare stock row".to_owned())
     );
-    let body =
-        work_detail_body(1).replace("\"quantity_milli\":3000,\"version\":2", "\"quantity_milli\":3000,\"version\":0");
+    let body = work_detail_body(1).replace(
+        "\"quantity_milli\":3000,\"version\":2",
+        "\"quantity_milli\":3000,\"version\":0",
+    );
     let port = http(Rec::new(200, &body));
     assert_eq!(
         run(port.get_work_detail("w1")).expect_err("zero lot version must fail"),
@@ -3759,27 +4124,75 @@ fn issue_blockers_and_inputs_match_server_policy() {
         None
     );
     assert_eq!(
-        issue_input_error(&view, "wh1", "prod2", "2", "2025-01-15", &[], "Used two screws"),
+        issue_input_error(
+            &view,
+            "wh1",
+            "prod2",
+            "2",
+            "2025-01-15",
+            &[],
+            "Used two screws"
+        ),
         None
     );
     assert_eq!(
-        issue_input_error(&view, "whX", "prod1", "1", "2025-01-15", &[], "Fitted a part"),
+        issue_input_error(
+            &view,
+            "whX",
+            "prod1",
+            "1",
+            "2025-01-15",
+            &[],
+            "Fitted a part"
+        ),
         Some("Choose a spare part and warehouse.")
     );
     assert_eq!(
-        issue_input_error(&view, "wh1", "prod3", "1", "2025-01-15", &[], "Fitted a part"),
+        issue_input_error(
+            &view,
+            "wh1",
+            "prod3",
+            "1",
+            "2025-01-15",
+            &[],
+            "Fitted a part"
+        ),
         Some("Choose an available spare part and warehouse.")
     );
     assert_eq!(
-        issue_input_error(&view, "wh1", "prod1", "0", "2025-01-15", &[], "Fitted a part"),
+        issue_input_error(
+            &view,
+            "wh1",
+            "prod1",
+            "0",
+            "2025-01-15",
+            &[],
+            "Fitted a part"
+        ),
         Some("Enter a quantity greater than zero.")
     );
     assert_eq!(
-        issue_input_error(&view, "wh1", "prod1", "6", "2025-01-15", &[], "Fitted a part"),
+        issue_input_error(
+            &view,
+            "wh1",
+            "prod1",
+            "6",
+            "2025-01-15",
+            &[],
+            "Fitted a part"
+        ),
         Some("The quantity exceeds available spare stock.")
     );
     assert_eq!(
-        issue_input_error(&view, "wh1", "prod1", "1", "2025-02-30", &[], "Fitted a part"),
+        issue_input_error(
+            &view,
+            "wh1",
+            "prod1",
+            "1",
+            "2025-02-30",
+            &[],
+            "Fitted a part"
+        ),
         Some("Enter a real date in YYYY-MM-DD form.")
     );
     assert_eq!(
@@ -3867,27 +4280,41 @@ fn issue_blockers_and_inputs_match_server_policy() {
         .map(|index| (format!("lot{index}"), "1".to_owned()))
         .collect();
     assert_eq!(
-        issue_input_error(&view, "wh1", "prod1", "1", "2025-01-15", &many, "Fitted a part"),
+        issue_input_error(
+            &view,
+            "wh1",
+            "prod1",
+            "1",
+            "2025-01-15",
+            &many,
+            "Fitted a part"
+        ),
         Some("Allocate at most 200 lots.")
     );
 
     let empty = work_view("in_progress", "u1", true, false, true);
-    assert!(issue_blocker(&empty)
-        .expect("stock blocker")
-        .contains("No available spare stock"));
+    assert!(
+        issue_blocker(&empty)
+            .expect("stock blocker")
+            .contains("No available spare stock")
+    );
     let stranger = spare_view();
     let mut stranger = stranger;
     stranger.actor_id = "u9".to_owned();
     stranger.work.owner_id = "u1".to_owned();
-    assert!(issue_blocker(&stranger)
-        .expect("owner blocker")
-        .contains("current owner or an eligible reviewer"));
+    assert!(
+        issue_blocker(&stranger)
+            .expect("owner blocker")
+            .contains("current owner or an eligible reviewer")
+    );
     let open = spare_view();
     let mut open = open;
     open.work.state = "open".to_owned();
-    assert!(issue_blocker(&open)
-        .expect("state blocker")
-        .contains("cannot be issue-part"));
+    assert!(
+        issue_blocker(&open)
+            .expect("state blocker")
+            .contains("cannot be issue-part")
+    );
 }
 
 #[test]
@@ -3898,8 +4325,12 @@ fn issue_intent_guard_blocks_changed_retry() {
     let mut same_request = issue_request();
     same_request.warehouse_id = " wh1 ".to_owned();
     same_request.reason = " Fitted new bearing ".to_owned();
-    same_request.idempotency_key = "assets-work-issue-part-dddddddddddddddddddddddddddddddd".to_owned();
-    assert!(same_work_intent(&held, &WorkIntent::IssuePart(same_request)));
+    same_request.idempotency_key =
+        "assets-work-issue-part-dddddddddddddddddddddddddddddddd".to_owned();
+    assert!(same_work_intent(
+        &held,
+        &WorkIntent::IssuePart(same_request)
+    ));
     let mut changed = issue_request();
     changed.quantity_milli = 4_000;
     assert!(!same_work_intent(&held, &WorkIntent::IssuePart(changed)));
@@ -3908,11 +4339,14 @@ fn issue_intent_guard_blocks_changed_retry() {
     assert!(!same_work_intent(&held, &WorkIntent::IssuePart(changed)));
     assert!(!same_work_intent(
         &held,
-        &WorkIntent::Change("block", WorkChangeRequest {
-            expected_version: 3,
-            reason: "Fitted new bearing".to_owned(),
-            idempotency_key: ok_key(),
-        })
+        &WorkIntent::Change(
+            "block",
+            WorkChangeRequest {
+                expected_version: 3,
+                reason: "Fitted new bearing".to_owned(),
+                idempotency_key: ok_key(),
+            }
+        )
     ));
 }
 
@@ -4172,14 +4606,16 @@ fn fin_view(
 #[test]
 fn financial_create_blocker_gates_roles() {
     assert_eq!(financial_create_blocker(&fin_page(true, true, None)), None);
-    let denied = financial_create_blocker(&fin_page(true, false, None))
-        .expect("no-create blocker");
+    let denied = financial_create_blocker(&fin_page(true, false, None)).expect("no-create blocker");
     assert!(denied.contains("permission"));
     let down = financial_create_blocker(&fin_page(false, true, Some("purchase-required")))
         .expect("unavailable blocker");
     assert_eq!(down, "purchase-required");
     assert!(financial_rows(&fin_page(false, true, None)).is_empty());
-    assert_eq!(financial_row(&fin_page(true, true, None).items[0]).title, "FA-1 · Pump");
+    assert_eq!(
+        financial_row(&fin_page(true, true, None).items[0]).title,
+        "FA-1 · Pump"
+    );
 }
 
 #[test]
@@ -4189,21 +4625,29 @@ fn financial_action_blockers_gate_independent_roles() {
         assert_eq!(financial_action_blocker(&allowed, action), None);
     }
     let denied = fin_view(false, false, false, false);
-    assert!(financial_action_blocker(&denied, "edit")
-        .expect("edit blocker")
-        .contains("preparer"));
+    assert!(
+        financial_action_blocker(&denied, "edit")
+            .expect("edit blocker")
+            .contains("preparer")
+    );
     assert!(financial_action_blocker(&denied, "cancel").is_some());
-    assert!(financial_action_blocker(&denied, "recognize")
-        .expect("recognize blocker")
-        .contains("different"));
-    assert!(financial_action_blocker(&denied, "prepare-disposal")
-        .expect("disposal blocker")
-        .contains("in-service"));
+    assert!(
+        financial_action_blocker(&denied, "recognize")
+            .expect("recognize blocker")
+            .contains("different")
+    );
+    assert!(
+        financial_action_blocker(&denied, "prepare-disposal")
+            .expect("disposal blocker")
+            .contains("in-service")
+    );
     assert!(financial_action_blocker(&denied, "unknown").is_some());
     let disposal = &denied.disposals[0];
-    assert!(disposal_blocker(disposal, "post")
-        .expect("post blocker")
-        .contains("different"));
+    assert!(
+        disposal_blocker(disposal, "post")
+            .expect("post blocker")
+            .contains("different")
+    );
     assert_eq!(disposal_blocker(disposal, "cancel"), None);
     assert!(disposal_blocker(disposal, "unknown").is_some());
     assert_eq!(
@@ -4311,7 +4755,7 @@ fn fin_create_request() -> FinancialCreateRequest {
 fn http_create_financial_posts_real_command_and_receipt() {
     let rec = CmdRec::new(
         201,
-        r#"{"data":{"id":"asset-assets-test-key-0001","status":"draft","version":1,"cost":"1864.00"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"asset-assets-test-key-0001","status":"draft","version":1,"cost":"1864.00"},"context":{}}"#,
     );
     let port = cmd_http(rec.clone());
     let outcome = run(port.create_financial(&fin_create_request())).expect("create outcome");
@@ -4384,7 +4828,7 @@ fn http_create_financial_validation_and_receipt_fail_locally() {
     assert!(rec.calls().is_empty());
     let port = cmd_http(CmdRec::new(
         201,
-        r#"{"data":{"id":"asset-assets-test-key-0001","status":"draft","version":1,"cost":"999.00"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"asset-assets-test-key-0001","status":"draft","version":1,"cost":"999.00"},"context":{}}"#,
     ));
     assert_eq!(
         run(port.create_financial(&fin_create_request())).expect_err("cost mismatch"),
@@ -4411,7 +4855,7 @@ fn http_edit_cancel_recognize_post_real_commands() {
     };
     let rec = CmdRec::new(
         201,
-        r#"{"data":{"id":"fa1","status":"draft","version":2,"cost":"1900.00"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"draft","version":2,"cost":"1900.00"},"context":{}}"#,
     );
     let port = cmd_http(rec.clone());
     let outcome = run(port.edit_financial("fa1", &edit)).expect("edit outcome");
@@ -4434,7 +4878,7 @@ fn http_edit_cancel_recognize_post_real_commands() {
     };
     let rec = CmdRec::new(
         201,
-        r#"{"data":{"id":"fa1","status":"retired","version":3,"cancelled":true},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"retired","version":3,"cancelled":true},"context":{}}"#,
     );
     let port = cmd_http(rec.clone());
     let outcome = run(port.cancel_financial("fa1", &cancel)).expect("cancel outcome");
@@ -4459,7 +4903,7 @@ fn http_edit_cancel_recognize_post_real_commands() {
     };
     let rec = CmdRec::new(
         201,
-        r#"{"data":{"id":"fa1","status":"in_service","version":2,"journalId":"jrn1"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"in_service","version":2,"journalId":"jrn1"},"context":{}}"#,
     );
     let port = cmd_http(rec.clone());
     let outcome = run(port.recognize_financial("fa1", &recognize)).expect("recognize outcome");
@@ -4492,7 +4936,7 @@ fn http_prepare_and_decide_disposal_post_real_commands() {
     };
     let rec = CmdRec::new(
         201,
-        r#"{"data":{"id":"asset-disposal-assets-test-key-0001","assetId":"fa1","status":"draft","version":1},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"asset-disposal-assets-test-key-0001","assetId":"fa1","status":"draft","version":1},"context":{}}"#,
     );
     let port = cmd_http(rec.clone());
     let outcome = run(port.prepare_financial_disposal("fa1", &prepare)).expect("prepare outcome");
@@ -4517,7 +4961,7 @@ fn http_prepare_and_decide_disposal_post_real_commands() {
     };
     let rec = CmdRec::new(
         201,
-        r#"{"data":{"id":"d1","assetId":"fa1","status":"posted","version":2,"journalId":"jrn9","assetVersion":3,"secondaryJournalIds":["jrn10"]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"d1","assetId":"fa1","status":"posted","version":2,"journalId":"jrn9","assetVersion":3,"secondaryJournalIds":["jrn10"]},"context":{}}"#,
     );
     let port = cmd_http(rec.clone());
     let outcome = run(port.decide_financial_disposal("d1", true, &decide)).expect("post outcome");
@@ -4532,10 +4976,11 @@ fn http_prepare_and_decide_disposal_post_real_commands() {
 
     let rec = CmdRec::new(
         201,
-        r#"{"data":{"id":"d1","assetId":"fa1","status":"cancelled","version":2,"journalId":null,"assetVersion":2,"secondaryJournalIds":[]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"d1","assetId":"fa1","status":"cancelled","version":2,"journalId":null,"assetVersion":2,"secondaryJournalIds":[]},"context":{}}"#,
     );
     let port = cmd_http(rec.clone());
-    let outcome = run(port.decide_financial_disposal("d1", false, &decide)).expect("cancel outcome");
+    let outcome =
+        run(port.decide_financial_disposal("d1", false, &decide)).expect("cancel outcome");
     assert_eq!(outcome.journal_id, None);
     assert_eq!(outcome.asset_version, 2);
     let calls = rec.calls();
@@ -4666,7 +5111,7 @@ fn http_financial_setups_post_wrapped_commands() {
     };
     let rec = CmdRec::new(
         201,
-        r#"{"data":{"id":"fx-1","currency":"EUR","effectiveDate":"2026-01-01","currencyPerUsd":"0.92","confirmedAt":1735689600},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fx-1","currency":"EUR","effectiveDate":"2026-01-01","currencyPerUsd":"0.92","confirmedAt":1735689600},"context":{}}"#,
     );
     let port = cmd_http(rec.clone());
     let outcome = run(port.confirm_financial_rate(&rate)).expect("rate outcome");
@@ -4762,13 +5207,17 @@ fn http_financial_context_key_and_detail_lists_parse() {
     let port = http(Rec::new(200, &body));
     let page = run(port.list_financial()).expect("financial page");
     assert_eq!(page.context_key.as_deref(), Some(key.as_str()));
-    assert_eq!(page.prerequisites.context_key.as_deref(), Some(key.as_str()));
+    assert_eq!(
+        page.prerequisites.context_key.as_deref(),
+        Some(key.as_str())
+    );
 
     let detail_body = FIN_DETAIL.replace(
         "\"accounts\":[],\"periods\":[],\"dimensions\":[],\"dimensionValues\":[]",
         "\"accounts\":[{\"id\":\"acc1\",\"chartId\":\"ch1\",\"code\":\"1010\",\"name\":\"Equipment\",\"category\":\"asset\",\"status\":\"active\",\"currency\":\"THB\"}],\"periods\":[{\"id\":\"per1\",\"name\":\"2026-01\",\"startDate\":\"2026-01-01\",\"endDate\":\"2026-01-31\",\"state\":\"open\"}],\"dimensions\":[{\"id\":\"dim1\",\"code\":\"dept\",\"name\":\"Department\",\"required\":true}],\"dimensionValues\":[{\"dimensionId\":\"dim1\",\"code\":\"ops\",\"name\":\"Ops\"}]",
     );
-    let detail_body = detail_body.replace("\"contextKey\":null", &format!("\"contextKey\":\"{key}\""));
+    let detail_body =
+        detail_body.replace("\"contextKey\":null", &format!("\"contextKey\":\"{key}\""));
     let port = http(Rec::new(200, &detail_body));
     let view = run(port.get_financial_detail("fa1"))
         .expect("detail read")
@@ -4800,9 +5249,11 @@ fn financial_setup_blockers_gate_each_kind() {
         assert_eq!(financial_setup_blocker(&prereq, kind), None);
     }
     prereq.can_create_chart = false;
-    assert!(financial_setup_blocker(&prereq, "charts")
-        .expect("chart blocker")
-        .contains("permission"));
+    assert!(
+        financial_setup_blocker(&prereq, "charts")
+            .expect("chart blocker")
+            .contains("permission")
+    );
     assert_eq!(financial_setup_blocker(&prereq, "accounts"), None);
     assert!(financial_setup_blocker(&prereq, "bogus").is_some());
     assert_eq!(
@@ -4816,23 +5267,194 @@ fn financial_setup_blockers_gate_each_kind() {
 
 #[test]
 fn financial_asset_input_errors_cover_each_field() {
-    let valid = |number: &str, name: &str, currency: &str, cost: &str, residual: &str, life: &str, date: &str, account: &str, depreciation: &str, expense: &str| {
-        financial_asset_input_error(number, name, currency, cost, residual, life, date, account, depreciation, expense)
+    let valid = |number: &str,
+                 name: &str,
+                 currency: &str,
+                 cost: &str,
+                 residual: &str,
+                 life: &str,
+                 date: &str,
+                 account: &str,
+                 depreciation: &str,
+                 expense: &str| {
+        financial_asset_input_error(
+            number,
+            name,
+            currency,
+            cost,
+            residual,
+            life,
+            date,
+            account,
+            depreciation,
+            expense,
+        )
     };
     assert_eq!(
-        valid("FA-9", "Pump", "THB", "1864.00", "0", "60", "2026-01-15", "acc1", "acc2", "acc3"),
+        valid(
+            "FA-9",
+            "Pump",
+            "THB",
+            "1864.00",
+            "0",
+            "60",
+            "2026-01-15",
+            "acc1",
+            "acc2",
+            "acc3"
+        ),
         None
     );
-    assert!(valid("", "Pump", "THB", "1", "0", "60", "2026-01-15", "a", "b", "c").is_some());
-    assert!(valid("FA-9", "", "THB", "1", "0", "60", "2026-01-15", "a", "b", "c").is_some());
-    assert!(valid("FA-9", "Pump", "THB", "1", "0", "60", "2026-01-15", "", "b", "c").is_some());
-    assert!(valid("FA-9", "Pump", "THB", "1", "0", "60", "2026-01-15", "a", "", "c").is_some());
-    assert!(valid("FA-9", "Pump", "THB", "1", "0", "60", "2026-01-15", "a", "b", "").is_some());
-    assert!(valid("FA-9", "Pump", "TH", "1", "0", "60", "2026-01-15", "a", "b", "c").is_some());
-    assert!(valid("FA-9", "Pump", "THB", "1.1234567", "0", "60", "2026-01-15", "a", "b", "c").is_some());
-    assert!(valid("FA-9", "Pump", "THB", "1", "0", "0", "2026-01-15", "a", "b", "c").is_some());
-    assert!(valid("FA-9", "Pump", "THB", "1", "0", "abc", "2026-01-15", "a", "b", "c").is_some());
-    assert!(valid("FA-9", "Pump", "THB", "1", "0", "60", "2026-02-30", "a", "b", "c").is_some());
+    assert!(
+        valid(
+            "",
+            "Pump",
+            "THB",
+            "1",
+            "0",
+            "60",
+            "2026-01-15",
+            "a",
+            "b",
+            "c"
+        )
+        .is_some()
+    );
+    assert!(
+        valid(
+            "FA-9",
+            "",
+            "THB",
+            "1",
+            "0",
+            "60",
+            "2026-01-15",
+            "a",
+            "b",
+            "c"
+        )
+        .is_some()
+    );
+    assert!(
+        valid(
+            "FA-9",
+            "Pump",
+            "THB",
+            "1",
+            "0",
+            "60",
+            "2026-01-15",
+            "",
+            "b",
+            "c"
+        )
+        .is_some()
+    );
+    assert!(
+        valid(
+            "FA-9",
+            "Pump",
+            "THB",
+            "1",
+            "0",
+            "60",
+            "2026-01-15",
+            "a",
+            "",
+            "c"
+        )
+        .is_some()
+    );
+    assert!(
+        valid(
+            "FA-9",
+            "Pump",
+            "THB",
+            "1",
+            "0",
+            "60",
+            "2026-01-15",
+            "a",
+            "b",
+            ""
+        )
+        .is_some()
+    );
+    assert!(
+        valid(
+            "FA-9",
+            "Pump",
+            "TH",
+            "1",
+            "0",
+            "60",
+            "2026-01-15",
+            "a",
+            "b",
+            "c"
+        )
+        .is_some()
+    );
+    assert!(
+        valid(
+            "FA-9",
+            "Pump",
+            "THB",
+            "1.1234567",
+            "0",
+            "60",
+            "2026-01-15",
+            "a",
+            "b",
+            "c"
+        )
+        .is_some()
+    );
+    assert!(
+        valid(
+            "FA-9",
+            "Pump",
+            "THB",
+            "1",
+            "0",
+            "0",
+            "2026-01-15",
+            "a",
+            "b",
+            "c"
+        )
+        .is_some()
+    );
+    assert!(
+        valid(
+            "FA-9",
+            "Pump",
+            "THB",
+            "1",
+            "0",
+            "abc",
+            "2026-01-15",
+            "a",
+            "b",
+            "c"
+        )
+        .is_some()
+    );
+    assert!(
+        valid(
+            "FA-9",
+            "Pump",
+            "THB",
+            "1",
+            "0",
+            "60",
+            "2026-02-30",
+            "a",
+            "b",
+            "c"
+        )
+        .is_some()
+    );
 }
 
 #[test]
@@ -4845,35 +5467,147 @@ fn financial_recognize_and_disposal_input_errors_gate_roles() {
         required: true,
     }];
     let empty = BTreeMap::new();
-    assert!(financial_recognize_input_error(&view, "per1", "2026-01-15", "acc9", "Invoice INV-1 reviewed", &empty).is_some());
+    assert!(
+        financial_recognize_input_error(
+            &view,
+            "per1",
+            "2026-01-15",
+            "acc9",
+            "Invoice INV-1 reviewed",
+            &empty
+        )
+        .is_some()
+    );
     let mut dims = BTreeMap::new();
     dims.insert("dept".to_owned(), "ops".to_owned());
     assert_eq!(
-        financial_recognize_input_error(&view, "per1", "2026-01-15", "acc9", "Invoice INV-1 reviewed", &dims),
+        financial_recognize_input_error(
+            &view,
+            "per1",
+            "2026-01-15",
+            "acc9",
+            "Invoice INV-1 reviewed",
+            &dims
+        ),
         None
     );
-    assert!(financial_recognize_input_error(&view, "", "2026-01-15", "acc9", "Invoice INV-1 reviewed", &dims).is_some());
-    assert!(financial_recognize_input_error(&view, "per1", "2026-02-30", "acc9", "Invoice INV-1 reviewed", &dims).is_some());
-    assert!(financial_recognize_input_error(&view, "per1", "2026-01-15", "", "Invoice INV-1 reviewed", &dims).is_some());
-    assert!(financial_recognize_input_error(&view, "per1", "2026-01-15", "acc9", "no", &dims).is_some());
+    assert!(
+        financial_recognize_input_error(
+            &view,
+            "",
+            "2026-01-15",
+            "acc9",
+            "Invoice INV-1 reviewed",
+            &dims
+        )
+        .is_some()
+    );
+    assert!(
+        financial_recognize_input_error(
+            &view,
+            "per1",
+            "2026-02-30",
+            "acc9",
+            "Invoice INV-1 reviewed",
+            &dims
+        )
+        .is_some()
+    );
+    assert!(
+        financial_recognize_input_error(
+            &view,
+            "per1",
+            "2026-01-15",
+            "",
+            "Invoice INV-1 reviewed",
+            &dims
+        )
+        .is_some()
+    );
+    assert!(
+        financial_recognize_input_error(&view, "per1", "2026-01-15", "acc9", "no", &dims).is_some()
+    );
 
     assert_eq!(
-        financial_disposal_input_error("per1", "2026-02-01", "0", "", "accG", "accL", "Disposal evidence reviewed"),
+        financial_disposal_input_error(
+            "per1",
+            "2026-02-01",
+            "0",
+            "",
+            "accG",
+            "accL",
+            "Disposal evidence reviewed"
+        ),
         None
     );
     assert_eq!(
-        financial_disposal_input_error("per1", "2026-02-01", "10", "acc1", "accG", "accL", "Disposal evidence reviewed"),
+        financial_disposal_input_error(
+            "per1",
+            "2026-02-01",
+            "10",
+            "acc1",
+            "accG",
+            "accL",
+            "Disposal evidence reviewed"
+        ),
         None
     );
-    assert!(financial_disposal_input_error("per1", "2026-02-01", "10", "", "accG", "accL", "Disposal evidence reviewed").is_some());
-    assert!(financial_disposal_input_error("per1", "2026-02-01", "-1", "acc1", "accG", "accL", "Disposal evidence reviewed").is_some());
-    assert!(financial_disposal_input_error("per1", "2026-02-01", "1.001", "acc1", "accG", "accL", "Disposal evidence reviewed").is_some());
-    assert!(financial_disposal_input_error("per1", "2026-02-01", "0", "", "", "accL", "Disposal evidence reviewed").is_some());
+    assert!(
+        financial_disposal_input_error(
+            "per1",
+            "2026-02-01",
+            "10",
+            "",
+            "accG",
+            "accL",
+            "Disposal evidence reviewed"
+        )
+        .is_some()
+    );
+    assert!(
+        financial_disposal_input_error(
+            "per1",
+            "2026-02-01",
+            "-1",
+            "acc1",
+            "accG",
+            "accL",
+            "Disposal evidence reviewed"
+        )
+        .is_some()
+    );
+    assert!(
+        financial_disposal_input_error(
+            "per1",
+            "2026-02-01",
+            "1.001",
+            "acc1",
+            "accG",
+            "accL",
+            "Disposal evidence reviewed"
+        )
+        .is_some()
+    );
+    assert!(
+        financial_disposal_input_error(
+            "per1",
+            "2026-02-01",
+            "0",
+            "",
+            "",
+            "accL",
+            "Disposal evidence reviewed"
+        )
+        .is_some()
+    );
 }
 
 #[test]
 fn financial_setup_input_errors_cover_each_kind() {
-    assert_eq!(financial_chart_input_error("Thai GAAP", "THB", "IFRS"), None);
+    assert_eq!(
+        financial_chart_input_error("Thai GAAP", "THB", "IFRS"),
+        None
+    );
     assert!(financial_chart_input_error("", "THB", "IFRS").is_some());
     assert!(financial_chart_input_error("Thai GAAP", "TH", "IFRS").is_some());
     assert_eq!(
@@ -4881,13 +5615,28 @@ fn financial_setup_input_errors_cover_each_kind() {
         None
     );
     assert!(financial_account_input_error("", "1010", "Equipment", "asset", "", "none").is_some());
-    assert!(financial_account_input_error("ch1", "1010", "Equipment", "bogus", "", "none").is_some());
-    assert!(financial_account_input_error("ch1", "1010", "Equipment", "asset", "TH", "none").is_some());
-    assert!(financial_account_input_error("ch1", "1010", "Equipment", "asset", "", "bogus").is_some());
-    assert_eq!(financial_period_input_error("2026-02", "2026-02-01", "2026-02-28"), None);
+    assert!(
+        financial_account_input_error("ch1", "1010", "Equipment", "bogus", "", "none").is_some()
+    );
+    assert!(
+        financial_account_input_error("ch1", "1010", "Equipment", "asset", "TH", "none").is_some()
+    );
+    assert!(
+        financial_account_input_error("ch1", "1010", "Equipment", "asset", "", "bogus").is_some()
+    );
+    assert_eq!(
+        financial_period_input_error("2026-02", "2026-02-01", "2026-02-28"),
+        None
+    );
     assert!(financial_period_input_error("2026-02", "2026-02-30", "2026-02-28").is_some());
-    assert_eq!(financial_rate_input_error("EUR", "2026-01-01", "0.92", ""), None);
-    assert_eq!(financial_rate_input_error("eur", "2026-01-01", "0.92", ""), None);
+    assert_eq!(
+        financial_rate_input_error("EUR", "2026-01-01", "0.92", ""),
+        None
+    );
+    assert_eq!(
+        financial_rate_input_error("eur", "2026-01-01", "0.92", ""),
+        None
+    );
     assert!(financial_rate_input_error("USD", "2026-01-01", "1", "").is_some());
     assert!(financial_rate_input_error("EUR", "2026-01-01", "abc", "").is_some());
     assert!(financial_rate_input_error("EUR", "2026-02-30", "0.92", "").is_some());
@@ -4958,9 +5707,11 @@ fn financial_key_pick_helpers_and_minor_decimal() {
     let key = financial_key().expect("financial key");
     assert!(key.starts_with("assets-financial-"));
     assert_eq!(key.len(), "assets-financial-".len() + 32);
-    assert!(key["assets-financial-".len()..]
-        .bytes()
-        .all(|byte| byte.is_ascii_hexdigit()));
+    assert!(
+        key["assets-financial-".len()..]
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    );
     assert_eq!(minor_decimal(186_400), "1864.00");
     assert_eq!(minor_decimal(-500), "-5.00");
     assert_eq!(minor_decimal(5), "0.05");
@@ -5000,8 +5751,14 @@ fn financial_key_pick_helpers_and_minor_decimal() {
     let picked = financial_account_options(&accounts, "ch1", &["asset"]);
     assert_eq!(picked.len(), 1);
     assert_eq!(picked[0].id, "a1");
-    assert_eq!(financial_account_label(&accounts[0]), "1010 · Equipment · THB");
-    assert_eq!(financial_account_options(&accounts, "", &["expense"]).len(), 1);
+    assert_eq!(
+        financial_account_label(&accounts[0]),
+        "1010 · Equipment · THB"
+    );
+    assert_eq!(
+        financial_account_options(&accounts, "", &["expense"]).len(),
+        1
+    );
     let periods = vec![
         PeriodOption {
             id: "p1".to_owned(),
@@ -5341,8 +6098,7 @@ fn mock_write_defaults_fail_closed() {
         unavailable("Cancelling financial assets is unavailable in this view.")
     );
     assert_eq!(
-        run(mock.recognize_financial("fa1", &fin_recognize_req()))
-            .expect_err("recognize default"),
+        run(mock.recognize_financial("fa1", &fin_recognize_req())).expect_err("recognize default"),
         unavailable("Recognising financial assets is unavailable in this view.")
     );
     assert_eq!(
@@ -5538,16 +6294,14 @@ fn http_plan_and_financial_writes_transport_down_map_unavailable() {
     let rec = CmdRec::down("connection refused");
     let port = cmd_http(rec.clone());
     assert_eq!(
-        run(port.cancel_financial("fa1", &fin_cancel_req()))
-            .expect_err("cancel financial down"),
+        run(port.cancel_financial("fa1", &fin_cancel_req())).expect_err("cancel financial down"),
         down()
     );
     assert_eq!(rec.calls().len(), 1);
     let rec = CmdRec::down("connection refused");
     let port = cmd_http(rec.clone());
     assert_eq!(
-        run(port.recognize_financial("fa1", &fin_recognize_req()))
-            .expect_err("recognize down"),
+        run(port.recognize_financial("fa1", &fin_recognize_req())).expect_err("recognize down"),
         down()
     );
     assert_eq!(rec.calls().len(), 1);
@@ -5612,8 +6366,7 @@ fn http_write_status_mapping_covers_auth_not_found_conflict_and_validation() {
         r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
     ));
     assert_eq!(
-        run(port.approve_retirement("ast1", &retire_req()))
-            .expect_err("approve unauthorized"),
+        run(port.approve_retirement("ast1", &retire_req())).expect_err("approve unauthorized"),
         AssetsError::Unauthorized
     );
     let port = cmd_http(CmdRec::new(
@@ -5646,9 +6399,7 @@ fn http_write_status_mapping_covers_auth_not_found_conflict_and_validation() {
     ));
     assert_eq!(
         run(port.generate_plan("plan1", &plan_change_req())).expect_err("generate conflict"),
-        AssetsError::Invalid(
-            "Stale plan. Refresh to load the current record, then try again.".to_owned()
-        )
+        AssetsError::Conflict("Stale plan.".to_owned())
     );
     let port = cmd_http(CmdRec::new(
         409,
@@ -5656,9 +6407,7 @@ fn http_write_status_mapping_covers_auth_not_found_conflict_and_validation() {
     ));
     assert_eq!(
         run(port.block_work("w1", &change_request())).expect_err("block conflict"),
-        AssetsError::Invalid(
-            "Stale work. Refresh to load the current record, then try again.".to_owned()
-        )
+        AssetsError::Conflict("Stale work.".to_owned())
     );
     let port = cmd_http(CmdRec::new(
         422,
@@ -5690,8 +6439,7 @@ fn http_write_status_mapping_covers_auth_not_found_conflict_and_validation() {
         r#"{"error":{"code":"NOT_FOUND","message":"Asset not found."}}"#,
     ));
     assert_eq!(
-        run(port.recognize_financial("fa1", &fin_recognize_req()))
-            .expect_err("recognize missing"),
+        run(port.recognize_financial("fa1", &fin_recognize_req())).expect_err("recognize missing"),
         AssetsError::NotFound
     );
     let port = cmd_http(CmdRec::new(
@@ -5701,9 +6449,7 @@ fn http_write_status_mapping_covers_auth_not_found_conflict_and_validation() {
     assert_eq!(
         run(port.decide_financial_disposal("d1", false, &fin_decide_req()))
             .expect_err("decide conflict"),
-        AssetsError::Invalid(
-            "Stale disposal. Refresh to load the current record, then try again.".to_owned()
-        )
+        AssetsError::Conflict("Stale disposal.".to_owned())
     );
     let port = cmd_http(CmdRec::new(
         422,
@@ -5756,25 +6502,19 @@ fn http_place_asset_residual_validation_and_receipts() {
     bad.placement = "x".repeat(201);
     assert_eq!(
         run(port.place_asset("ast1", &bad)).expect_err("placement too long"),
-        AssetsError::Invalid(
-            "Enter a placement between 2 and 200 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a placement between 2 and 200 characters.".to_owned())
     );
     let mut bad = place_req();
     bad.reason = "no".to_owned();
     assert_eq!(
         run(port.place_asset("ast1", &bad)).expect_err("short reason"),
-        AssetsError::Invalid(
-            "Enter a reason between 3 and 2000 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
     );
     let mut bad = place_req();
     bad.reason = "r".repeat(2001);
     assert_eq!(
         run(port.place_asset("ast1", &bad)).expect_err("long reason"),
-        AssetsError::Invalid(
-            "Enter a reason between 3 and 2000 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
     );
     assert!(rec.calls().is_empty());
     let port = cmd_http(CmdRec::new(
@@ -5815,41 +6555,31 @@ fn http_retire_and_condition_residual_validation_and_receipts() {
     bad.expected_version = 0;
     assert_eq!(
         run(port.request_retirement("ast1", &bad)).expect_err("retire version"),
-        AssetsError::Invalid(
-            "Refresh to load the current asset version.".to_owned()
-        )
+        AssetsError::Invalid("Refresh to load the current asset version.".to_owned())
     );
     let mut bad = retire_req();
     bad.idempotency_key = "x".to_owned();
     assert_eq!(
         run(port.request_retirement("ast1", &bad)).expect_err("retire key"),
-        AssetsError::Invalid(
-            "Use a valid command key for this action.".to_owned()
-        )
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
     );
     let mut bad = retire_req();
     bad.reason = "r".repeat(2001);
     assert_eq!(
         run(port.request_retirement("ast1", &bad)).expect_err("retire long reason"),
-        AssetsError::Invalid(
-            "Enter a reason between 3 and 2000 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
     );
     let mut bad = retire_req();
     bad.expected_version = 0;
     assert_eq!(
         run(port.approve_retirement("ast1", &bad)).expect_err("approve version"),
-        AssetsError::Invalid(
-            "Refresh to load the current asset version.".to_owned()
-        )
+        AssetsError::Invalid("Refresh to load the current asset version.".to_owned())
     );
     let mut bad = retire_req();
     bad.reason = "no".to_owned();
     assert_eq!(
         run(port.approve_retirement("ast1", &bad)).expect_err("approve reason"),
-        AssetsError::Invalid(
-            "Enter a reason between 3 and 2000 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
     );
     assert_eq!(
         run(port.record_condition("", &condition_req())).expect_err("condition id"),
@@ -5859,9 +6589,7 @@ fn http_retire_and_condition_residual_validation_and_receipts() {
     bad.expected_version = 0;
     assert_eq!(
         run(port.record_condition("ast1", &bad)).expect_err("condition version"),
-        AssetsError::Invalid(
-            "Refresh to load the current asset version.".to_owned()
-        )
+        AssetsError::Invalid("Refresh to load the current asset version.".to_owned())
     );
     let mut bad = condition_req();
     bad.condition = String::new();
@@ -5873,9 +6601,7 @@ fn http_retire_and_condition_residual_validation_and_receipts() {
     bad.idempotency_key = "bad key!".to_owned();
     assert_eq!(
         run(port.record_condition("ast1", &bad)).expect_err("condition key"),
-        AssetsError::Invalid(
-            "Use a valid command key for this action.".to_owned()
-        )
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
     );
     assert!(rec.calls().is_empty());
     let port = cmd_http(CmdRec::new(
@@ -5883,8 +6609,7 @@ fn http_retire_and_condition_residual_validation_and_receipts() {
         r#"{"data":{"id":"ast1","version":4,"status":"retirement_pending"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.approve_retirement("ast1", &retire_req()))
-            .expect_err("approve status mismatch"),
+        run(port.approve_retirement("ast1", &retire_req())).expect_err("approve status mismatch"),
         AssetsError::Unavailable("asset command receipt mismatch".to_owned())
     );
     let port = cmd_http(CmdRec::new(
@@ -5892,8 +6617,7 @@ fn http_retire_and_condition_residual_validation_and_receipts() {
         r#"{"data":{"id":"ast1","version":9,"status":"retired"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.approve_retirement("ast1", &retire_req()))
-            .expect_err("approve version mismatch"),
+        run(port.approve_retirement("ast1", &retire_req())).expect_err("approve version mismatch"),
         AssetsError::Unavailable("asset command receipt mismatch".to_owned())
     );
     let port = cmd_http(CmdRec::new(
@@ -5910,8 +6634,7 @@ fn http_retire_and_condition_residual_validation_and_receipts() {
         r#"{"data":{"id":"other","version":4,"status":"in_service"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.record_condition("ast1", &condition_req()))
-            .expect_err("condition id mismatch"),
+        run(port.record_condition("ast1", &condition_req())).expect_err("condition id mismatch"),
         AssetsError::Unavailable("asset command receipt mismatch".to_owned())
     );
 }
@@ -5928,9 +6651,7 @@ fn http_link_finance_residual_validation_and_receipts() {
     bad.expected_version = 0;
     assert_eq!(
         run(port.link_finance("ast1", &bad)).expect_err("link version"),
-        AssetsError::Invalid(
-            "Refresh to load the current asset version.".to_owned()
-        )
+        AssetsError::Invalid("Refresh to load the current asset version.".to_owned())
     );
     let mut bad = link_req();
     bad.finance_asset_id = "  ".to_owned();
@@ -5942,17 +6663,13 @@ fn http_link_finance_residual_validation_and_receipts() {
     bad.reason = "no".to_owned();
     assert_eq!(
         run(port.link_finance("ast1", &bad)).expect_err("link reason"),
-        AssetsError::Invalid(
-            "Enter a reason between 3 and 2000 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
     );
     let mut bad = link_req();
     bad.idempotency_key = "x".to_owned();
     assert_eq!(
         run(port.link_finance("ast1", &bad)).expect_err("link key"),
-        AssetsError::Invalid(
-            "Use a valid command key for this action.".to_owned()
-        )
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
     );
     assert!(rec.calls().is_empty());
     let port = cmd_http(CmdRec::new(
@@ -5987,33 +6704,25 @@ fn http_create_asset_residual_validation_and_receipts() {
     bad.department_id = Some(String::new());
     assert_eq!(
         run(port.create_asset(&bad)).expect_err("blank department"),
-        AssetsError::Invalid(
-            "Choose a department, or leave it empty.".to_owned()
-        )
+        AssetsError::Invalid("Choose a department, or leave it empty.".to_owned())
     );
     let mut bad = create_req();
     bad.code = String::new();
     assert_eq!(
         run(port.create_asset(&bad)).expect_err("code required"),
-        AssetsError::Invalid(
-            "Enter an asset code of at most 80 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter an asset code of at most 80 characters.".to_owned())
     );
     let mut bad = create_req();
     bad.name = "x".to_owned();
     assert_eq!(
         run(port.create_asset(&bad)).expect_err("short name"),
-        AssetsError::Invalid(
-            "Enter an asset name between 2 and 160 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter an asset name between 2 and 160 characters.".to_owned())
     );
     let mut bad = create_req();
     bad.category = "x".to_owned();
     assert_eq!(
         run(port.create_asset(&bad)).expect_err("short category"),
-        AssetsError::Invalid(
-            "Enter an asset category between 2 and 80 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter an asset category between 2 and 80 characters.".to_owned())
     );
     let mut bad = create_req();
     bad.currency = "TH".to_owned();
@@ -6045,16 +6754,14 @@ fn http_create_asset_residual_validation_and_receipts() {
     bad.idempotency_key = "x".to_owned();
     assert_eq!(
         run(port.create_asset(&bad)).expect_err("create key"),
-        AssetsError::Invalid(
-            "Use a valid command key for this action.".to_owned()
-        )
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
     );
     assert!(rec.calls().is_empty());
     let key = "assets-create-testkey1";
     let port = cmd_http(CmdRec::new(
         200,
         &format!(
-            r#"{{"data":{{"id":"asset-{key}","version":1,"status":"in_service"}},"context":{{}}}}"#
+            r#"{{"data":{{"id":"asset-{key}","version":1,"status":"in_service","cost":"10.00","currency":"THB"}},"context":{{}}}}"#
         ),
     ));
     assert_eq!(
@@ -6064,7 +6771,7 @@ fn http_create_asset_residual_validation_and_receipts() {
     let port = cmd_http(CmdRec::new(
         200,
         &format!(
-            r#"{{"data":{{"id":"asset-{key}","version":2,"status":"registered"}},"context":{{}}}}"#
+            r#"{{"data":{{"id":"asset-{key}","version":2,"status":"registered","cost":"10.00","currency":"THB"}},"context":{{}}}}"#
         ),
     ));
     assert_eq!(
@@ -6120,9 +6827,7 @@ fn http_work_residual_validation_and_receipts() {
     bad.evidence = "e".repeat(4001);
     assert_eq!(
         run(port.complete_work("w1", &bad)).expect_err("evidence too long"),
-        AssetsError::Invalid(
-            "Enter completion evidence between 3 and 4000 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter completion evidence between 3 and 4000 characters.".to_owned())
     );
     let mut bad = create_work_req();
     bad.owner_id = String::new();
@@ -6162,8 +6867,7 @@ fn http_work_residual_validation_and_receipts() {
         r#"{"data":{"id":"w1","version":9,"status":"in_progress"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.resume_work("w1", &change_request()))
-            .expect_err("resume version mismatch"),
+        run(port.resume_work("w1", &change_request())).expect_err("resume version mismatch"),
         AssetsError::Unavailable("work command receipt mismatch".to_owned())
     );
     let port = cmd_http(CmdRec::new(
@@ -6179,8 +6883,7 @@ fn http_work_residual_validation_and_receipts() {
         r#"{"data":{"id":"w1","version":4,"status":"open"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.schedule_work("w1", &schedule_req()))
-            .expect_err("schedule status mismatch"),
+        run(port.schedule_work("w1", &schedule_req())).expect_err("schedule status mismatch"),
         AssetsError::Unavailable("work command receipt mismatch".to_owned())
     );
     let port = cmd_http(CmdRec::new(
@@ -6188,8 +6891,7 @@ fn http_work_residual_validation_and_receipts() {
         r#"{"data":{"id":"w1","version":4,"status":"in_progress"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.complete_work("w1", &complete_req()))
-            .expect_err("complete status mismatch"),
+        run(port.complete_work("w1", &complete_req())).expect_err("complete status mismatch"),
         AssetsError::Unavailable("work command receipt mismatch".to_owned())
     );
     let port = cmd_http(CmdRec::new(
@@ -6197,8 +6899,7 @@ fn http_work_residual_validation_and_receipts() {
         r#"{"data":{"id":"maintenance-assets-test-key-0001","version":1,"status":"scheduled"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.create_work(&create_work_req()))
-            .expect_err("create status mismatch"),
+        run(port.create_work(&create_work_req())).expect_err("create status mismatch"),
         AssetsError::Unavailable("work command receipt mismatch".to_owned())
     );
     let port = cmd_http(CmdRec::new(
@@ -6206,8 +6907,7 @@ fn http_work_residual_validation_and_receipts() {
         r#"{"data":{"id":"maintenance-assets-test-key-0001","version":2,"status":"open"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.create_work(&create_work_req()))
-            .expect_err("create version mismatch"),
+        run(port.create_work(&create_work_req())).expect_err("create version mismatch"),
         AssetsError::Unavailable("work command receipt mismatch".to_owned())
     );
 }
@@ -6250,17 +6950,13 @@ fn http_issue_part_residual_validation_and_empty_allocations() {
     bad.reason = "no".to_owned();
     assert_eq!(
         run(port.issue_part("w1", &bad)).expect_err("issue reason"),
-        AssetsError::Invalid(
-            "Enter a reason between 3 and 2000 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
     );
     let mut bad = issue_request();
     bad.expected_version = 0;
     assert_eq!(
         run(port.issue_part("w1", &bad)).expect_err("issue version"),
-        AssetsError::Invalid(
-            "Refresh to load the current work version.".to_owned()
-        )
+        AssetsError::Invalid("Refresh to load the current work version.".to_owned())
     );
     assert!(rec.calls().is_empty());
     let rec = CmdRec::new(
@@ -6296,17 +6992,13 @@ fn http_plan_residual_validation_and_receipts() {
     bad.title = "no".to_owned();
     assert_eq!(
         run(port.create_plan(&bad)).expect_err("plan short title"),
-        AssetsError::Invalid(
-            "Enter a title between 3 and 160 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a title between 3 and 160 characters.".to_owned())
     );
     let mut bad = create_plan_request();
     bad.title = "t".repeat(161);
     assert_eq!(
         run(port.create_plan(&bad)).expect_err("plan long title"),
-        AssetsError::Invalid(
-            "Enter a title between 3 and 160 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a title between 3 and 160 characters.".to_owned())
     );
     let mut bad = create_plan_request();
     bad.priority = "urgent".to_owned();
@@ -6324,9 +7016,7 @@ fn http_plan_residual_validation_and_receipts() {
     bad.interval_days = 3651;
     assert_eq!(
         run(port.create_plan(&bad)).expect_err("plan interval ceiling"),
-        AssetsError::Invalid(
-            "Enter a repeat interval between 1 and 3650 days.".to_owned()
-        )
+        AssetsError::Invalid("Enter a repeat interval between 1 and 3650 days.".to_owned())
     );
     let mut bad = create_plan_request();
     bad.first_due_at = 0;
@@ -6338,17 +7028,13 @@ fn http_plan_residual_validation_and_receipts() {
     bad.lead_days = -1;
     assert_eq!(
         run(port.create_plan(&bad)).expect_err("plan negative lead"),
-        AssetsError::Invalid(
-            "Enter a planning window between 0 and 60 days.".to_owned()
-        )
+        AssetsError::Invalid("Enter a planning window between 0 and 60 days.".to_owned())
     );
     let mut bad = create_plan_request();
     bad.reason = "no".to_owned();
     assert_eq!(
         run(port.create_plan(&bad)).expect_err("plan reason"),
-        AssetsError::Invalid(
-            "Enter a reason between 3 and 2000 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
     );
     assert!(rec.calls().is_empty());
     let port = cmd_http(CmdRec::new(
@@ -6356,8 +7042,7 @@ fn http_plan_residual_validation_and_receipts() {
         r#"{"data":{"id":"maintenance-plan-assets-test-key-0001","version":2,"status":"draft"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.create_plan(&create_plan_request()))
-            .expect_err("create plan version mismatch"),
+        run(port.create_plan(&create_plan_request())).expect_err("create plan version mismatch"),
         AssetsError::Unavailable("plan command receipt mismatch".to_owned())
     );
     let port = cmd_http(CmdRec::new(
@@ -6365,8 +7050,7 @@ fn http_plan_residual_validation_and_receipts() {
         r#"{"data":{"id":"maintenance-plan-assets-test-key-0001","version":1,"status":"active"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.create_plan(&create_plan_request()))
-            .expect_err("create plan status mismatch"),
+        run(port.create_plan(&create_plan_request())).expect_err("create plan status mismatch"),
         AssetsError::Unavailable("plan command receipt mismatch".to_owned())
     );
 }
@@ -6383,17 +7067,13 @@ fn http_revise_and_plan_action_residual_validation_and_receipts() {
     bad.expected_version = 0;
     assert_eq!(
         run(port.revise_plan("plan1", &bad)).expect_err("revise version"),
-        AssetsError::Invalid(
-            "Refresh to load the current plan version.".to_owned()
-        )
+        AssetsError::Invalid("Refresh to load the current plan version.".to_owned())
     );
     let mut bad = revise_req();
     bad.interval_days = 0;
     assert_eq!(
         run(port.revise_plan("plan1", &bad)).expect_err("revise interval"),
-        AssetsError::Invalid(
-            "Enter a repeat interval between 1 and 3650 days.".to_owned()
-        )
+        AssetsError::Invalid("Enter a repeat interval between 1 and 3650 days.".to_owned())
     );
     assert_eq!(
         run(port.activate_plan("", &plan_change_req())).expect_err("activate id"),
@@ -6403,25 +7083,19 @@ fn http_revise_and_plan_action_residual_validation_and_receipts() {
     bad.expected_version = 0;
     assert_eq!(
         run(port.generate_plan("plan1", &bad)).expect_err("generate version"),
-        AssetsError::Invalid(
-            "Refresh to load the current plan version.".to_owned()
-        )
+        AssetsError::Invalid("Refresh to load the current plan version.".to_owned())
     );
     let mut bad = plan_change_req();
     bad.reason = "no".to_owned();
     assert_eq!(
         run(port.pause_plan("plan1", &bad)).expect_err("pause reason"),
-        AssetsError::Invalid(
-            "Enter a reason between 3 and 2000 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
     );
     let mut bad = plan_change_req();
     bad.idempotency_key = "x".to_owned();
     assert_eq!(
         run(port.cancel_plan("plan1", &bad)).expect_err("cancel key"),
-        AssetsError::Invalid(
-            "Use a valid command key for this action.".to_owned()
-        )
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
     );
     assert!(rec.calls().is_empty());
     let port = cmd_http(CmdRec::new(
@@ -6429,8 +7103,7 @@ fn http_revise_and_plan_action_residual_validation_and_receipts() {
         r#"{"data":{"id":"plan1","version":3,"status":"active"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.revise_plan("plan1", &revise_req()))
-            .expect_err("revise status mismatch"),
+        run(port.revise_plan("plan1", &revise_req())).expect_err("revise status mismatch"),
         AssetsError::Unavailable("plan command receipt mismatch".to_owned())
     );
     let port = cmd_http(CmdRec::new(
@@ -6438,8 +7111,7 @@ fn http_revise_and_plan_action_residual_validation_and_receipts() {
         r#"{"data":{"id":"plan1","version":9,"status":"draft"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.revise_plan("plan1", &revise_req()))
-            .expect_err("revise version mismatch"),
+        run(port.revise_plan("plan1", &revise_req())).expect_err("revise version mismatch"),
         AssetsError::Unavailable("plan command receipt mismatch".to_owned())
     );
     let port = cmd_http(CmdRec::new(
@@ -6447,8 +7119,7 @@ fn http_revise_and_plan_action_residual_validation_and_receipts() {
         r#"{"data":{"id":"plan1","version":3,"status":"draft"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.activate_plan("plan1", &plan_change_req()))
-            .expect_err("activate status mismatch"),
+        run(port.activate_plan("plan1", &plan_change_req())).expect_err("activate status mismatch"),
         AssetsError::Unavailable("plan command receipt mismatch".to_owned())
     );
     let port = cmd_http(CmdRec::new(
@@ -6456,8 +7127,7 @@ fn http_revise_and_plan_action_residual_validation_and_receipts() {
         r#"{"data":{"id":"plan1","version":9,"status":"paused"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.pause_plan("plan1", &plan_change_req()))
-            .expect_err("pause version mismatch"),
+        run(port.pause_plan("plan1", &plan_change_req())).expect_err("pause version mismatch"),
         AssetsError::Unavailable("plan command receipt mismatch".to_owned())
     );
     let port = cmd_http(CmdRec::new(
@@ -6465,8 +7135,7 @@ fn http_revise_and_plan_action_residual_validation_and_receipts() {
         r#"{"data":{"id":"other","version":3,"status":"cancelled"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.cancel_plan("plan1", &plan_change_req()))
-            .expect_err("cancel id mismatch"),
+        run(port.cancel_plan("plan1", &plan_change_req())).expect_err("cancel id mismatch"),
         AssetsError::Unavailable("plan command receipt mismatch".to_owned())
     );
     let port = cmd_http(CmdRec::new(
@@ -6483,8 +7152,7 @@ fn http_revise_and_plan_action_residual_validation_and_receipts() {
         r#"{"data":{"id":"plan1","version":3,"status":"active","nextDueAt":"soon"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.generate_plan("plan1", &plan_change_req()))
-            .expect_err("generate malformed due"),
+        run(port.generate_plan("plan1", &plan_change_req())).expect_err("generate malformed due"),
         AssetsError::Unavailable("malformed plan command row".to_owned())
     );
 }
@@ -6547,14 +7215,10 @@ fn http_create_financial_residual_validation_and_receipts() {
     bad.useful_life_months = 1201;
     assert_eq!(
         run(port.create_financial(&bad)).expect_err("useful ceiling"),
-        AssetsError::Invalid(
-            "Enter a useful life between 1 and 1200 months.".to_owned()
-        )
+        AssetsError::Invalid("Enter a useful life between 1 and 1200 months.".to_owned())
     );
     assert!(rec.calls().is_empty());
-    let mismatch = AssetsError::Unavailable(
-        "financial asset command receipt mismatch".to_owned(),
-    );
+    let mismatch = AssetsError::Unavailable("financial asset command receipt mismatch".to_owned());
     let port = cmd_http(CmdRec::new(
         201,
         r#"{"data":{"id":"asset-other","status":"draft","version":1,"cost":"1864.00"},"context":{}}"#,
@@ -6565,20 +7229,18 @@ fn http_create_financial_residual_validation_and_receipts() {
     );
     let port = cmd_http(CmdRec::new(
         201,
-        r#"{"data":{"id":"asset-assets-test-key-0001","status":"in_service","version":1,"cost":"1864.00"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"asset-assets-test-key-0001","status":"in_service","version":1,"cost":"1864.00"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.create_financial(&fin_create_request()))
-            .expect_err("create status mismatch"),
+        run(port.create_financial(&fin_create_request())).expect_err("create status mismatch"),
         mismatch.clone()
     );
     let port = cmd_http(CmdRec::new(
         201,
-        r#"{"data":{"id":"asset-assets-test-key-0001","status":"draft","version":2,"cost":"1864.00"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"asset-assets-test-key-0001","status":"draft","version":2,"cost":"1864.00"},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.create_financial(&fin_create_request()))
-            .expect_err("create version mismatch"),
+        run(port.create_financial(&fin_create_request())).expect_err("create version mismatch"),
         mismatch
     );
 }
@@ -6616,9 +7278,7 @@ fn http_financial_edit_residual_validation_and_receipts() {
     bad.asset_number = String::new();
     assert_eq!(
         run(port.edit_financial("fa1", &bad)).expect_err("edit number"),
-        AssetsError::Invalid(
-            "Enter an asset number between 1 and 64 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter an asset number between 1 and 64 characters.".to_owned())
     );
     let mut bad = fin_edit_req();
     bad.account_id = String::new();
@@ -6648,24 +7308,19 @@ fn http_financial_edit_residual_validation_and_receipts() {
     bad.useful_life_months = 0;
     assert_eq!(
         run(port.edit_financial("fa1", &bad)).expect_err("edit useful life"),
-        AssetsError::Invalid(
-            "Enter a useful life between 1 and 1200 months.".to_owned()
-        )
+        AssetsError::Invalid("Enter a useful life between 1 and 1200 months.".to_owned())
     );
     assert!(rec.calls().is_empty());
-    let mismatch = AssetsError::Unavailable(
-        "financial asset command receipt mismatch".to_owned(),
-    );
+    let mismatch = AssetsError::Unavailable("financial asset command receipt mismatch".to_owned());
     for reply in [
         r#"{"data":{"id":"other","status":"draft","version":2,"cost":"1900.00"},"context":{}}"#,
-        r#"{"data":{"id":"fa1","status":"in_service","version":2,"cost":"1900.00"},"context":{}}"#,
-        r#"{"data":{"id":"fa1","status":"draft","version":3,"cost":"1900.00"},"context":{}}"#,
-        r#"{"data":{"id":"fa1","status":"draft","version":2,"cost":"999.00"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"in_service","version":2,"cost":"1900.00"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"draft","version":3,"cost":"1900.00"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"draft","version":2,"cost":"999.00"},"context":{}}"#,
     ] {
         let port = cmd_http(CmdRec::new(201, reply));
         assert_eq!(
-            run(port.edit_financial("fa1", &fin_edit_req()))
-                .expect_err("edit receipt mismatch"),
+            run(port.edit_financial("fa1", &fin_edit_req())).expect_err("edit receipt mismatch"),
             mismatch.clone()
         );
     }
@@ -6683,55 +7338,44 @@ fn http_financial_cancel_residual_validation_and_receipts() {
     bad.expected_version = 0;
     assert_eq!(
         run(port.cancel_financial("fa1", &bad)).expect_err("cancel version"),
-        AssetsError::Invalid(
-            "Refresh to load the current asset version.".to_owned()
-        )
+        AssetsError::Invalid("Refresh to load the current asset version.".to_owned())
     );
     let mut bad = fin_cancel_req();
     bad.reason = "no".to_owned();
     assert_eq!(
         run(port.cancel_financial("fa1", &bad)).expect_err("cancel reason"),
-        AssetsError::Invalid(
-            "Enter a reason between 3 and 2000 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
     );
     let mut bad = fin_cancel_req();
     bad.idempotency_key = "bad key!".to_owned();
     assert_eq!(
         run(port.cancel_financial("fa1", &bad)).expect_err("cancel key"),
-        AssetsError::Invalid(
-            "Use a valid command key for this action.".to_owned()
-        )
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
     );
     assert!(rec.calls().is_empty());
-    let mismatch = AssetsError::Unavailable(
-        "financial asset command receipt mismatch".to_owned(),
-    );
+    let mismatch = AssetsError::Unavailable("financial asset command receipt mismatch".to_owned());
     let port = cmd_http(CmdRec::new(
         201,
-        r#"{"data":{"id":"fa1","status":"retired","version":3,"cancelled":false},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"retired","version":3,"cancelled":false},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.cancel_financial("fa1", &fin_cancel_req()))
-            .expect_err("cancel flag mismatch"),
+        run(port.cancel_financial("fa1", &fin_cancel_req())).expect_err("cancel flag mismatch"),
         mismatch.clone()
     );
     let port = cmd_http(CmdRec::new(
         201,
-        r#"{"data":{"id":"fa1","status":"draft","version":3,"cancelled":true},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"draft","version":3,"cancelled":true},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.cancel_financial("fa1", &fin_cancel_req()))
-            .expect_err("cancel status mismatch"),
+        run(port.cancel_financial("fa1", &fin_cancel_req())).expect_err("cancel status mismatch"),
         mismatch
     );
     let port = cmd_http(CmdRec::new(
         201,
-        r#"{"data":{"id":"fa1","status":"retired","version":3},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"retired","version":3},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.cancel_financial("fa1", &fin_cancel_req()))
-            .expect_err("cancel missing flag"),
+        run(port.cancel_financial("fa1", &fin_cancel_req())).expect_err("cancel missing flag"),
         AssetsError::Unavailable("malformed financial asset command row".to_owned())
     );
 }
@@ -6748,9 +7392,7 @@ fn http_financial_recognize_residual_validation_and_receipts() {
     bad.expected_version = 0;
     assert_eq!(
         run(port.recognize_financial("fa1", &bad)).expect_err("recognize version"),
-        AssetsError::Invalid(
-            "Refresh to load the current asset version.".to_owned()
-        )
+        AssetsError::Invalid("Refresh to load the current asset version.".to_owned())
     );
     let mut bad = fin_recognize_req();
     bad.period_id = String::new();
@@ -6774,20 +7416,16 @@ fn http_financial_recognize_residual_validation_and_receipts() {
     bad.evidence_ref = "no".to_owned();
     assert_eq!(
         run(port.recognize_financial("fa1", &bad)).expect_err("recognize evidence"),
-        AssetsError::Invalid(
-            "Enter a reason between 3 and 2000 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
     );
     let mut bad = fin_recognize_req();
-    bad.dimensions
-        .insert("k".repeat(81), "ops".to_owned());
+    bad.dimensions.insert("k".repeat(81), "ops".to_owned());
     assert_eq!(
         run(port.recognize_financial("fa1", &bad)).expect_err("recognize dimension key"),
         AssetsError::Invalid("Dimension values are too long.".to_owned())
     );
     let mut bad = fin_recognize_req();
-    bad.dimensions
-        .insert("dept".to_owned(), "v".repeat(161));
+    bad.dimensions.insert("dept".to_owned(), "v".repeat(161));
     assert_eq!(
         run(port.recognize_financial("fa1", &bad)).expect_err("recognize dimension value"),
         AssetsError::Invalid("Dimension values are too long.".to_owned())
@@ -6796,29 +7434,25 @@ fn http_financial_recognize_residual_validation_and_receipts() {
     bad.idempotency_key = "x".to_owned();
     assert_eq!(
         run(port.recognize_financial("fa1", &bad)).expect_err("recognize key"),
-        AssetsError::Invalid(
-            "Use a valid command key for this action.".to_owned()
-        )
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
     );
     assert!(rec.calls().is_empty());
     let rec = CmdRec::new(
         201,
-        r#"{"data":{"id":"fa1","status":"in_service","version":2,"journalId":"jrn1"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"in_service","version":2,"journalId":"jrn1"},"context":{}}"#,
     );
     let port = cmd_http(rec.clone());
-    let outcome = run(port.recognize_financial("fa1", &fin_recognize_req()))
-        .expect("bare recognize outcome");
+    let outcome =
+        run(port.recognize_financial("fa1", &fin_recognize_req())).expect("bare recognize outcome");
     assert_eq!(outcome.journal_id, "jrn1");
     let calls = rec.calls();
     assert!(calls[0].3.contains(r#""periodId":"per1""#));
     assert!(!calls[0].3.contains("dimensions"));
-    let mismatch = AssetsError::Unavailable(
-        "financial asset command receipt mismatch".to_owned(),
-    );
+    let mismatch = AssetsError::Unavailable("financial asset command receipt mismatch".to_owned());
     for reply in [
-        r#"{"data":{"id":"fa1","status":"draft","version":2,"journalId":"jrn1"},"context":{}}"#,
-        r#"{"data":{"id":"fa1","status":"in_service","version":2,"journalId":""},"context":{}}"#,
-        r#"{"data":{"id":"fa1","status":"in_service","version":9,"journalId":"jrn1"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"draft","version":2,"journalId":"jrn1"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"in_service","version":2,"journalId":""},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"in_service","version":9,"journalId":"jrn1"},"context":{}}"#,
         r#"{"data":{"id":"other","status":"in_service","version":2,"journalId":"jrn1"},"context":{}}"#,
     ] {
         let port = cmd_http(CmdRec::new(201, reply));
@@ -6835,17 +7469,14 @@ fn http_financial_prepare_disposal_residual_validation_and_receipts() {
     let rec = CmdRec::new(200, "{}");
     let port = cmd_http(rec.clone());
     assert_eq!(
-        run(port.prepare_financial_disposal("", &fin_prepare_req()))
-            .expect_err("prepare id"),
+        run(port.prepare_financial_disposal("", &fin_prepare_req())).expect_err("prepare id"),
         AssetsError::Invalid("financial asset id is required".to_owned())
     );
     let mut bad = fin_prepare_req();
     bad.expected_version = 0;
     assert_eq!(
         run(port.prepare_financial_disposal("fa1", &bad)).expect_err("prepare version"),
-        AssetsError::Invalid(
-            "Refresh to load the current asset version.".to_owned()
-        )
+        AssetsError::Invalid("Refresh to load the current asset version.".to_owned())
     );
     let mut bad = fin_prepare_req();
     bad.period_id = String::new();
@@ -6868,20 +7499,15 @@ fn http_financial_prepare_disposal_residual_validation_and_receipts() {
     let mut bad = fin_prepare_req();
     bad.proceeds = "-1".to_owned();
     assert_eq!(
-        run(port.prepare_financial_disposal("fa1", &bad))
-            .expect_err("prepare negative proceeds"),
-        AssetsError::Invalid(
-            "Enter disposal proceeds of zero or more.".to_owned()
-        )
+        run(port.prepare_financial_disposal("fa1", &bad)).expect_err("prepare negative proceeds"),
+        AssetsError::Invalid("Enter disposal proceeds of zero or more.".to_owned())
     );
     let mut bad = fin_prepare_req();
     bad.proceeds = "1.001".to_owned();
     bad.proceeds_account_id = Some("acc1".to_owned());
     assert_eq!(
         run(port.prepare_financial_disposal("fa1", &bad)).expect_err("prepare scale"),
-        AssetsError::Invalid(
-            "Enter proceeds with at most two decimal places.".to_owned()
-        )
+        AssetsError::Invalid("Enter proceeds with at most two decimal places.".to_owned())
     );
     let mut bad = fin_prepare_req();
     bad.proceeds_account_id = Some(String::new());
@@ -6906,27 +7532,21 @@ fn http_financial_prepare_disposal_residual_validation_and_receipts() {
     bad.evidence_ref = "no".to_owned();
     assert_eq!(
         run(port.prepare_financial_disposal("fa1", &bad)).expect_err("prepare evidence"),
-        AssetsError::Invalid(
-            "Enter a reason between 3 and 2000 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
     );
     let mut bad = fin_prepare_req();
     bad.idempotency_key = "x".to_owned();
     assert_eq!(
         run(port.prepare_financial_disposal("fa1", &bad)).expect_err("prepare key"),
-        AssetsError::Invalid(
-            "Use a valid command key for this action.".to_owned()
-        )
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
     );
     assert!(rec.calls().is_empty());
-    let mismatch = AssetsError::Unavailable(
-        "financial asset command receipt mismatch".to_owned(),
-    );
+    let mismatch = AssetsError::Unavailable("financial asset command receipt mismatch".to_owned());
     for reply in [
-        r#"{"data":{"id":"asset-disposal-other","assetId":"fa1","status":"draft","version":1},"context":{}}"#,
-        r#"{"data":{"id":"asset-disposal-assets-test-key-0001","assetId":"other","status":"draft","version":1},"context":{}}"#,
-        r#"{"data":{"id":"asset-disposal-assets-test-key-0001","assetId":"fa1","status":"posted","version":1},"context":{}}"#,
-        r#"{"data":{"id":"asset-disposal-assets-test-key-0001","assetId":"fa1","status":"draft","version":2},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"asset-disposal-other","assetId":"fa1","status":"draft","version":1},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"asset-disposal-assets-test-key-0001","assetId":"other","status":"draft","version":1},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"asset-disposal-assets-test-key-0001","assetId":"fa1","status":"posted","version":1},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"asset-disposal-assets-test-key-0001","assetId":"fa1","status":"draft","version":2},"context":{}}"#,
     ] {
         let port = cmd_http(CmdRec::new(201, reply));
         assert_eq!(
@@ -6942,74 +7562,61 @@ fn http_financial_decide_disposal_residual_validation_and_receipts() {
     let rec = CmdRec::new(200, "{}");
     let port = cmd_http(rec.clone());
     assert_eq!(
-        run(port.decide_financial_disposal("", true, &fin_decide_req()))
-            .expect_err("decide id"),
+        run(port.decide_financial_disposal("", true, &fin_decide_req())).expect_err("decide id"),
         AssetsError::Invalid("disposal id is required".to_owned())
     );
     let mut bad = fin_decide_req();
     bad.asset_id = String::new();
     assert_eq!(
-        run(port.decide_financial_disposal("d1", true, &bad))
-            .expect_err("decide blank asset"),
+        run(port.decide_financial_disposal("d1", true, &bad)).expect_err("decide blank asset"),
         AssetsError::Invalid("Refresh to load the current disposal.".to_owned())
     );
     let mut bad = fin_decide_req();
     bad.asset_version = 0;
     assert_eq!(
-        run(port.decide_financial_disposal("d1", true, &bad))
-            .expect_err("decide asset version"),
+        run(port.decide_financial_disposal("d1", true, &bad)).expect_err("decide asset version"),
         AssetsError::Invalid("Refresh to load the current disposal.".to_owned())
     );
     let mut bad = fin_decide_req();
     bad.expected_version = 0;
     assert_eq!(
-        run(port.decide_financial_disposal("d1", true, &bad))
-            .expect_err("decide version"),
-        AssetsError::Invalid(
-            "Refresh to load the current asset version.".to_owned()
-        )
+        run(port.decide_financial_disposal("d1", true, &bad)).expect_err("decide version"),
+        AssetsError::Invalid("Refresh to load the current asset version.".to_owned())
     );
     let mut bad = fin_decide_req();
     bad.reason = "no".to_owned();
     assert_eq!(
-        run(port.decide_financial_disposal("d1", false, &bad))
-            .expect_err("decide reason"),
-        AssetsError::Invalid(
-            "Enter a reason between 3 and 2000 characters.".to_owned()
-        )
+        run(port.decide_financial_disposal("d1", false, &bad)).expect_err("decide reason"),
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
     );
     let mut bad = fin_decide_req();
     bad.idempotency_key = "x".to_owned();
     assert_eq!(
         run(port.decide_financial_disposal("d1", true, &bad)).expect_err("decide key"),
-        AssetsError::Invalid(
-            "Use a valid command key for this action.".to_owned()
-        )
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
     );
     assert!(rec.calls().is_empty());
-    let malformed = AssetsError::Unavailable(
-        "malformed financial asset command row".to_owned(),
-    );
+    let malformed = AssetsError::Unavailable("malformed financial asset command row".to_owned());
     for (post, reply) in [
         (
             true,
-            r#"{"data":{"id":"d1","assetId":"fa1","status":"posted","version":2,"journalId":null,"assetVersion":3,"secondaryJournalIds":[]},"context":{}}"#,
+            r#"{"data":{"companyId":"co1","id":"d1","assetId":"fa1","status":"posted","version":2,"journalId":null,"assetVersion":3,"secondaryJournalIds":[]},"context":{}}"#,
         ),
         (
             false,
-            r#"{"data":{"id":"d1","assetId":"fa1","status":"cancelled","version":2,"journalId":"jrn1","assetVersion":2,"secondaryJournalIds":[]},"context":{}}"#,
+            r#"{"data":{"companyId":"co1","id":"d1","assetId":"fa1","status":"cancelled","version":2,"journalId":"jrn1","assetVersion":2,"secondaryJournalIds":[]},"context":{}}"#,
         ),
         (
             true,
-            r#"{"data":{"id":"d1","assetId":"fa1","status":"posted","version":2,"journalId":"","assetVersion":3,"secondaryJournalIds":[]},"context":{}}"#,
+            r#"{"data":{"companyId":"co1","id":"d1","assetId":"fa1","status":"posted","version":2,"journalId":"","assetVersion":3,"secondaryJournalIds":[]},"context":{}}"#,
         ),
         (
             true,
-            r#"{"data":{"id":"d1","assetId":"fa1","status":"posted","version":2,"journalId":"jrn9","assetVersion":3},"context":{}}"#,
+            r#"{"data":{"companyId":"co1","id":"d1","assetId":"fa1","status":"posted","version":2,"journalId":"jrn9","assetVersion":3},"context":{}}"#,
         ),
         (
             true,
-            r#"{"data":{"id":"d1","assetId":"fa1","status":"posted","version":2,"journalId":"jrn9","assetVersion":3,"secondaryJournalIds":[""]},"context":{}}"#,
+            r#"{"data":{"companyId":"co1","id":"d1","assetId":"fa1","status":"posted","version":2,"journalId":"jrn9","assetVersion":3,"secondaryJournalIds":[""]},"context":{}}"#,
         ),
     ] {
         let port = cmd_http(CmdRec::new(201, reply));
@@ -7019,12 +7626,10 @@ fn http_financial_decide_disposal_residual_validation_and_receipts() {
             malformed.clone()
         );
     }
-    let mismatch = AssetsError::Unavailable(
-        "financial asset command receipt mismatch".to_owned(),
-    );
+    let mismatch = AssetsError::Unavailable("financial asset command receipt mismatch".to_owned());
     let port = cmd_http(CmdRec::new(
         201,
-        r#"{"data":{"id":"d1","assetId":"fa1","status":"cancelled","version":2,"journalId":"jrn9","assetVersion":3,"secondaryJournalIds":[]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"d1","assetId":"fa1","status":"cancelled","version":2,"journalId":"jrn9","assetVersion":3,"secondaryJournalIds":[]},"context":{}}"#,
     ));
     assert_eq!(
         run(port.decide_financial_disposal("d1", true, &fin_decide_req()))
@@ -7033,7 +7638,7 @@ fn http_financial_decide_disposal_residual_validation_and_receipts() {
     );
     let port = cmd_http(CmdRec::new(
         201,
-        r#"{"data":{"id":"d1","assetId":"fa1","status":"posted","version":2,"journalId":"jrn9","assetVersion":9,"secondaryJournalIds":[]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"d1","assetId":"fa1","status":"posted","version":2,"journalId":"jrn9","assetVersion":9,"secondaryJournalIds":[]},"context":{}}"#,
     ));
     assert_eq!(
         run(port.decide_financial_disposal("d1", true, &fin_decide_req()))
@@ -7050,38 +7655,28 @@ fn http_financial_chart_residual_validation_and_receipts() {
     bad.name = String::new();
     assert_eq!(
         run(port.create_financial_chart(&bad)).expect_err("chart blank name"),
-        AssetsError::Invalid(
-            "Enter a chart name between 1 and 160 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a chart name between 1 and 160 characters.".to_owned())
     );
     let mut bad = chart_req();
     bad.name = "c".repeat(161);
     assert_eq!(
         run(port.create_financial_chart(&bad)).expect_err("chart long name"),
-        AssetsError::Invalid(
-            "Enter a chart name between 1 and 160 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter a chart name between 1 and 160 characters.".to_owned())
     );
     let mut bad = chart_req();
     bad.accounting_basis = "b".repeat(41);
     assert_eq!(
         run(port.create_financial_chart(&bad)).expect_err("chart basis"),
-        AssetsError::Invalid(
-            "Enter an accounting basis of at most 40 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter an accounting basis of at most 40 characters.".to_owned())
     );
     let mut bad = chart_req();
     bad.idempotency_key = "x".to_owned();
     assert_eq!(
         run(port.create_financial_chart(&bad)).expect_err("chart key"),
-        AssetsError::Invalid(
-            "Use a valid command key for this action.".to_owned()
-        )
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
     );
     assert!(rec.calls().is_empty());
-    let mismatch = AssetsError::Unavailable(
-        "financial asset command receipt mismatch".to_owned(),
-    );
+    let mismatch = AssetsError::Unavailable("financial asset command receipt mismatch".to_owned());
     for reply in [
         r#"{"data":{"id":"chart-assets-test-key-0001","name":"Thai GAAP","baseCurrency":"THB","accountingBasis":"IFRS","companyId":"other","version":1},"context":{}}"#,
         r#"{"data":{"id":"chart-assets-test-key-0001","name":"Thai GAAP","baseCurrency":"THB","accountingBasis":"IFRS","companyId":"co1","version":2},"context":{}}"#,
@@ -7090,8 +7685,7 @@ fn http_financial_chart_residual_validation_and_receipts() {
     ] {
         let port = cmd_http(CmdRec::new(201, reply));
         assert_eq!(
-            run(port.create_financial_chart(&chart_req()))
-                .expect_err("chart receipt mismatch"),
+            run(port.create_financial_chart(&chart_req())).expect_err("chart receipt mismatch"),
             mismatch.clone()
         );
     }
@@ -7111,33 +7705,25 @@ fn http_financial_account_residual_validation_and_receipts() {
     bad.code = String::new();
     assert_eq!(
         run(port.create_financial_account(&bad)).expect_err("account blank code"),
-        AssetsError::Invalid(
-            "Enter an account code between 1 and 40 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter an account code between 1 and 40 characters.".to_owned())
     );
     let mut bad = account_req();
     bad.code = "c".repeat(41);
     assert_eq!(
         run(port.create_financial_account(&bad)).expect_err("account long code"),
-        AssetsError::Invalid(
-            "Enter an account code between 1 and 40 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter an account code between 1 and 40 characters.".to_owned())
     );
     let mut bad = account_req();
     bad.name = String::new();
     assert_eq!(
         run(port.create_financial_account(&bad)).expect_err("account blank name"),
-        AssetsError::Invalid(
-            "Enter an account name between 1 and 160 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter an account name between 1 and 160 characters.".to_owned())
     );
     let mut bad = account_req();
     bad.name = "n".repeat(161);
     assert_eq!(
         run(port.create_financial_account(&bad)).expect_err("account long name"),
-        AssetsError::Invalid(
-            "Enter an account name between 1 and 160 characters.".to_owned()
-        )
+        AssetsError::Invalid("Enter an account name between 1 and 160 characters.".to_owned())
     );
     let mut bad = account_req();
     bad.currency = Some("TH".to_owned());
@@ -7155,14 +7741,10 @@ fn http_financial_account_residual_validation_and_receipts() {
     bad.idempotency_key = "x".to_owned();
     assert_eq!(
         run(port.create_financial_account(&bad)).expect_err("account key"),
-        AssetsError::Invalid(
-            "Use a valid command key for this action.".to_owned()
-        )
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
     );
     assert!(rec.calls().is_empty());
-    let mismatch = AssetsError::Unavailable(
-        "financial asset command receipt mismatch".to_owned(),
-    );
+    let mismatch = AssetsError::Unavailable("financial asset command receipt mismatch".to_owned());
     let port = cmd_http(CmdRec::new(
         201,
         r#"{"data":{"id":"acct-assets-test-key-0001","chartId":"ch1","code":"1010","name":"Equipment","category":"asset","currency":"THB","isControl":false,"controlKind":"bank","companyId":"co1","version":1},"context":{}}"#,
@@ -7170,8 +7752,7 @@ fn http_financial_account_residual_validation_and_receipts() {
     let mut bank = account_req();
     bank.control_kind = "bank".to_owned();
     assert_eq!(
-        run(port.create_financial_account(&bank))
-            .expect_err("account control flag mismatch"),
+        run(port.create_financial_account(&bank)).expect_err("account control flag mismatch"),
         mismatch.clone()
     );
     let port = cmd_http(CmdRec::new(
@@ -7179,8 +7760,7 @@ fn http_financial_account_residual_validation_and_receipts() {
         r#"{"data":{"id":"acct-assets-test-key-0001","chartId":"ch1","code":"1010","name":"Equipment","category":"asset","currency":"THB","isControl":false,"controlKind":"none","companyId":"other","version":1},"context":{}}"#,
     ));
     assert_eq!(
-        run(port.create_financial_account(&account_req()))
-            .expect_err("account company mismatch"),
+        run(port.create_financial_account(&account_req())).expect_err("account company mismatch"),
         mismatch
     );
 }
@@ -7218,14 +7798,10 @@ fn http_financial_period_residual_validation_and_receipts() {
     bad.idempotency_key = "x".to_owned();
     assert_eq!(
         run(port.create_financial_period(&bad)).expect_err("period key"),
-        AssetsError::Invalid(
-            "Use a valid command key for this action.".to_owned()
-        )
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
     );
     assert!(rec.calls().is_empty());
-    let mismatch = AssetsError::Unavailable(
-        "financial asset command receipt mismatch".to_owned(),
-    );
+    let mismatch = AssetsError::Unavailable("financial asset command receipt mismatch".to_owned());
     for reply in [
         r#"{"data":{"id":"period-assets-test-key-0001","name":"2026-02","startDate":"2026-02-01","endDate":"2026-02-28","state":"closed","companyId":"co1","version":0},"context":{}}"#,
         r#"{"data":{"id":"period-assets-test-key-0001","name":"2026-02","startDate":"2026-02-01","endDate":"2026-02-28","state":"open","companyId":"co1","version":1},"context":{}}"#,
@@ -7233,8 +7809,7 @@ fn http_financial_period_residual_validation_and_receipts() {
     ] {
         let port = cmd_http(CmdRec::new(201, reply));
         assert_eq!(
-            run(port.create_financial_period(&period_req()))
-                .expect_err("period receipt mismatch"),
+            run(port.create_financial_period(&period_req())).expect_err("period receipt mismatch"),
             mismatch.clone()
         );
     }
@@ -7273,24 +7848,19 @@ fn http_financial_rate_residual_validation_and_receipts() {
     bad.idempotency_key = "x".to_owned();
     assert_eq!(
         run(port.confirm_financial_rate(&bad)).expect_err("rate key"),
-        AssetsError::Invalid(
-            "Use a valid command key for this action.".to_owned()
-        )
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
     );
     assert!(rec.calls().is_empty());
-    let mismatch = AssetsError::Unavailable(
-        "financial asset command receipt mismatch".to_owned(),
-    );
+    let mismatch = AssetsError::Unavailable("financial asset command receipt mismatch".to_owned());
     for reply in [
-        r#"{"data":{"id":"fx-1","currency":"USD","effectiveDate":"2026-01-01","currencyPerUsd":"0.92","confirmedAt":1735689600},"context":{}}"#,
-        r#"{"data":{"id":"fx-1","currency":"EUR","effectiveDate":"2026-01-01","currencyPerUsd":"0.95","confirmedAt":1735689600},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fx-1","currency":"USD","effectiveDate":"2026-01-01","currencyPerUsd":"0.92","confirmedAt":1735689600},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fx-1","currency":"EUR","effectiveDate":"2026-01-01","currencyPerUsd":"0.95","confirmedAt":1735689600},"context":{}}"#,
         r#"{"data":{"id":"","currency":"EUR","effectiveDate":"2026-01-01","currencyPerUsd":"0.92","confirmedAt":1735689600},"context":{}}"#,
-        r#"{"data":{"id":"fx-1","currency":"EUR","effectiveDate":"2026-01-02","currencyPerUsd":"0.92","confirmedAt":1735689600},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fx-1","currency":"EUR","effectiveDate":"2026-01-02","currencyPerUsd":"0.92","confirmedAt":1735689600},"context":{}}"#,
     ] {
         let port = cmd_http(CmdRec::new(201, reply));
         assert_eq!(
-            run(port.confirm_financial_rate(&rate_req()))
-                .expect_err("rate receipt mismatch"),
+            run(port.confirm_financial_rate(&rate_req())).expect_err("rate receipt mismatch"),
             mismatch.clone()
         );
     }
@@ -7354,7 +7924,10 @@ fn action_labels_and_after_status_cover_every_action() {
     assert_eq!(financial_action_label("edit"), "Edit draft");
     assert_eq!(financial_action_label("cancel"), "Cancel draft");
     assert_eq!(financial_action_label("recognize"), "Recognise acquisition");
-    assert_eq!(financial_action_label("prepare-disposal"), "Prepare disposal");
+    assert_eq!(
+        financial_action_label("prepare-disposal"),
+        "Prepare disposal"
+    );
     assert_eq!(financial_action_label("bogus"), "Prepare disposal");
     assert_eq!(financial_decision_label(true), "Post disposal");
     assert_eq!(financial_decision_label(false), "Cancel disposal");
@@ -7525,18 +8098,24 @@ fn second_page_past_end_is_empty_and_stops() {
     assert_eq!(page_items(&many_assets(30), 25).len(), 5);
     assert!(page_items(&many_assets(30), 30).is_empty());
     assert!(page_items(&many_assets(30), 999).is_empty());
-    assert!(run(mock.list_assets_page(30))
-        .expect("asset end page")
-        .items
-        .is_empty());
-    assert!(run(mock.list_work_page(30))
-        .expect("work end page")
-        .items
-        .is_empty());
-    assert!(run(mock.list_plans_page(31))
-        .expect("plan end page")
-        .items
-        .is_empty());
+    assert!(
+        run(mock.list_assets_page(30))
+            .expect("asset end page")
+            .items
+            .is_empty()
+    );
+    assert!(
+        run(mock.list_work_page(30))
+            .expect("work end page")
+            .items
+            .is_empty()
+    );
+    assert!(
+        run(mock.list_plans_page(31))
+            .expect("plan end page")
+            .items
+            .is_empty()
+    );
     assert!(!has_next_page(30, 30));
     assert!(!has_next_page(0, LIST_PAGE_SIZE));
     assert_eq!(next_shown(30, 30), 30);

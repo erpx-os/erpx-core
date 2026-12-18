@@ -4,23 +4,20 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AccountOption, Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError,
+    AccountOption, Asset, AssetDetailView, AssetEvent, AssetPage, AssetWorkspaceView, AssetsError,
     AssetsPort, ChartOption, CompleteRequest, ConditionRequest, Consumption, CreatePlanRequest,
-    CreateRequest, CreateWorkRequest, FinanceOption,
+    CreateRequest, CreateWorkRequest, DowntimeEvidence, DowntimePage, DowntimeQuery, FinanceOption,
     FinancialAccountRequest, FinancialAsset, FinancialAssetOutcome, FinancialCancelOutcome,
     FinancialChartRequest, FinancialCreateRequest, FinancialDecideRequest,
     FinancialDecisionRequest, FinancialDepreciation, FinancialDetailView, FinancialDisposal,
-    FinancialDisposalRequest, FinancialEditRequest, FinancialEvent, FinancialLink,
-    FinancialPage,
-    FinancialPeriodRequest, FinancialPrepareOutcome,
-    FinancialPrerequisites, FinancialRateRequest,
-    FinancialRecognizeOutcome, FinancialRecognizeRequest, IssuePartRequest, LinkFinanceRequest,
-    AssetEvent, MaintenanceReference,
-    LotAllocation, NodeOption, PeriodOption, Plan, PlanChangeRequest, PlanDetailView, PlanPage,
-    PlaceRequest, RateOption, RetireRequest, RevisePlanRequest, ScheduleRequest, SpareLotOption,
-    SpareStockOption, Work, WorkAssetOption, WorkChangeRequest, WorkDetailView, WorkPage,
-    WorkWorkspaceView, LIST_PAGE_SIZE, decimal_cost_ok, decimal_minor_exact, valid_date,
-    valid_money, valid_rate_quote,
+    FinancialDisposalRequest, FinancialEditRequest, FinancialEvent, FinancialLink, FinancialPage,
+    FinancialPeriodRequest, FinancialPrepareOutcome, FinancialPrerequisites, FinancialRateRequest,
+    FinancialRecognizeOutcome, FinancialRecognizeRequest, IssuePartRequest, LIST_PAGE_SIZE,
+    LinkFinanceRequest, LotAllocation, MaintenanceReference, NodeOption, PeriodOption,
+    PlaceRequest, Plan, PlanChangeRequest, PlanDetailView, PlanPage, RateOption, RetireRequest,
+    RevisePlanRequest, ScheduleRequest, SpareLotOption, SpareStockOption, Work, WorkAssetOption,
+    WorkChangeRequest, WorkDetailView, WorkPage, WorkWorkspaceView, decimal_cost_ok,
+    decimal_minor_exact, valid_date, valid_money, valid_rate_quote,
 };
 
 const CSS: &str = include_str!("assets.css");
@@ -81,6 +78,14 @@ pub fn error_line(error: &AssetsError) -> String {
                 .to_owned()
         }
         AssetsError::NotFound => "That record was not found.".to_owned(),
+        AssetsError::Conflict(message) => {
+            if message.trim().is_empty() {
+                "This record changed since you loaded it. Refresh to load the current record, then try again."
+                    .to_owned()
+            } else {
+                format!("{message} Refresh to load the current record, then try again.")
+            }
+        }
         AssetsError::Unavailable(message) => message.clone(),
         AssetsError::Invalid(message) => message.clone(),
     }
@@ -89,7 +94,10 @@ pub fn error_line(error: &AssetsError) -> String {
 pub fn retryable(error: &AssetsError) -> bool {
     matches!(
         error,
-        AssetsError::Unauthorized | AssetsError::Forbidden | AssetsError::Unavailable(_)
+        AssetsError::Unauthorized
+            | AssetsError::Forbidden
+            | AssetsError::Conflict(_)
+            | AssetsError::Unavailable(_)
     )
 }
 
@@ -106,7 +114,12 @@ pub fn work_row(work: &Work) -> Row {
     Row {
         id: work.id.clone(),
         title: work.title.clone(),
-        sub: join_bits(&[&work.asset_code, &work.asset_name, &work.priority, &work.state]),
+        sub: join_bits(&[
+            &work.asset_code,
+            &work.asset_name,
+            &work.priority,
+            &work.state,
+        ]),
         amount: String::new(),
     }
 }
@@ -200,15 +213,92 @@ pub fn custody_assets<'a>(page: &'a AssetPage, filter: Custody) -> Vec<&'a Asset
         .collect()
 }
 
+pub fn asset_matches(asset: &Asset, term: &str, category: &str, status: &str) -> bool {
+    let want = term.trim().to_lowercase();
+    let found = want.is_empty()
+        || [
+            asset.code.as_str(),
+            asset.name.as_str(),
+            asset.category.as_str(),
+            asset.state.as_str(),
+            asset.condition.as_str(),
+            asset.placement.as_str(),
+            asset.custodian.as_str(),
+        ]
+        .iter()
+        .any(|text| text.to_lowercase().contains(&want));
+    found
+        && (category.trim().is_empty() || asset.category.trim() == category.trim())
+        && (status.trim().is_empty() || asset.state.trim() == status.trim())
+}
+
+pub fn register_assets<'a>(
+    page: &'a AssetPage,
+    filter: Custody,
+    term: &str,
+    category: &str,
+    status: &str,
+) -> Vec<&'a Asset> {
+    custody_assets(page, filter)
+        .into_iter()
+        .filter(|asset| asset_matches(asset, term, category, status))
+        .collect()
+}
+
+fn distinct_texts(values: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for value in values {
+        let text = value.trim().to_owned();
+        if !text.is_empty() && !out.contains(&text) {
+            out.push(text);
+        }
+    }
+    out
+}
+
+pub fn register_categories(page: &AssetPage) -> Vec<String> {
+    distinct_texts(
+        &page
+            .items
+            .iter()
+            .map(|asset| asset.category.clone())
+            .collect::<Vec<String>>(),
+    )
+}
+
+pub fn register_statuses(page: &AssetPage) -> Vec<String> {
+    distinct_texts(
+        &page
+            .items
+            .iter()
+            .map(|asset| asset.state.clone())
+            .collect::<Vec<String>>(),
+    )
+}
+
+pub fn asset_page_rows_filtered(
+    page: &AssetPage,
+    filter: Custody,
+    term: &str,
+    category: &str,
+    status: &str,
+    shown: usize,
+) -> Vec<Row> {
+    let all: Vec<Row> = register_assets(page, filter, term, category, status)
+        .iter()
+        .map(|asset| asset_row(*asset))
+        .collect();
+    let count = shown_count(all.len(), shown);
+    all.into_iter().take(count).collect()
+}
+
 pub fn named_detail(view: &AssetDetailView) -> bool {
     !view.custodian_id.trim().is_empty() || named(&view.asset)
 }
 
 pub fn place_blocker(view: &AssetDetailView) -> Option<String> {
     if !view.can_create {
-        return Some(
-            "You don't have permission to assign custody in this workspace.".to_owned(),
-        );
+        return Some("You don't have permission to assign custody in this workspace.".to_owned());
     }
     if view.version < 1 {
         return Some(
@@ -217,9 +307,7 @@ pub fn place_blocker(view: &AssetDetailView) -> Option<String> {
         );
     }
     if view.asset.condition == "unsafe" {
-        return Some(
-            "Resolve the unsafe condition before placing this asset.".to_owned(),
-        );
+        return Some("Resolve the unsafe condition before placing this asset.".to_owned());
     }
     if !matches!(view.asset.state.as_str(), "registered" | "in_service") {
         return Some(format!(
@@ -228,9 +316,22 @@ pub fn place_blocker(view: &AssetDetailView) -> Option<String> {
         ));
     }
     if view.asset.cost_minor > 0 && view.finance_asset_id.trim().is_empty() {
-        return Some(
-            "Link a Finance asset before placing this cost-bearing asset.".to_owned(),
-        );
+        return Some("Link a Finance asset before placing this cost-bearing asset.".to_owned());
+    }
+    if view.asset.cost_minor > 0 {
+        let recognized = view.linked_finance.as_ref().is_some_and(|finance| {
+            finance.id == view.finance_asset_id.trim()
+                && finance
+                    .activation_journal_id
+                    .as_deref()
+                    .is_some_and(|journal| !journal.trim().is_empty())
+        });
+        if !recognized {
+            return Some(
+                "The linked Finance asset is not recognized in service. Refresh the record and review the Finance link before placing this asset."
+                    .to_owned(),
+            );
+        }
     }
     if view.people.is_empty() {
         return Some("No active people are available to assign as custodian.".to_owned());
@@ -254,30 +355,13 @@ pub fn place_input_error(
     }
 }
 
-pub fn place_key(
-    asset_id: &str,
-    expected_version: i64,
-    placement: &str,
-    custodian_id: &str,
-    reason: &str,
-) -> String {
-    let version = expected_version.to_string();
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for part in [
-        asset_id,
-        version.as_str(),
-        placement.trim(),
-        custodian_id.trim(),
-        reason.trim(),
-    ] {
-        for byte in part.as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+pub fn place_key() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(format!("assets-place-{nonce}"))
+    } else {
+        None
     }
-    format!("assets-place-{hash:016x}")
 }
 
 pub fn place_intent_error(
@@ -312,8 +396,7 @@ pub fn retire_blocker(view: &AssetDetailView) -> Option<String> {
     }
     if view.version < 1 {
         return Some(
-            "This record has no current version to act against. Refresh and try again."
-                .to_owned(),
+            "This record has no current version to act against. Refresh and try again.".to_owned(),
         );
     }
     if matches!(view.asset.state.as_str(), "registered" | "in_service") {
@@ -347,12 +430,17 @@ pub fn approve_blocker(view: &AssetDetailView) -> Option<String> {
     }
     if view.version < 1 {
         return Some(
-            "This record has no current version to act against. Refresh and try again."
-                .to_owned(),
+            "This record has no current version to act against. Refresh and try again.".to_owned(),
         );
     }
     if view.asset.state != "retirement_pending" {
         return Some("Retirement is not awaiting review for this asset.".to_owned());
+    }
+    if view.actor_id.trim().is_empty() {
+        return Some(
+            "We could not confirm the current reviewer for this asset. Refresh the record and try again."
+                .to_owned(),
+        );
     }
     if !view.actor_id.trim().is_empty()
         && !view.retire_requester.trim().is_empty()
@@ -382,14 +470,11 @@ pub fn retire_key() -> Option<String> {
 
 pub fn condition_blocker(view: &AssetDetailView) -> Option<String> {
     if !view.can_create {
-        return Some(
-            "You don't have permission to record condition in this workspace.".to_owned(),
-        );
+        return Some("You don't have permission to record condition in this workspace.".to_owned());
     }
     if view.version < 1 {
         return Some(
-            "This record has no current version to act against. Refresh and try again."
-                .to_owned(),
+            "This record has no current version to act against. Refresh and try again.".to_owned(),
         );
     }
     if view.asset.state == "retired" {
@@ -432,9 +517,12 @@ pub fn link_candidates(view: &AssetDetailView) -> Vec<&FinanceOption> {
         .filter(|option| {
             option.currency == view.asset.currency
                 && option.cost_minor == view.asset.cost_minor
+                && option
+                    .activation_journal_id
+                    .as_deref()
+                    .is_some_and(|journal| !journal.trim().is_empty())
                 && (option.status == "in_service"
-                    || (option.status == "retired"
-                        && view.asset.state == "retirement_pending"))
+                    || (option.status == "retired" && view.asset.state == "retirement_pending"))
         })
         .collect()
 }
@@ -451,8 +539,7 @@ pub fn link_blocker(view: &AssetDetailView) -> Option<String> {
     }
     if view.version < 1 {
         return Some(
-            "This record has no current version to act against. Refresh and try again."
-                .to_owned(),
+            "This record has no current version to act against. Refresh and try again.".to_owned(),
         );
     }
     if !view.finance_asset_id.trim().is_empty() {
@@ -504,25 +591,26 @@ pub fn create_departments<'a>(
     }
     view.nodes
         .iter()
-        .filter(|node| {
-            node.kind == "department"
-                && node.branch_id.as_deref() == Some(branch_id)
-        })
+        .filter(|node| node.kind == "department" && node.branch_id.as_deref() == Some(branch_id))
         .collect()
 }
 
 pub fn create_finance_options(view: &AssetWorkspaceView) -> Vec<&FinanceOption> {
     view.finance_options
         .iter()
-        .filter(|option| option.status == "in_service")
+        .filter(|option| {
+            option.status == "in_service"
+                && option
+                    .activation_journal_id
+                    .as_deref()
+                    .is_some_and(|journal| !journal.trim().is_empty())
+        })
         .collect()
 }
 
 pub fn create_blocker(view: &AssetWorkspaceView) -> Option<String> {
     if !view.can_create {
-        return Some(
-            "You don't have permission to register assets in this workspace.".to_owned(),
-        );
+        return Some("You don't have permission to register assets in this workspace.".to_owned());
     }
     if create_branches(view).is_empty() {
         return Some("No branch is available to register this asset under.".to_owned());
@@ -588,8 +676,7 @@ pub fn work_is_owner(view: &WorkDetailView) -> bool {
 }
 
 pub fn work_can_act(view: &WorkDetailView) -> bool {
-    view.can_create
-        && (view.work.can_review || (work_is_owner(view) && view.work.owner_eligible))
+    view.can_create && (view.work.can_review || (work_is_owner(view) && view.work.owner_eligible))
 }
 
 pub fn work_allowed_actions(state: &str) -> Vec<&'static str> {
@@ -627,20 +714,16 @@ pub fn work_action_label(action: &str) -> &'static str {
 
 pub fn work_action_blocker(view: &WorkDetailView, action: &str) -> Option<String> {
     if !view.can_create {
-        return Some(
-            "You don't have permission to change work in this workspace.".to_owned(),
-        );
+        return Some("You don't have permission to change work in this workspace.".to_owned());
     }
     if view.work.version < 1 {
         return Some(
-            "This record has no current version to act against. Refresh and try again."
-                .to_owned(),
+            "This record has no current version to act against. Refresh and try again.".to_owned(),
         );
     }
     if !work_can_act(view) {
         return Some(
-            "Only the current owner or an eligible reviewer can perform this action."
-                .to_owned(),
+            "Only the current owner or an eligible reviewer can perform this action.".to_owned(),
         );
     }
     if !work_allowed_actions(&view.work.state).contains(&action) {
@@ -654,20 +737,16 @@ pub fn work_action_blocker(view: &WorkDetailView, action: &str) -> Option<String
 
 pub fn work_blocker(view: &WorkDetailView) -> Option<String> {
     if !view.can_create {
-        return Some(
-            "You don't have permission to change work in this workspace.".to_owned(),
-        );
+        return Some("You don't have permission to change work in this workspace.".to_owned());
     }
     if view.work.version < 1 {
         return Some(
-            "This record has no current version to act against. Refresh and try again."
-                .to_owned(),
+            "This record has no current version to act against. Refresh and try again.".to_owned(),
         );
     }
     if !work_can_act(view) {
         return Some(
-            "Only the current owner or an eligible reviewer can perform this action."
-                .to_owned(),
+            "Only the current owner or an eligible reviewer can perform this action.".to_owned(),
         );
     }
     if work_allowed_actions(&view.work.state).is_empty() {
@@ -693,11 +772,7 @@ pub fn schedule_input_error(
     }
 }
 
-pub fn complete_input_error(
-    condition: &str,
-    evidence: &str,
-    reason: &str,
-) -> Option<&'static str> {
+pub fn complete_input_error(condition: &str, evidence: &str, reason: &str) -> Option<&'static str> {
     if !matches!(condition, "good" | "degraded" | "unsafe") {
         Some("Choose a resulting condition.")
     } else if !(3..=4000).contains(&evidence.trim().chars().count()) {
@@ -759,9 +834,60 @@ pub fn work_datetime_ms(value: &str) -> Option<i64> {
     let year: i64 = text[0..4].parse().ok()?;
     let month: i64 = text[5..7].parse().ok()?;
     let day: i64 = text[8..10].parse().ok()?;
-    let ms = ((days_from_civil(year, month, day) * 24 + hour) * 60 + minute) * 60_000
-        + second * 1000;
+    let ms =
+        ((days_from_civil(year, month, day) * 24 + hour) * 60 + minute) * 60_000 + second * 1000;
     (ms >= 1).then_some(ms)
+}
+
+pub fn downtime_input_error(from: &str, to: &str, text: &str) -> Option<&'static str> {
+    let Some(from_ms) = work_datetime_ms(from) else {
+        return Some("Enter a valid start date and time in UTC.");
+    };
+    let Some(to_ms) = work_datetime_ms(to) else {
+        return Some("Enter a valid end date and time in UTC.");
+    };
+    if from_ms >= to_ms {
+        return Some("Choose an end after the start.");
+    }
+    if text.chars().count() > 200 {
+        return Some("Search text must be 200 characters or fewer.");
+    }
+    None
+}
+
+pub fn downtime_duration(started_at: i64, ended_at: i64) -> String {
+    let secs = ended_at.saturating_sub(started_at).div_euclid(1000).max(0);
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3600;
+    let minutes = (secs % 3600) / 60;
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else if minutes > 0 {
+        format!("{minutes}m")
+    } else {
+        format!("{secs}s")
+    }
+}
+
+pub fn downtime_row(evidence: &DowntimeEvidence) -> Row {
+    Row {
+        id: evidence.id.clone(),
+        title: evidence.title.clone(),
+        sub: join_bits(&[&evidence.asset_code, &evidence.asset_name, &evidence.status]),
+        amount: downtime_duration(evidence.started_at, evidence.ended_at),
+    }
+}
+
+pub fn downtime_next_cursor(items: &[DowntimeEvidence]) -> Option<(i64, String)> {
+    items.last().map(|last| (last.ended_at, last.id.clone()))
+}
+
+pub const DOWNTIME_WINDOW_MS: i64 = 90 * 86_400_000;
+
+pub fn downtime_default_from(now_ms: i64) -> i64 {
+    (now_ms - DOWNTIME_WINDOW_MS).max(0)
 }
 
 pub fn quantity_milli_of(value: &str) -> Option<i64> {
@@ -831,11 +957,8 @@ pub fn spare_lots_for<'a>(
 }
 
 pub fn spare_choice_label(choice: &SpareStockOption) -> String {
-    join_bits(&[
-        &choice.sku,
-        &choice.product_name,
-        &choice.warehouse_name,
-    ]) + &format!(" · {} {}", milli_text(choice.available_milli), choice.unit)
+    join_bits(&[&choice.sku, &choice.product_name, &choice.warehouse_name])
+        + &format!(" · {} {}", milli_text(choice.available_milli), choice.unit)
 }
 
 pub fn lot_label(lot: &SpareLotOption, unit: &str) -> String {
@@ -846,7 +969,10 @@ pub fn lot_label(lot: &SpareLotOption, unit: &str) -> String {
     } else {
         lot.lot_id.trim()
     };
-    format!("{face} · available {} {unit}", milli_text(lot.quantity_milli))
+    format!(
+        "{face} · available {} {unit}",
+        milli_text(lot.quantity_milli)
+    )
 }
 
 pub fn consumption_row(consumption: &Consumption) -> Row {
@@ -998,11 +1124,15 @@ pub fn same_work_intent(held: &WorkIntent, candidate: &WorkIntent) -> bool {
                 && r1.entry_date.trim() == r2.entry_date.trim()
                 && r1.reason.trim() == r2.reason.trim()
                 && r1.allocations.len() == r2.allocations.len()
-                && r1.allocations.iter().zip(r2.allocations.iter()).all(|(a, b)| {
-                    a.lot_id.trim() == b.lot_id.trim()
-                        && a.quantity_milli == b.quantity_milli
-                        && a.balance_version == b.balance_version
-                })
+                && r1
+                    .allocations
+                    .iter()
+                    .zip(r2.allocations.iter())
+                    .all(|(a, b)| {
+                        a.lot_id.trim() == b.lot_id.trim()
+                            && a.quantity_milli == b.quantity_milli
+                            && a.balance_version == b.balance_version
+                    })
         }
         _ => false,
     }
@@ -1010,9 +1140,7 @@ pub fn same_work_intent(held: &WorkIntent, candidate: &WorkIntent) -> bool {
 
 pub fn create_work_blocker(view: &WorkWorkspaceView) -> Option<String> {
     if !view.can_create {
-        return Some(
-            "You don't have permission to open work in this workspace.".to_owned(),
-        );
+        return Some("You don't have permission to open work in this workspace.".to_owned());
     }
     if view.assets.is_empty() {
         return Some("No available asset can take new work right now.".to_owned());
@@ -1138,8 +1266,7 @@ pub fn plan_action_blocker(view: &PlanDetailView, action: &str) -> Option<String
     }
     if view.plan.version < 1 {
         return Some(
-            "This record has no current version to act against. Refresh and try again."
-                .to_owned(),
+            "This record has no current version to act against. Refresh and try again.".to_owned(),
         );
     }
     if plan_allowed_actions(view).contains(&action) {
@@ -1171,8 +1298,7 @@ pub fn plan_blocker(view: &PlanDetailView) -> Option<String> {
     }
     if view.plan.version < 1 {
         return Some(
-            "This record has no current version to act against. Refresh and try again."
-                .to_owned(),
+            "This record has no current version to act against. Refresh and try again.".to_owned(),
         );
     }
     if view.plan.state == "cancelled" {
@@ -1194,8 +1320,7 @@ pub fn revise_blocker(view: &PlanDetailView) -> Option<String> {
     }
     if view.plan.version < 1 {
         return Some(
-            "This record has no current version to act against. Refresh and try again."
-                .to_owned(),
+            "This record has no current version to act against. Refresh and try again.".to_owned(),
         );
     }
     if !matches!(view.plan.state.as_str(), "draft" | "paused") {
@@ -1255,7 +1380,8 @@ pub fn plan_save_input_error(
         Some("Choose a priority.")
     } else if owner_id.trim().is_empty() {
         Some("Choose an owner.")
-    } else if !matches!(interval_text.trim().parse::<i64>(), Ok(value) if (1..=3650).contains(&value)) {
+    } else if !matches!(interval_text.trim().parse::<i64>(), Ok(value) if (1..=3650).contains(&value))
+    {
         Some("Enter a repeat interval between 1 and 3650 days.")
     } else if work_datetime_ms(first_due_text).is_none() {
         Some("Enter a valid first due time.")
@@ -1306,10 +1432,7 @@ pub fn same_plan_intent(held: &PlanIntent, candidate: &PlanIntent) -> bool {
     }
 }
 
-pub fn same_create_plan(
-    held: &CreatePlanRequest,
-    candidate: &CreatePlanRequest,
-) -> bool {
+pub fn same_create_plan(held: &CreatePlanRequest, candidate: &CreatePlanRequest) -> bool {
     held.asset_id.trim() == candidate.asset_id.trim()
         && held.asset_version == candidate.asset_version
         && held.title.trim() == candidate.title.trim()
@@ -1322,10 +1445,7 @@ pub fn same_create_plan(
         && held.reason.trim() == candidate.reason.trim()
 }
 
-pub fn same_revise_plan(
-    held: &RevisePlanRequest,
-    candidate: &RevisePlanRequest,
-) -> bool {
+pub fn same_revise_plan(held: &RevisePlanRequest, candidate: &RevisePlanRequest) -> bool {
     held.expected_version == candidate.expected_version
         && held.asset_id.trim() == candidate.asset_id.trim()
         && held.asset_version == candidate.asset_version
@@ -1353,7 +1473,11 @@ pub fn datetime_input_text(ms: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}", tod / 3600, (tod % 3600) / 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}",
+        tod / 3600,
+        (tod % 3600) / 60
+    )
 }
 
 pub fn custody_row(asset: &Asset) -> Row {
@@ -1603,11 +1727,7 @@ impl PartialEq for AssignPort {
 }
 
 #[component]
-fn AssignCustodyPanel(
-    port: AssignPort,
-    view: AssetDetailView,
-    on_saved: Callback<()>,
-) -> Element {
+fn AssignCustodyPanel(port: AssignPort, view: AssetDetailView, on_saved: Callback<()>) -> Element {
     AssignCustody(port.0, view, on_saved)
 }
 
@@ -1636,7 +1756,13 @@ fn AssignCustody(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if done.id == view.asset.id && held.expected_version.checked_add(1) == Some(done.version) && done.status == "in_service" => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held))
+            if done.id == view.asset.id
+                && held.expected_version.checked_add(1) == Some(done.version)
+                && done.status == "in_service" =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -1780,23 +1906,25 @@ fn AssignCustody(
                                         }
                                     }
                                 } else {
-                                    validation.set(None);
-                                    let request = PlaceRequest {
-                                        expected_version: view_for_submit.version,
-                                        placement: placement_text.trim().to_owned(),
-                                        custodian_id: custodian_text.trim().to_owned(),
-                                        reason: reason_text.trim().to_owned(),
-                                        idempotency_key: place_key(
-                                            &view_for_submit.asset.id,
-                                            view_for_submit.version,
-                                            &placement_text,
-                                            &custodian_text,
-                                            &reason_text,
-                                        ),
-                                    };
-                                    intent.set(Some(request));
-                                    let mut s = submit;
-                                    s.restart();
+                                    match place_key() {
+                                        Some(key) => {
+                                            validation.set(None);
+                                            let request = PlaceRequest {
+                                                expected_version: view_for_submit.version,
+                                                placement: placement_text.trim().to_owned(),
+                                                custodian_id: custodian_text.trim().to_owned(),
+                                                reason: reason_text.trim().to_owned(),
+                                                idempotency_key: key,
+                                            };
+                                            intent.set(Some(request));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                        None => validation.set(Some(
+                                            "This action could not be prepared securely. Refresh the record and try again."
+                                                .to_owned(),
+                                        )),
+                                    }
                                 }
                             }
                         }
@@ -1848,7 +1976,18 @@ fn RetireCustody(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if done.id == view.asset.id && held.expected_version.checked_add(1) == Some(done.version) && done.status == if approve { "retired" } else { "retirement_pending" } => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held))
+            if done.id == view.asset.id
+                && held.expected_version.checked_add(1) == Some(done.version)
+                && done.status
+                    == if approve {
+                        "retired"
+                    } else {
+                        "retirement_pending"
+                    } =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -2034,7 +2173,10 @@ fn ConditionCustody(
     view: AssetDetailView,
     on_saved: Callback<()>,
 ) -> Element {
-    let initial = if matches!(view.asset.condition.as_str(), "good" | "degraded" | "unsafe") {
+    let initial = if matches!(
+        view.asset.condition.as_str(),
+        "good" | "degraded" | "unsafe"
+    ) {
         view.asset.condition.clone()
     } else {
         "good".to_owned()
@@ -2057,7 +2199,13 @@ fn ConditionCustody(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if done.id == view.asset.id && held.expected_version.checked_add(1) == Some(done.version) && done.status == view.asset.state => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held))
+            if done.id == view.asset.id
+                && held.expected_version.checked_add(1) == Some(done.version)
+                && done.status == view.asset.state =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -2211,13 +2359,8 @@ fn ConditionCustody(
     }
 }
 
-
 #[component]
-fn LinkCustodyPanel(
-    port: AssignPort,
-    view: AssetDetailView,
-    on_saved: Callback<()>,
-) -> Element {
+fn LinkCustodyPanel(port: AssignPort, view: AssetDetailView, on_saved: Callback<()>) -> Element {
     LinkCustody(port.0, view, on_saved)
 }
 
@@ -2245,7 +2388,13 @@ fn LinkCustody(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if done.id == view.asset.id && held.expected_version.checked_add(1) == Some(done.version) && done.status == view.asset.state => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held))
+            if done.id == view.asset.id
+                && held.expected_version.checked_add(1) == Some(done.version)
+                && done.status == view.asset.state =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -2451,7 +2600,18 @@ fn RegisterCustody(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if done.id == format!("asset-{}", held.idempotency_key) && done.version == 1 && done.status == "registered" => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held))
+            if done.id == format!("asset-{}", held.idempotency_key)
+                && done.version == 1
+                && done.status == "registered"
+                && decimal_minor_exact(&held.cost)
+                    .zip(decimal_minor_exact(&done.cost))
+                    .is_some_and(|(want, got)| want == got)
+                && done.currency.trim().eq_ignore_ascii_case(held.currency.trim())
+                && !done.currency.trim().is_empty() =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -2791,7 +2951,11 @@ pub fn scheduled_text(scheduled_at: Option<i64>) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", tod / 3600, (tod % 3600) / 60)
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+        tod / 3600,
+        (tod % 3600) / 60
+    )
 }
 
 pub fn scheduled_label(work: &Work) -> String {
@@ -2865,20 +3029,12 @@ fn spare_ids(key: &str) -> (String, String) {
 }
 
 #[component]
-fn WorkActionPanel(
-    port: AssignPort,
-    view: WorkDetailView,
-    on_saved: Callback<()>,
-) -> Element {
+fn WorkActionPanel(port: AssignPort, view: WorkDetailView, on_saved: Callback<()>) -> Element {
     WorkActions(port.0, view, on_saved)
 }
 
 #[allow(non_snake_case)]
-fn WorkActions(
-    port: Arc<dyn AssetsPort>,
-    view: WorkDetailView,
-    on_saved: Callback<()>,
-) -> Element {
+fn WorkActions(port: Arc<dyn AssetsPort>, view: WorkDetailView, on_saved: Callback<()>) -> Element {
     let allowed = work_allowed_actions(&view.work.state);
     let first_action = allowed.first().copied().unwrap_or("").to_owned();
     let mut action = use_signal(|| first_action);
@@ -2930,7 +3086,13 @@ fn WorkActions(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if done.id == view.work.id && held.expected_version().checked_add(1) == Some(done.version) && done.status == work_after_status(held.action()) => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held))
+            if done.id == view.work.id
+                && held.expected_version().checked_add(1) == Some(done.version)
+                && done.status == work_after_status(held.action()) =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -3456,7 +3618,18 @@ fn OpenWork(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if done.id == format!("maintenance-{}", held.idempotency_key) && done.version == 1 && done.status == if held.scheduled_at.is_some() { "scheduled" } else { "open" } => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held))
+            if done.id == format!("maintenance-{}", held.idempotency_key)
+                && done.version == 1
+                && done.status
+                    == if held.scheduled_at.is_some() {
+                        "scheduled"
+                    } else {
+                        "open"
+                    } =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -3790,7 +3963,13 @@ fn CreatePlan(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if done.id == format!("maintenance-plan-{}", held.idempotency_key) && done.version == 1 && done.status == "draft" => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held))
+            if done.id == format!("maintenance-plan-{}", held.idempotency_key)
+                && done.version == 1
+                && done.status == "draft" =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -4071,20 +4250,12 @@ fn CreatePlan(
 }
 
 #[component]
-fn RevisePlanPanel(
-    port: AssignPort,
-    view: PlanDetailView,
-    on_saved: Callback<()>,
-) -> Element {
+fn RevisePlanPanel(port: AssignPort, view: PlanDetailView, on_saved: Callback<()>) -> Element {
     RevisePlan(port.0, view, on_saved)
 }
 
 #[allow(non_snake_case)]
-fn RevisePlan(
-    port: Arc<dyn AssetsPort>,
-    view: PlanDetailView,
-    on_saved: Callback<()>,
-) -> Element {
+fn RevisePlan(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callback<()>) -> Element {
     let initial_title = view.plan.title.clone();
     let initial_priority = view.plan.priority.clone();
     let initial_owner = view.plan.owner_id.clone();
@@ -4116,7 +4287,13 @@ fn RevisePlan(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if done.id == view.plan.id && held.expected_version.checked_add(1) == Some(done.version) && done.status == view.plan.state => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held))
+            if done.id == view.plan.id
+                && held.expected_version.checked_add(1) == Some(done.version)
+                && done.status == view.plan.state =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -4363,20 +4540,12 @@ fn RevisePlan(
 }
 
 #[component]
-fn PlanActionPanel(
-    port: AssignPort,
-    view: PlanDetailView,
-    on_saved: Callback<()>,
-) -> Element {
+fn PlanActionPanel(port: AssignPort, view: PlanDetailView, on_saved: Callback<()>) -> Element {
     PlanActions(port.0, view, on_saved)
 }
 
 #[allow(non_snake_case)]
-fn PlanActions(
-    port: Arc<dyn AssetsPort>,
-    view: PlanDetailView,
-    on_saved: Callback<()>,
-) -> Element {
+fn PlanActions(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callback<()>) -> Element {
     let allowed = plan_allowed_actions(&view);
     let first_action = allowed.first().copied().unwrap_or("").to_owned();
     let mut action = use_signal(|| first_action);
@@ -4411,7 +4580,13 @@ fn PlanActions(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if done.id == view.plan.id && held.expected_version().checked_add(1) == Some(done.version) && done.status == plan_after_status(held.action()) => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held))
+            if done.id == view.plan.id
+                && held.expected_version().checked_add(1) == Some(done.version)
+                && done.status == plan_after_status(held.action()) =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -4603,8 +4778,7 @@ pub fn financial_create_blocker(page: &FinancialPage) -> Option<String> {
     }
     if !page.can_create {
         return Some(
-            "You don't have permission to prepare financial assets in this workspace."
-                .to_owned(),
+            "You don't have permission to prepare financial assets in this workspace.".to_owned(),
         );
     }
     None
@@ -4614,9 +4788,9 @@ pub fn financial_action_blocker(view: &FinancialDetailView, action: &str) -> Opt
     let detail = &view.detail;
     match action {
         "edit" if detail.can_edit => None,
-        "edit" => Some(
-            "Only a preparer with Finance write permission can edit this draft.".to_owned(),
-        ),
+        "edit" => {
+            Some("Only a preparer with Finance write permission can edit this draft.".to_owned())
+        }
         "cancel" if detail.can_cancel => None,
         "cancel" => Some("This financial asset can no longer be cancelled.".to_owned()),
         "recognize" if detail.can_recognize => None,
@@ -4635,9 +4809,9 @@ pub fn financial_action_blocker(view: &FinancialDetailView, action: &str) -> Opt
 pub fn disposal_blocker(disposal: &FinancialDisposal, action: &str) -> Option<String> {
     match action {
         "post" if disposal.can_post => None,
-        "post" => Some(
-            "Only a different authorised Finance approver can post this disposal.".to_owned(),
-        ),
+        "post" => {
+            Some("Only a different authorised Finance approver can post this disposal.".to_owned())
+        }
         "cancel" if disposal.can_cancel => None,
         "cancel" => Some("This disposal can no longer be cancelled.".to_owned()),
         _ => Some("That action is not available for this disposal.".to_owned()),
@@ -4669,7 +4843,10 @@ pub fn account_row(account: &AccountOption) -> Row {
     Row {
         id: account.id.clone(),
         title: join_bits(&[&account.code, &account.name]),
-        sub: join_bits(&[&account.category, account.control_kind.as_deref().unwrap_or("")]),
+        sub: join_bits(&[
+            &account.category,
+            account.control_kind.as_deref().unwrap_or(""),
+        ]),
         amount: account.currency.clone().unwrap_or_default(),
     }
 }
@@ -4790,7 +4967,10 @@ pub fn financial_setup_label(kind: &str) -> &'static str {
 }
 
 pub fn financial_open_periods<'a>(periods: &'a [PeriodOption]) -> Vec<&'a PeriodOption> {
-    periods.iter().filter(|period| period.state == "open").collect()
+    periods
+        .iter()
+        .filter(|period| period.state == "open")
+        .collect()
 }
 
 pub fn financial_account_options<'a>(
@@ -4843,7 +5023,23 @@ pub fn financial_asset_input_error(
         Some("Enter a three-letter currency code.")
     } else if !valid_money(cost.trim()) || !valid_money(residual.trim()) {
         Some("Enter decimal money amounts.")
-    } else if useful_life.trim().parse::<i64>().map_or(true, |months| !(1..=1200).contains(&months)) {
+    } else if decimal_minor_exact(cost.trim()).is_none()
+        || decimal_minor_exact(residual.trim()).is_none()
+    {
+        Some("Enter cost and residual with at most two decimal places.")
+    } else if decimal_minor_exact(cost.trim()).is_some_and(|minor| minor < 0)
+        || decimal_minor_exact(residual.trim()).is_some_and(|minor| minor < 0)
+    {
+        Some("Enter cost and residual of zero or more.")
+    } else if decimal_minor_exact(residual.trim()).is_some_and(|residual_minor| {
+        decimal_minor_exact(cost.trim()).is_some_and(|cost_minor| residual_minor > cost_minor)
+    }) {
+        Some("Enter a residual no greater than the cost.")
+    } else if useful_life
+        .trim()
+        .parse::<i64>()
+        .map_or(true, |months| !(1..=1200).contains(&months))
+    {
         Some("Enter a useful life between 1 and 1200 months.")
     } else if !valid_date(in_service_date.trim()) {
         Some("Enter a valid in-service date.")
@@ -4868,11 +5064,12 @@ pub fn financial_recognize_input_error(
         Some("Choose an offset account.")
     } else if !(3..=2000).contains(&evidence_ref.trim().chars().count()) {
         Some("Enter evidence between 3 and 2000 characters.")
-    } else if view
-        .dimensions
-        .iter()
-        .any(|dimension| dimension.required && dimensions.get(&dimension.code).is_none_or(|value| value.trim().is_empty()))
-    {
+    } else if view.dimensions.iter().any(|dimension| {
+        dimension.required
+            && dimensions
+                .get(&dimension.code)
+                .is_none_or(|value| value.trim().is_empty())
+    }) {
         Some("Choose a value for every required dimension.")
     } else if dimensions
         .iter()
@@ -4952,13 +5149,15 @@ pub fn financial_account_input_error(
         Some("Enter an account name between 1 and 160 characters.")
     } else if !matches!(
         category,
-        "asset" | "liability" | "equity" | "revenue" | "expense" | "other_income"
-            | "other_expense"
+        "asset" | "liability" | "equity" | "revenue" | "expense" | "other_income" | "other_expense"
     ) {
         Some("Choose an account category.")
     } else if !currency.trim().is_empty() && currency.trim().chars().count() != 3 {
         Some("Enter a three-letter currency code.")
-    } else if !matches!(control_kind.trim(), "none" | "receivable" | "payable" | "bank") {
+    } else if !matches!(
+        control_kind.trim(),
+        "none" | "receivable" | "payable" | "bank"
+    ) {
         Some("Choose a control role.")
     } else {
         None
@@ -5039,12 +5238,7 @@ impl FinancialIntent {
     }
 }
 
-fn same_fin_fields(
-    a_number: &str,
-    a_name: &str,
-    b_number: &str,
-    b_name: &str,
-) -> bool {
+fn same_fin_fields(a_number: &str, a_name: &str, b_number: &str, b_name: &str) -> bool {
     a_number.trim() == b_number.trim() && a_name.trim() == b_name.trim()
 }
 
@@ -5092,11 +5286,18 @@ pub fn same_create_financial(
     held: &FinancialCreateRequest,
     candidate: &FinancialCreateRequest,
 ) -> bool {
-    same_fin_fields(&held.asset_number, &held.name, &candidate.asset_number, &candidate.name)
-        && held.account_id.trim() == candidate.account_id.trim()
+    same_fin_fields(
+        &held.asset_number,
+        &held.name,
+        &candidate.asset_number,
+        &candidate.name,
+    ) && held.account_id.trim() == candidate.account_id.trim()
         && held.depreciation_account_id == candidate.depreciation_account_id
         && held.depreciation_expense_account_id == candidate.depreciation_expense_account_id
-        && held.currency.trim().eq_ignore_ascii_case(candidate.currency.trim())
+        && held
+            .currency
+            .trim()
+            .eq_ignore_ascii_case(candidate.currency.trim())
         && held.cost.trim() == candidate.cost.trim()
         && held.residual.trim() == candidate.residual.trim()
         && held.useful_life_months == candidate.useful_life_months
@@ -5130,7 +5331,9 @@ pub fn same_financial_setup_intent(
         (FinancialSetupIntent::Chart(a), FinancialSetupIntent::Chart(b)) => {
             a.context_key.trim() == b.context_key.trim()
                 && a.name.trim() == b.name.trim()
-                && a.base_currency.trim().eq_ignore_ascii_case(b.base_currency.trim())
+                && a.base_currency
+                    .trim()
+                    .eq_ignore_ascii_case(b.base_currency.trim())
                 && a.accounting_basis.trim() == b.accounting_basis.trim()
         }
         (FinancialSetupIntent::Account(a), FinancialSetupIntent::Account(b)) => {
@@ -5202,7 +5405,16 @@ fn FinancialCreate(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if done.id == format!("asset-{}", held.idempotency_key) && done.version == 1 && done.status == "draft" && decimal_minor_exact(held.cost.trim()).zip(decimal_minor_exact(&done.cost)).is_some_and(|(want, got)| want == got) => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held))
+            if done.id == format!("asset-{}", held.idempotency_key)
+                && done.version == 1
+                && done.status == "draft"
+                && decimal_minor_exact(held.cost.trim())
+                    .zip(decimal_minor_exact(&done.cost))
+                    .is_some_and(|(want, got)| want == got) =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -5215,10 +5427,22 @@ fn FinancialCreate(
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let chart_now = chart.read().clone();
     let account_now = account.read().clone();
-    let cost_options: Vec<AccountOption> = financial_account_options(&page.accounts, &chart_now, &["asset"]).into_iter().cloned().collect();
-    let mut depreciation_options: Vec<AccountOption> = financial_account_options(&page.accounts, &chart_now, &["asset"]).into_iter().cloned().collect();
+    let cost_options: Vec<AccountOption> =
+        financial_account_options(&page.accounts, &chart_now, &["asset"])
+            .into_iter()
+            .cloned()
+            .collect();
+    let mut depreciation_options: Vec<AccountOption> =
+        financial_account_options(&page.accounts, &chart_now, &["asset"])
+            .into_iter()
+            .cloned()
+            .collect();
     depreciation_options.retain(|option| option.id != account_now);
-    let expense_options: Vec<AccountOption> = financial_account_options(&page.accounts, &chart_now, &["expense"]).into_iter().cloned().collect();
+    let expense_options: Vec<AccountOption> =
+        financial_account_options(&page.accounts, &chart_now, &["expense"])
+            .into_iter()
+            .cloned()
+            .collect();
     let number_now = asset_number.read().clone();
     let name_now = name.read().clone();
     let currency_now = currency.read().clone();
@@ -5568,30 +5792,45 @@ fn FinancialSetup(
         let p = submit_port.clone();
         async move {
             match intent.read().clone() {
-                Some(FinancialSetupIntent::Chart(request)) => {
-                    p.create_financial_chart(&request).await.map(|done| Some(FinancialSetupDone::Chart(done)))
-                }
-                Some(FinancialSetupIntent::Account(request)) => {
-                    p.create_financial_account(&request).await.map(|done| Some(FinancialSetupDone::Account(done)))
-                }
-                Some(FinancialSetupIntent::Period(request)) => {
-                    p.create_financial_period(&request).await.map(|done| Some(FinancialSetupDone::Period(done)))
-                }
-                Some(FinancialSetupIntent::Rate(request)) => {
-                    p.confirm_financial_rate(&request).await.map(|done| Some(FinancialSetupDone::Rate(done)))
-                }
+                Some(FinancialSetupIntent::Chart(request)) => p
+                    .create_financial_chart(&request)
+                    .await
+                    .map(|done| Some(FinancialSetupDone::Chart(done))),
+                Some(FinancialSetupIntent::Account(request)) => p
+                    .create_financial_account(&request)
+                    .await
+                    .map(|done| Some(FinancialSetupDone::Account(done))),
+                Some(FinancialSetupIntent::Period(request)) => p
+                    .create_financial_period(&request)
+                    .await
+                    .map(|done| Some(FinancialSetupDone::Period(done))),
+                Some(FinancialSetupIntent::Rate(request)) => p
+                    .confirm_financial_rate(&request)
+                    .await
+                    .map(|done| Some(FinancialSetupDone::Rate(done))),
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if done.id() == match &held {
-            FinancialSetupIntent::Chart(request) => format!("chart-{}", request.idempotency_key),
-            FinancialSetupIntent::Account(request) => format!("acct-{}", request.idempotency_key),
-            FinancialSetupIntent::Period(request) => format!("period-{}", request.idempotency_key),
-            FinancialSetupIntent::Rate(_) => done.id().to_owned(),
-        } => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held))
+            if done.id()
+                == match &held {
+                    FinancialSetupIntent::Chart(request) => {
+                        format!("chart-{}", request.idempotency_key)
+                    }
+                    FinancialSetupIntent::Account(request) => {
+                        format!("acct-{}", request.idempotency_key)
+                    }
+                    FinancialSetupIntent::Period(request) => {
+                        format!("period-{}", request.idempotency_key)
+                    }
+                    FinancialSetupIntent::Rate(_) => done.id().to_owned(),
+                } =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -6069,6 +6308,7 @@ fn financial_done_matches(done: &FinancialDone, held: &FinancialIntent, asset_id
             outcome.id == asset_id
                 && outcome.status == "in_service"
                 && request.expected_version.checked_add(1) == Some(outcome.version)
+                && !outcome.journal_id.trim().is_empty()
         }
         (FinancialDone::Prepare(outcome), FinancialIntent::Prepare(_)) => {
             outcome.asset_id == asset_id && outcome.status == "draft" && outcome.version == 1
@@ -6143,7 +6383,11 @@ fn FinancialDetailActions(
     let mut in_service = use_signal(|| edit_in_service);
     let edit_account = view.detail.account_id.clone();
     let mut account = use_signal(|| edit_account);
-    let edit_depreciation = view.detail.depreciation_account_id.clone().unwrap_or_default();
+    let edit_depreciation = view
+        .detail
+        .depreciation_account_id
+        .clone()
+        .unwrap_or_default();
     let mut depreciation = use_signal(|| edit_depreciation);
     let edit_expense = view
         .detail
@@ -6192,7 +6436,11 @@ fn FinancialDetailActions(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if financial_done_matches(&done, &held, &view.detail.id) => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held))
+            if financial_done_matches(&done, &held, &view.detail.id) =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -6225,19 +6473,63 @@ fn FinancialDetailActions(
     let reason_now = reason.read().clone();
     let dimensions_now = dimension_values.read().clone();
     let validation_now = validation.read().clone();
-    let open_periods: Vec<PeriodOption> = financial_open_periods(&view.periods).into_iter().cloned().collect();
-    let cost_options: Vec<AccountOption> = financial_account_options(&view.accounts, &view.detail.chart_id, &["asset"]).into_iter().cloned().collect();
-    let mut depreciation_options: Vec<AccountOption> = financial_account_options(&view.accounts, &view.detail.chart_id, &["asset"]).into_iter().cloned().collect();
+    let open_periods: Vec<PeriodOption> = financial_open_periods(&view.periods)
+        .into_iter()
+        .cloned()
+        .collect();
+    let cost_options: Vec<AccountOption> =
+        financial_account_options(&view.accounts, &view.detail.chart_id, &["asset"])
+            .into_iter()
+            .cloned()
+            .collect();
+    let mut depreciation_options: Vec<AccountOption> =
+        financial_account_options(&view.accounts, &view.detail.chart_id, &["asset"])
+            .into_iter()
+            .cloned()
+            .collect();
     depreciation_options.retain(|option| option.id != account_now);
-    let expense_options: Vec<AccountOption> = financial_account_options(&view.accounts, &view.detail.chart_id, &["expense"]).into_iter().cloned().collect();
-    let mut offset_options: Vec<AccountOption> = financial_account_options(&view.accounts, &view.detail.chart_id, &["asset", "liability", "equity", "revenue", "expense", "other_income", "other_expense"]).into_iter().cloned().collect();
+    let expense_options: Vec<AccountOption> =
+        financial_account_options(&view.accounts, &view.detail.chart_id, &["expense"])
+            .into_iter()
+            .cloned()
+            .collect();
+    let mut offset_options: Vec<AccountOption> = financial_account_options(
+        &view.accounts,
+        &view.detail.chart_id,
+        &[
+            "asset",
+            "liability",
+            "equity",
+            "revenue",
+            "expense",
+            "other_income",
+            "other_expense",
+        ],
+    )
+    .into_iter()
+    .cloned()
+    .collect();
     offset_options.retain(|option| {
         option.id != view.detail.account_id
             && Some(&option.id) != view.detail.depreciation_account_id.as_ref()
             && Some(&option.id) != view.detail.depreciation_expense_account_id.as_ref()
     });
-    let gain_options: Vec<AccountOption> = financial_account_options(&view.accounts, &view.detail.chart_id, &["revenue", "other_income"]).into_iter().cloned().collect();
-    let loss_options: Vec<AccountOption> = financial_account_options(&view.accounts, &view.detail.chart_id, &["expense", "other_expense"]).into_iter().cloned().collect();
+    let gain_options: Vec<AccountOption> = financial_account_options(
+        &view.accounts,
+        &view.detail.chart_id,
+        &["revenue", "other_income"],
+    )
+    .into_iter()
+    .cloned()
+    .collect();
+    let loss_options: Vec<AccountOption> = financial_account_options(
+        &view.accounts,
+        &view.detail.chart_id,
+        &["expense", "other_expense"],
+    )
+    .into_iter()
+    .cloned()
+    .collect();
     let view_for_submit = view.clone();
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
@@ -6735,7 +7027,10 @@ fn FinancialDisposalActions(
     on_saved: Callback<()>,
 ) -> Element {
     let disposals = view.disposals.clone();
-    let first_id = disposals.first().map(|item| item.id.clone()).unwrap_or_default();
+    let first_id = disposals
+        .first()
+        .map(|item| item.id.clone())
+        .unwrap_or_default();
     let mut selected_id = use_signal(|| first_id);
     let selected_now = selected_id.read().clone();
     let selected = disposals
@@ -6772,7 +7067,13 @@ fn FinancialDisposalActions(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some((disposal_id, post, held))) if done.id == disposal_id && held.expected_version.checked_add(1) == Some(done.version) && done.status == if post { "posted" } else { "cancelled" } => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some((disposal_id, post, held)))
+            if done.id == disposal_id
+                && held.expected_version.checked_add(1) == Some(done.version)
+                && done.status == if post { "posted" } else { "cancelled" } =>
+        {
+            (Some(done.clone()), None)
+        }
         (Some(Ok(Some(_))), Some(_)) => (
             None,
             Some(AssetsError::Unavailable(
@@ -7094,11 +7395,7 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
     });
     let got = list.read();
     let (rows, list_error, create_blocker) = match view((*got).as_ref()) {
-        View::Ready(page) => (
-            financial_rows(page),
-            None,
-            financial_create_blocker(page),
-        ),
+        View::Ready(page) => (financial_rows(page), None, financial_create_blocker(page)),
         View::Fail(error) => (Vec::new(), Some(error.clone()), None),
         View::Wait => (Vec::new(), None, None),
     };
@@ -7221,11 +7518,7 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
 }
 
 #[allow(non_snake_case)]
-pub fn FinancialRecord(
-    port: Arc<dyn AssetsPort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
+pub fn FinancialRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -7318,23 +7611,23 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let (wrk_value, wrk_caption) = tile(view((*got_work).as_ref()), |page: &WorkPage| {
         (page.items.len(), false)
     });
-    let (named_rows, unnamed_rows, board_waiting, board_error) =
-        match view((*got_assets).as_ref()) {
-            View::Ready(page) => (
-                custody_assets(page, Custody::Named)
-                    .iter()
-                    .map(|asset| custody_row(*asset))
-                    .collect::<Vec<Row>>(),
-                custody_assets(page, Custody::Unnamed)
-                    .iter()
-                    .map(|asset| custody_row(*asset))
-                    .collect::<Vec<Row>>(),
-                false,
-                None,
-            ),
-            View::Fail(error) => (Vec::new(), Vec::new(), false, Some(error.clone())),
-            View::Wait => (Vec::new(), Vec::new(), true, None),
-        };
+    let (named_rows, unnamed_rows, board_waiting, board_error) = match view((*got_assets).as_ref())
+    {
+        View::Ready(page) => (
+            custody_assets(page, Custody::Named)
+                .iter()
+                .map(|asset| custody_row(*asset))
+                .collect::<Vec<Row>>(),
+            custody_assets(page, Custody::Unnamed)
+                .iter()
+                .map(|asset| custody_row(*asset))
+                .collect::<Vec<Row>>(),
+            false,
+            None,
+        ),
+        View::Fail(error) => (Vec::new(), Vec::new(), false, Some(error.clone())),
+        View::Wait => (Vec::new(), Vec::new(), true, None),
+    };
     let want = picked.read().clone();
     let got_board = board.read();
     let retry_board = Callback::new(move |_: ()| {
@@ -7472,6 +7765,9 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let mut picked = use_signal(|| None::<String>);
     let mut filter = use_signal(|| Custody::All);
     let mut shown = use_signal(|| LIST_PAGE_SIZE);
+    let mut term = use_signal(String::new);
+    let mut category = use_signal(String::new);
+    let mut status = use_signal(String::new);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -7492,16 +7788,36 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let got = list.read();
     let want_filter = *filter.read();
     let shown_now = *shown.read();
-    let (rows, filtered_total, list_error, counts) = match view((*got).as_ref()) {
-        View::Ready(page) => (
-            asset_page_rows(page, want_filter, shown_now),
-            custody_assets(page, want_filter).len(),
-            None,
-            (page.items.len(), custody_counts(page)),
-        ),
-        View::Fail(error) => (Vec::new(), 0, Some(error.clone()), (0, (0, 0))),
-        View::Wait => (Vec::new(), 0, None, (0, (0, 0))),
-    };
+    let term_now = term.read().clone();
+    let category_now = category.read().clone();
+    let status_now = status.read().clone();
+    let (rows, filtered_total, list_error, counts, categories, statuses) =
+        match view((*got).as_ref()) {
+            View::Ready(page) => (
+                asset_page_rows_filtered(
+                    page,
+                    want_filter,
+                    &term_now,
+                    &category_now,
+                    &status_now,
+                    shown_now,
+                ),
+                register_assets(page, want_filter, &term_now, &category_now, &status_now).len(),
+                None,
+                (page.items.len(), custody_counts(page)),
+                register_categories(page),
+                register_statuses(page),
+            ),
+            View::Fail(error) => (
+                Vec::new(),
+                0,
+                Some(error.clone()),
+                (0, (0, 0)),
+                Vec::new(),
+                Vec::new(),
+            ),
+            View::Wait => (Vec::new(), 0, None, (0, (0, 0)), Vec::new(), Vec::new()),
+        };
     let visible = shown_count(filtered_total, shown_now);
     let (total, (named_count, unnamed_count)) = counts;
     let waiting = (*got).is_none();
@@ -7577,6 +7893,52 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
+                if !waiting && list_error.is_none() && total > 0 {
+                    label { class: "ast-form-label", r#for: "ast-register-search",
+                        "Search register"
+                        input {
+                            id: "ast-register-search",
+                            class: "ast-input",
+                            value: "{term_now}",
+                            oninput: move |event| {
+                                term.set(event.value());
+                                shown.set(LIST_PAGE_SIZE);
+                            },
+                        }
+                    }
+                    label { class: "ast-form-label", r#for: "ast-register-category",
+                        "Category"
+                        select {
+                            id: "ast-register-category",
+                            class: "ast-input",
+                            value: "{category_now}",
+                            onchange: move |event| {
+                                category.set(event.value());
+                                shown.set(LIST_PAGE_SIZE);
+                            },
+                            option { value: "", "All categories" }
+                            for option in categories.clone() {
+                                option { key: "cat-{option}", value: "{option}", "{option}" }
+                            }
+                        }
+                    }
+                    label { class: "ast-form-label", r#for: "ast-register-status",
+                        "Status"
+                        select {
+                            id: "ast-register-status",
+                            class: "ast-input",
+                            value: "{status_now}",
+                            onchange: move |event| {
+                                status.set(event.value());
+                                shown.set(LIST_PAGE_SIZE);
+                            },
+                            option { value: "", "All statuses" }
+                            for option in statuses.clone() {
+                                option { key: "sts-{option}", value: "{option}", "{option}" }
+                            }
+                        }
+                    }
+                }
                 if !waiting && list_error.is_none() && total == 0 {
                     div { class: "ast-empty",
                         p { class: "ast-empty-title", "No assets yet" }
@@ -7585,8 +7947,8 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                 }
                 if !waiting && list_error.is_none() && total > 0 && filtered_total == 0 {
                     div { class: "ast-empty",
-                        p { class: "ast-empty-title", "No assets match this custody filter" }
-                        p { class: "ast-muted", "Try another custody filter." }
+                        p { class: "ast-empty-title", "No assets match these filters" }
+                        p { class: "ast-muted", "Try another search or filter." }
                     }
                 }
                 div { class: "ast-rows",
@@ -7691,11 +8053,7 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
 }
 
 #[allow(non_snake_case)]
-pub fn AssetRecord(
-    port: Arc<dyn AssetsPort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
+pub fn AssetRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -7766,6 +8124,219 @@ pub fn AssetRecord(
     }
 }
 
+#[component]
+fn DowntimePanel(port: AssignPort) -> Element {
+    DowntimeEvidencePanel(port.0)
+}
+
+#[allow(non_snake_case)]
+fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>) -> Element {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0);
+    let mut search_text = use_signal(String::new);
+    let mut from_text = use_signal(move || datetime_input_text(downtime_default_from(now_ms)));
+    let mut to_text = use_signal(move || datetime_input_text(now_ms));
+    let mut current_query = use_signal(|| None::<DowntimeQuery>);
+    let mut cursor_stack = use_signal(Vec::<Option<(i64, String)>>::new);
+    let mut validation = use_signal(|| None::<String>);
+    let load_port = port.clone();
+    let evidence = use_resource(move || {
+        let p = load_port.clone();
+        async move {
+            match current_query.read().clone() {
+                Some(request) => p.list_downtime(&request).await,
+                None => Ok(DowntimePage {
+                    items: Vec::new(),
+                    has_next: false,
+                }),
+            }
+        }
+    });
+    let got = evidence.read();
+    let (page_items, page_has_next, list_error) = match view((*got).as_ref()) {
+        View::Fail(error) => (Vec::new(), false, Some(error.clone())),
+        View::Ready(page) => (page.items.clone(), page.has_next, None),
+        View::Wait => (Vec::new(), false, None),
+    };
+    let submitted = current_query.read().is_some();
+    let waiting = (*got).is_none() && submitted;
+    let stack_now = cursor_stack.read().clone();
+    let search_now = search_text.read().clone();
+    let from_now = from_text.read().clone();
+    let to_now = to_text.read().clone();
+    let validation_now = validation.read().clone();
+    let query_for_search = (search_now.clone(), from_now.clone(), to_now.clone());
+    let retry = Callback::new(move |_: ()| {
+        let mut resource = evidence;
+        resource.restart();
+    });
+    let review = Callback::new(move |_: ()| {
+        let (text, from, to) = query_for_search.clone();
+        if let Some(message) = downtime_input_error(&from, &to, &text) {
+            validation.set(Some(message.to_owned()));
+            return;
+        }
+        let (Some(from_ms), Some(to_ms)) = (work_datetime_ms(&from), work_datetime_ms(&to)) else {
+            validation.set(Some(
+                "Enter valid window dates and times in UTC.".to_owned(),
+            ));
+            return;
+        };
+        validation.set(None);
+        cursor_stack.set(Vec::new());
+        current_query.set(Some(DowntimeQuery {
+            from_ms,
+            to_ms,
+            text: text.trim().to_owned(),
+            limit: LIST_PAGE_SIZE as i32,
+            cursor_ended_at: None,
+            cursor_id: None,
+            record_id: None,
+        }));
+        let mut resource = evidence;
+        resource.restart();
+    });
+    let items_for_next = page_items.clone();
+    let query_for_next = current_query.read().clone();
+    let older = Callback::new(move |_: ()| {
+        let Some((ended_at, id)) = downtime_next_cursor(&items_for_next) else {
+            return;
+        };
+        let Some(mut request) = query_for_next.clone() else {
+            return;
+        };
+        let previous = request
+            .cursor_id
+            .clone()
+            .map(|cursor_id| (request.cursor_ended_at.unwrap_or(0), cursor_id));
+        cursor_stack.write().push(previous);
+        request.cursor_ended_at = Some(ended_at);
+        request.cursor_id = Some(id);
+        current_query.set(Some(request));
+        let mut resource = evidence;
+        resource.restart();
+    });
+    let newer = Callback::new(move |_: ()| {
+        let Some(mut request) = current_query.read().clone() else {
+            return;
+        };
+        let previous = cursor_stack.write().pop().unwrap_or(None);
+        match previous {
+            Some((ended_at, id)) => {
+                request.cursor_ended_at = Some(ended_at);
+                request.cursor_id = Some(id);
+            }
+            None => {
+                request.cursor_ended_at = None;
+                request.cursor_id = None;
+            }
+        }
+        current_query.set(Some(request));
+        let mut resource = evidence;
+        resource.restart();
+    });
+    let rows = page_items.iter().map(downtime_row).collect::<Vec<Row>>();
+    rsx! {
+        div { class: "ast-assign", aria_label: "Downtime evidence",
+            h3 { class: "ast-h3", "Downtime evidence" }
+            p { class: "ast-muted", "Completed and cancelled work with recorded downtime, newest first. Times are UTC. Your permission is checked again when evidence loads." }
+            label { class: "ast-form-label", r#for: "ast-downtime-search",
+                "Search work or asset"
+                input {
+                    id: "ast-downtime-search",
+                    class: "ast-input",
+                    value: "{search_now}",
+                    oninput: move |event| search_text.set(event.value()),
+                }
+            }
+            label { class: "ast-form-label", r#for: "ast-downtime-from",
+                "Window start (UTC)"
+                input {
+                    id: "ast-downtime-from",
+                    class: "ast-input",
+                    r#type: "datetime-local",
+                    value: "{from_now}",
+                    oninput: move |event| from_text.set(event.value()),
+                }
+            }
+            label { class: "ast-form-label", r#for: "ast-downtime-to",
+                "Window end (UTC)"
+                input {
+                    id: "ast-downtime-to",
+                    class: "ast-input",
+                    r#type: "datetime-local",
+                    value: "{to_now}",
+                    oninput: move |event| to_text.set(event.value()),
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "ast-error", role: "alert", "{message}" }
+            }
+            div { class: "ast-form-actions",
+                button {
+                    class: "ast-btn",
+                    r#type: "button",
+                    disabled: waiting,
+                    onclick: move |_| review.call(()),
+                    "Review downtime evidence"
+                }
+            }
+            if !submitted {
+                p { class: "ast-muted", "Choose a window and search to review recorded downtime." }
+            }
+            if waiting {
+                p { class: "ast-muted", "Loading…" }
+            }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry)}
+            }
+            if submitted && !waiting && list_error.is_none() {
+                if rows.is_empty() {
+                    div { class: "ast-empty",
+                        p { class: "ast-empty-title", "No downtime evidence in this window" }
+                        p { class: "ast-muted", "Try a wider window or different search text." }
+                    }
+                }
+                div { class: "ast-rows",
+                    for row in rows.clone() {
+                        div {
+                            key: "{row.id}",
+                            class: "ast-row ast-row-static",
+                            span {
+                                span { class: "ast-row-title", "{row.title}" }
+                                span { class: "ast-row-sub", "{row.sub}" }
+                            }
+                            span { class: "ast-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if page_has_next || !stack_now.is_empty() {
+                    div { class: "ast-more",
+                        if !stack_now.is_empty() {
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                r#type: "button",
+                                onclick: move |_| newer.call(()),
+                                "Newer evidence"
+                            }
+                        }
+                        if page_has_next {
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                r#type: "button",
+                                onclick: move |_| older.call(()),
+                                "Older evidence"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -7830,6 +8401,7 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         let mut w = workspace;
         w.restart();
     });
+    let downtime_port = port.clone();
     rsx! {
         div { class: "ast-root",
             style { "{CSS}" }
@@ -7891,6 +8463,11 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                     },
                 }
             }
+            section { class: "ast-card", aria_label: "Downtime evidence",
+                DowntimePanel {
+                    port: AssignPort(downtime_port.clone()),
+                }
+            }
             if let Some(id) = &want {
                 section { class: "ast-card", aria_label: "Work record",
                     h2 { class: "ast-h2", "Work {id}" }
@@ -7915,11 +8492,7 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
 }
 
 #[allow(non_snake_case)]
-pub fn WorkRecord(
-    port: Arc<dyn AssetsPort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
+pub fn WorkRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -8116,11 +8689,7 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
 }
 
 #[allow(non_snake_case)]
-pub fn PlanRecord(
-    port: Arc<dyn AssetsPort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
+pub fn PlanRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -8178,5 +8747,184 @@ pub fn AssetsStandalone(port: Arc<dyn AssetsPort>, holding_slug: String) -> Elem
             { PlanList(port.clone(), holding_slug.clone()) }
             { FinancialList(port.clone(), holding_slug.clone()) }
         }
+    }
+}
+
+#[cfg(test)]
+mod downtime_screen_tests {
+    use super::*;
+
+    fn evidence(id: &str, started_at: i64, ended_at: i64) -> DowntimeEvidence {
+        DowntimeEvidence {
+            id: id.to_owned(),
+            version: "3".to_owned(),
+            status: "completed".to_owned(),
+            title: "Fix pump".to_owned(),
+            asset_code: "AST-1".to_owned(),
+            asset_name: "Pump".to_owned(),
+            started_at,
+            ended_at,
+        }
+    }
+
+    #[test]
+    fn downtime_input_error_cases() {
+        assert_eq!(
+            downtime_input_error("2026-01-01T00:00", "2026-04-01T00:00", "pump"),
+            None
+        );
+        assert_eq!(
+            downtime_input_error("", "2026-04-01T00:00", ""),
+            Some("Enter a valid start date and time in UTC.")
+        );
+        assert_eq!(
+            downtime_input_error("2026-01-01T00:00", "not-a-date", ""),
+            Some("Enter a valid end date and time in UTC.")
+        );
+        assert_eq!(
+            downtime_input_error("2026-04-01T00:00", "2026-01-01T00:00", ""),
+            Some("Choose an end after the start.")
+        );
+        assert_eq!(
+            downtime_input_error("2026-01-01T00:00", "2026-04-01T00:00", &"x".repeat(201)),
+            Some("Search text must be 200 characters or fewer.")
+        );
+    }
+
+    #[test]
+    fn downtime_duration_cases() {
+        assert_eq!(downtime_duration(0, 45_000), "45s");
+        assert_eq!(downtime_duration(0, 5 * 60_000), "5m");
+        assert_eq!(downtime_duration(0, 90 * 60_000), "1h 30m");
+        assert_eq!(downtime_duration(0, 26 * 3_600_000), "1d 2h");
+        assert_eq!(downtime_duration(5000, 1000), "0s");
+    }
+
+    #[test]
+    fn downtime_row_and_next_cursor() {
+        let first = evidence("w2", 0, 90 * 60_000);
+        let last = evidence("w1", 0, 45_000);
+        let row = downtime_row(&first);
+        assert_eq!(row.id, "w2");
+        assert_eq!(row.title, "Fix pump");
+        assert_eq!(row.sub, "AST-1 · Pump · completed");
+        assert_eq!(row.amount, "1h 30m");
+        assert_eq!(
+            downtime_next_cursor(&[first, last]),
+            Some((45_000, "w1".to_owned()))
+        );
+        assert_eq!(downtime_next_cursor(&[]), None);
+    }
+
+    #[test]
+    fn downtime_default_from_windows() {
+        assert_eq!(downtime_default_from(DOWNTIME_WINDOW_MS + 1000), 1000);
+        assert_eq!(downtime_default_from(1000), 0);
+    }
+}
+
+#[cfg(test)]
+mod register_filter_tests {
+    use super::*;
+
+    fn asset(id: &str, category: &str, state: &str, custodian: &str) -> Asset {
+        Asset {
+            id: id.to_owned(),
+            code: format!("AST-{id}"),
+            name: format!("Pump {id}"),
+            category: category.to_owned(),
+            cost_minor: 1000,
+            currency: "THB".to_owned(),
+            condition: "good".to_owned(),
+            state: state.to_owned(),
+            placement: "Bay 2".to_owned(),
+            custodian: custodian.to_owned(),
+        }
+    }
+
+    fn page() -> AssetPage {
+        AssetPage {
+            items: vec![
+                asset("1", "pump", "in_service", "Nok"),
+                asset("2", "pump", "registered", ""),
+                asset("3", "motor", "in_service", "Ari"),
+                asset("4", " motor ", "retired", ""),
+                asset("5", "", "retired", "Nok"),
+            ],
+        }
+    }
+
+    #[test]
+    fn asset_matches_searches_real_fields_case_insensitively() {
+        let items = page().items;
+        let first = &items[0];
+        assert!(asset_matches(first, "", "", ""));
+        assert!(asset_matches(first, "ast-1", "", ""));
+        assert!(asset_matches(first, "PUMP 1", "", ""));
+        assert!(asset_matches(first, "nok", "", ""));
+        assert!(asset_matches(first, "bay", "", ""));
+        assert!(asset_matches(first, "in_service", "", ""));
+        assert!(!asset_matches(first, "motor", "", ""));
+        assert!(!asset_matches(first, "  ", "pump", "retired"));
+    }
+
+    #[test]
+    fn asset_matches_category_and_status_are_exact_after_trim() {
+        let items = page().items;
+        assert!(asset_matches(&items[0], "", "pump", "in_service"));
+        assert!(!asset_matches(&items[0], "", "pum", "in_service"));
+        assert!(!asset_matches(&items[0], "", "pump", "In_Service"));
+        assert!(asset_matches(&items[3], "", "motor", "retired"));
+    }
+
+    #[test]
+    fn register_assets_composes_custody_with_text_filters() {
+        let source = page();
+        let ids = |found: Vec<&Asset>| {
+            found
+                .iter()
+                .map(|asset| asset.id.clone())
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            ids(register_assets(&source, Custody::Named, "nok", "", "")),
+            vec!["1".to_owned(), "5".to_owned()]
+        );
+        assert_eq!(
+            ids(register_assets(
+                &source,
+                Custody::All,
+                "",
+                "pump",
+                "in_service"
+            )),
+            vec!["1".to_owned()]
+        );
+        assert!(register_assets(&source, Custody::Unnamed, "ari", "", "").is_empty());
+    }
+
+    #[test]
+    fn register_options_are_distinct_trimmed_and_skip_empty() {
+        assert_eq!(register_categories(&page()), vec!["pump", "motor"]);
+        assert_eq!(
+            register_statuses(&page()),
+            vec!["in_service", "registered", "retired"]
+        );
+        let empty = AssetPage { items: Vec::new() };
+        assert!(register_categories(&empty).is_empty());
+        assert!(register_statuses(&empty).is_empty());
+    }
+
+    #[test]
+    fn asset_page_rows_filtered_pages_after_filtering() {
+        let rows = asset_page_rows_filtered(&page(), Custody::All, "", "pump", "", 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "1");
+        let rows = asset_page_rows_filtered(&page(), Custody::All, "", "pump", "", 25);
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec!["1", "2"]
+        );
+        assert!(asset_page_rows_filtered(&page(), Custody::All, "zzz", "", "", 25).is_empty());
     }
 }

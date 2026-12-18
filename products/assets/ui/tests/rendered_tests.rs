@@ -3,18 +3,17 @@ use std::sync::Arc;
 use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::*;
 use erpx_assets_product_ui::port::{
-    AccountOption, Asset, AssetDetailView, AssetEvent, AssetWorkspaceView, AssetsError,
-    AssetsPort, ChartOption, Consumption, DimensionOption, DimensionValueOption, FinanceOption,
-    FinancialAsset, FinancialDepreciation, FinancialDetail, FinancialDetailView,
-    FinancialDisposal, FinancialEvent, FinancialLink, FinancialPage, FinancialPrerequisites,
-    Fut, LinkedFinance, MaintenanceReference, NodeOption, Occurrence, PeriodOption,
-    PersonOption, Plan, PlanDetailView, PlanEvent, PlanPage, RateOption, SpareLotOption,
-    SpareStockOption, Work, WorkAssetOption, WorkDetail, WorkDetailView, WorkEvent, WorkPage,
-    WorkWorkspaceView,
+    AccountOption, Asset, AssetDetailView, AssetEvent, AssetWorkspaceView, AssetsError, AssetsPort,
+    ChartOption, Consumption, DimensionOption, DimensionValueOption, FinanceOption, FinancialAsset,
+    FinancialDepreciation, FinancialDetail, FinancialDetailView, FinancialDisposal, FinancialEvent,
+    FinancialLink, FinancialPage, FinancialPrerequisites, Fut, LinkedFinance, MaintenanceReference,
+    NodeOption, Occurrence, PeriodOption, PersonOption, Plan, PlanDetailView, PlanEvent, PlanPage,
+    RateOption, SpareLotOption, SpareStockOption, Work, WorkAssetOption, WorkDetail,
+    WorkDetailView, WorkEvent, WorkPage, WorkWorkspaceView,
 };
 use erpx_assets_product_ui::screens::{
-    AssetList, AssetRecord, AssetsHome, AssetsStandalone, FinancialList, FinancialRecord,
-    PlanList, PlanRecord, WorkList, WorkRecord,
+    AssetList, AssetRecord, AssetsHome, AssetsStandalone, FinancialList, FinancialRecord, PlanList,
+    PlanRecord, WorkList, WorkRecord,
 };
 
 #[derive(Clone)]
@@ -189,6 +188,7 @@ fn sample_finances() -> Vec<FinanceOption> {
         cost_minor: 186_400,
         version: 2,
         status: "in_service".to_owned(),
+        activation_journal_id: Some("jrn-fin1".to_owned()),
     }]
 }
 
@@ -250,6 +250,7 @@ fn sample_asset_detail() -> AssetDetailView {
             cost_minor: 186_400,
             accumulated_depreciation_minor: Some(93_100),
             version: 2,
+            activation_journal_id: Some("jrn-fin1".to_owned()),
         }),
     }
 }
@@ -802,10 +803,7 @@ impl AssetsPort for Fake {
         })
     }
 
-    fn get_financial_detail<'a>(
-        &'a self,
-        id: &'a str,
-    ) -> Fut<'a, Option<FinancialDetailView>> {
+    fn get_financial_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<FinancialDetailView>> {
         let found = self
             .financial_detail
             .as_ref()
@@ -962,7 +960,10 @@ fn plan_list_renders_rows() {
     let rendered = render(plan_list_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Preventive plans");
     assert_has(&rendered, "AST-1 · Weekly inspection");
-    assert_has(&rendered, "Preventive · every 7 days · Asia/Bangkok · high · draft");
+    assert_has(
+        &rendered,
+        "Preventive · every 7 days · Asia/Bangkok · high · draft",
+    );
     assert!(rendered.tags.iter().any(|tag| tag == "button"));
 }
 
