@@ -3,14 +3,26 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    approve_key, command_key, create_key, draft_totals, edit_key, minor_text, parse_fx_micros,
-    parse_minor, payment_decision_key, post_command_key, reconcile_key, reverse_key, valid_date,
-    validate_approve, validate_decision, validate_journal, validate_journal_edit, Access,
-    AccountRef, ApprovedRefund, BankPage, BankTransaction, ChartRef, CreatedJournal,
-    DecidedPayment, EditedJournal, FinanceError, FinancePort, Invoice, InvoiceDetail, InvoicePage,
-    Journal, JournalDetail, JournalDraftInput, JournalLine, JournalLineDraft, JournalPage,
-    Payment, PaymentCandidate, PaymentDetail, PaymentPage, PeriodRef, PostedJournal, Reconciled,
-    Refund, RefundDetail, RefundPage, ReversedJournal, Voided,
+    accrual_create_key, accrual_decision_key, accrual_post_key, accrual_prepare_key,
+    adjustment_decision_key, adjustment_prepare_key, adjustment_reverse_key, approve_key,
+    book_decision_key, book_prepare_key, command_key, create_key, draft_totals, due_decision_key,
+    due_schedule_key, edit_key, minor_text, parse_fx_micros, parse_minor, payment_decision_key,
+    post_command_key, reconcile_key, reverse_key, valid_date, validate_accrual_create,
+    validate_accrual_decision, validate_adjustment_decision, validate_adjustment_reverse,
+    validate_approve, validate_book_adjustment_prepare, validate_book_decision,
+    validate_book_prepare, validate_decision, validate_due_decision, validate_due_schedule,
+    validate_journal, validate_journal_edit, Access, AccountRef, AccrualAccount, AccrualRun,
+    AccrualSchedule, AccrualScheduleInput, AccrualWorkspace, ApprovedRefund, BankPage,
+    BankTransaction,
+    BookAdjustment, BookAdjustmentLineInput, BookAdjustmentPage, BookAdjustmentPrepareInput,
+    BookMapping, BookRule, BookRuleMappingInput, BookRulePrepareInput, BookWorkspace, ChartRef,
+    CreatedAccrual, CreatedJournal, DecidedAccrual, DecidedBookAdjustment, DecidedBookRule,
+    DecidedDueDraft, DecidedPayment, DueDraft, DueDraftPage, DueDraftScheduleInput,
+    EditedJournal, FinanceError, FinancePort, Invoice, InvoiceDetail, InvoicePage, Journal,
+    JournalDetail, JournalDraftInput, JournalLine, JournalLineDraft, JournalPage, Payment,
+    PaymentCandidate, PaymentDetail, PaymentPage, PeriodRef, PostedAccrualRun, PostedJournal,
+    PreparedAccrualRun, PreparedBookAdjustment, PreparedBookRule, Reconciled, Refund,
+    RefundDetail, RefundPage, ReversedBookAdjustment, ReversedJournal, ScheduledDueDraft, Voided,
 };
 
 const CSS: &str = include_str!("finance.css");
@@ -69,6 +81,13 @@ pub fn error_line(error: &FinanceError) -> String {
         FinanceError::Forbidden(message) if !message.trim().is_empty() => message.clone(),
         FinanceError::Forbidden(_) => "Permission denied.".to_owned(),
         FinanceError::NotFound => "That record was not found.".to_owned(),
+        FinanceError::Conflict(message) if !message.trim().is_empty() => {
+            format!("{message} Refresh the record, then try again.")
+        }
+        FinanceError::Conflict(_) => {
+            "This record changed since it was loaded. Refresh the record, then try again."
+                .to_owned()
+        }
         FinanceError::Unavailable(message) => message.clone(),
         FinanceError::Invalid(message) => message.clone(),
     }
@@ -222,7 +241,7 @@ fn invoice_detail(detail: &InvoiceDetail) -> Element {
 
 fn void_shape(detail: &InvoiceDetail) -> bool {
     detail.invoice.state == "draft"
-        && detail.version >= 1
+        && (1..=9_007_199_254_740_990).contains(&detail.version)
         && detail.kind == "receivable"
         && detail.source_type == "standalone"
 }
@@ -1408,9 +1427,1447 @@ pub fn payment_rows(page: &PaymentPage) -> Vec<Row> {
     page.items.iter().map(payment_row).collect()
 }
 
+pub fn mapping_count(workspace: &BookWorkspace, rule_id: &str) -> usize {
+    workspace
+        .mappings
+        .iter()
+        .filter(|mapping| mapping.rule_id == rule_id)
+        .count()
+}
+
+pub fn mappings_for<'a>(workspace: &'a BookWorkspace, rule_id: &str) -> Vec<&'a BookMapping> {
+    workspace
+        .mappings
+        .iter()
+        .filter(|mapping| mapping.rule_id == rule_id)
+        .collect()
+}
+
+pub fn book_rule_row(workspace: &BookWorkspace, rule: &BookRule) -> Row {
+    let count = mapping_count(workspace, &rule.id);
+    Row {
+        id: rule.id.clone(),
+        title: format!("{} → {}", rule.primary_name, rule.secondary_name),
+        sub: join_bits(&[&rule.effective_date, &rule.status]),
+        amount: if count == 1 {
+            "1 mapping".to_owned()
+        } else {
+            format!("{count} mappings")
+        },
+    }
+}
+
+pub fn book_rows(workspace: &BookWorkspace) -> Vec<Row> {
+    workspace
+        .rules
+        .iter()
+        .map(|rule| book_rule_row(workspace, rule))
+        .collect()
+}
+
+pub fn book_account_label(workspace: &BookWorkspace, account_id: &str) -> String {
+    match workspace
+        .accounts
+        .iter()
+        .find(|account| account.id == account_id)
+    {
+        Some(account) => join_bits(&[&account.code, &account.name]),
+        None => account_id.to_owned(),
+    }
+}
+
+pub fn book_summary(workspace: &BookWorkspace) -> String {
+    join_bits(&[
+        &format!("{} charts", workspace.charts.len()),
+        &format!("{} accounts", workspace.accounts.len()),
+        &format!("{} open periods", workspace.periods.len()),
+        &format!("{} dimensions", workspace.definitions.len()),
+        &format!("{} dimension values", workspace.values.len()),
+    ])
+}
+
+pub fn book_decide_basis(rule: &BookRule) -> Option<i64> {
+    if rule.status != "draft" {
+        return None;
+    }
+    let version = rule.version;
+    if !(1..=9_007_199_254_740_990).contains(&version) {
+        return None;
+    }
+    Some(version)
+}
+
+pub fn can_decide_book(rule: &BookRule, access: &Access) -> bool {
+    book_decide_basis(rule).is_some() && access.can_approve()
+}
+
+pub fn book_decide_note(rule: &BookRule, access: &Access) -> Option<String> {
+    if can_decide_book(rule, access) {
+        None
+    } else if rule.status == "approved" {
+        Some("This book rule is already approved and active.".to_owned())
+    } else if rule.status == "rejected" {
+        Some("This book rule was rejected.".to_owned())
+    } else if rule.status == "draft" && !access.can_approve() {
+        Some(
+            "Your role can view this book rule but cannot decide it. Deciding needs the finance.write and finance.approve permissions."
+                .to_owned(),
+        )
+    } else if rule.status == "draft" {
+        Some("Only a draft book rule with a recorded version can be decided here.".to_owned())
+    } else {
+        Some("Only draft book rules can be approved or rejected here.".to_owned())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookDecisionDraft {
+    pub rule_id: String,
+    pub expected_version: i64,
+    pub approve: bool,
+    pub reason: String,
+    pub primary_name: String,
+    pub secondary_name: String,
+}
+
+pub fn build_book_decision(
+    rule: &BookRule,
+    access: &Access,
+    approve: bool,
+    reason: &str,
+) -> Result<BookDecisionDraft, String> {
+    if !can_decide_book(rule, access) {
+        return Err(book_decide_note(rule, access)
+            .unwrap_or_else(|| "Refresh the book rule, then decide it again.".to_owned()));
+    }
+    let version = book_decide_basis(rule)
+        .ok_or_else(|| "Refresh the book rule, then decide it again.".to_owned())?;
+    validate_book_decision(version, reason)?;
+    Ok(BookDecisionDraft {
+        rule_id: rule.id.clone(),
+        expected_version: version,
+        approve,
+        reason: reason.trim().to_owned(),
+        primary_name: rule.primary_name.clone(),
+        secondary_name: rule.secondary_name.clone(),
+    })
+}
+
+pub fn book_decision_notice(decided: &DecidedBookRule, draft: &BookDecisionDraft) -> String {
+    format!(
+        "Book rule {} → {} {} — server confirms status {} (version {}).",
+        draft.primary_name,
+        draft.secondary_name,
+        if draft.approve { "approved" } else { "rejected" },
+        decided.status,
+        decided.version
+    )
+}
+
+pub fn confirm_book_decision(
+    decided: &DecidedBookRule,
+    draft: &BookDecisionDraft,
+    found: &BookWorkspace,
+) -> Result<(), String> {
+    if decided.id != draft.rule_id {
+        return Err(
+            "Confirmation mismatch: the confirmed decision is for a different book rule.".into(),
+        );
+    }
+    let Some(rule) = found.rules.iter().find(|item| item.id == draft.rule_id) else {
+        return Err("Confirmation mismatch: the book rule was not found on re-read.".into());
+    };
+    if rule.status != decided.status {
+        return Err("Confirmation mismatch: the book rule status differs.".into());
+    }
+    if rule.version != decided.version {
+        return Err("Confirmation mismatch: the book rule version differs.".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookPrepareDraft {
+    pub input: BookRulePrepareInput,
+    pub primary_name: String,
+    pub secondary_name: String,
+}
+
+pub fn book_write_note(access: &Access) -> Option<String> {
+    if access.can_write() {
+        None
+    } else {
+        Some(
+            "Your role can view books but cannot create a book rule. Creating needs the finance.write permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn build_book_prepare(
+    workspace: &BookWorkspace,
+    primary_chart_id: &str,
+    secondary_chart_id: &str,
+    effective_date: &str,
+    opening_period_id: &str,
+    reason: &str,
+    mappings: &[(String, String)],
+) -> Result<BookPrepareDraft, String> {
+    if let Some(note) = book_write_note(&workspace.access) {
+        return Err(note);
+    }
+    let primary = workspace
+        .charts
+        .iter()
+        .find(|chart| chart.id == primary_chart_id)
+        .ok_or_else(|| "Choose the primary book from the listed charts.".to_owned())?;
+    let secondary = workspace
+        .charts
+        .iter()
+        .find(|chart| chart.id == secondary_chart_id)
+        .ok_or_else(|| "Choose the secondary book from the listed charts.".to_owned())?;
+    if primary.id == secondary.id {
+        return Err("Choose two different charts for the primary and secondary books.".to_owned());
+    }
+    if !workspace
+        .periods
+        .iter()
+        .any(|period| period.id == opening_period_id)
+    {
+        return Err("Choose the opening period from the listed periods.".to_owned());
+    }
+    for (primary_account, secondary_account) in mappings {
+        if !workspace
+            .accounts
+            .iter()
+            .any(|account| &account.id == primary_account && account.chart_id == primary.id)
+        {
+            return Err(
+                "Each primary account must belong to the primary chart.".to_owned(),
+            );
+        }
+        if !workspace.accounts.iter().any(|account| {
+            &account.id == secondary_account && account.chart_id == secondary.id
+        }) {
+            return Err(
+                "Each secondary account must belong to the secondary chart.".to_owned(),
+            );
+        }
+    }
+    let input = BookRulePrepareInput {
+        primary_chart_id: primary.id.clone(),
+        secondary_chart_id: secondary.id.clone(),
+        effective_date: effective_date.trim().to_owned(),
+        opening_period_id: opening_period_id.to_owned(),
+        reason: reason.trim().to_owned(),
+        mappings: mappings
+            .iter()
+            .map(|(primary_account_id, secondary_account_id)| BookRuleMappingInput {
+                primary_account_id: primary_account_id.clone(),
+                secondary_account_id: secondary_account_id.clone(),
+            })
+            .collect(),
+    };
+    validate_book_prepare(&input)?;
+    Ok(BookPrepareDraft {
+        input,
+        primary_name: primary.name.clone(),
+        secondary_name: secondary.name.clone(),
+    })
+}
+
+pub fn book_prepare_notice(prepared: &PreparedBookRule, draft: &BookPrepareDraft) -> String {
+    format!(
+        "Book rule {} → {} prepared — server confirms status {} (version {}), {} opening rows.",
+        draft.primary_name,
+        draft.secondary_name,
+        prepared.status,
+        prepared.version,
+        prepared.opening.len()
+    )
+}
+
+pub fn confirm_book_prepare(
+    prepared: &PreparedBookRule,
+    draft: &BookPrepareDraft,
+    found: &BookWorkspace,
+) -> Result<(), String> {
+    let Some(rule) = found.rules.iter().find(|item| item.id == prepared.id) else {
+        return Err("Confirmation mismatch: the book rule was not found on re-read.".into());
+    };
+    if rule.status != prepared.status {
+        return Err("Confirmation mismatch: the book rule status differs.".into());
+    }
+    if rule.version != prepared.version {
+        return Err("Confirmation mismatch: the book rule version differs.".into());
+    }
+    if rule.primary_chart_id != draft.input.primary_chart_id
+        || rule.secondary_chart_id != draft.input.secondary_chart_id
+    {
+        return Err("Confirmation mismatch: the book rule charts differ.".into());
+    }
+    if rule.effective_date != draft.input.effective_date {
+        return Err("Confirmation mismatch: the book rule effective date differs.".into());
+    }
+    if mapping_count(found, &prepared.id) != draft.input.mappings.len() {
+        return Err("Confirmation mismatch: the book rule mapping count differs.".into());
+    }
+    Ok(())
+}
+
+pub const DUE_KINDS: [(&str, &str); 4] = [
+    ("billing", "Billing"),
+    ("recognition", "Recognition"),
+    ("asset_depreciation", "Asset depreciation"),
+    ("instrument_payment", "Instrument payment"),
+];
+
+pub fn due_kind_label(kind: &str) -> String {
+    DUE_KINDS
+        .iter()
+        .find(|(value, _)| *value == kind)
+        .map(|(_, label)| (*label).to_owned())
+        .unwrap_or_else(|| kind.to_owned())
+}
+
+pub fn due_row(draft: &DueDraft) -> Row {
+    Row {
+        id: draft.id.clone(),
+        title: due_kind_label(&draft.kind),
+        sub: join_bits(&[&draft.run_on, &draft.status]),
+        amount: draft.source_id.clone(),
+    }
+}
+
+pub fn due_rows(page: &DueDraftPage) -> Vec<Row> {
+    page.items.iter().map(due_row).collect()
+}
+
+pub fn due_summary(page: &DueDraftPage) -> String {
+    join_bits(&[
+        &format!("{} due drafts", page.items.len()),
+        &format!(
+            "{} scheduled",
+            page.items
+                .iter()
+                .filter(|item| item.status == "scheduled")
+                .count()
+        ),
+        &format!(
+            "{} blocked",
+            page.items
+                .iter()
+                .filter(|item| item.status == "blocked")
+                .count()
+        ),
+    ])
+}
+
+pub fn due_write_note(access: &Access) -> Option<String> {
+    if access.can_write() {
+        None
+    } else {
+        Some(
+            "Your role can view due drafts but cannot schedule or decide them. Scheduling needs the finance.write permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn due_decide_basis(draft: &DueDraft) -> Option<i64> {
+    if !matches!(draft.status.as_str(), "scheduled" | "blocked") {
+        return None;
+    }
+    let version = draft.version;
+    if !(1..=9_007_199_254_740_990).contains(&version) {
+        return None;
+    }
+    Some(version)
+}
+
+pub fn can_decide_due(draft: &DueDraft, access: &Access) -> bool {
+    due_decide_basis(draft).is_some() && access.can_write()
+}
+
+pub fn due_decide_note(draft: &DueDraft, access: &Access) -> Option<String> {
+    if can_decide_due(draft, access) {
+        None
+    } else if draft.status == "cancelled" {
+        Some("This due draft was cancelled and is closed.".to_owned())
+    } else if matches!(draft.status.as_str(), "scheduled" | "blocked") && !access.can_write() {
+        Some(
+            "Your role can view this due draft but cannot decide it. Deciding needs the finance.write permission."
+                .to_owned(),
+        )
+    } else if matches!(draft.status.as_str(), "scheduled" | "blocked") {
+        Some(
+            "Only a scheduled or blocked due draft with a recorded version can be decided here."
+                .to_owned(),
+        )
+    } else {
+        Some("Only scheduled or blocked due drafts can be retried or cancelled here.".to_owned())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DueDecisionDraft {
+    pub draft_id: String,
+    pub expected_version: i64,
+    pub retry: bool,
+    pub reason: String,
+    pub kind_label: String,
+    pub run_on: String,
+}
+
+pub fn build_due_decision(
+    draft: &DueDraft,
+    access: &Access,
+    retry: bool,
+    reason: &str,
+) -> Result<DueDecisionDraft, String> {
+    if !can_decide_due(draft, access) {
+        return Err(due_decide_note(draft, access)
+            .unwrap_or_else(|| "Refresh the due draft, then decide it again.".to_owned()));
+    }
+    let version = due_decide_basis(draft)
+        .ok_or_else(|| "Refresh the due draft, then decide it again.".to_owned())?;
+    validate_due_decision(version, reason)?;
+    Ok(DueDecisionDraft {
+        draft_id: draft.id.clone(),
+        expected_version: version,
+        retry,
+        reason: reason.trim().to_owned(),
+        kind_label: due_kind_label(&draft.kind),
+        run_on: draft.run_on.clone(),
+    })
+}
+
+pub fn due_decision_notice(decided: &DecidedDueDraft, draft: &DueDecisionDraft) -> String {
+    format!(
+        "Due draft {} (run {}) {} — server confirms status {} (version {}).",
+        draft.kind_label,
+        draft.run_on,
+        if draft.retry { "retried" } else { "cancelled" },
+        decided.status,
+        decided.version
+    )
+}
+
+pub fn confirm_due_decision(
+    decided: &DecidedDueDraft,
+    draft: &DueDecisionDraft,
+    found: &DueDraftPage,
+) -> Result<(), String> {
+    if decided.id != draft.draft_id {
+        return Err(
+            "Confirmation mismatch: the confirmed decision is for a different due draft.".into(),
+        );
+    }
+    let Some(item) = found.items.iter().find(|item| item.id == draft.draft_id) else {
+        return Err("Confirmation mismatch: the due draft was not found on re-read.".into());
+    };
+    if item.status != decided.status {
+        return Err("Confirmation mismatch: the due draft status differs.".into());
+    }
+    if item.version != decided.version {
+        return Err("Confirmation mismatch: the due draft version differs.".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DueScheduleDraft {
+    pub input: DueDraftScheduleInput,
+    pub kind_label: String,
+}
+
+pub fn build_due_schedule(
+    access: &Access,
+    kind: &str,
+    source_id: &str,
+    run_on: &str,
+    input_json: &str,
+    reason: &str,
+) -> Result<DueScheduleDraft, String> {
+    if let Some(note) = due_write_note(access) {
+        return Err(note);
+    }
+    let input = DueDraftScheduleInput {
+        kind: kind.to_owned(),
+        source_id: source_id.trim().to_owned(),
+        run_on: run_on.to_owned(),
+        input_json: input_json.to_owned(),
+        reason: reason.trim().to_owned(),
+    };
+    validate_due_schedule(&input)?;
+    Ok(DueScheduleDraft {
+        kind_label: due_kind_label(&input.kind),
+        input,
+    })
+}
+
+pub fn due_schedule_notice(scheduled: &ScheduledDueDraft, draft: &DueScheduleDraft) -> String {
+    format!(
+        "Due draft scheduled — server confirms status {} (version {}), id {}.",
+        scheduled.status, scheduled.version, scheduled.id
+    )
+}
+
+pub fn confirm_due_schedule(
+    scheduled: &ScheduledDueDraft,
+    draft: &DueScheduleDraft,
+    found: &DueDraftPage,
+) -> Result<(), String> {
+    let Some(item) = found.items.iter().find(|item| item.id == scheduled.id) else {
+        return Err("Confirmation mismatch: the due draft was not found on re-read.".into());
+    };
+    if item.status != scheduled.status {
+        return Err("Confirmation mismatch: the due draft status differs.".into());
+    }
+    if item.version != scheduled.version {
+        return Err("Confirmation mismatch: the due draft version differs.".into());
+    }
+    if item.kind != draft.input.kind
+        || item.source_id != draft.input.source_id
+        || item.run_on != draft.input.run_on
+    {
+        return Err("Confirmation mismatch: the due draft source or run date differs.".into());
+    }
+    Ok(())
+}
+
+pub fn adjustment_row(adjustment: &BookAdjustment) -> Row {
+    Row {
+        id: adjustment.id.clone(),
+        title: adjustment.primary_journal_id.clone(),
+        sub: join_bits(&[&adjustment.chart_id, &adjustment.status]),
+        amount: format!("v{}", adjustment.version),
+    }
+}
+
+pub fn adjustment_rows(page: &BookAdjustmentPage) -> Vec<Row> {
+    page.items.iter().map(adjustment_row).collect()
+}
+
+pub fn adjustment_summary(page: &BookAdjustmentPage) -> String {
+    join_bits(&[
+        &format!("{} book adjustments", page.items.len()),
+        &format!(
+            "{} draft",
+            page.items
+                .iter()
+                .filter(|item| item.status == "draft")
+                .count()
+        ),
+        &format!(
+            "{} posted",
+            page.items
+                .iter()
+                .filter(|item| item.status == "posted")
+                .count()
+        ),
+    ])
+}
+
+pub fn adjustment_write_note(access: &Access) -> Option<String> {
+    if access.can_write() {
+        None
+    } else {
+        Some(
+            "Your role can view book adjustments but cannot prepare one. Preparing needs the finance.write permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn adjustment_decide_basis(adjustment: &BookAdjustment) -> Option<i64> {
+    if adjustment.status != "draft" {
+        return None;
+    }
+    let version = adjustment.version;
+    if !(1..=9_007_199_254_740_990).contains(&version) {
+        return None;
+    }
+    Some(version)
+}
+
+pub fn can_decide_adjustment(adjustment: &BookAdjustment, access: &Access) -> bool {
+    adjustment_decide_basis(adjustment).is_some() && access.can_approve()
+}
+
+pub fn adjustment_decide_note(
+    adjustment: &BookAdjustment,
+    access: &Access,
+) -> Option<String> {
+    if can_decide_adjustment(adjustment, access) {
+        None
+    } else if adjustment.status == "posted" {
+        Some("This book adjustment is posted. It can be reversed, not decided again.".to_owned())
+    } else if adjustment.status == "rejected" {
+        Some("This book adjustment was rejected and is closed.".to_owned())
+    } else if adjustment.status == "reversed" {
+        Some("This book adjustment was reversed and is closed.".to_owned())
+    } else if adjustment.status == "draft" && !access.can_approve() {
+        Some(
+            "Your role can view this book adjustment but cannot decide it. Deciding needs the finance.write and finance.approve permissions."
+                .to_owned(),
+        )
+    } else if adjustment.status == "draft" {
+        Some(
+            "Only a draft book adjustment with a recorded version can be decided here."
+                .to_owned(),
+        )
+    } else {
+        Some("Only draft book adjustments can be posted or rejected here.".to_owned())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdjustmentDecisionDraft {
+    pub adjustment_id: String,
+    pub expected_version: i64,
+    pub post: bool,
+    pub reason: String,
+    pub primary_journal_id: String,
+}
+
+pub fn build_adjustment_decision(
+    adjustment: &BookAdjustment,
+    access: &Access,
+    post: bool,
+    reason: &str,
+) -> Result<AdjustmentDecisionDraft, String> {
+    if !can_decide_adjustment(adjustment, access) {
+        return Err(adjustment_decide_note(adjustment, access)
+            .unwrap_or_else(|| "Refresh the book adjustment, then decide it again.".to_owned()));
+    }
+    let version = adjustment_decide_basis(adjustment)
+        .ok_or_else(|| "Refresh the book adjustment, then decide it again.".to_owned())?;
+    validate_adjustment_decision(version, reason)?;
+    Ok(AdjustmentDecisionDraft {
+        adjustment_id: adjustment.id.clone(),
+        expected_version: version,
+        post,
+        reason: reason.trim().to_owned(),
+        primary_journal_id: adjustment.primary_journal_id.clone(),
+    })
+}
+
+pub fn adjustment_decision_notice(
+    decided: &DecidedBookAdjustment,
+    draft: &AdjustmentDecisionDraft,
+) -> String {
+    format!(
+        "Book adjustment for {} {} — server confirms status {} (version {}).",
+        draft.primary_journal_id,
+        if draft.post { "posted" } else { "rejected" },
+        decided.status,
+        decided.version
+    )
+}
+
+pub fn confirm_adjustment_decision(
+    decided: &DecidedBookAdjustment,
+    draft: &AdjustmentDecisionDraft,
+    found: &BookAdjustmentPage,
+) -> Result<(), String> {
+    if decided.id != draft.adjustment_id {
+        return Err(
+            "Confirmation mismatch: the confirmed decision is for a different book adjustment."
+                .into(),
+        );
+    }
+    let Some(item) = found.items.iter().find(|item| item.id == draft.adjustment_id) else {
+        return Err("Confirmation mismatch: the book adjustment was not found on re-read.".into());
+    };
+    if item.status != decided.status {
+        return Err("Confirmation mismatch: the book adjustment status differs.".into());
+    }
+    if item.version != decided.version {
+        return Err("Confirmation mismatch: the book adjustment version differs.".into());
+    }
+    if item.journal_id != decided.journal_id {
+        return Err("Confirmation mismatch: the book adjustment journal differs.".into());
+    }
+    Ok(())
+}
+
+pub fn adjustment_reverse_basis(adjustment: &BookAdjustment) -> Option<i64> {
+    if adjustment.status != "posted" {
+        return None;
+    }
+    let version = adjustment.version;
+    if !(1..=9_007_199_254_740_990).contains(&version) {
+        return None;
+    }
+    Some(version)
+}
+
+pub fn can_reverse_adjustment(adjustment: &BookAdjustment, access: &Access) -> bool {
+    adjustment_reverse_basis(adjustment).is_some() && access.can_approve()
+}
+
+pub fn adjustment_reverse_note(
+    adjustment: &BookAdjustment,
+    access: &Access,
+) -> Option<String> {
+    if can_reverse_adjustment(adjustment, access) {
+        None
+    } else if adjustment.status == "draft" {
+        Some("This book adjustment is still a draft. Post it before reversing it.".to_owned())
+    } else if adjustment.status == "rejected" {
+        Some("This book adjustment was rejected and cannot be reversed.".to_owned())
+    } else if adjustment.status == "reversed" {
+        Some("This book adjustment was already reversed and is closed.".to_owned())
+    } else if adjustment.status == "posted" && !access.can_approve() {
+        Some(
+            "Your role can view this book adjustment but cannot reverse it. Reversing needs the finance.write and finance.approve permissions."
+                .to_owned(),
+        )
+    } else if adjustment.status == "posted" {
+        Some(
+            "Only a posted book adjustment with a recorded version can be reversed here."
+                .to_owned(),
+        )
+    } else {
+        Some("Only posted book adjustments can be reversed here.".to_owned())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdjustmentReverseDraft {
+    pub adjustment_id: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub period_id: String,
+    pub entry_date: String,
+    pub primary_journal_id: String,
+}
+
+pub fn build_adjustment_reverse(
+    adjustment: &BookAdjustment,
+    access: &Access,
+    reason: &str,
+    period_id: &str,
+    entry_date: &str,
+) -> Result<AdjustmentReverseDraft, String> {
+    if !can_reverse_adjustment(adjustment, access) {
+        return Err(adjustment_reverse_note(adjustment, access)
+            .unwrap_or_else(|| "Refresh the book adjustment, then reverse it again.".to_owned()));
+    }
+    let version = adjustment_reverse_basis(adjustment)
+        .ok_or_else(|| "Refresh the book adjustment, then reverse it again.".to_owned())?;
+    validate_adjustment_reverse(version, reason, period_id, entry_date)?;
+    Ok(AdjustmentReverseDraft {
+        adjustment_id: adjustment.id.clone(),
+        expected_version: version,
+        reason: reason.trim().to_owned(),
+        period_id: period_id.trim().to_owned(),
+        entry_date: entry_date.trim().to_owned(),
+        primary_journal_id: adjustment.primary_journal_id.clone(),
+    })
+}
+
+pub fn adjustment_reverse_notice(
+    reversed: &ReversedBookAdjustment,
+    draft: &AdjustmentReverseDraft,
+) -> String {
+    format!(
+        "Book adjustment for {} reversed — server confirms status {} (version {}), reversal journal {}.",
+        draft.primary_journal_id, reversed.status, reversed.version, reversed.reversal_journal_id
+    )
+}
+
+pub fn confirm_adjustment_reverse(
+    reversed: &ReversedBookAdjustment,
+    draft: &AdjustmentReverseDraft,
+    found: &BookAdjustmentPage,
+) -> Result<(), String> {
+    if reversed.id != draft.adjustment_id {
+        return Err(
+            "Confirmation mismatch: the confirmed reversal is for a different book adjustment."
+                .into(),
+        );
+    }
+    let Some(item) = found.items.iter().find(|item| item.id == draft.adjustment_id) else {
+        return Err("Confirmation mismatch: the book adjustment was not found on re-read.".into());
+    };
+    if item.status != reversed.status {
+        return Err("Confirmation mismatch: the book adjustment status differs.".into());
+    }
+    if item.version != reversed.version {
+        return Err("Confirmation mismatch: the book adjustment version differs.".into());
+    }
+    if item.reversal_journal_id.as_deref() != Some(reversed.reversal_journal_id.as_str()) {
+        return Err("Confirmation mismatch: the book adjustment reversal journal differs.".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdjustmentPrepareDraft {
+    pub input: BookAdjustmentPrepareInput,
+}
+
+pub fn build_adjustment_prepare(
+    access: &Access,
+    chart_id: &str,
+    period_id: &str,
+    entry_date: &str,
+    primary_journal_id: &str,
+    reason: &str,
+    lines: &[LineForm],
+) -> Result<AdjustmentPrepareDraft, String> {
+    if let Some(note) = adjustment_write_note(access) {
+        return Err(note);
+    }
+    if chart_id.trim().is_empty() {
+        return Err("Choose a chart.".into());
+    }
+    if period_id.trim().is_empty() {
+        return Err("Choose a period.".into());
+    }
+    if primary_journal_id.trim().is_empty() {
+        return Err("Choose the primary journal to adjust.".into());
+    }
+    if !valid_date(entry_date.trim()) {
+        return Err("Use a valid entry date (YYYY-MM-DD).".into());
+    }
+    if !(2..=500).contains(&lines.len()) {
+        return Err("A book adjustment needs at least two lines.".into());
+    }
+    let mut draft_lines = Vec::with_capacity(lines.len());
+    for (index, line) in lines.iter().enumerate() {
+        if line.account_id.trim().is_empty() {
+            return Err(format!("Line {}: choose an account.", index + 1));
+        }
+        if line.description.chars().count() > 500 {
+            return Err(format!("Line {}: description is too long.", index + 1));
+        }
+        let debit = if line.debit.trim().is_empty() {
+            0
+        } else {
+            parse_minor(&line.debit).ok_or_else(|| {
+                format!(
+                    "Line {}: debit must use at most two decimal places.",
+                    index + 1
+                )
+            })?
+        };
+        let credit = if line.credit.trim().is_empty() {
+            0
+        } else {
+            parse_minor(&line.credit).ok_or_else(|| {
+                format!(
+                    "Line {}: credit must use at most two decimal places.",
+                    index + 1
+                )
+            })?
+        };
+        if (debit > 0) == (credit > 0) {
+            return Err(format!(
+                "Line {}: enter exactly one of debit or credit.",
+                index + 1
+            ));
+        }
+        let description = line.description.trim().to_owned();
+        draft_lines.push(BookAdjustmentLineInput {
+            account_id: line.account_id.trim().to_owned(),
+            description: if description.is_empty() {
+                None
+            } else {
+                Some(description)
+            },
+            debit_minor: debit,
+            credit_minor: credit,
+        });
+    }
+    let input = BookAdjustmentPrepareInput {
+        chart_id: chart_id.trim().to_owned(),
+        period_id: period_id.trim().to_owned(),
+        entry_date: entry_date.trim().to_owned(),
+        lines: draft_lines,
+        primary_journal_id: primary_journal_id.trim().to_owned(),
+        reason: reason.trim().to_owned(),
+    };
+    validate_book_adjustment_prepare(&input)?;
+    Ok(AdjustmentPrepareDraft { input })
+}
+
+pub fn adjustment_prepare_notice(
+    prepared: &PreparedBookAdjustment,
+    draft: &AdjustmentPrepareDraft,
+) -> String {
+    format!(
+        "Book adjustment for {} prepared — server confirms status {} (version {}), {} lines.",
+        draft.input.primary_journal_id,
+        prepared.status,
+        prepared.version,
+        draft.input.lines.len()
+    )
+}
+
+pub fn confirm_adjustment_prepare(
+    prepared: &PreparedBookAdjustment,
+    draft: &AdjustmentPrepareDraft,
+    found: &BookAdjustmentPage,
+) -> Result<(), String> {
+    let Some(item) = found.items.iter().find(|item| item.id == prepared.id) else {
+        return Err("Confirmation mismatch: the book adjustment was not found on re-read.".into());
+    };
+    if item.status != prepared.status {
+        return Err("Confirmation mismatch: the book adjustment status differs.".into());
+    }
+    if item.version != prepared.version {
+        return Err("Confirmation mismatch: the book adjustment version differs.".into());
+    }
+    if item.chart_id != draft.input.chart_id
+        || item.primary_journal_id != draft.input.primary_journal_id
+        || item.source_hash != prepared.source_hash
+    {
+        return Err("Confirmation mismatch: the book adjustment source differs.".into());
+    }
+    Ok(())
+}
+
+pub const ACCRUAL_FREQUENCIES: [(&str, &str); 3] = [
+    ("monthly", "Monthly"),
+    ("quarterly", "Quarterly"),
+    ("annual", "Annual"),
+];
+
+pub fn accrual_frequency_label(frequency: &str) -> String {
+    ACCRUAL_FREQUENCIES
+        .iter()
+        .find(|(value, _)| *value == frequency)
+        .map(|(_, label)| (*label).to_owned())
+        .unwrap_or_else(|| frequency.to_owned())
+}
+
+pub fn accrual_row(schedule: &AccrualSchedule) -> Row {
+    Row {
+        id: schedule.id.clone(),
+        title: schedule.description.clone(),
+        sub: join_bits(&[
+            &schedule.status,
+            &accrual_frequency_label(&schedule.frequency),
+            &schedule.start_date,
+        ]),
+        amount: money(schedule.total_minor, &schedule.currency),
+    }
+}
+
+pub fn accrual_rows(workspace: &AccrualWorkspace) -> Vec<Row> {
+    workspace.schedules.iter().map(accrual_row).collect()
+}
+
+pub fn accrual_runs_for<'a>(workspace: &'a AccrualWorkspace, schedule_id: &str) -> Vec<&'a AccrualRun> {
+    workspace
+        .runs
+        .iter()
+        .filter(|run| run.schedule_id == schedule_id)
+        .collect()
+}
+
+pub fn accrual_summary(workspace: &AccrualWorkspace) -> String {
+    join_bits(&[
+        &format!("{} schedules", workspace.schedules.len()),
+        &format!(
+            "{} draft",
+            workspace
+                .schedules
+                .iter()
+                .filter(|item| item.status == "draft")
+                .count()
+        ),
+        &format!(
+            "{} active",
+            workspace
+                .schedules
+                .iter()
+                .filter(|item| item.status == "active")
+                .count()
+        ),
+        &format!("{} runs", workspace.runs.len()),
+        &format!(
+            "{} prepared",
+            workspace
+                .runs
+                .iter()
+                .filter(|item| item.status == "prepared")
+                .count()
+        ),
+    ])
+}
+
+pub fn accrual_account_label(workspace: &AccrualWorkspace, account_id: &str) -> String {
+    workspace
+        .accounts
+        .iter()
+        .find(|account| account.id == account_id)
+        .map(|account| join_bits(&[&account.code, &account.name]))
+        .unwrap_or_else(|| account_id.to_owned())
+}
+
+pub fn accrual_write_note(access: &Access) -> Option<String> {
+    if access.can_write() {
+        None
+    } else {
+        Some(
+            "Your role can view accrual schedules but cannot prepare one. Preparing needs the finance.write permission."
+                .to_owned(),
+        )
+    }
+}
+
+fn accrual_same_user(current: Option<&str>, who: &str) -> bool {
+    matches!(current, Some(user) if !user.is_empty() && !who.trim().is_empty() && user == who)
+}
+
+fn accrual_different_user(current: Option<&str>, who: &str) -> bool {
+    matches!(current, Some(user) if !user.trim().is_empty() && !who.trim().is_empty() && user != who)
+}
+
+fn accrual_version(version: i64) -> Option<i64> {
+    if (1..=9_007_199_254_740_990).contains(&version) {
+        Some(version)
+    } else {
+        None
+    }
+}
+
+pub fn accrual_approve_basis(schedule: &AccrualSchedule, current_user_id: Option<&str>) -> Option<i64> {
+    if schedule.status != "draft" {
+        return None;
+    }
+    if !accrual_different_user(current_user_id, &schedule.created_by) {
+        return None;
+    }
+    accrual_version(schedule.version)
+}
+
+pub fn can_approve_accrual(schedule: &AccrualSchedule, workspace: &AccrualWorkspace) -> bool {
+    accrual_approve_basis(schedule, workspace.current_user_id.as_deref()).is_some()
+        && workspace.access.can_approve()
+}
+
+pub fn accrual_approve_note(schedule: &AccrualSchedule, workspace: &AccrualWorkspace) -> Option<String> {
+    if can_approve_accrual(schedule, workspace) {
+        None
+    } else if schedule.status == "active" {
+        Some("This accrual schedule is already active.".to_owned())
+    } else if schedule.status == "cancelled" {
+        Some("This accrual schedule was cancelled and is closed.".to_owned())
+    } else if schedule.status == "completed" {
+        Some("This accrual schedule is completed and is closed.".to_owned())
+    } else if schedule.status == "draft"
+        && accrual_same_user(workspace.current_user_id.as_deref(), &schedule.created_by)
+    {
+        Some(
+            "Only a reviewer other than the schedule creator can approve this schedule. The server refuses self-approval."
+                .to_owned(),
+        )
+    } else if schedule.status == "draft" && !workspace.access.can_approve() {
+        Some(
+            "Your role can view this accrual schedule but cannot approve it. Approving needs the finance.write and finance.approve permissions."
+                .to_owned(),
+        )
+    } else if schedule.status == "draft" {
+        Some("Only a draft accrual schedule with a recorded version can be approved here.".to_owned())
+    } else {
+        Some("Only draft accrual schedules can be approved here.".to_owned())
+    }
+}
+
+pub fn accrual_cancel_basis(schedule: &AccrualSchedule) -> Option<i64> {
+    if !matches!(schedule.status.as_str(), "draft" | "active") {
+        return None;
+    }
+    accrual_version(schedule.version)
+}
+
+pub fn can_cancel_accrual(schedule: &AccrualSchedule, workspace: &AccrualWorkspace) -> bool {
+    accrual_cancel_basis(schedule).is_some() && workspace.access.can_write()
+}
+
+pub fn accrual_cancel_note(schedule: &AccrualSchedule, workspace: &AccrualWorkspace) -> Option<String> {
+    if can_cancel_accrual(schedule, workspace) {
+        None
+    } else if schedule.status == "cancelled" {
+        Some("This accrual schedule was already cancelled.".to_owned())
+    } else if schedule.status == "completed" {
+        Some("This accrual schedule is completed and cannot be cancelled.".to_owned())
+    } else if matches!(schedule.status.as_str(), "draft" | "active") && !workspace.access.can_write() {
+        Some(
+            "Your role can view this accrual schedule but cannot cancel it. Cancelling needs the finance.write permission."
+                .to_owned(),
+        )
+    } else if matches!(schedule.status.as_str(), "draft" | "active") {
+        Some("Only a draft or active accrual schedule with a recorded version can be cancelled here.".to_owned())
+    } else {
+        Some("Only draft or active accrual schedules can be cancelled here.".to_owned())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccrualDecisionDraft {
+    pub schedule_id: String,
+    pub expected_version: i64,
+    pub approve: bool,
+    pub reason: String,
+    pub description: String,
+}
+
+pub fn build_accrual_decision(
+    schedule: &AccrualSchedule,
+    workspace: &AccrualWorkspace,
+    approve: bool,
+    reason: &str,
+) -> Result<AccrualDecisionDraft, String> {
+    let version = if approve {
+        if !can_approve_accrual(schedule, workspace) {
+            return Err(accrual_approve_note(schedule, workspace)
+                .unwrap_or_else(|| "Refresh the accrual schedule, then decide it again.".to_owned()));
+        }
+        accrual_approve_basis(schedule, workspace.current_user_id.as_deref())
+    } else {
+        if !can_cancel_accrual(schedule, workspace) {
+            return Err(accrual_cancel_note(schedule, workspace)
+                .unwrap_or_else(|| "Refresh the accrual schedule, then decide it again.".to_owned()));
+        }
+        accrual_cancel_basis(schedule)
+    }
+    .ok_or_else(|| "Refresh the accrual schedule, then decide it again.".to_owned())?;
+    validate_accrual_decision(version, reason)?;
+    Ok(AccrualDecisionDraft {
+        schedule_id: schedule.id.clone(),
+        expected_version: version,
+        approve,
+        reason: reason.trim().to_owned(),
+        description: schedule.description.clone(),
+    })
+}
+
+pub fn accrual_decision_notice(decided: &DecidedAccrual, draft: &AccrualDecisionDraft) -> String {
+    format!(
+        "Accrual schedule {} {} — server confirms status {} (version {}).",
+        draft.description,
+        if draft.approve { "approved" } else { "cancelled" },
+        decided.status,
+        decided.version
+    )
+}
+
+pub fn confirm_accrual_decision(
+    decided: &DecidedAccrual,
+    draft: &AccrualDecisionDraft,
+    found: &AccrualWorkspace,
+) -> Result<(), String> {
+    if decided.id != draft.schedule_id {
+        return Err("Confirmation mismatch: the confirmed decision is for a different accrual schedule.".into());
+    }
+    let Some(item) = found.schedules.iter().find(|item| item.id == draft.schedule_id) else {
+        return Err("Confirmation mismatch: the accrual schedule was not found on re-read.".into());
+    };
+    if item.status != decided.status {
+        return Err("Confirmation mismatch: the accrual schedule status differs.".into());
+    }
+    if item.version != decided.version {
+        return Err("Confirmation mismatch: the accrual schedule version differs.".into());
+    }
+    Ok(())
+}
+
+pub fn can_prepare_accrual(schedule: &AccrualSchedule, workspace: &AccrualWorkspace) -> bool {
+    schedule.status == "active"
+        && workspace.access.can_write()
+        && !workspace
+            .runs
+            .iter()
+            .any(|run| run.schedule_id == schedule.id && run.status == "prepared")
+}
+
+pub fn accrual_prepare_note(schedule: &AccrualSchedule, workspace: &AccrualWorkspace) -> Option<String> {
+    if can_prepare_accrual(schedule, workspace) {
+        None
+    } else if schedule.status == "draft" {
+        Some("Approve this accrual schedule before preparing its next period run.".to_owned())
+    } else if schedule.status == "cancelled" {
+        Some("This accrual schedule was cancelled and cannot prepare a run.".to_owned())
+    } else if schedule.status == "completed" {
+        Some("This accrual schedule is completed and has no period left to prepare.".to_owned())
+    } else if schedule.status == "active"
+        && workspace
+            .runs
+            .iter()
+            .any(|run| run.schedule_id == schedule.id && run.status == "prepared")
+    {
+        Some(
+            "A prepared run already exists for this schedule. Post or reject that run before preparing another."
+                .to_owned(),
+        )
+    } else if schedule.status == "active" && !workspace.access.can_write() {
+        Some(
+            "Your role can view this accrual schedule but cannot prepare a run. Preparing needs the finance.write permission."
+                .to_owned(),
+        )
+    } else {
+        Some("Only an active accrual schedule can prepare its next period run here.".to_owned())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccrualPrepareDraft {
+    pub schedule_id: String,
+    pub description: String,
+}
+
+pub fn build_accrual_prepare(
+    schedule: &AccrualSchedule,
+    workspace: &AccrualWorkspace,
+) -> Result<AccrualPrepareDraft, String> {
+    if !can_prepare_accrual(schedule, workspace) {
+        return Err(accrual_prepare_note(schedule, workspace)
+            .unwrap_or_else(|| "Refresh the accrual schedule, then prepare its run again.".to_owned()));
+    }
+    Ok(AccrualPrepareDraft {
+        schedule_id: schedule.id.clone(),
+        description: schedule.description.clone(),
+    })
+}
+
+pub fn accrual_prepare_notice(prepared: &PreparedAccrualRun, draft: &AccrualPrepareDraft) -> String {
+    format!(
+        "Accrual run for {} prepared — server confirms status {} (version {}), period {} to {}, amount {}.",
+        draft.description,
+        prepared.status,
+        prepared.version,
+        prepared.period_start,
+        prepared.period_end,
+        money(prepared.amount_minor, "")
+    )
+}
+
+pub fn confirm_accrual_prepare(
+    prepared: &PreparedAccrualRun,
+    draft: &AccrualPrepareDraft,
+    found: &AccrualWorkspace,
+) -> Result<(), String> {
+    if prepared.schedule_id != draft.schedule_id {
+        return Err("Confirmation mismatch: the prepared run is for a different accrual schedule.".into());
+    }
+    let Some(item) = found.runs.iter().find(|item| item.id == prepared.id) else {
+        return Err("Confirmation mismatch: the accrual run was not found on re-read.".into());
+    };
+    if item.schedule_id != prepared.schedule_id
+        || item.status != prepared.status
+        || item.version != prepared.version
+        || item.journal_id != prepared.journal_id
+        || item.period_start != prepared.period_start
+        || item.period_end != prepared.period_end
+        || item.amount_minor != prepared.amount_minor
+    {
+        return Err("Confirmation mismatch: the accrual run differs.".into());
+    }
+    Ok(())
+}
+
+pub fn accrual_post_basis(run: &AccrualRun, workspace: &AccrualWorkspace) -> Option<i64> {
+    if run.status != "prepared" {
+        return None;
+    }
+    if !accrual_different_user(workspace.current_user_id.as_deref(), &run.prepared_by) {
+        return None;
+    }
+    let schedule = workspace.schedules.iter().find(|item| item.id == run.schedule_id)?;
+    if schedule.status != "active" || schedule.version != run.schedule_version {
+        return None;
+    }
+    accrual_version(run.version)
+}
+
+pub fn can_post_accrual(run: &AccrualRun, workspace: &AccrualWorkspace) -> bool {
+    accrual_post_basis(run, workspace).is_some() && workspace.access.can_approve()
+}
+
+pub fn accrual_post_note(run: &AccrualRun, workspace: &AccrualWorkspace) -> Option<String> {
+    if can_post_accrual(run, workspace) {
+        None
+    } else if run.status == "posted" {
+        Some("This accrual run is already posted.".to_owned())
+    } else if run.status == "rejected" {
+        Some("This accrual run was rejected and is closed.".to_owned())
+    } else if run.status == "prepared"
+        && accrual_same_user(workspace.current_user_id.as_deref(), &run.prepared_by)
+    {
+        Some(
+            "Only a reviewer other than the run preparer can post this accrual run. The server refuses self-posting."
+                .to_owned(),
+        )
+    } else if run.status == "prepared" && !workspace.access.can_approve() {
+        Some(
+            "Your role can view this accrual run but cannot post it. Posting needs the finance.write and finance.approve permissions."
+                .to_owned(),
+        )
+    } else if run.status == "prepared" {
+        Some(
+            "Only a prepared accrual run on an unchanged active schedule, with a recorded version, can be posted here. Refresh the accruals, then post it again."
+                .to_owned(),
+        )
+    } else {
+        Some("Only prepared accrual runs can be posted here.".to_owned())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccrualPostDraft {
+    pub run_id: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub description: String,
+    pub period_start: String,
+    pub period_end: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub journal_id: String,
+}
+
+pub fn build_accrual_post(
+    run: &AccrualRun,
+    workspace: &AccrualWorkspace,
+    reason: &str,
+) -> Result<AccrualPostDraft, String> {
+    if !can_post_accrual(run, workspace) {
+        return Err(accrual_post_note(run, workspace)
+            .unwrap_or_else(|| "Refresh the accrual run, then post it again.".to_owned()));
+    }
+    let version = accrual_post_basis(run, workspace)
+        .ok_or_else(|| "Refresh the accrual run, then post it again.".to_owned())?;
+    validate_accrual_decision(version, reason)?;
+    Ok(AccrualPostDraft {
+        run_id: run.id.clone(),
+        expected_version: version,
+        reason: reason.trim().to_owned(),
+        description: run.description.clone(),
+        period_start: run.period_start.clone(),
+        period_end: run.period_end.clone(),
+        amount_minor: run.amount_minor,
+        currency: run.currency.clone(),
+        journal_id: run.journal_id.clone(),
+    })
+}
+
+pub fn accrual_post_notice(posted: &PostedAccrualRun, draft: &AccrualPostDraft) -> String {
+    format!(
+        "Accrual run {} ({}) posted — server confirms status {} (version {}), journal {}.",
+        draft.period_start, draft.description, posted.status, posted.version, posted.journal_id
+    )
+}
+
+pub fn confirm_accrual_post(
+    posted: &PostedAccrualRun,
+    draft: &AccrualPostDraft,
+    found: &AccrualWorkspace,
+) -> Result<(), String> {
+    if posted.id != draft.run_id {
+        return Err("Confirmation mismatch: the confirmed post is for a different accrual run.".into());
+    }
+    let Some(item) = found.runs.iter().find(|item| item.id == draft.run_id) else {
+        return Err("Confirmation mismatch: the accrual run was not found on re-read.".into());
+    };
+    if item.status != posted.status || item.version != posted.version || item.journal_id != posted.journal_id {
+        return Err("Confirmation mismatch: the accrual run differs.".into());
+    }
+    if item.period_start != draft.period_start || item.amount_minor != draft.amount_minor {
+        return Err("Confirmation mismatch: the accrual run period or amount differs.".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccrualCreateDraft {
+    pub input: AccrualScheduleInput,
+}
+
+pub fn build_accrual_create(
+    access: &Access,
+    debit_account_id: &str,
+    credit_account_id: &str,
+    currency: &str,
+    total: &str,
+    start_date: &str,
+    end_date: &str,
+    frequency: &str,
+    description: &str,
+) -> Result<AccrualCreateDraft, String> {
+    if let Some(note) = accrual_write_note(access) {
+        return Err(note);
+    }
+    if debit_account_id.trim().is_empty() {
+        return Err("Choose the debit account.".into());
+    }
+    if credit_account_id.trim().is_empty() {
+        return Err("Choose the credit account.".into());
+    }
+    let input = AccrualScheduleInput {
+        description: description.trim().to_owned(),
+        debit_account_id: debit_account_id.trim().to_owned(),
+        credit_account_id: credit_account_id.trim().to_owned(),
+        currency: currency.trim().to_owned(),
+        total: total.trim().to_owned(),
+        start_date: start_date.trim().to_owned(),
+        end_date: end_date.trim().to_owned(),
+        frequency: frequency.trim().to_owned(),
+    };
+    validate_accrual_create(&input)?;
+    Ok(AccrualCreateDraft { input })
+}
+
+pub fn accrual_create_notice(created: &CreatedAccrual, draft: &AccrualCreateDraft) -> String {
+    format!(
+        "Accrual schedule {} created — server confirms status {} (version {}), {} periods.",
+        created.description, created.status, created.version, created.period_count
+    )
+}
+
+pub fn confirm_accrual_create(
+    created: &CreatedAccrual,
+    draft: &AccrualCreateDraft,
+    found: &AccrualWorkspace,
+) -> Result<(), String> {
+    let Some(item) = found.schedules.iter().find(|item| item.id == created.id) else {
+        return Err("Confirmation mismatch: the accrual schedule was not found on re-read.".into());
+    };
+    let wanted_minor = parse_minor(&draft.input.total);
+    if item.status != created.status
+        || item.version != created.version
+        || item.description != draft.input.description.trim()
+        || item.debit_account_id != draft.input.debit_account_id
+        || item.credit_account_id != draft.input.credit_account_id
+        || !item.currency.eq_ignore_ascii_case(draft.input.currency.trim())
+        || wanted_minor.is_none()
+        || Some(item.total_minor) != wanted_minor
+        || item.start_date != draft.input.start_date.trim()
+        || item.end_date != draft.input.end_date.trim()
+        || item.frequency != draft.input.frequency
+    {
+        return Err("Confirmation mismatch: the accrual schedule differs.".into());
+    }
+    Ok(())
+}
+
 fn same_person(detail: &PaymentDetail, actor: Option<&str>) -> bool {
     match (&detail.current_user_id, actor) {
         (Some(current), Some(who)) => !current.is_empty() && !who.trim().is_empty() && current == who,
+        _ => false,
+    }
+}
+
+fn different_person(detail: &PaymentDetail, actor: Option<&str>) -> bool {
+    match (&detail.current_user_id, actor) {
+        (Some(current), Some(who)) => {
+            !current.trim().is_empty() && !who.trim().is_empty() && current != who
+        }
         _ => false,
     }
 }
@@ -1419,7 +2876,7 @@ pub fn pay_approve_basis(detail: &PaymentDetail) -> Option<i64> {
     if !matches!(detail.payment.status.as_str(), "draft" | "in_review") {
         return None;
     }
-    if same_person(detail, Some(&detail.created_by)) {
+    if !different_person(detail, Some(&detail.created_by)) {
         return None;
     }
     let version = detail.version;
@@ -1465,8 +2922,8 @@ pub fn pay_release_basis(detail: &PaymentDetail) -> Option<i64> {
     if detail.payment.status != "approved" {
         return None;
     }
-    if same_person(detail, Some(&detail.created_by))
-        || same_person(detail, detail.approved_by.as_deref())
+    if !different_person(detail, Some(&detail.created_by))
+        || !different_person(detail, detail.approved_by.as_deref())
     {
         return None;
     }
@@ -3575,6 +5032,7 @@ fn JournalReversalForm(
                     a.key.clone(),
                     p.reverse_journal(
                         &a.input.journal_id,
+                        a.input.expected_version,
                         &a.input.period_id,
                         &a.input.entry_date,
                         a.input.memo.as_deref().unwrap_or(""),
@@ -6516,6 +7974,4489 @@ pub fn PaymentRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedBookCreate {
+    input: BookPrepareDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BookCreateAttempt {
+    key: String,
+    input: BookPrepareDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BookCreateReceipt {
+    prepared: PreparedBookRule,
+    input: BookPrepareDraft,
+}
+
+fn held_book_create_uncertain(
+    held: Option<&PreparedBookCreate>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_book_create_line(held: &PreparedBookCreate) -> String {
+    format!(
+        "Result unknown: this book rule may already have been prepared ({} → {}). Try again resends exactly this preparation under the same reference, so it cannot prepare twice. Terms are locked until this resolves — check the books list, or reload, to see whether it landed before changing anything.",
+        held.input.primary_name, held.input.secondary_name
+    )
+}
+
+fn seed_book_rows(
+    workspace: &BookWorkspace,
+    primary_chart_id: &str,
+    secondary_chart_id: &str,
+) -> Vec<(String, String)> {
+    let primaries: Vec<&str> = workspace
+        .accounts
+        .iter()
+        .filter(|account| account.chart_id == primary_chart_id)
+        .map(|account| account.id.as_str())
+        .collect();
+    let secondaries: Vec<&str> = workspace
+        .accounts
+        .iter()
+        .filter(|account| account.chart_id == secondary_chart_id)
+        .map(|account| account.id.as_str())
+        .collect();
+    let mut rows: Vec<(String, String)> = primaries
+        .iter()
+        .zip(secondaries.iter())
+        .take(2)
+        .map(|(p, s)| ((*p).to_owned(), (*s).to_owned()))
+        .collect();
+    while rows.len() < 2 {
+        rows.push((String::new(), String::new()));
+    }
+    rows
+}
+
+#[allow(non_snake_case)]
+fn BookPrepareView(
+    port: Arc<dyn FinancePort>,
+    workspace: BookWorkspace,
+    done: Callback<()>,
+) -> Element {
+    if workspace.access.can_write() {
+        BookPrepareForm(port, workspace, done)
+    } else {
+        match book_write_note(&workspace.access) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn BookPrepareForm(
+    port: Arc<dyn FinancePort>,
+    workspace: BookWorkspace,
+    done: Callback<()>,
+) -> Element {
+    let seed_primary = workspace
+        .charts
+        .first()
+        .map(|chart| chart.id.clone())
+        .unwrap_or_default();
+    let seed_secondary = workspace
+        .charts
+        .get(1)
+        .map(|chart| chart.id.clone())
+        .unwrap_or_else(|| seed_primary.clone());
+    let seed_period = workspace
+        .periods
+        .first()
+        .map(|period| period.id.clone())
+        .unwrap_or_default();
+    let seed_rows = seed_book_rows(&workspace, &seed_primary, &seed_secondary);
+    let mut primary_sel = use_signal(|| seed_primary);
+    let mut secondary_sel = use_signal(|| seed_secondary);
+    let mut period_sel = use_signal(|| seed_period);
+    let mut date_in = use_signal(String::new);
+    let mut reason_in = use_signal(String::new);
+    let mut rows_sig = use_signal(|| seed_rows);
+    let mut prepared = use_signal(|| None::<PreparedBookCreate>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<BookCreateAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<BookCreateReceipt>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.create_book_rule(&a.input.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(created) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(BookCreateReceipt {
+                    prepared: created,
+                    input: current.input.clone(),
+                }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_book_workspace().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let workspace_prepare = workspace.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_book_create_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_book_create_line(held_item)));
+            }
+            return;
+        }
+        match build_book_prepare(
+            &workspace_prepare,
+            &primary_sel.read().clone(),
+            &secondary_sel.read().clone(),
+            &date_in.read().clone(),
+            &period_sel.read().clone(),
+            &reason_in.read().clone(),
+            &rows_sig.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| book_prepare_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedBookCreate { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(BookCreateAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let workspace_reseed = workspace.clone();
+    let reseed_rows = Callback::new(move |_: ()| {
+        rows_sig.set(seed_book_rows(
+            &workspace_reseed,
+            &primary_sel.read().clone(),
+            &secondary_sel.read().clone(),
+        ));
+    });
+    let primary_now = primary_sel.read().clone();
+    let secondary_now = secondary_sel.read().clone();
+    let period_now = period_sel.read().clone();
+    let date_now = date_in.read().clone();
+    let reason_now = reason_in.read().clone();
+    let rows_now = rows_sig.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_book_create_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    let primary_accounts: Vec<&str> = workspace
+        .accounts
+        .iter()
+        .filter(|account| account.chart_id == primary_now)
+        .map(|account| account.id.as_str())
+        .collect();
+    let secondary_accounts: Vec<&str> = workspace
+        .accounts
+        .iter()
+        .filter(|account| account.chart_id == secondary_now)
+        .map(|account| account.id.as_str())
+        .collect();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Prepare a book rule" }
+            p { class: "fin-muted", "Preparing drafts a rule that projects the primary book into a secondary book from the opening period. It requires finance.write — the server re-checks it and refuses unbalanced or changed openings. A reviewer with finance.approve decides the draft afterwards." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This book rule was prepared below. It appears in the list above as a draft." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-book-primary", "Primary book" }
+                select {
+                    id: "fin-book-primary",
+                    class: "fin-select",
+                    value: "{primary_now}",
+                    disabled: busy || locked,
+                    onchange: move |event| {
+                        primary_sel.set(event.value());
+                        reseed_rows.call(());
+                        reset_prepared.call(());
+                    },
+                    option { value: "", "Choose a chart" }
+                    for chart in workspace.charts.clone() {
+                        option { key: "p-{chart.id}", value: "{chart.id}", "{chart.name} · {chart.base_currency}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-book-secondary", "Secondary book" }
+                select {
+                    id: "fin-book-secondary",
+                    class: "fin-select",
+                    value: "{secondary_now}",
+                    disabled: busy || locked,
+                    onchange: move |event| {
+                        secondary_sel.set(event.value());
+                        reseed_rows.call(());
+                        reset_prepared.call(());
+                    },
+                    option { value: "", "Choose a chart" }
+                    for chart in workspace.charts.clone() {
+                        option { key: "s-{chart.id}", value: "{chart.id}", "{chart.name} · {chart.base_currency}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-book-date", "Effective date" }
+                input {
+                    id: "fin-book-date",
+                    class: "fin-input",
+                    value: "{date_now}",
+                    placeholder: "YYYY-MM-DD",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        date_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-book-period", "Opening period" }
+                select {
+                    id: "fin-book-period",
+                    class: "fin-select",
+                    value: "{period_now}",
+                    disabled: busy || locked,
+                    onchange: move |event| {
+                        period_sel.set(event.value());
+                        reset_prepared.call(());
+                    },
+                    option { value: "", "Choose a period" }
+                    for period in workspace.periods.clone() {
+                        option { key: "{period.id}", value: "{period.id}", "{period.name} · {period.start_date} to {period.end_date}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-book-reason", "Reason" }
+                input {
+                    id: "fin-book-reason",
+                    class: "fin-input",
+                    value: "{reason_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        reason_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                p { class: "fin-label", "Account mappings" }
+                for (index, row) in rows_now.iter().enumerate() {
+                    div { class: "fin-fields",
+                        div { class: "fin-field",
+                            label { class: "fin-label", r#for: "fin-book-map-p-{index}", "Primary account" }
+                            select {
+                                id: "fin-book-map-p-{index}",
+                                class: "fin-select",
+                                value: "{row.0}",
+                                disabled: busy || locked,
+                                onchange: move |event| {
+                                    let value = event.value();
+                                    rows_sig.write()[index].0 = value;
+                                    reset_prepared.call(());
+                                },
+                                option { value: "", "Choose an account" }
+                                for account_id in primary_accounts.clone() {
+                                    option { key: "mp-{index}-{account_id}", value: "{account_id}", "{book_account_label(&workspace, account_id)}" }
+                                }
+                            }
+                        }
+                        div { class: "fin-field",
+                            label { class: "fin-label", r#for: "fin-book-map-s-{index}", "Secondary account" }
+                            select {
+                                id: "fin-book-map-s-{index}",
+                                class: "fin-select",
+                                value: "{row.1}",
+                                disabled: busy || locked,
+                                onchange: move |event| {
+                                    let value = event.value();
+                                    rows_sig.write()[index].1 = value;
+                                    reset_prepared.call(());
+                                },
+                                option { value: "", "Choose an account" }
+                                for account_id in secondary_accounts.clone() {
+                                    option { key: "ms-{index}-{account_id}", value: "{account_id}", "{book_account_label(&workspace, account_id)}" }
+                                }
+                            }
+                        }
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: busy || locked,
+                            onclick: move |_| {
+                                rows_sig.write().remove(index);
+                                reset_prepared.call(());
+                            },
+                            "Remove mapping"
+                        }
+                    }
+                }
+                div { class: "fin-void-actions",
+                    button {
+                        class: "fin-btn fin-btn-ghost",
+                        disabled: busy || locked,
+                        onclick: move |_| {
+                            rows_sig.write().push((String::new(), String::new()));
+                            reset_prepared.call(());
+                        },
+                        "Add mapping"
+                    }
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(()),
+                            "Prepare book rule"
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending book rule…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared book rule" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Primary book" } dd { "{current.input.primary_name}" } }
+                            div { class: "fin-field", dt { "Secondary book" } dd { "{current.input.secondary_name}" } }
+                            div { class: "fin-field", dt { "Effective" } dd { "{current.input.input.effective_date}" } }
+                            div { class: "fin-field", dt { "Mappings" } dd { "{current.input.input.mappings.len()}" } }
+                            div { class: "fin-field", dt { "Reason" } dd { "{current.input.input.reason}" } }
+                        }
+                        p { class: "fin-muted", "Preparing uses the secure reference held for this draft. Editing any field discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Preparing…" } else { "Prepare book rule" }
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh books"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_book_create_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this preparation, so no book rule was created. Try again resends exactly this preparation under the same reference; editing any field discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh books"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Book rule prepared" }
+                    p { class: "fin-balance-ok", role: "status", "{book_prepare_notice(&current_receipt.prepared, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Primary book" } dd { "{current_receipt.input.primary_name}" } }
+                        div { class: "fin-field", dt { "Secondary book" } dd { "{current_receipt.input.secondary_name}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.prepared.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.prepared.version}" } }
+                        div { class: "fin-field", dt { "Opening rows" } dd { "{current_receipt.prepared.opening.len()}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the books record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The book rule was confirmed, but the books could not be re-read ({error_line(error)}). Reopen the books list before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_book_prepare(&current_receipt.prepared, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the draft book rule appears in the books list with these charts and mappings." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen the books list before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedBookDecision {
+    input: BookDecisionDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BookDecisionAttempt {
+    key: String,
+    input: BookDecisionDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BookDecisionReceipt {
+    decided: DecidedBookRule,
+    input: BookDecisionDraft,
+}
+
+fn held_book_decision_uncertain(
+    held: Option<&PreparedBookDecision>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_book_decision_line(held: &PreparedBookDecision) -> String {
+    format!(
+        "Result unknown: this book rule {} may already have applied. Try again resends exactly this {} under the same reference, so it cannot decide twice. Terms are locked until this resolves — check the books list, or reload, to see whether it landed before changing anything.",
+        if held.input.approve { "approval" } else { "rejection" },
+        if held.input.approve { "approval" } else { "rejection" },
+    )
+}
+
+#[allow(non_snake_case)]
+fn BookDecisionView(
+    port: Arc<dyn FinancePort>,
+    rule: BookRule,
+    access: Access,
+    done: Callback<()>,
+) -> Element {
+    if can_decide_book(&rule, &access) {
+        BookDecisionForm(port, rule, access, done)
+    } else {
+        match book_decide_note(&rule, &access) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn BookDecisionForm(
+    port: Arc<dyn FinancePort>,
+    rule: BookRule,
+    access: Access,
+    done: Callback<()>,
+) -> Element {
+    let rule_id = rule.id.clone();
+    let heading = format!("{} → {}", rule.primary_name, rule.secondary_name);
+    let version = rule.version;
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedBookDecision>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<BookDecisionAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<BookDecisionReceipt>);
+    let decide_port = port.clone();
+    let decide_res = use_resource(move || {
+        let p = decide_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    if a.input.approve {
+                        p.approve_book_rule(&a.input.rule_id, a.input.expected_version, &a.input.reason, &a.key).await
+                    } else {
+                        p.reject_book_rule(&a.input.rule_id, a.input.expected_version, &a.input.reason, &a.key).await
+                    },
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*decide_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(decided) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(BookDecisionReceipt {
+                    decided,
+                    input: current.input.clone(),
+                }));
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_book_workspace().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let rule_prepare = rule.clone();
+    let access_prepare = access.clone();
+    let prepare_cb = Callback::new(move |approve: bool| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_book_decision_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_book_decision_line(held_item)));
+            }
+            return;
+        }
+        match build_book_decision(&rule_prepare, &access_prepare, approve, &reason_in.read().clone()) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| book_decision_key(approve, &nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedBookDecision { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(BookDecisionAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let reason_now = reason_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_book_decision_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Decide this book rule" }
+            p { class: "fin-muted", "Deciding applies to book rule {heading} (version {version}). It requires finance.write and finance.approve — the server re-checks both and refuses if the rule changed since it was loaded." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This book rule was decided below. Reopen it to see its current record." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-book-decision-reason", "Decision reason" }
+                input {
+                    id: "fin-book-decision-reason",
+                    class: "fin-input",
+                    value: "{reason_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        reason_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(true),
+                            "Prepare approval"
+                        }
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(false),
+                            "Prepare rejection"
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending decision request…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared decision" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Book rule" } dd { "{current.input.primary_name} → {current.input.secondary_name}" } }
+                            div { class: "fin-field", dt { "Decision" } dd { if current.input.approve { "Approve" } else { "Reject" } } }
+                            div { class: "fin-field", dt { "Reason" } dd { "{current.input.reason}" } }
+                            div { class: "fin-field", dt { "Current version" } dd { "{current.input.expected_version}" } }
+                        }
+                        p { class: "fin-muted", "Deciding uses the secure reference held for this prepared decision. Editing the reason discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Deciding…" } else if current.input.approve { "Approve book rule" } else { "Reject book rule" }
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh book rule"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_book_decision_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this decision, so the book rule is unchanged. Try again resends exactly this decision under the same reference; editing the reason discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh book rule"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Decision confirmed" }
+                    p { class: "fin-balance-ok", role: "status", "{book_decision_notice(&current_receipt.decided, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Book rule" } dd { "{heading}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.decided.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.decided.version}" } }
+                        div { class: "fin-field", dt { "Reason" } dd { "{current_receipt.input.reason}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the books record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The decision was confirmed, but the books could not be re-read ({error_line(error)}). Reopen this book rule before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_book_decision(&current_receipt.decided, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the book rule record carries this decision." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen this book rule before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                    p { class: "fin-muted", "Book rule {rule_id} decided." }
+                }
+            }
+        }
+    }
+}
+
+fn book_rule_detail(workspace: &BookWorkspace, rule: &BookRule) -> Element {
+    let mappings = mappings_for(workspace, &rule.id);
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Primary book" } dd { "{rule.primary_name}" } }
+            div { class: "fin-field", dt { "Secondary book" } dd { "{rule.secondary_name}" } }
+            div { class: "fin-field", dt { "Effective" } dd { "{rule.effective_date}" } }
+            div { class: "fin-field", dt { "Status" } dd { "{rule.status}" } }
+            div { class: "fin-field", dt { "Version" } dd { "{rule.version}" } }
+        }
+        if mappings.is_empty() {
+            p { class: "fin-muted", "No account mappings yet." }
+        } else {
+            div { class: "fin-lines-wrap",
+                table { class: "fin-lines",
+                    thead { tr {
+                        th { "Primary account" }
+                        th { "Secondary account" }
+                    } }
+                    tbody {
+                        for mapping in mappings {
+                            tr { key: "{mapping.primary_account_id}-{mapping.secondary_account_id}",
+                                td { "{book_account_label(workspace, &mapping.primary_account_id)}" }
+                                td { "{book_account_label(workspace, &mapping.secondary_account_id)}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BookMappings(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_book_workspace().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let got = workspace.read();
+    let (rows, data, error) = match view((*got).as_ref()) {
+        View::Ready(book) => (book_rows(book), Some(book.clone()), None),
+        View::Fail(err) => (Vec::new(), None, Some(err.clone())),
+        View::Wait => (Vec::new(), None, None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+    });
+    let done = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Books", &holding_slug)}
+            section { class: "fin-card", aria_label: "Books",
+                h2 { class: "fin-h2", "Books" }
+                if waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(err) = &error {
+                    {fail_block(err, retry)}
+                }
+                if let Some(book) = &data {
+                    p { class: "fin-muted", "{book_summary(book)}" }
+                }
+                if !waiting && error.is_none() && rows.is_empty() {
+                    div { class: "fin-empty",
+                        p { class: "fin-empty-title", "No secondary books yet" }
+                        p { class: "fin-muted", "Book rules that project the primary book into a secondary book will appear here." }
+                    }
+                }
+                div { class: "fin-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "fin-row fin-row-active" } else { "fin-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "fin-row-title", "{row.title}" }
+                                span { class: "fin-row-sub", "{row.sub}" }
+                            }
+                            span { class: "fin-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "fin-card", aria_label: "Book rule",
+                    match &data {
+                        Some(book) => {
+                            let rule = book.rules.iter().find(|item| &item.id == id);
+                            rsx! {
+                                match rule {
+                                    Some(found) => rsx! {
+                                        h2 { class: "fin-h2", "Book rule {found.primary_name} → {found.secondary_name}" }
+                                        div { {book_rule_detail(book, found)} }
+                                        {BookDecisionView(port.clone(), found.clone(), book.access.clone(), done)}
+                                    },
+                                    None => not_found("Book rule not found"),
+                                }
+                            }
+                        }
+                        None => rsx! {
+                            if error.is_none() && !waiting {
+                                {not_found("Book rule not found")}
+                            }
+                        },
+                    }
+                }
+            }
+            if let Some(book) = &data {
+                section { class: "fin-card", aria_label: "New book rule",
+                    h2 { class: "fin-h2", "New book rule" }
+                    {BookPrepareView(port.clone(), book.clone(), done)}
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedDueSchedule {
+    input: DueScheduleDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DueScheduleAttempt {
+    key: String,
+    input: DueScheduleDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DueScheduleReceipt {
+    scheduled: ScheduledDueDraft,
+    input: DueScheduleDraft,
+}
+
+fn held_due_schedule_uncertain(
+    held: Option<&PreparedDueSchedule>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_due_schedule_line(held: &PreparedDueSchedule) -> String {
+    format!(
+        "Result unknown: this due draft may already have been scheduled ({} run {}). Try again resends exactly this schedule under the same reference, so it cannot schedule twice. Terms are locked until this resolves — check the due drafts list, or reload, to see whether it landed before changing anything.",
+        held.input.kind_label, held.input.input.run_on
+    )
+}
+
+#[allow(non_snake_case)]
+fn DueScheduleView(port: Arc<dyn FinancePort>, access: Access, done: Callback<()>) -> Element {
+    if access.can_write() {
+        DueScheduleForm(port, access, done)
+    } else {
+        match due_write_note(&access) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn DueScheduleForm(port: Arc<dyn FinancePort>, access: Access, done: Callback<()>) -> Element {
+    let mut kind_sel = use_signal(|| "billing".to_owned());
+    let mut source_in = use_signal(String::new);
+    let mut run_in = use_signal(String::new);
+    let mut reason_in = use_signal(String::new);
+    let mut input_in = use_signal(|| "{}".to_owned());
+    let mut prepared = use_signal(|| None::<PreparedDueSchedule>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<DueScheduleAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<DueScheduleReceipt>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.schedule_due_draft(&a.input.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(scheduled) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(DueScheduleReceipt {
+                    scheduled,
+                    input: current.input.clone(),
+                }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.list_due_drafts().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let access_prepare = access.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_due_schedule_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_due_schedule_line(held_item)));
+            }
+            return;
+        }
+        match build_due_schedule(
+            &access_prepare,
+            &kind_sel.read().clone(),
+            &source_in.read().clone(),
+            &run_in.read().clone(),
+            &input_in.read().clone(),
+            &reason_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| due_schedule_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedDueSchedule { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(DueScheduleAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let kind_now = kind_sel.read().clone();
+    let source_now = source_in.read().clone();
+    let run_now = run_in.read().clone();
+    let reason_now = reason_in.read().clone();
+    let input_now = input_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_due_schedule_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Schedule a due draft" }
+            p { class: "fin-muted", "Scheduling plans one Company draft from the current active source edition. It requires finance.write — the server re-checks it and refuses changed or inactive sources. A reviewer decides retry or cancel on the pending draft afterwards." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This due draft was scheduled below. It appears in the list above as scheduled." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-due-kind", "Draft workflow" }
+                select {
+                    id: "fin-due-kind",
+                    class: "fin-select",
+                    value: "{kind_now}",
+                    disabled: busy || locked,
+                    onchange: move |event| {
+                        kind_sel.set(event.value());
+                        reset_prepared.call(());
+                    },
+                    for (value, label) in DUE_KINDS {
+                        option { key: "{value}", value: "{value}", "{label}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-due-source", "Source edition id" }
+                input {
+                    id: "fin-due-source",
+                    class: "fin-input",
+                    value: "{source_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        source_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-due-run", "Run date" }
+                input {
+                    id: "fin-due-run",
+                    class: "fin-input",
+                    value: "{run_now}",
+                    placeholder: "YYYY-MM-DD",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        run_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-due-reason", "Reason" }
+                input {
+                    id: "fin-due-reason",
+                    class: "fin-input",
+                    value: "{reason_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        reason_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-due-input", "Draft input (JSON object)" }
+                input {
+                    id: "fin-due-input",
+                    class: "fin-input",
+                    value: "{input_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        input_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(()),
+                            "Prepare due draft"
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending due draft schedule…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared due draft" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Draft workflow" } dd { "{current.input.kind_label}" } }
+                            div { class: "fin-field", dt { "Source" } dd { "{current.input.input.source_id}" } }
+                            div { class: "fin-field", dt { "Run date" } dd { "{current.input.input.run_on}" } }
+                            div { class: "fin-field", dt { "Reason" } dd { "{current.input.input.reason}" } }
+                            div { class: "fin-field", dt { "Draft input" } dd { "{current.input.input.input_json}" } }
+                        }
+                        p { class: "fin-muted", "Scheduling uses the secure reference held for this draft. Editing any field discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Scheduling…" } else { "Schedule due draft" }
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh due drafts"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_due_schedule_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this schedule, so no due draft was created. Try again resends exactly this schedule under the same reference; editing any field discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh due drafts"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Due draft scheduled" }
+                    p { class: "fin-balance-ok", role: "status", "{due_schedule_notice(&current_receipt.scheduled, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Draft workflow" } dd { "{current_receipt.input.kind_label}" } }
+                        div { class: "fin-field", dt { "Source" } dd { "{current_receipt.input.input.source_id}" } }
+                        div { class: "fin-field", dt { "Run date" } dd { "{current_receipt.input.input.run_on}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.scheduled.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.scheduled.version}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the due drafts record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The due draft was confirmed, but the due drafts could not be re-read ({error_line(error)}). Reopen the due drafts list before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_due_schedule(&current_receipt.scheduled, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the scheduled due draft appears in the due drafts list with this source and run date." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen the due drafts list before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedDueDecision {
+    input: DueDecisionDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DueDecisionAttempt {
+    key: String,
+    input: DueDecisionDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DueDecisionReceipt {
+    decided: DecidedDueDraft,
+    input: DueDecisionDraft,
+}
+
+fn held_due_decision_uncertain(
+    held: Option<&PreparedDueDecision>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_due_decision_line(held: &PreparedDueDecision) -> String {
+    format!(
+        "Result unknown: this due draft {} may already have applied. Try again resends exactly this {} under the same reference, so it cannot decide twice. Terms are locked until this resolves — check the due drafts list, or reload, to see whether it landed before changing anything.",
+        if held.input.retry { "retry" } else { "cancellation" },
+        if held.input.retry { "retry" } else { "cancellation" },
+    )
+}
+
+#[allow(non_snake_case)]
+fn DueDecisionView(
+    port: Arc<dyn FinancePort>,
+    draft: DueDraft,
+    access: Access,
+    done: Callback<()>,
+) -> Element {
+    if can_decide_due(&draft, &access) {
+        DueDecisionForm(port, draft, access, done)
+    } else {
+        match due_decide_note(&draft, &access) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn DueDecisionForm(
+    port: Arc<dyn FinancePort>,
+    draft: DueDraft,
+    access: Access,
+    done: Callback<()>,
+) -> Element {
+    let draft_id = draft.id.clone();
+    let heading = format!("{} run {}", due_kind_label(&draft.kind), draft.run_on);
+    let version = draft.version;
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedDueDecision>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<DueDecisionAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<DueDecisionReceipt>);
+    let decide_port = port.clone();
+    let decide_res = use_resource(move || {
+        let p = decide_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    if a.input.retry {
+                        p.retry_due_draft(&a.input.draft_id, a.input.expected_version, &a.input.reason, &a.key).await
+                    } else {
+                        p.cancel_due_draft(&a.input.draft_id, a.input.expected_version, &a.input.reason, &a.key).await
+                    },
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*decide_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(decided) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(DueDecisionReceipt {
+                    decided,
+                    input: current.input.clone(),
+                }));
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.list_due_drafts().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let draft_prepare = draft.clone();
+    let access_prepare = access.clone();
+    let prepare_cb = Callback::new(move |retry: bool| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_due_decision_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_due_decision_line(held_item)));
+            }
+            return;
+        }
+        match build_due_decision(&draft_prepare, &access_prepare, retry, &reason_in.read().clone()) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| due_decision_key(retry, &nonce))
+                {
+                    Some(key) => {
+                        prepared.set(Some(PreparedDueDecision { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(DueDecisionAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let reason_now = reason_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_due_decision_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Decide this due draft" }
+            p { class: "fin-muted", "Deciding applies to due draft {heading} (version {version}). It requires finance.write — the server re-checks it and refuses if the draft changed since it was loaded. Retry reopens the draft as scheduled; cancel closes it." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This due draft was decided below. Reopen it to see its current record." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-due-decision-reason", "Decision reason" }
+                input {
+                    id: "fin-due-decision-reason",
+                    class: "fin-input",
+                    value: "{reason_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        reason_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(true),
+                            "Prepare retry"
+                        }
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(false),
+                            "Prepare cancel"
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending decision request…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared decision" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Due draft" } dd { "{heading}" } }
+                            div { class: "fin-field", dt { "Decision" } dd { if current.input.retry { "Retry" } else { "Cancel" } } }
+                            div { class: "fin-field", dt { "Reason" } dd { "{current.input.reason}" } }
+                            div { class: "fin-field", dt { "Current version" } dd { "{current.input.expected_version}" } }
+                        }
+                        p { class: "fin-muted", "Deciding uses the secure reference held for this prepared decision. Editing the reason discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Deciding…" } else if current.input.retry { "Retry due draft" } else { "Cancel due draft" }
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh due draft"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_due_decision_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this decision, so the due draft is unchanged. Try again resends exactly this decision under the same reference; editing the reason discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh due draft"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Decision confirmed" }
+                    p { class: "fin-balance-ok", role: "status", "{due_decision_notice(&current_receipt.decided, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Due draft" } dd { "{heading}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.decided.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.decided.version}" } }
+                        div { class: "fin-field", dt { "Reason" } dd { "{current_receipt.input.reason}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the due drafts record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The decision was confirmed, but the due drafts could not be re-read ({error_line(error)}). Reopen this due draft before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_due_decision(&current_receipt.decided, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the due draft record carries this decision." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen this due draft before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                    p { class: "fin-muted", "Due draft {draft_id} decided." }
+                }
+            }
+        }
+    }
+}
+
+fn due_detail(draft: &DueDraft) -> Element {
+    let reason = if draft.reason.is_empty() {
+        "Not stated"
+    } else {
+        draft.reason.as_str()
+    };
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Draft workflow" } dd { "{due_kind_label(&draft.kind)}" } }
+            div { class: "fin-field", dt { "Source" } dd { "{draft.source_id}" } }
+            div { class: "fin-field", dt { "Run date" } dd { "{draft.run_on}" } }
+            div { class: "fin-field", dt { "Status" } dd { "{draft.status}" } }
+            div { class: "fin-field", dt { "Version" } dd { "{draft.version}" } }
+            div { class: "fin-field", dt { "Reason" } dd { "{reason}" } }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn DueDrafts(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let drafts = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_due_drafts().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let got = drafts.read();
+    let (rows, data, error) = match view((*got).as_ref()) {
+        View::Ready(page) => (due_rows(page), Some(page.clone()), None),
+        View::Fail(err) => (Vec::new(), None, Some(err.clone())),
+        View::Wait => (Vec::new(), None, None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = drafts;
+        r.restart();
+    });
+    let done = Callback::new(move |_: ()| {
+        let mut r = drafts;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Due drafts", &holding_slug)}
+            section { class: "fin-card", aria_label: "Due drafts",
+                h2 { class: "fin-h2", "Due drafts" }
+                if waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(err) = &error {
+                    {fail_block(err, retry)}
+                }
+                if let Some(page) = &data {
+                    p { class: "fin-muted", "{due_summary(page)}" }
+                }
+                if !waiting && error.is_none() && rows.is_empty() {
+                    div { class: "fin-empty",
+                        p { class: "fin-empty-title", "No due drafts yet" }
+                        p { class: "fin-muted", "Scheduled Finance drafts will appear here as soon as they are planned." }
+                    }
+                }
+                div { class: "fin-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "fin-row fin-row-active" } else { "fin-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "fin-row-title", "{row.title}" }
+                                span { class: "fin-row-sub", "{row.sub}" }
+                            }
+                            span { class: "fin-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "fin-card", aria_label: "Due draft",
+                    match &data {
+                        Some(page) => {
+                            let draft = page.items.iter().find(|item| &item.id == id);
+                            rsx! {
+                                match draft {
+                                    Some(found) => rsx! {
+                                        h2 { class: "fin-h2", "Due draft {due_kind_label(&found.kind)} run {found.run_on}" }
+                                        div { {due_detail(found)} }
+                                        {DueDecisionView(port.clone(), found.clone(), page.access.clone(), done)}
+                                    },
+                                    None => not_found("Due draft not found"),
+                                }
+                            }
+                        }
+                        None => rsx! {
+                            if error.is_none() && !waiting {
+                                {not_found("Due draft not found")}
+                            }
+                        },
+                    }
+                }
+            }
+            if let Some(page) = &data {
+                section { class: "fin-card", aria_label: "New due draft",
+                    h2 { class: "fin-h2", "New due draft" }
+                    {DueScheduleView(port.clone(), page.access.clone(), done)}
+                }
+            }
+        }
+    }
+}
+
+fn adjustment_detail(adjustment: &BookAdjustment) -> Element {
+    let journal = adjustment
+        .journal_id
+        .as_deref()
+        .unwrap_or("Not posted");
+    let reversal = adjustment
+        .reversal_journal_id
+        .as_deref()
+        .unwrap_or("Not reversed");
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Primary journal" } dd { "{adjustment.primary_journal_id}" } }
+            div { class: "fin-field", dt { "Chart" } dd { "{adjustment.chart_id}" } }
+            div { class: "fin-field", dt { "Source version" } dd { "{adjustment.source_version}" } }
+            div { class: "fin-field", dt { "Status" } dd { "{adjustment.status}" } }
+            div { class: "fin-field", dt { "Version" } dd { "{adjustment.version}" } }
+            div { class: "fin-field", dt { "Adjustment journal" } dd { "{journal}" } }
+            div { class: "fin-field", dt { "Reversal journal" } dd { "{reversal}" } }
+            div { class: "fin-field", dt { "Reason" } dd { "{adjustment.reason}" } }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedAdjustmentPrepare {
+    input: AdjustmentPrepareDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AdjustmentPrepareAttempt {
+    key: String,
+    input: AdjustmentPrepareDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AdjustmentPrepareReceipt {
+    prepared: PreparedBookAdjustment,
+    input: AdjustmentPrepareDraft,
+}
+
+fn held_adjustment_prepare_uncertain(
+    held: Option<&PreparedAdjustmentPrepare>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_adjustment_prepare_line(held: &PreparedAdjustmentPrepare) -> String {
+    format!(
+        "Result unknown: this book adjustment for {} may already have been prepared. Try again resends exactly this adjustment under the same reference, so it cannot prepare twice. Terms are locked until this resolves — check the book adjustments list, or reload, to see whether it landed before changing anything.",
+        held.input.input.primary_journal_id
+    )
+}
+
+fn AdjustmentPrepareView(port: Arc<dyn FinancePort>, access: Access, done: Callback<()>) -> Element {
+    if access.can_write() {
+        AdjustmentPrepareForm(port, access, done)
+    } else {
+        match adjustment_write_note(&access) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn AdjustmentPrepareForm(port: Arc<dyn FinancePort>, access: Access, done: Callback<()>) -> Element {
+    let mut chart_in = use_signal(String::new);
+    let mut period_in = use_signal(String::new);
+    let mut date_in = use_signal(String::new);
+    let mut primary_in = use_signal(String::new);
+    let mut reason_in = use_signal(String::new);
+    let mut lines_sig = use_signal(|| vec![LineForm::blank(), LineForm::blank()]);
+    let mut prepared = use_signal(|| None::<PreparedAdjustmentPrepare>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<AdjustmentPrepareAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<AdjustmentPrepareReceipt>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.create_book_adjustment(&a.input.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(prepared_adj) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(AdjustmentPrepareReceipt {
+                    prepared: prepared_adj,
+                    input: current.input.clone(),
+                }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.list_book_adjustments().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let access_prepare = access.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_adjustment_prepare_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_adjustment_prepare_line(held_item)));
+            }
+            return;
+        }
+        match build_adjustment_prepare(
+            &access_prepare,
+            &chart_in.read().clone(),
+            &period_in.read().clone(),
+            &date_in.read().clone(),
+            &primary_in.read().clone(),
+            &reason_in.read().clone(),
+            &lines_sig.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| adjustment_prepare_key(&nonce))
+                {
+                    Some(key) => {
+                        prepared.set(Some(PreparedAdjustmentPrepare { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(AdjustmentPrepareAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let add_line = Callback::new(move |_: ()| {
+        if attempt.read().is_some() || *latched_uncertain.read() {
+            return;
+        }
+        let mut rows = lines_sig.write();
+        if rows.len() < 500 {
+            rows.push(LineForm::blank());
+        }
+        drop(rows);
+        reset_prepared.call(());
+    });
+    let chart_now = chart_in.read().clone();
+    let period_now = period_in.read().clone();
+    let date_now = date_in.read().clone();
+    let primary_now = primary_in.read().clone();
+    let reason_now = reason_in.read().clone();
+    let lines_now = lines_sig.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_adjustment_prepare_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    let totals = form_totals(&lines_now);
+    let balance_text = totals
+        .map(|(debit, _)| format!("Debits and credits balance at {}.", money(debit, "")))
+        .unwrap_or_default();
+    let totals_text = totals
+        .map(|(debit, credit)| format!("Debits {} · Credits {}", money(debit, ""), money(credit, "")))
+        .unwrap_or_default();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Prepare a book adjustment" }
+            p { class: "fin-muted", "Preparing drafts secondary-book lines against one posted primary journal. It requires finance.write — the server re-checks the chart, period, source journal and accounts and refuses changed evidence. A reviewer posts or rejects the draft afterwards." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This book adjustment was prepared below. It appears in the list above as a draft." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-adj-chart", "Secondary chart id" }
+                input {
+                    id: "fin-adj-chart",
+                    class: "fin-input",
+                    value: "{chart_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        chart_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-adj-period", "Period id" }
+                input {
+                    id: "fin-adj-period",
+                    class: "fin-input",
+                    value: "{period_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        period_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-adj-date", "Entry date" }
+                input {
+                    id: "fin-adj-date",
+                    class: "fin-input",
+                    value: "{date_now}",
+                    placeholder: "YYYY-MM-DD",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        date_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-adj-primary", "Primary journal id" }
+                input {
+                    id: "fin-adj-primary",
+                    class: "fin-input",
+                    value: "{primary_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        primary_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-adj-reason", "Reason" }
+                input {
+                    id: "fin-adj-reason",
+                    class: "fin-input",
+                    value: "{reason_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        reason_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                for (index, line) in lines_now.clone().iter().enumerate() {
+                    div { class: "fin-line", key: "{index}",
+                        div { class: "fin-line-head",
+                            span { class: "fin-line-title", "Line {index + 1}" }
+                            button {
+                                class: "fin-remove",
+                                disabled: busy || locked || lines_now.len() <= 2,
+                                aria_label: "Remove line {index + 1}",
+                                onclick: move |_| {
+                                    {
+                                        let mut rows = lines_sig.write();
+                                        if index < rows.len() {
+                                            rows.remove(index);
+                                        }
+                                    }
+                                    reset_prepared.call(());
+                                },
+                                "Remove"
+                            }
+                        }
+                        label { class: "fin-label", r#for: "fin-adj-line-account-{index}", "Account id" }
+                        input {
+                            id: "fin-adj-line-account-{index}",
+                            class: "fin-input",
+                            value: "{line.account_id}",
+                            disabled: busy || locked,
+                            oninput: move |event| {
+                                {
+                                    let mut rows = lines_sig.write();
+                                    if let Some(row) = rows.get_mut(index) {
+                                        row.account_id = event.value();
+                                    }
+                                }
+                                reset_prepared.call(());
+                            },
+                        }
+                        div { class: "fin-line-grid",
+                            div {
+                                label { class: "fin-label", r#for: "fin-adj-line-desc-{index}", "Description" }
+                                input {
+                                    id: "fin-adj-line-desc-{index}",
+                                    class: "fin-input",
+                                    value: "{line.description}",
+                                    disabled: busy || locked,
+                                    oninput: move |event| {
+                                        {
+                                            let mut rows = lines_sig.write();
+                                            if let Some(row) = rows.get_mut(index) {
+                                                row.description = event.value();
+                                            }
+                                        }
+                                        reset_prepared.call(());
+                                    },
+                                }
+                            }
+                            div {
+                                label { class: "fin-label", r#for: "fin-adj-line-debit-{index}", "Debit" }
+                                input {
+                                    id: "fin-adj-line-debit-{index}",
+                                    class: "fin-input",
+                                    inputmode: "decimal",
+                                    value: "{line.debit}",
+                                    placeholder: "0.00",
+                                    disabled: busy || locked,
+                                    oninput: move |event| {
+                                        {
+                                            let mut rows = lines_sig.write();
+                                            if let Some(row) = rows.get_mut(index) {
+                                                row.debit = event.value();
+                                            }
+                                        }
+                                        reset_prepared.call(());
+                                    },
+                                }
+                            }
+                            div {
+                                label { class: "fin-label", r#for: "fin-adj-line-credit-{index}", "Credit" }
+                                input {
+                                    id: "fin-adj-line-credit-{index}",
+                                    class: "fin-input",
+                                    inputmode: "decimal",
+                                    value: "{line.credit}",
+                                    placeholder: "0.00",
+                                    disabled: busy || locked,
+                                    oninput: move |event| {
+                                        {
+                                            let mut rows = lines_sig.write();
+                                            if let Some(row) = rows.get_mut(index) {
+                                                row.credit = event.value();
+                                            }
+                                        }
+                                        reset_prepared.call(());
+                                    },
+                                }
+                            }
+                            div {}
+                        }
+                    }
+                }
+                button {
+                    class: "fin-btn fin-btn-ghost",
+                    disabled: busy || locked || lines_now.len() >= 500,
+                    onclick: move |_| add_line.call(()),
+                    "Add line"
+                }
+                if let Some((debit, credit)) = totals {
+                    if debit > 0 && debit == credit {
+                        p { class: "fin-balance-ok", role: "status", aria_live: "polite", "{balance_text}" }
+                    } else {
+                        p { class: "fin-totals", aria_live: "polite", "{totals_text}" }
+                    }
+                } else {
+                    p { class: "fin-muted", "Amounts use at most two decimal places." }
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(()),
+                            "Prepare book adjustment"
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending book adjustment…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared book adjustment" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Primary journal" } dd { "{current.input.input.primary_journal_id}" } }
+                            div { class: "fin-field", dt { "Chart" } dd { "{current.input.input.chart_id}" } }
+                            div { class: "fin-field", dt { "Period" } dd { "{current.input.input.period_id}" } }
+                            div { class: "fin-field", dt { "Entry date" } dd { "{current.input.input.entry_date}" } }
+                            div { class: "fin-field", dt { "Lines" } dd { "{current.input.input.lines.len()}" } }
+                            div { class: "fin-field", dt { "Reason" } dd { "{current.input.input.reason}" } }
+                        }
+                        p { class: "fin-muted", "Preparing uses the secure reference held for this adjustment. Editing any field discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Preparing…" } else { "Prepare book adjustment" }
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh book adjustments"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_adjustment_prepare_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this adjustment, so no draft was created. Try again resends exactly this adjustment under the same reference; editing any field discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh book adjustments"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Book adjustment prepared" }
+                    p { class: "fin-balance-ok", role: "status", "{adjustment_prepare_notice(&current_receipt.prepared, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Primary journal" } dd { "{current_receipt.input.input.primary_journal_id}" } }
+                        div { class: "fin-field", dt { "Chart" } dd { "{current_receipt.input.input.chart_id}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.prepared.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.prepared.version}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the book adjustments record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The book adjustment was prepared, but the book adjustments could not be re-read ({error_line(error)}). Reopen the book adjustments list before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_adjustment_prepare(&current_receipt.prepared, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the prepared book adjustment appears in the list with this source." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen the book adjustments list before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AdjustmentActionKind {
+    Post,
+    Reject,
+    Reverse,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedAdjustmentAction {
+    kind: AdjustmentActionKind,
+    decision: Option<AdjustmentDecisionDraft>,
+    reverse: Option<AdjustmentReverseDraft>,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AdjustmentActionAttempt {
+    key: String,
+    prepared: PreparedAdjustmentAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AdjustmentActionResult {
+    Decided(Result<DecidedBookAdjustment, FinanceError>),
+    Reversed(Result<ReversedBookAdjustment, FinanceError>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AdjustmentActionReceipt {
+    kind: AdjustmentActionKind,
+    decided: Option<(DecidedBookAdjustment, AdjustmentDecisionDraft)>,
+    reversed: Option<(ReversedBookAdjustment, AdjustmentReverseDraft)>,
+}
+
+fn adjustment_action_label(kind: AdjustmentActionKind) -> &'static str {
+    match kind {
+        AdjustmentActionKind::Post => "posting",
+        AdjustmentActionKind::Reject => "rejection",
+        AdjustmentActionKind::Reverse => "reversal",
+    }
+}
+
+fn held_adjustment_action_uncertain(
+    held: Option<&PreparedAdjustmentAction>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_adjustment_action_line(held: &PreparedAdjustmentAction) -> String {
+    format!(
+        "Result unknown: this book adjustment {} may already have applied. Try again resends exactly this {} under the same reference, so it cannot apply twice. Terms are locked until this resolves — check the book adjustments list, or reload, to see whether it landed before changing anything.",
+        adjustment_action_label(held.kind),
+        adjustment_action_label(held.kind)
+    )
+}
+
+fn AdjustmentActionView(
+    port: Arc<dyn FinancePort>,
+    adjustment: BookAdjustment,
+    access: Access,
+    done: Callback<()>,
+) -> Element {
+    if can_decide_adjustment(&adjustment, &access) || can_reverse_adjustment(&adjustment, &access) {
+        AdjustmentActionForm(port, adjustment, access, done)
+    } else {
+        let note = if adjustment.status == "posted" {
+            adjustment_reverse_note(&adjustment, &access)
+        } else {
+            adjustment_decide_note(&adjustment, &access)
+        };
+        match note {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn AdjustmentActionForm(
+    port: Arc<dyn FinancePort>,
+    adjustment: BookAdjustment,
+    access: Access,
+    done: Callback<()>,
+) -> Element {
+    let adjustment_id = adjustment.id.clone();
+    let heading = format!("for {}", adjustment.primary_journal_id);
+    let version = adjustment.version;
+    let is_draft = adjustment.status == "draft";
+    let mut reason_in = use_signal(String::new);
+    let mut period_in = use_signal(String::new);
+    let mut date_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedAdjustmentAction>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<AdjustmentActionAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<AdjustmentActionReceipt>);
+    let decide_port = port.clone();
+    let decide_res = use_resource(move || {
+        let p = decide_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => {
+                    let key = a.key.clone();
+                    let outcome = match a.prepared.kind {
+                        AdjustmentActionKind::Post => {
+                            let d = a.prepared.decision.clone().expect("post draft");
+                            AdjustmentActionResult::Decided(
+                                p.post_book_adjustment(&d.adjustment_id, d.expected_version, &d.reason, &key)
+                                    .await,
+                            )
+                        }
+                        AdjustmentActionKind::Reject => {
+                            let d = a.prepared.decision.clone().expect("reject draft");
+                            AdjustmentActionResult::Decided(
+                                p.reject_book_adjustment(&d.adjustment_id, d.expected_version, &d.reason, &key)
+                                    .await,
+                            )
+                        }
+                        AdjustmentActionKind::Reverse => {
+                            let r = a.prepared.reverse.clone().expect("reverse draft");
+                            AdjustmentActionResult::Reversed(
+                                p.reverse_book_adjustment(
+                                    &r.adjustment_id,
+                                    r.expected_version,
+                                    &r.reason,
+                                    &r.period_id,
+                                    &r.entry_date,
+                                    &key,
+                                )
+                                .await,
+                            )
+                        }
+                    };
+                    Some((key, outcome))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*decide_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        let (receipt_value, error_value) = match result {
+            AdjustmentActionResult::Decided(Ok(decided)) => (
+                Some(AdjustmentActionReceipt {
+                    kind: current.prepared.kind,
+                    decided: Some((decided, current.prepared.decision.clone().expect("decision"))),
+                    reversed: None,
+                }),
+                None,
+            ),
+            AdjustmentActionResult::Reversed(Ok(reversed)) => (
+                Some(AdjustmentActionReceipt {
+                    kind: current.prepared.kind,
+                    decided: None,
+                    reversed: Some((reversed, current.prepared.reverse.clone().expect("reverse"))),
+                }),
+                None,
+            ),
+            AdjustmentActionResult::Decided(Err(error)) => (None, Some(error)),
+            AdjustmentActionResult::Reversed(Err(error)) => (None, Some(error)),
+        };
+        match (receipt_value, error_value) {
+            (Some(value), None) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(value));
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            (None, Some(error)) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+            _ => {}
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.list_book_adjustments().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let adjustment_prepare = adjustment.clone();
+    let access_prepare = access.clone();
+    let prepare_cb = Callback::new(move |kind: AdjustmentActionKind| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_adjustment_action_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_adjustment_action_line(held_item)));
+            }
+            return;
+        }
+        let reason_now = reason_in.read().clone();
+        let built = match kind {
+            AdjustmentActionKind::Post => build_adjustment_decision(
+                &adjustment_prepare,
+                &access_prepare,
+                true,
+                &reason_now,
+            )
+            .map(|d| (Some(d), None)),
+            AdjustmentActionKind::Reject => build_adjustment_decision(
+                &adjustment_prepare,
+                &access_prepare,
+                false,
+                &reason_now,
+            )
+            .map(|d| (Some(d), None)),
+            AdjustmentActionKind::Reverse => build_adjustment_reverse(
+                &adjustment_prepare,
+                &access_prepare,
+                &reason_now,
+                &period_in.read().clone(),
+                &date_in.read().clone(),
+            )
+            .map(|d| (None, Some(d))),
+        };
+        match built {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok((decision, reverse)) => {
+                let nonce_key = erpx_client::new_intent_nonce().and_then(|nonce| match kind {
+                    AdjustmentActionKind::Post => adjustment_decision_key(true, &nonce),
+                    AdjustmentActionKind::Reject => adjustment_decision_key(false, &nonce),
+                    AdjustmentActionKind::Reverse => adjustment_reverse_key(&nonce),
+                });
+                match nonce_key {
+                    Some(key) => {
+                        prepared.set(Some(PreparedAdjustmentAction {
+                            kind,
+                            decision,
+                            reverse,
+                            key,
+                        }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(AdjustmentActionAttempt {
+            key: current.key.clone(),
+            prepared: current,
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let reason_now = reason_in.read().clone();
+    let period_now = period_in.read().clone();
+    let date_now = date_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_adjustment_action_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    let prepared_reason = prepared_now
+        .as_ref()
+        .and_then(|current| current.decision.as_ref().map(|d| d.reason.clone()))
+        .or_else(|| {
+            prepared_now
+                .as_ref()
+                .and_then(|current| current.reverse.as_ref().map(|d| d.reason.clone()))
+        })
+        .unwrap_or_default();
+    let prepared_version = prepared_now
+        .as_ref()
+        .and_then(|current| current.decision.as_ref().map(|d| d.expected_version))
+        .or_else(|| {
+            prepared_now
+                .as_ref()
+                .and_then(|current| current.reverse.as_ref().map(|d| d.expected_version))
+        })
+        .unwrap_or(version);
+    let prepared_period = prepared_now
+        .as_ref()
+        .and_then(|current| current.reverse.as_ref().map(|d| d.period_id.clone()))
+        .unwrap_or_default();
+    let prepared_date = prepared_now
+        .as_ref()
+        .and_then(|current| current.reverse.as_ref().map(|d| d.entry_date.clone()))
+        .unwrap_or_default();
+    let receipt_notice = receipt_now.as_ref().map(|current| match &current.reversed {
+        Some((reversed, draft)) => adjustment_reverse_notice(reversed, draft),
+        None => {
+            let (decided, draft) = current.decided.as_ref().expect("decision receipt");
+            adjustment_decision_notice(decided, draft)
+        }
+    });
+    let receipt_confirm = receipt_now.as_ref().and_then(|current| {
+        match (*receipt_got).as_ref() {
+            Some(Some(Ok(found))) => Some(match &current.reversed {
+                Some((reversed, draft)) => confirm_adjustment_reverse(reversed, draft, found),
+                None => {
+                    let (decided, draft) = current.decided.as_ref().expect("decision receipt");
+                    confirm_adjustment_decision(decided, draft, found)
+                }
+            }),
+            _ => None,
+        }
+    });
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Decide this book adjustment" }
+            p { class: "fin-muted", "Acting applies to book adjustment {adjustment_id} {heading} (version {version}). It requires finance.write and finance.approve — the server re-checks it and refuses if the adjustment changed since it was loaded. Posting writes the secondary-book journal; reversing a posted adjustment writes the owned reversal." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This book adjustment was acted on below. Reopen it to see its current record." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-adj-action-reason", "Decision reason" }
+                input {
+                    id: "fin-adj-action-reason",
+                    class: "fin-input",
+                    value: "{reason_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        reason_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                if !is_draft {
+                    label { class: "fin-label", r#for: "fin-adj-action-period", "Reversal period id" }
+                    input {
+                        id: "fin-adj-action-period",
+                        class: "fin-input",
+                        value: "{period_now}",
+                        disabled: busy || locked,
+                        oninput: move |event| {
+                            period_in.set(event.value());
+                            reset_prepared.call(());
+                        },
+                    }
+                    label { class: "fin-label", r#for: "fin-adj-action-date", "Reversal entry date" }
+                    input {
+                        id: "fin-adj-action-date",
+                        class: "fin-input",
+                        value: "{date_now}",
+                        placeholder: "YYYY-MM-DD",
+                        disabled: busy || locked,
+                        oninput: move |event| {
+                            date_in.set(event.value());
+                            reset_prepared.call(());
+                        },
+                    }
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        if is_draft {
+                            button {
+                                class: "fin-btn",
+                                disabled: busy || locked,
+                                onclick: move |_| prepare_cb.call(AdjustmentActionKind::Post),
+                                "Prepare post"
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy || locked,
+                                onclick: move |_| prepare_cb.call(AdjustmentActionKind::Reject),
+                                "Prepare reject"
+                            }
+                        } else {
+                            button {
+                                class: "fin-btn",
+                                disabled: busy || locked,
+                                onclick: move |_| prepare_cb.call(AdjustmentActionKind::Reverse),
+                                "Prepare reversal"
+                            }
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending request…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared action" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Book adjustment" } dd { "{adjustment_id} {heading}" } }
+                            div { class: "fin-field", dt { "Action" } dd { "{adjustment_action_label(current.kind)}" } }
+                            div { class: "fin-field", dt { "Reason" } dd { "{prepared_reason}" } }
+                            div { class: "fin-field", dt { "Current version" } dd { "{prepared_version}" } }
+                            if current.kind == AdjustmentActionKind::Reverse {
+                                div { class: "fin-field", dt { "Reversal period" } dd { "{prepared_period}" } }
+                                div { class: "fin-field", dt { "Reversal date" } dd { "{prepared_date}" } }
+                            }
+                        }
+                        p { class: "fin-muted", "Acting uses the secure reference held for this prepared action. Editing any field discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Sending…" } else { match current.kind {
+                                    AdjustmentActionKind::Post => "Post book adjustment",
+                                    AdjustmentActionKind::Reject => "Reject book adjustment",
+                                    AdjustmentActionKind::Reverse => "Reverse book adjustment",
+                                } }
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh book adjustment"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_adjustment_action_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this action, so the book adjustment is unchanged. Try again resends exactly this action under the same reference; editing any field discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh book adjustment"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Book adjustment acted on" }
+                    if let Some(notice) = &receipt_notice {
+                        p { class: "fin-balance-ok", role: "status", "{notice}" }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the book adjustments record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The book adjustment was acted on, but the book adjustments could not be re-read ({error_line(error)}). Reopen the book adjustments list before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(_found))) => match &receipt_confirm {
+                            Some(Ok(())) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the book adjustment appears in the list with this outcome." }
+                            },
+                            Some(Err(message)) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen the book adjustments list before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                            None => rsx! {},
+                        },
+                    }
+                    p { class: "fin-muted", "Action {adjustment_action_label(current_receipt.kind)} confirmed for book adjustment {adjustment_id}." }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BookAdjustments(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let adjustments = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_book_adjustments().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let got = adjustments.read();
+    let (rows, data, error) = match view((*got).as_ref()) {
+        View::Ready(page) => (adjustment_rows(page), Some(page.clone()), None),
+        View::Fail(err) => (Vec::new(), None, Some(err.clone())),
+        View::Wait => (Vec::new(), None, None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = adjustments;
+        r.restart();
+    });
+    let done = Callback::new(move |_: ()| {
+        let mut r = adjustments;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Book adjustments", &holding_slug)}
+            section { class: "fin-card", aria_label: "Book adjustments",
+                h2 { class: "fin-h2", "Book adjustments" }
+                if waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(err) = &error {
+                    {fail_block(err, retry)}
+                }
+                if let Some(page) = &data {
+                    p { class: "fin-muted", "{adjustment_summary(page)}" }
+                }
+                if !waiting && error.is_none() && rows.is_empty() {
+                    div { class: "fin-empty",
+                        p { class: "fin-empty-title", "No book adjustments yet" }
+                        p { class: "fin-muted", "Secondary-book corrections will appear here as soon as they are prepared." }
+                    }
+                }
+                div { class: "fin-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "fin-row fin-row-active" } else { "fin-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "fin-row-title", "{row.title}" }
+                                span { class: "fin-row-sub", "{row.sub}" }
+                            }
+                            span { class: "fin-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "fin-card", aria_label: "Book adjustment",
+                    match &data {
+                        Some(page) => {
+                            let found = page.items.iter().find(|item| &item.id == id);
+                            rsx! {
+                                match found {
+                                    Some(item) => rsx! {
+                                        h2 { class: "fin-h2", "Book adjustment for {item.primary_journal_id}" }
+                                        div { {adjustment_detail(item)} }
+                                        {AdjustmentActionView(port.clone(), item.clone(), page.access.clone(), done)}
+                                    },
+                                    None => not_found("Book adjustment not found"),
+                                }
+                            }
+                        }
+                        None => rsx! {
+                            if error.is_none() && !waiting {
+                                {not_found("Book adjustment not found")}
+                            }
+                        },
+                    }
+                }
+            }
+            if let Some(page) = &data {
+                section { class: "fin-card", aria_label: "New book adjustment",
+                    h2 { class: "fin-h2", "New book adjustment" }
+                    {AdjustmentPrepareView(port.clone(), page.access.clone(), done)}
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedAccrualCreate {
+    input: AccrualCreateDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AccrualCreateAttempt {
+    key: String,
+    input: AccrualCreateDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AccrualCreateReceipt {
+    created: CreatedAccrual,
+    input: AccrualCreateDraft,
+}
+
+fn held_accrual_create_uncertain(
+    held: Option<&PreparedAccrualCreate>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_accrual_create_line(held: &PreparedAccrualCreate) -> String {
+    format!(
+        "Result unknown: this accrual schedule ({}) may already have been created. Try again resends exactly this schedule under the same reference, so it cannot create twice. Terms are locked until this resolves — check the accrual list, or reload, to see whether it landed before changing anything.",
+        held.input.input.description
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedAccrualDecision {
+    input: AccrualDecisionDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AccrualDecisionAttempt {
+    key: String,
+    input: AccrualDecisionDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AccrualDecisionReceipt {
+    decided: DecidedAccrual,
+    input: AccrualDecisionDraft,
+}
+
+fn held_accrual_decision_uncertain(
+    held: Option<&PreparedAccrualDecision>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_accrual_decision_line(held: &PreparedAccrualDecision) -> String {
+    format!(
+        "Result unknown: this accrual schedule decision ({}) may already have applied. Try again resends exactly this decision under the same reference, so it cannot decide twice. Terms are locked until this resolves — check the accrual list, or reload, to see whether it landed before changing anything.",
+        if held.input.approve { "approve" } else { "cancel" }
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedAccrualPrepare {
+    input: AccrualPrepareDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AccrualPrepareAttempt {
+    key: String,
+    input: AccrualPrepareDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AccrualPrepareReceipt {
+    prepared: PreparedAccrualRun,
+    input: AccrualPrepareDraft,
+}
+
+fn held_accrual_prepare_uncertain(
+    held: Option<&PreparedAccrualPrepare>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_accrual_prepare_line(held: &PreparedAccrualPrepare) -> String {
+    format!(
+        "Result unknown: this accrual run for {} may already have been prepared. Try again resends exactly this prepare under the same reference, so it cannot prepare twice. Terms are locked until this resolves — check the accrual runs, or reload, to see whether it landed before changing anything.",
+        held.input.description
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedAccrualPost {
+    input: AccrualPostDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AccrualPostAttempt {
+    key: String,
+    input: AccrualPostDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AccrualPostReceipt {
+    posted: PostedAccrualRun,
+    input: AccrualPostDraft,
+}
+
+fn held_accrual_post_uncertain(
+    held: Option<&PreparedAccrualPost>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_accrual_post_line(held: &PreparedAccrualPost) -> String {
+    format!(
+        "Result unknown: this accrual run post ({}) may already have applied. Try again resends exactly this post under the same reference, so it cannot post twice. Terms are locked until this resolves — check the accrual runs, or reload, to see whether it landed before changing anything.",
+        held.input.period_start
+    )
+}
+
+fn AccrualCreateView(port: Arc<dyn FinancePort>, workspace: AccrualWorkspace, done: Callback<()>) -> Element {
+    if workspace.access.can_write() {
+        AccrualCreateForm(port, workspace, done)
+    } else {
+        match accrual_write_note(&workspace.access) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn AccrualCreateForm(port: Arc<dyn FinancePort>, workspace: AccrualWorkspace, done: Callback<()>) -> Element {
+    let accounts = workspace.accounts.clone();
+    let mut description_in = use_signal(String::new);
+    let mut debit_in = use_signal(String::new);
+    let mut credit_in = use_signal(String::new);
+    let mut currency_in = use_signal(String::new);
+    let mut total_in = use_signal(String::new);
+    let mut start_in = use_signal(String::new);
+    let mut end_in = use_signal(String::new);
+    let mut frequency_in = use_signal(|| "monthly".to_owned());
+    let mut prepared = use_signal(|| None::<PreparedAccrualCreate>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<AccrualCreateAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<AccrualCreateReceipt>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.create_accrual(&a.input.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(created) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(AccrualCreateReceipt {
+                    created,
+                    input: current.input.clone(),
+                }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_accrual_workspace().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let access_prepare = workspace.access.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_accrual_create_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_accrual_create_line(held_item)));
+            }
+            return;
+        }
+        match build_accrual_create(
+            &access_prepare,
+            &debit_in.read().clone(),
+            &credit_in.read().clone(),
+            &currency_in.read().clone(),
+            &total_in.read().clone(),
+            &start_in.read().clone(),
+            &end_in.read().clone(),
+            &frequency_in.read().clone(),
+            &description_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| accrual_create_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedAccrualCreate { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again.".to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(AccrualCreateAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let description_now = description_in.read().clone();
+    let debit_now = debit_in.read().clone();
+    let credit_now = credit_in.read().clone();
+    let currency_now = currency_in.read().clone();
+    let total_now = total_in.read().clone();
+    let start_now = start_in.read().clone();
+    let end_now = end_in.read().clone();
+    let frequency_now = frequency_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_accrual_create_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Prepare an accrual schedule" }
+            p { class: "fin-muted", "Preparing creates a draft schedule over the chosen active accounts. It requires finance.write — the server re-checks the accounts, currency and range. A different reviewer approves it afterwards." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This accrual schedule was created below. It appears in the list above as a draft." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-accrual-desc", "Description" }
+                input { id: "fin-accrual-desc", class: "fin-input", value: "{description_now}", disabled: busy || locked,
+                    oninput: move |event| { description_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-accrual-debit", "Debit account" }
+                select { id: "fin-accrual-debit", class: "fin-select", value: "{debit_now}", disabled: busy || locked,
+                    onchange: move |event| { debit_in.set(event.value()); reset_prepared.call(()); },
+                    option { value: "", "Choose an account" }
+                    for account in accounts.clone() {
+                        option { key: "debit-{account.id}", value: "{account.id}", "{account.code} · {account.name}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-accrual-credit", "Credit account" }
+                select { id: "fin-accrual-credit", class: "fin-select", value: "{credit_now}", disabled: busy || locked,
+                    onchange: move |event| { credit_in.set(event.value()); reset_prepared.call(()); },
+                    option { value: "", "Choose an account" }
+                    for account in accounts.clone() {
+                        option { key: "credit-{account.id}", value: "{account.id}", "{account.code} · {account.name}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-accrual-currency", "Currency" }
+                input { id: "fin-accrual-currency", class: "fin-input", value: "{currency_now}", placeholder: "THB", disabled: busy || locked,
+                    oninput: move |event| { currency_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-accrual-total", "Total" }
+                input { id: "fin-accrual-total", class: "fin-input", value: "{total_now}", placeholder: "0.00", disabled: busy || locked,
+                    oninput: move |event| { total_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-accrual-start", "Start date" }
+                input { id: "fin-accrual-start", class: "fin-input", value: "{start_now}", placeholder: "YYYY-MM-DD", disabled: busy || locked,
+                    oninput: move |event| { start_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-accrual-end", "End date" }
+                input { id: "fin-accrual-end", class: "fin-input", value: "{end_now}", placeholder: "YYYY-MM-DD", disabled: busy || locked,
+                    oninput: move |event| { end_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-accrual-frequency", "Frequency" }
+                select { id: "fin-accrual-frequency", class: "fin-select", value: "{frequency_now}", disabled: busy || locked,
+                    onchange: move |event| { frequency_in.set(event.value()); reset_prepared.call(()); },
+                    for (value, label) in ACCRUAL_FREQUENCIES {
+                        option { key: "{value}", value: "{value}", "{label}" }
+                    }
+                }
+                if accounts.is_empty() {
+                    p { class: "fin-muted", "No active accounts are available, so no schedule can be prepared yet." }
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call(()), "Prepare schedule" }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending accrual schedule…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared accrual schedule" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Description" } dd { "{current.input.input.description}" } }
+                            div { class: "fin-field", dt { "Debit account" } dd { "{accrual_account_label(&workspace, &current.input.input.debit_account_id)}" } }
+                            div { class: "fin-field", dt { "Credit account" } dd { "{accrual_account_label(&workspace, &current.input.input.credit_account_id)}" } }
+                            div { class: "fin-field", dt { "Currency" } dd { "{current.input.input.currency}" } }
+                            div { class: "fin-field", dt { "Total" } dd { "{current.input.input.total}" } }
+                            div { class: "fin-field", dt { "Start date" } dd { "{current.input.input.start_date}" } }
+                            div { class: "fin-field", dt { "End date" } dd { "{current.input.input.end_date}" } }
+                            div { class: "fin-field", dt { "Frequency" } dd { "{accrual_frequency_label(&current.input.input.frequency)}" } }
+                        }
+                        p { class: "fin-muted", "Creating uses the secure reference held for this schedule. Editing any field discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()),
+                                if busy { "Creating…" } else { "Create accrual schedule" } }
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Refresh accruals" }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_accrual_create_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this schedule, so none was created. Try again resends exactly this schedule under the same reference; editing any field discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh accruals" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Accrual schedule created" }
+                    p { class: "fin-balance-ok", role: "status", "{accrual_create_notice(&current_receipt.created, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Description" } dd { "{current_receipt.input.input.description}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.created.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.created.version}" } }
+                        div { class: "fin-field", dt { "Periods" } dd { "{current_receipt.created.period_count}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the accrual list…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The schedule was confirmed, but the accruals could not be re-read ({error_line(error)}). Reopen the accruals list before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_accrual_create(&current_receipt.created, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the created draft appears in the accrual list with these terms." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen the accruals list before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn AccrualDecisionView(
+    port: Arc<dyn FinancePort>,
+    schedule: AccrualSchedule,
+    workspace: AccrualWorkspace,
+    done: Callback<()>,
+) -> Element {
+    if can_approve_accrual(&schedule, &workspace) || can_cancel_accrual(&schedule, &workspace) {
+        AccrualDecisionForm(port, schedule, workspace, done)
+    } else {
+        let note = accrual_approve_note(&schedule, &workspace)
+            .or_else(|| accrual_cancel_note(&schedule, &workspace));
+        match note {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn AccrualDecisionForm(
+    port: Arc<dyn FinancePort>,
+    schedule: AccrualSchedule,
+    workspace: AccrualWorkspace,
+    done: Callback<()>,
+) -> Element {
+    let schedule_id = schedule.id.clone();
+    let description = schedule.description.clone();
+    let version = schedule.version;
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedAccrualDecision>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<AccrualDecisionAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<AccrualDecisionReceipt>);
+    let decide_port = port.clone();
+    let decide_res = use_resource(move || {
+        let p = decide_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    if a.input.approve {
+                        p.approve_accrual(&a.input.schedule_id, a.input.expected_version, &a.input.reason, &a.key).await
+                    } else {
+                        p.cancel_accrual(&a.input.schedule_id, a.input.expected_version, &a.input.reason, &a.key).await
+                    },
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*decide_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(decided) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(AccrualDecisionReceipt {
+                    decided,
+                    input: current.input.clone(),
+                }));
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_accrual_workspace().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let schedule_prepare = schedule.clone();
+    let workspace_prepare = workspace.clone();
+    let prepare_cb = Callback::new(move |approve: bool| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_accrual_decision_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_accrual_decision_line(held_item)));
+            }
+            return;
+        }
+        match build_accrual_decision(&schedule_prepare, &workspace_prepare, approve, &reason_in.read().clone()) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| accrual_decision_key(approve, &nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedAccrualDecision { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again.".to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(AccrualDecisionAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let reason_now = reason_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_accrual_decision_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    let approve_ok = can_approve_accrual(&schedule, &workspace);
+    let cancel_ok = can_cancel_accrual(&schedule, &workspace);
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Decide this accrual schedule" }
+            p { class: "fin-muted", "Approving needs finance.write and finance.approve by a reviewer other than the creator; cancelling needs finance.write. The server re-checks both and refuses a schedule that changed since it was loaded." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This schedule was decided below. Reopen it to see its current record." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-accrual-decision-reason", "Decision reason" }
+                input { id: "fin-accrual-decision-reason", class: "fin-input", value: "{reason_now}", disabled: busy || locked,
+                    oninput: move |event| { reason_in.set(event.value()); reset_prepared.call(()); } }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        if approve_ok {
+                            button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call(true), "Prepare approval" }
+                        }
+                        if cancel_ok {
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy || locked, onclick: move |_| prepare_cb.call(false), "Prepare cancel" }
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending decision request…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared decision" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Schedule" } dd { "{description}" } }
+                            div { class: "fin-field", dt { "Decision" } dd { if current.input.approve { "Approve" } else { "Cancel" } } }
+                            div { class: "fin-field", dt { "Reason" } dd { "{current.input.reason}" } }
+                            div { class: "fin-field", dt { "Current version" } dd { "{current.input.expected_version}" } }
+                        }
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()),
+                                if busy { "Deciding…" } else if current.input.approve { "Approve schedule" } else { "Cancel schedule" } }
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Refresh accruals" }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_accrual_decision_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this decision, so the schedule is unchanged. Try again resends exactly this decision under the same reference; editing the reason discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh accruals" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Decision confirmed" }
+                    p { class: "fin-balance-ok", role: "status", "{accrual_decision_notice(&current_receipt.decided, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Schedule" } dd { "{description}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.decided.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.decided.version}" } }
+                        div { class: "fin-field", dt { "Reason" } dd { "{current_receipt.input.reason}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the accrual list…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The decision was confirmed, but the accruals could not be re-read ({error_line(error)}). Reopen this schedule before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_accrual_decision(&current_receipt.decided, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the accrual record carries this decision." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen this schedule before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                    p { class: "fin-muted", "Accrual schedule {schedule_id} (version {version}) decided." }
+                }
+            }
+        }
+    }
+}
+
+fn AccrualPrepareView(
+    port: Arc<dyn FinancePort>,
+    schedule: AccrualSchedule,
+    workspace: AccrualWorkspace,
+    done: Callback<()>,
+) -> Element {
+    if can_prepare_accrual(&schedule, &workspace) {
+        AccrualPrepareForm(port, schedule, workspace, done)
+    } else {
+        match accrual_prepare_note(&schedule, &workspace) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn AccrualPrepareForm(
+    port: Arc<dyn FinancePort>,
+    schedule: AccrualSchedule,
+    workspace: AccrualWorkspace,
+    done: Callback<()>,
+) -> Element {
+    let description = schedule.description.clone();
+    let mut prepared = use_signal(|| None::<PreparedAccrualPrepare>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<AccrualPrepareAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<AccrualPrepareReceipt>);
+    let prepare_port = port.clone();
+    let prepare_res = use_resource(move || {
+        let p = prepare_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.prepare_accrual_run(&a.input.schedule_id, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*prepare_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(prepared_run) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(AccrualPrepareReceipt {
+                    prepared: prepared_run,
+                    input: current.input.clone(),
+                }));
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_accrual_workspace().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let schedule_prepare = schedule.clone();
+    let workspace_prepare = workspace.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_accrual_prepare_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_accrual_prepare_line(held_item)));
+            }
+            return;
+        }
+        match build_accrual_prepare(&schedule_prepare, &workspace_prepare) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| accrual_prepare_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedAccrualPrepare { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again.".to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(AccrualPrepareAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_accrual_prepare_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Prepare the next accrual run" }
+            p { class: "fin-muted", "Preparing drafts the next period journal for this active schedule. It requires finance.write — the server re-checks the schedule, the remaining periods and the open period. A different reviewer posts the run afterwards." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This accrual run was prepared below. It appears with this schedule as prepared." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() && prepared_now.is_none() {
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call(()), "Prepare run" }
+                }
+            }
+            if busy {
+                p { class: "fin-muted", role: "status", aria_live: "polite", "Sending accrual run request…" }
+            }
+            if let Some(current) = &prepared_now {
+                if receipt_now.is_none() {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared accrual run" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Schedule" } dd { "{description}" } }
+                        }
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()),
+                                if busy { "Preparing…" } else { "Prepare accrual run" } }
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Refresh accruals" }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_accrual_prepare_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this prepare, so no run was created. Try again resends exactly this prepare under the same reference." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh accruals" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Accrual run prepared" }
+                    p { class: "fin-balance-ok", role: "status", "{accrual_prepare_notice(&current_receipt.prepared, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Schedule" } dd { "{description}" } }
+                        div { class: "fin-field", dt { "Period" } dd { "{current_receipt.prepared.period_start} to {current_receipt.prepared.period_end}" } }
+                        div { class: "fin-field", dt { "Amount" } dd { "{money(current_receipt.prepared.amount_minor, &schedule.currency)}" } }
+                        div { class: "fin-field", dt { "Journal" } dd { "{current_receipt.prepared.journal_id}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.prepared.status}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the accrual runs…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The run was confirmed, but the accruals could not be re-read ({error_line(error)}). Reopen this schedule before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_accrual_prepare(&current_receipt.prepared, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the prepared run appears with this schedule." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen this schedule before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn AccrualPostView(
+    port: Arc<dyn FinancePort>,
+    run: AccrualRun,
+    workspace: AccrualWorkspace,
+    done: Callback<()>,
+) -> Element {
+    if can_post_accrual(&run, &workspace) {
+        AccrualPostForm(port, run, workspace, done)
+    } else {
+        match accrual_post_note(&run, &workspace) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn AccrualPostForm(
+    port: Arc<dyn FinancePort>,
+    run: AccrualRun,
+    workspace: AccrualWorkspace,
+    done: Callback<()>,
+) -> Element {
+    let period = run.period_start.clone();
+    let amount = money(run.amount_minor, &run.currency);
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedAccrualPost>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<AccrualPostAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<AccrualPostReceipt>);
+    let post_port = port.clone();
+    let post_res = use_resource(move || {
+        let p = post_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.post_accrual_run(&a.input.run_id, a.input.expected_version, &a.input.reason, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*post_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(posted) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(AccrualPostReceipt {
+                    posted,
+                    input: current.input.clone(),
+                }));
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_accrual_workspace().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let run_prepare = run.clone();
+    let workspace_prepare = workspace.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_accrual_post_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_accrual_post_line(held_item)));
+            }
+            return;
+        }
+        match build_accrual_post(&run_prepare, &workspace_prepare, &reason_in.read().clone()) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| accrual_post_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedAccrualPost { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again.".to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(AccrualPostAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let reason_now = reason_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_accrual_post_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Post this accrual run" }
+            p { class: "fin-muted", "Posting applies the prepared period journal ({period}, {amount}). It needs finance.write and finance.approve by a reviewer other than the preparer — the server re-checks the run, schedule and open period." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This accrual run was posted below. Reopen it to see its current record." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-accrual-post-reason", "Posting reason" }
+                input { id: "fin-accrual-post-reason", class: "fin-input", value: "{reason_now}", disabled: busy || locked,
+                    oninput: move |event| { reason_in.set(event.value()); reset_prepared.call(()); } }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call(()), "Prepare post" }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending accrual post…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared accrual post" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Period" } dd { "{current.input.period_start} to {current.input.period_end}" } }
+                            div { class: "fin-field", dt { "Amount" } dd { "{money(current.input.amount_minor, &current.input.currency)}" } }
+                            div { class: "fin-field", dt { "Journal" } dd { "{current.input.journal_id}" } }
+                            div { class: "fin-field", dt { "Reason" } dd { "{current.input.reason}" } }
+                            div { class: "fin-field", dt { "Current version" } dd { "{current.input.expected_version}" } }
+                        }
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()),
+                                if busy { "Posting…" } else { "Post accrual run" } }
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Refresh accruals" }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_accrual_post_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this post, so the run is unchanged. Try again resends exactly this post under the same reference; editing the reason discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh accruals" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Accrual run posted" }
+                    p { class: "fin-balance-ok", role: "status", "{accrual_post_notice(&current_receipt.posted, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Period" } dd { "{current_receipt.input.period_start}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.posted.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.posted.version}" } }
+                        div { class: "fin-field", dt { "Journal" } dd { "{current_receipt.posted.journal_id}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the accrual runs…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The post was confirmed, but the accruals could not be re-read ({error_line(error)}). Reopen this run before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_accrual_post(&current_receipt.posted, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the accrual run record carries this post." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen this run before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn accrual_schedule_detail(schedule: &AccrualSchedule, workspace: &AccrualWorkspace) -> Element {
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Description" } dd { "{schedule.description}" } }
+            div { class: "fin-field", dt { "Debit account" } dd { "{accrual_account_label(workspace, &schedule.debit_account_id)}" } }
+            div { class: "fin-field", dt { "Credit account" } dd { "{accrual_account_label(workspace, &schedule.credit_account_id)}" } }
+            div { class: "fin-field", dt { "Total" } dd { "{money(schedule.total_minor, &schedule.currency)}" } }
+            div { class: "fin-field", dt { "Schedule" } dd { "{schedule.start_date} to {schedule.end_date}" } }
+            div { class: "fin-field", dt { "Next run" } dd { "{schedule.next_run_date}" } }
+            div { class: "fin-field", dt { "Frequency" } dd { "{accrual_frequency_label(&schedule.frequency)}" } }
+            div { class: "fin-field", dt { "Status" } dd { "{schedule.status}" } }
+            div { class: "fin-field", dt { "Version" } dd { "{schedule.version}" } }
+        }
+    }
+}
+
+fn accrual_run_detail(run: &AccrualRun) -> Element {
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Period" } dd { "{run.period_start} to {run.period_end}" } }
+            div { class: "fin-field", dt { "Amount" } dd { "{money(run.amount_minor, &run.currency)}" } }
+            div { class: "fin-field", dt { "Journal" } dd { "{run.journal_id}" } }
+            div { class: "fin-field", dt { "Status" } dd { "{run.status}" } }
+            div { class: "fin-field", dt { "Version" } dd { "{run.version}" } }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn Accruals(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_accrual_workspace().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let got = workspace_res.read();
+    let (rows, data, error) = match view((*got).as_ref()) {
+        View::Ready(page) => (accrual_rows(page), Some(page.clone()), None),
+        View::Fail(err) => (Vec::new(), None, Some(err.clone())),
+        View::Wait => (Vec::new(), None, None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = workspace_res;
+        r.restart();
+    });
+    let done = Callback::new(move |_: ()| {
+        let mut r = workspace_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Accruals", &holding_slug)}
+            section { class: "fin-card", aria_label: "Accrual schedules",
+                h2 { class: "fin-h2", "Accrual schedules" }
+                if waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(err) = &error {
+                    {fail_block(err, retry)}
+                }
+                if let Some(page) = &data {
+                    p { class: "fin-muted", "{accrual_summary(page)}" }
+                }
+                if !waiting && error.is_none() && rows.is_empty() {
+                    div { class: "fin-empty",
+                        p { class: "fin-empty-title", "No accrual schedules yet" }
+                        p { class: "fin-muted", "Recurring accruals will appear here as soon as a schedule is prepared." }
+                    }
+                }
+                div { class: "fin-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "fin-row fin-row-active" } else { "fin-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "fin-row-title", "{row.title}" }
+                                span { class: "fin-row-sub", "{row.sub}" }
+                            }
+                            span { class: "fin-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "fin-card", aria_label: "Accrual schedule",
+                    match &data {
+                        Some(page) => {
+                            let found = page.schedules.iter().find(|item| &item.id == id);
+                            rsx! {
+                                match found {
+                                    Some(item) => {
+                                        let runs = accrual_runs_for(page, &item.id);
+                                        rsx! {
+                                            h2 { class: "fin-h2", "{item.description}" }
+                                            div { {accrual_schedule_detail(item, page)} }
+                                            {AccrualDecisionView(port.clone(), item.clone(), page.clone(), done)}
+                                            {AccrualPrepareView(port.clone(), item.clone(), page.clone(), done)}
+                                            if runs.is_empty() {
+                                                p { class: "fin-muted", "No runs yet for this schedule." }
+                                            }
+                                            for run in runs {
+                                                div { key: "{run.id}", class: "fin-void",
+                                                    p { class: "fin-void-title", "Accrual run {run.period_start} to {run.period_end}" }
+                                                    div { {accrual_run_detail(run)} }
+                                                    {AccrualPostView(port.clone(), run.clone(), page.clone(), done)}
+                                                }
+                                            }
+                                        }
+                                    },
+                                    None => not_found("Accrual schedule not found"),
+                                }
+                            }
+                        }
+                        None => rsx! {
+                            if error.is_none() && !waiting {
+                                {not_found("Accrual schedule not found")}
+                            }
+                        },
+                    }
+                }
+            }
+            if let Some(page) = &data {
+                section { class: "fin-card", aria_label: "New accrual schedule",
+                    h2 { class: "fin-h2", "New accrual schedule" }
+                    {AccrualCreateView(port.clone(), page.clone(), done)}
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinanceTab {
     Home,
@@ -6525,10 +12466,14 @@ pub enum FinanceTab {
     Bank,
     Payments,
     Refunds,
+    Books,
+    DueDrafts,
+    BookAdjustments,
+    Accruals,
 }
 
 impl FinanceTab {
-    pub const ALL: [FinanceTab; 7] = [
+    pub const ALL: [FinanceTab; 11] = [
         FinanceTab::Home,
         FinanceTab::Invoices,
         FinanceTab::Journals,
@@ -6536,6 +12481,10 @@ impl FinanceTab {
         FinanceTab::Bank,
         FinanceTab::Payments,
         FinanceTab::Refunds,
+        FinanceTab::Books,
+        FinanceTab::DueDrafts,
+        FinanceTab::BookAdjustments,
+        FinanceTab::Accruals,
     ];
 
     pub fn id(self) -> &'static str {
@@ -6547,6 +12496,10 @@ impl FinanceTab {
             FinanceTab::Bank => "bank",
             FinanceTab::Payments => "payments",
             FinanceTab::Refunds => "refunds",
+            FinanceTab::Books => "books",
+            FinanceTab::DueDrafts => "due-drafts",
+            FinanceTab::BookAdjustments => "book-adjustments",
+            FinanceTab::Accruals => "accruals",
         }
     }
 
@@ -6559,6 +12512,10 @@ impl FinanceTab {
             FinanceTab::Bank => "Bank reconciliation",
             FinanceTab::Payments => "Payments",
             FinanceTab::Refunds => "Refunds",
+            FinanceTab::Books => "Books",
+            FinanceTab::DueDrafts => "Due drafts",
+            FinanceTab::BookAdjustments => "Book adjustments",
+            FinanceTab::Accruals => "Accruals",
         }
     }
 }
@@ -6596,6 +12553,10 @@ pub fn FinanceApp(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 FinanceTab::Bank => rsx! { { BankReconciliation(port.clone(), holding_slug.clone()) } },
                 FinanceTab::Payments => rsx! { { PaymentList(port.clone(), holding_slug.clone()) } },
                 FinanceTab::Refunds => rsx! { { RefundList(port.clone(), holding_slug.clone()) } },
+                FinanceTab::Books => rsx! { { BookMappings(port.clone(), holding_slug.clone()) } },
+                FinanceTab::DueDrafts => rsx! { { DueDrafts(port.clone(), holding_slug.clone()) } },
+                FinanceTab::BookAdjustments => rsx! { { BookAdjustments(port.clone(), holding_slug.clone()) } },
+                FinanceTab::Accruals => rsx! { { Accruals(port.clone(), holding_slug.clone()) } },
             }
         }
     }
@@ -6829,6 +12790,12 @@ mod review_tests {
             "receivable",
             "standalone"
         )));
+        assert!(!can_void(&inv_detail(
+            "draft",
+            9_007_199_254_740_991,
+            "receivable",
+            "standalone"
+        )));
         assert!(!can_void(&inv_detail("draft", 3, "payable", "standalone")));
         assert!(!can_void(&inv_detail(
             "draft",
@@ -7028,6 +12995,13 @@ mod review_tests {
         assert!(!held_post_uncertain(
             "key-1",
             Some(&("key-1".to_owned(), denied))
+        ));
+        let conflict = FinanceError::Conflict("The record changed. Refresh it.".to_owned());
+        assert!(error_line(&conflict).contains("Refresh the record"));
+        assert!(!retryable(&conflict));
+        assert!(!held_post_uncertain(
+            "key-1",
+            Some(&("key-1".to_owned(), conflict))
         ));
     }
 
@@ -7975,6 +13949,13 @@ mod review_tests {
         assert!(!can_approve_payment(&stale));
         let in_review = payment("in_review", 1, full_access(), "creator", None, None, Some("user-9"));
         assert!(can_approve_payment(&in_review));
+        let no_current = payment("draft", 1, full_access(), "creator", None, None, None);
+        assert!(!can_approve_payment(&no_current));
+        assert_eq!(pay_approve_basis(&no_current), None);
+        let empty_current = payment("draft", 1, full_access(), "creator", None, None, Some(""));
+        assert!(!can_approve_payment(&empty_current));
+        let empty_actor = payment("draft", 1, full_access(), "", None, None, Some("user-9"));
+        assert!(!can_approve_payment(&empty_actor));
     }
 
     #[test]
@@ -8009,6 +13990,16 @@ mod review_tests {
             pay_release_note(&released).as_deref(),
             Some("This payment is already released.")
         );
+        let no_current = payment("approved", 2, full_access(), "creator", Some("approver"), Some("bank-1"), None);
+        assert!(!can_release_payment(&no_current));
+        let empty_current = payment("approved", 2, full_access(), "creator", Some("approver"), Some("bank-1"), Some(""));
+        assert!(!can_release_payment(&empty_current));
+        let no_approver = payment("approved", 2, full_access(), "creator", None, Some("bank-1"), Some("user-9"));
+        assert!(!can_release_payment(&no_approver));
+        let empty_approver = payment("approved", 2, full_access(), "creator", Some(""), Some("bank-1"), Some("user-9"));
+        assert!(!can_release_payment(&empty_approver));
+        let empty_creator = payment("approved", 2, full_access(), "", Some("approver"), Some("bank-1"), Some("user-9"));
+        assert!(!can_release_payment(&empty_creator));
     }
 
     #[test]
@@ -8056,5 +14047,308 @@ mod review_tests {
         assert!(notice.contains("PAY-1"), "{notice}");
         assert!(notice.contains("version 2"), "{notice}");
         assert!(notice.contains("250.00 THB"), "{notice}");
+    }
+
+    fn accrual_schedule(status: &str, version: i64, created_by: &str) -> AccrualSchedule {
+        AccrualSchedule {
+            id: "sched-1".to_owned(),
+            description: "Monthly rent accrual".to_owned(),
+            debit_account_id: "acct-debit".to_owned(),
+            credit_account_id: "acct-credit".to_owned(),
+            debit_code: "6100".to_owned(),
+            debit_name: "Rent expense".to_owned(),
+            credit_code: "2100".to_owned(),
+            credit_name: "Accrued liabilities".to_owned(),
+            currency: "THB".to_owned(),
+            total_minor: 120_050,
+            start_date: "2025-01-01".to_owned(),
+            end_date: "2025-12-01".to_owned(),
+            next_run_date: "2025-01-01".to_owned(),
+            frequency: "monthly".to_owned(),
+            status: status.to_owned(),
+            version,
+            created_by: created_by.to_owned(),
+        }
+    }
+
+    fn accrual_run(status: &str, version: i64, prepared_by: &str, schedule_version: i64) -> AccrualRun {
+        AccrualRun {
+            id: "run-1".to_owned(),
+            schedule_id: "sched-1".to_owned(),
+            description: "Monthly rent accrual".to_owned(),
+            period_start: "2025-01-01".to_owned(),
+            period_end: "2025-01-31".to_owned(),
+            amount_minor: 10_004,
+            currency: "THB".to_owned(),
+            journal_id: "journal-1".to_owned(),
+            schedule_version,
+            status: status.to_owned(),
+            version,
+            prepared_by: prepared_by.to_owned(),
+        }
+    }
+
+    fn accrual_workspace(
+        schedule: AccrualSchedule,
+        access: Access,
+        current: Option<&str>,
+    ) -> AccrualWorkspace {
+        AccrualWorkspace {
+            schedules: vec![schedule],
+            runs: Vec::new(),
+            accounts: vec![
+                AccrualAccount {
+                    id: "acct-debit".to_owned(),
+                    code: "6100".to_owned(),
+                    name: "Rent expense".to_owned(),
+                    currency: "THB".to_owned(),
+                },
+                AccrualAccount {
+                    id: "acct-credit".to_owned(),
+                    code: "2100".to_owned(),
+                    name: "Accrued liabilities".to_owned(),
+                    currency: "THB".to_owned(),
+                },
+            ],
+            access,
+            current_user_id: current.map(ToOwned::to_owned),
+        }
+    }
+
+    #[test]
+    fn accrual_approve_gate_mirrors_server_predicate() {
+        let schedule = accrual_schedule("draft", 1, "creator");
+        let workspace = accrual_workspace(schedule.clone(), full_access(), Some("user-9"));
+        assert!(can_approve_accrual(&schedule, &workspace));
+        assert_eq!(accrual_approve_basis(&schedule, Some("user-9")), Some(1));
+        let creator_ws = accrual_workspace(schedule.clone(), full_access(), Some("creator"));
+        assert!(!can_approve_accrual(&schedule, &creator_ws));
+        assert!(accrual_approve_note(&schedule, &creator_ws)
+            .expect("creator note")
+            .contains("other than the schedule creator"));
+        let viewer_ws = accrual_workspace(schedule.clone(), viewer_access(), Some("user-9"));
+        assert!(!can_approve_accrual(&schedule, &viewer_ws));
+        assert!(accrual_approve_note(&schedule, &viewer_ws)
+            .expect("perm note")
+            .contains("finance.approve"));
+        let active = accrual_schedule("active", 2, "creator");
+        let active_ws = accrual_workspace(active.clone(), full_access(), Some("user-9"));
+        assert!(!can_approve_accrual(&active, &active_ws));
+        assert_eq!(
+            accrual_approve_note(&active, &active_ws).as_deref(),
+            Some("This accrual schedule is already active.")
+        );
+        let no_current_ws = accrual_workspace(schedule.clone(), full_access(), None);
+        assert!(!can_approve_accrual(&schedule, &no_current_ws));
+        assert_eq!(accrual_approve_basis(&schedule, None), None);
+        let empty_current_ws = accrual_workspace(schedule.clone(), full_access(), Some(""));
+        assert!(!can_approve_accrual(&schedule, &empty_current_ws));
+        let empty_actor = accrual_schedule("draft", 1, "");
+        let empty_actor_ws = accrual_workspace(empty_actor.clone(), full_access(), Some("user-9"));
+        assert!(!can_approve_accrual(&empty_actor, &empty_actor_ws));
+    }
+
+    #[test]
+    fn accrual_cancel_prepare_and_post_gates() {
+        let draft = accrual_schedule("draft", 1, "creator");
+        let workspace = accrual_workspace(draft.clone(), full_access(), Some("user-9"));
+        assert!(can_cancel_accrual(&draft, &workspace));
+        let viewer_ws = accrual_workspace(draft.clone(), viewer_access(), Some("user-9"));
+        assert!(!can_cancel_accrual(&draft, &viewer_ws));
+        assert!(accrual_cancel_note(&draft, &viewer_ws)
+            .expect("cancel note")
+            .contains("finance.write"));
+        assert!(!can_prepare_accrual(&draft, &workspace));
+        assert!(accrual_prepare_note(&draft, &workspace)
+            .expect("prepare note")
+            .contains("Approve this accrual schedule"));
+        let active = accrual_schedule("active", 2, "creator");
+        let mut active_ws = accrual_workspace(active.clone(), full_access(), Some("user-9"));
+        assert!(can_prepare_accrual(&active, &active_ws));
+        let run = accrual_run("prepared", 1, "preparer", 2);
+        active_ws.runs = vec![run.clone()];
+        assert!(!can_prepare_accrual(&active, &active_ws));
+        assert!(accrual_prepare_note(&active, &active_ws)
+            .expect("prepared exists note")
+            .contains("prepared run already exists"));
+        assert!(build_accrual_prepare(&active, &active_ws).is_err());
+        assert!(can_post_accrual(&run, &active_ws));
+        assert_eq!(accrual_post_basis(&run, &active_ws), Some(1));
+        let mut self_ws = active_ws.clone();
+        self_ws.current_user_id = Some("preparer".to_owned());
+        assert!(!can_post_accrual(&run, &self_ws));
+        assert!(accrual_post_note(&run, &self_ws)
+            .expect("self note")
+            .contains("other than the run preparer"));
+        let mut changed_ws = active_ws.clone();
+        changed_ws.schedules[0].version = 3;
+        assert!(!can_post_accrual(&run, &changed_ws));
+        let mut viewer_post_ws = active_ws.clone();
+        viewer_post_ws.access = viewer_access();
+        assert!(!can_post_accrual(&run, &viewer_post_ws));
+        assert!(accrual_post_note(&run, &viewer_post_ws)
+            .expect("post perm note")
+            .contains("finance.approve"));
+        let posted = accrual_run("posted", 2, "preparer", 2);
+        assert_eq!(
+            accrual_post_note(&posted, &active_ws).as_deref(),
+            Some("This accrual run is already posted.")
+        );
+        let mut no_current_ws = active_ws.clone();
+        no_current_ws.current_user_id = None;
+        assert!(!can_post_accrual(&run, &no_current_ws));
+        let mut empty_current_ws = active_ws.clone();
+        empty_current_ws.current_user_id = Some(String::new());
+        assert!(!can_post_accrual(&run, &empty_current_ws));
+        let empty_preparer = accrual_run("prepared", 1, "", 2);
+        assert!(!can_post_accrual(&empty_preparer, &active_ws));
+    }
+
+    #[test]
+    fn accrual_builders_snapshot_and_reject() {
+        let schedule = accrual_schedule("draft", 1, "creator");
+        let workspace = accrual_workspace(schedule.clone(), full_access(), Some("user-9"));
+        let draft = build_accrual_decision(&schedule, &workspace, true, "  Reviewed the schedule ").expect("draft");
+        assert_eq!(draft.expected_version, 1);
+        assert!(draft.approve);
+        assert_eq!(draft.reason, "Reviewed the schedule");
+        assert!(build_accrual_decision(&schedule, &workspace, true, "no").is_err());
+        let cancel = build_accrual_decision(&schedule, &workspace, false, "No longer needed").expect("cancel");
+        assert!(!cancel.approve);
+        let viewer_ws = accrual_workspace(schedule.clone(), viewer_access(), Some("user-9"));
+        assert!(build_accrual_decision(&schedule, &viewer_ws, true, "Reviewed").is_err());
+        let created_draft = build_accrual_create(
+            &full_access(),
+            "acct-debit",
+            "acct-credit",
+            "thb",
+            "1200.50",
+            "2025-01-01",
+            "2025-12-01",
+            "monthly",
+            "Monthly rent accrual",
+        )
+        .expect("create draft");
+        assert_eq!(created_draft.input.currency, "thb");
+        assert!(build_accrual_create(
+            &viewer_access(),
+            "acct-debit",
+            "acct-credit",
+            "THB",
+            "1200.50",
+            "2025-01-01",
+            "2025-12-01",
+            "monthly",
+            "Monthly rent accrual",
+        )
+        .is_err());
+        assert!(build_accrual_create(
+            &full_access(),
+            "acct-debit",
+            "acct-debit",
+            "THB",
+            "1200.50",
+            "2025-01-01",
+            "2025-12-01",
+            "monthly",
+            "Monthly rent accrual",
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn accrual_confirms_require_exact_re_read() {
+        let schedule = accrual_schedule("draft", 1, "creator");
+        let workspace = accrual_workspace(schedule.clone(), full_access(), Some("user-9"));
+        let draft = build_accrual_decision(&schedule, &workspace, true, "Reviewed").expect("draft");
+        let decided = DecidedAccrual {
+            id: "sched-1".to_owned(),
+            status: "active".to_owned(),
+            version: 2,
+        };
+        let mut found = workspace.clone();
+        found.schedules[0].status = "active".to_owned();
+        found.schedules[0].version = 2;
+        assert!(confirm_accrual_decision(&decided, &draft, &found).is_ok());
+        assert!(confirm_accrual_decision(&decided, &draft, &workspace).is_err());
+        let created = CreatedAccrual {
+            id: "sched-1".to_owned(),
+            description: "Monthly rent accrual".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            period_count: 12,
+            total: "1200.50".to_owned(),
+        };
+        let create_draft = build_accrual_create(
+            &full_access(),
+            "acct-debit",
+            "acct-credit",
+            "THB",
+            "1200.50",
+            "2025-01-01",
+            "2025-12-01",
+            "monthly",
+            "Monthly rent accrual",
+        )
+        .expect("create draft");
+        assert!(confirm_accrual_create(&created, &create_draft, &workspace).is_ok());
+        let mut wrong_total = workspace.clone();
+        wrong_total.schedules[0].total_minor = 1;
+        assert!(confirm_accrual_create(&created, &create_draft, &wrong_total).is_err());
+        let active = accrual_schedule("active", 2, "creator");
+        let mut post_ws = accrual_workspace(active, full_access(), Some("user-9"));
+        let run = accrual_run("prepared", 1, "preparer", 2);
+        post_ws.runs = vec![run.clone()];
+        let post_draft = build_accrual_post(&run, &post_ws, "Posted after review").expect("post draft");
+        let posted = PostedAccrualRun {
+            id: "run-1".to_owned(),
+            status: "posted".to_owned(),
+            version: 2,
+            journal_id: "journal-1".to_owned(),
+        };
+        let mut found_post = post_ws.clone();
+        found_post.runs[0].status = "posted".to_owned();
+        found_post.runs[0].version = 2;
+        assert!(confirm_accrual_post(&posted, &post_draft, &found_post).is_ok());
+        assert!(confirm_accrual_post(&posted, &post_draft, &post_ws).is_err());
+        let prepared = PreparedAccrualRun {
+            id: "run-1".to_owned(),
+            schedule_id: "sched-1".to_owned(),
+            journal_id: "journal-1".to_owned(),
+            period_start: "2025-01-01".to_owned(),
+            period_end: "2025-01-31".to_owned(),
+            amount_minor: 10_004,
+            status: "prepared".to_owned(),
+            version: 1,
+        };
+        let prepare_draft = AccrualPrepareDraft {
+            schedule_id: "sched-1".to_owned(),
+            description: "Monthly rent accrual".to_owned(),
+        };
+        assert!(confirm_accrual_prepare(&prepared, &prepare_draft, &post_ws).is_ok());
+        assert!(confirm_accrual_prepare(&prepared, &prepare_draft, &workspace).is_err());
+    }
+
+    #[test]
+    fn accrual_rows_summary_and_tab() {
+        let schedule = accrual_schedule("draft", 1, "creator");
+        let row = accrual_row(&schedule);
+        assert_eq!(row.title, "Monthly rent accrual");
+        assert_eq!(row.amount, "1,200.50 THB");
+        assert!(row.sub.contains("draft"));
+        assert!(row.sub.contains("Monthly"));
+        let mut workspace = accrual_workspace(schedule, full_access(), Some("user-9"));
+        workspace.runs = vec![accrual_run("prepared", 1, "preparer", 1)];
+        let summary = accrual_summary(&workspace);
+        assert!(summary.contains("1 schedules"), "{summary}");
+        assert!(summary.contains("1 prepared"), "{summary}");
+        assert_eq!(accrual_runs_for(&workspace, "sched-1").len(), 1);
+        assert_eq!(accrual_runs_for(&workspace, "other").len(), 0);
+        assert_eq!(accrual_account_label(&workspace, "acct-debit"), "6100 · Rent expense");
+        assert_eq!(accrual_account_label(&workspace, "missing"), "missing");
+        assert_eq!(finance_tab("accruals"), Some(FinanceTab::Accruals));
+        assert_eq!(FinanceTab::Accruals.id(), "accruals");
+        assert_eq!(FinanceTab::Accruals.label(), "Accruals");
+        assert_eq!(FinanceTab::ALL.len(), 11);
     }
 }

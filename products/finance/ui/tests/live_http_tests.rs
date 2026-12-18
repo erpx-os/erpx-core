@@ -301,7 +301,7 @@ impl Db {
         }
         if method == "GET" {
             if let Some(id) = path
-                .strip_prefix(format!("{base}/invoices/"))
+                .strip_prefix(&format!("{base}/invoices/"))
                 .and_then(|rest| rest.strip_suffix("/workspace"))
             {
                 if let Some(row) = self.invoices.iter().find(|row| row.id == id) {
@@ -316,7 +316,7 @@ impl Db {
                         .to_owned(),
                 );
             }
-            if let Some(id) = path.strip_prefix(format!("{base}/journals/")) {
+            if let Some(id) = path.strip_prefix(&format!("{base}/journals/")) {
                 if let Some(row) = self.journals.iter().find(|row| row.id == id) {
                     let lines: Vec<String> = row
                         .lines
@@ -600,7 +600,7 @@ fn live_create_replay_list_get_round_trip() {
 fn live_denied_rejected_and_nothing_persisted() {
     let (addr, _db) = start();
     let allowed = port(addr, Some("Bearer [REDACTED]"));
-    let denied = port(addr, Some("Bearer [REDACTED]"));
+    let denied = port(addr, Some("Bearer denied-token"));
     let key = "finance-live-journal-000000000000000000000002";
     let receipt = run(allowed.create_journal(&input(), "THB", key)).expect("create");
     let forbidden = FinanceError::Forbidden(

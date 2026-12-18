@@ -355,10 +355,329 @@ pub struct DecidedPayment {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookRule {
+    pub id: String,
+    pub primary_chart_id: String,
+    pub secondary_chart_id: String,
+    pub primary_name: String,
+    pub secondary_name: String,
+    pub effective_date: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookMapping {
+    pub rule_id: String,
+    pub primary_account_id: String,
+    pub secondary_account_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DimensionDefinition {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub required: bool,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DimensionValue {
+    pub id: String,
+    pub dimension_id: String,
+    pub code: String,
+    pub name: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookChart {
+    pub id: String,
+    pub name: String,
+    pub base_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookAccount {
+    pub id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookPeriod {
+    pub id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookWorkspace {
+    pub rules: Vec<BookRule>,
+    pub mappings: Vec<BookMapping>,
+    pub definitions: Vec<DimensionDefinition>,
+    pub values: Vec<DimensionValue>,
+    pub charts: Vec<BookChart>,
+    pub accounts: Vec<BookAccount>,
+    pub periods: Vec<BookPeriod>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookRuleMappingInput {
+    pub primary_account_id: String,
+    pub secondary_account_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookRulePrepareInput {
+    pub primary_chart_id: String,
+    pub secondary_chart_id: String,
+    pub effective_date: String,
+    pub opening_period_id: String,
+    pub reason: String,
+    pub mappings: Vec<BookRuleMappingInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookOpeningRow {
+    pub account_id: String,
+    pub dimensions: String,
+    pub minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedBookRule {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub opening_hash: String,
+    pub opening: Vec<BookOpeningRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedBookRule {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DueDraft {
+    pub id: String,
+    pub kind: String,
+    pub source_id: String,
+    pub run_on: String,
+    pub status: String,
+    pub version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DueDraftPage {
+    pub items: Vec<DueDraft>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DueDraftScheduleInput {
+    pub kind: String,
+    pub source_id: String,
+    pub run_on: String,
+    pub input_json: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduledDueDraft {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedDueDraft {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookAdjustment {
+    pub id: String,
+    pub chart_id: String,
+    pub primary_journal_id: String,
+    pub source_version: i64,
+    pub status: String,
+    pub version: i64,
+    pub journal_id: Option<String>,
+    pub reversal_journal_id: Option<String>,
+    pub reason: String,
+    pub source_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookAdjustmentPage {
+    pub items: Vec<BookAdjustment>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookAdjustmentLineInput {
+    pub account_id: String,
+    pub description: Option<String>,
+    pub debit_minor: i64,
+    pub credit_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookAdjustmentPrepareInput {
+    pub chart_id: String,
+    pub period_id: String,
+    pub entry_date: String,
+    pub lines: Vec<BookAdjustmentLineInput>,
+    pub primary_journal_id: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedBookAdjustment {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub source_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedBookAdjustment {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub journal_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReversedBookAdjustment {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub reversal_journal_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccrualSchedule {
+    pub id: String,
+    pub description: String,
+    pub debit_account_id: String,
+    pub credit_account_id: String,
+    pub debit_code: String,
+    pub debit_name: String,
+    pub credit_code: String,
+    pub credit_name: String,
+    pub currency: String,
+    pub total_minor: i64,
+    pub start_date: String,
+    pub end_date: String,
+    pub next_run_date: String,
+    pub frequency: String,
+    pub status: String,
+    pub version: i64,
+    pub created_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccrualRun {
+    pub id: String,
+    pub schedule_id: String,
+    pub description: String,
+    pub period_start: String,
+    pub period_end: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub journal_id: String,
+    pub schedule_version: i64,
+    pub status: String,
+    pub version: i64,
+    pub prepared_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccrualAccount {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccrualWorkspace {
+    pub schedules: Vec<AccrualSchedule>,
+    pub runs: Vec<AccrualRun>,
+    pub accounts: Vec<AccrualAccount>,
+    pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccrualScheduleInput {
+    pub description: String,
+    pub debit_account_id: String,
+    pub credit_account_id: String,
+    pub currency: String,
+    pub total: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub frequency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedAccrual {
+    pub id: String,
+    pub description: String,
+    pub status: String,
+    pub version: i64,
+    pub period_count: i64,
+    pub total: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedAccrual {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedAccrualRun {
+    pub id: String,
+    pub schedule_id: String,
+    pub journal_id: String,
+    pub period_start: String,
+    pub period_end: String,
+    pub amount_minor: i64,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostedAccrualRun {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub journal_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FinanceError {
     Unauthorized,
     Forbidden(String),
     NotFound,
+    Conflict(String),
     Unavailable(String),
     Invalid(String),
 }
@@ -369,6 +688,7 @@ impl fmt::Display for FinanceError {
             FinanceError::Unauthorized => write!(f, "unauthorized"),
             FinanceError::Forbidden(message) => write!(f, "forbidden: {message}"),
             FinanceError::NotFound => write!(f, "not found"),
+            FinanceError::Conflict(message) => write!(f, "conflict: {message}"),
             FinanceError::Unavailable(message) => write!(f, "unavailable: {message}"),
             FinanceError::Invalid(message) => write!(f, "invalid request: {message}"),
         }
@@ -469,12 +789,13 @@ pub trait FinancePort: Send + Sync {
     fn reverse_journal<'a>(
         &'a self,
         id: &'a str,
+        expected_version: i64,
         period_id: &'a str,
         entry_date: &'a str,
         memo: &'a str,
         key: &'a str,
     ) -> Fut<'a, ReversedJournal> {
-        let _ = (id, period_id, entry_date, memo, key);
+        let _ = (id, expected_version, period_id, entry_date, memo, key);
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "journal reversal is not available on this connection".into(),
@@ -599,6 +920,232 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn get_book_workspace<'a>(&'a self) -> Fut<'a, BookWorkspace> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "book workspace is not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_book_rule<'a>(
+        &'a self,
+        input: &'a BookRulePrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedBookRule> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "book rule create is not available on this connection".into(),
+            ))
+        })
+    }
+    fn approve_book_rule<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedBookRule> {
+        let _ = (id, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "book rule approval is not available on this connection".into(),
+            ))
+        })
+    }
+    fn reject_book_rule<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedBookRule> {
+        let _ = (id, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "book rule rejection is not available on this connection".into(),
+            ))
+        })
+    }
+    fn list_due_drafts<'a>(&'a self) -> Fut<'a, DueDraftPage> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "due draft list is not available on this connection".into(),
+            ))
+        })
+    }
+    fn schedule_due_draft<'a>(
+        &'a self,
+        input: &'a DueDraftScheduleInput,
+        key: &'a str,
+    ) -> Fut<'a, ScheduledDueDraft> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "due draft schedule is not available on this connection".into(),
+            ))
+        })
+    }
+    fn retry_due_draft<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedDueDraft> {
+        let _ = (id, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "due draft retry is not available on this connection".into(),
+            ))
+        })
+    }
+    fn cancel_due_draft<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedDueDraft> {
+        let _ = (id, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "due draft cancel is not available on this connection".into(),
+            ))
+        })
+    }
+    fn list_book_adjustments<'a>(&'a self) -> Fut<'a, BookAdjustmentPage> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "book adjustment list is not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_book_adjustment<'a>(
+        &'a self,
+        input: &'a BookAdjustmentPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedBookAdjustment> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "book adjustment create is not available on this connection".into(),
+            ))
+        })
+    }
+    fn post_book_adjustment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedBookAdjustment> {
+        let _ = (id, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "book adjustment posting is not available on this connection".into(),
+            ))
+        })
+    }
+    fn reject_book_adjustment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedBookAdjustment> {
+        let _ = (id, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "book adjustment rejection is not available on this connection".into(),
+            ))
+        })
+    }
+    fn reverse_book_adjustment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        period_id: &'a str,
+        entry_date: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ReversedBookAdjustment> {
+        let _ = (id, expected_version, reason, period_id, entry_date, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "book adjustment reversal is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_accrual_workspace<'a>(&'a self) -> Fut<'a, AccrualWorkspace> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "accrual workspace is not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_accrual<'a>(
+        &'a self,
+        input: &'a AccrualScheduleInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedAccrual> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "accrual create is not available on this connection".into(),
+            ))
+        })
+    }
+    fn approve_accrual<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedAccrual> {
+        let _ = (id, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "accrual approval is not available on this connection".into(),
+            ))
+        })
+    }
+    fn cancel_accrual<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedAccrual> {
+        let _ = (id, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "accrual cancel is not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_accrual_run<'a>(&'a self, schedule_id: &'a str, key: &'a str) -> Fut<'a, PreparedAccrualRun> {
+        let _ = (schedule_id, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "accrual run prepare is not available on this connection".into(),
+            ))
+        })
+    }
+    fn post_accrual_run<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PostedAccrualRun> {
+        let _ = (id, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "accrual run post is not available on this connection".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -694,10 +1241,8 @@ impl<T: Transport> HttpFinancePort<T> {
             .get(&self.url(suffix), &self.send_headers())
             .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
-            if let Some(found) = access_of_body(&reply.body) {
-                if let Ok(mut slot) = self.seen.lock() {
-                    *slot = found;
-                }
+            if let Ok(mut slot) = self.seen.lock() {
+                *slot = access_of_body(&reply.body).unwrap_or_default();
             }
             return Ok(reply);
         }
@@ -971,6 +1516,320 @@ impl<T: Transport> HttpFinancePort<T> {
             if approve { "approved" } else { "released" },
         )
     }
+
+    fn book_workspace(&self) -> Result<BookWorkspace, FinanceError> {
+        let reply = self.get("/book-mappings")?;
+        let data = data_of(&reply.body)?;
+        book_workspace_of(
+            &data,
+            access_of_body(&reply.body).unwrap_or_default(),
+        )
+    }
+
+    fn create_book(
+        &self,
+        input: &BookRulePrepareInput,
+        key: &str,
+    ) -> Result<PreparedBookRule, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = book_prepare_body(input).map_err(FinanceError::Invalid)?;
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post("/book-mappings", &body, &extra)?;
+        prepared_book_of(&data_of(&reply.body)?)
+    }
+
+    fn book_decision(
+        &self,
+        id: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+        approve: bool,
+    ) -> Result<DecidedBookRule, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("book rule id is required".into()));
+        }
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = book_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!(
+            "/book-mappings/{}/{}",
+            escape(id),
+            if approve { "approve" } else { "reject" }
+        );
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        decided_book_of(&data_of(&reply.body)?, id, expected_version, approve)
+    }
+
+    fn due_page(&self) -> Result<DueDraftPage, FinanceError> {
+        let reply = self.get("/due-drafts")?;
+        let data = data_of(&reply.body)?;
+        let rows = data
+            .as_array()
+            .ok_or_else(|| FinanceError::Unavailable("missing due draft list".into()))?;
+        let items = rows
+            .iter()
+            .map(|row| {
+                due_draft_of(row)
+                    .ok_or_else(|| FinanceError::Unavailable("malformed due draft row".into()))
+            })
+            .collect::<Result<Vec<DueDraft>, FinanceError>>()?;
+        Ok(DueDraftPage {
+            items,
+            access: access_of_body(&reply.body).unwrap_or_default(),
+        })
+    }
+
+    fn schedule_due(
+        &self,
+        input: &DueDraftScheduleInput,
+        key: &str,
+    ) -> Result<ScheduledDueDraft, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = due_schedule_body(input).map_err(FinanceError::Invalid)?;
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post("/due-drafts", &body, &extra)?;
+        scheduled_due_of(&data_of(&reply.body)?)
+    }
+
+    fn due_decision(
+        &self,
+        id: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+        retry: bool,
+    ) -> Result<DecidedDueDraft, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("due draft id is required".into()));
+        }
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = due_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!(
+            "/due-drafts/{}/{}",
+            escape(id),
+            if retry { "retry" } else { "cancel" }
+        );
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        decided_due_of(&data_of(&reply.body)?, id, expected_version, retry)
+    }
+
+    fn adjustment_page(&self) -> Result<BookAdjustmentPage, FinanceError> {
+        let reply = self.get("/book-adjustments")?;
+        let data = data_of(&reply.body)?;
+        let rows = data
+            .as_array()
+            .ok_or_else(|| FinanceError::Unavailable("missing book adjustment list".into()))?;
+        let items = rows
+            .iter()
+            .map(|row| {
+                book_adjustment_of(row)
+                    .ok_or_else(|| FinanceError::Unavailable("malformed book adjustment row".into()))
+            })
+            .collect::<Result<Vec<BookAdjustment>, FinanceError>>()?;
+        Ok(BookAdjustmentPage {
+            items,
+            access: access_of_body(&reply.body).unwrap_or_default(),
+        })
+    }
+
+    fn create_adjustment(
+        &self,
+        input: &BookAdjustmentPrepareInput,
+        key: &str,
+    ) -> Result<PreparedBookAdjustment, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = adjustment_prepare_body(input).map_err(FinanceError::Invalid)?;
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post("/book-adjustments", &body, &extra)?;
+        prepared_adjustment_of(&data_of(&reply.body)?)
+    }
+
+    fn adjustment_decision(
+        &self,
+        id: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+        post: bool,
+    ) -> Result<DecidedBookAdjustment, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "book adjustment id is required".into(),
+            ));
+        }
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body =
+            adjustment_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!(
+            "/book-adjustments/{}/{}",
+            escape(id),
+            if post { "post" } else { "reject" }
+        );
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        decided_adjustment_of(&data_of(&reply.body)?, id, expected_version, post)
+    }
+
+    fn reverse_adjustment(
+        &self,
+        id: &str,
+        expected_version: i64,
+        reason: &str,
+        period_id: &str,
+        entry_date: &str,
+        key: &str,
+    ) -> Result<ReversedBookAdjustment, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "book adjustment id is required".into(),
+            ));
+        }
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = adjustment_reverse_body(expected_version, reason, period_id, entry_date)
+            .map_err(FinanceError::Invalid)?;
+        let suffix = format!("/book-adjustments/{}/reverse", escape(id));
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        reversed_adjustment_of(&data_of(&reply.body)?, id, expected_version)
+    }
+
+    fn accrual_workspace(&self) -> Result<AccrualWorkspace, FinanceError> {
+        let reply = self.get("/accrual-schedules")?;
+        let data = data_of(&reply.body)?;
+        accrual_workspace_of(
+            &data,
+            access_of_body(&reply.body).unwrap_or_default(),
+            context_user_id(&reply.body),
+        )
+    }
+
+    fn create_accrual(
+        &self,
+        input: &AccrualScheduleInput,
+        key: &str,
+    ) -> Result<CreatedAccrual, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = accrual_create_body(input).map_err(FinanceError::Invalid)?;
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post("/accrual-schedules", &body, &extra)?;
+        created_accrual_of(&data_of(&reply.body)?, input)
+    }
+
+    fn accrual_decision(
+        &self,
+        id: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+        approve: bool,
+    ) -> Result<DecidedAccrual, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("accrual schedule id is required".into()));
+        }
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = accrual_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!(
+            "/accrual-schedules/{}/{}",
+            escape(id),
+            if approve { "approve" } else { "cancel" }
+        );
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        decided_accrual_of(&data_of(&reply.body)?, id, expected_version, approve)
+    }
+
+    fn prepare_run(&self, schedule_id: &str, key: &str) -> Result<PreparedAccrualRun, FinanceError> {
+        let id = schedule_id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("accrual schedule id is required".into()));
+        }
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let suffix = format!("/accrual-schedules/{}/prepare", escape(id));
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, "{}", &extra)?;
+        prepared_run_of(&data_of(&reply.body)?, id)
+    }
+
+    fn post_run(
+        &self,
+        id: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<PostedAccrualRun, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("accrual run id is required".into()));
+        }
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = accrual_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/accrual-runs/{}/post", escape(id));
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        posted_run_of(&data_of(&reply.body)?, id, expected_version)
+    }
 }
 
 enum FetchError {
@@ -994,6 +1853,7 @@ impl FetchError {
                 401 => FinanceError::Unauthorized,
                 403 => FinanceError::Forbidden(message),
                 404 => FinanceError::NotFound,
+                409 => FinanceError::Conflict(message),
                 400 | 422 => FinanceError::Invalid(message),
                 _ => FinanceError::Unavailable(message),
             },
@@ -1006,7 +1866,17 @@ fn req_text(row: &Value, key: &str) -> Option<String> {
 }
 
 fn req_minor(row: &Value, key: &str) -> Option<i64> {
-    row.get(key).and_then(Value::as_i64)
+    row.get(key)
+        .and_then(Value::as_i64)
+        .filter(|value| *value >= -MAX_MINOR && *value <= MAX_MINOR)
+}
+
+fn opt_str(row: &Value, key: &str) -> Option<String> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(String::new()),
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => None,
+    }
 }
 
 fn invoice_of(row: &Value) -> Option<Invoice> {
@@ -1059,7 +1929,7 @@ fn opt_minor(row: &Value, key: &str) -> Result<i64, FinanceError> {
     match row.get(key) {
         None => Ok(0),
         Some(Value::Number(value)) => match value.as_i64() {
-            Some(amount) if amount >= 0 => Ok(amount),
+            Some(amount) if amount >= 0 && amount <= MAX_MINOR => Ok(amount),
             _ => Err(FinanceError::Unavailable("malformed journal line".into())),
         },
         Some(_) => Err(FinanceError::Unavailable("malformed journal line".into())),
@@ -1073,11 +1943,15 @@ fn journal_lines(lines: &[Value]) -> Result<Vec<JournalLine>, FinanceError> {
             Some(amount) if amount >= 0 => amount,
             _ => return Err(FinanceError::Unavailable("malformed journal line".into())),
         };
+        let account_id = req_text(line, "account_id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| FinanceError::Unavailable("malformed journal line".into()))?;
+        let malformed = || FinanceError::Unavailable("malformed journal line".into());
         out.push(JournalLine {
-            account_id: req_text(line, "account_id").unwrap_or_default(),
-            account_code: req_text(line, "code").unwrap_or_default(),
-            account_name: req_text(line, "name").unwrap_or_default(),
-            description: req_text(line, "description").unwrap_or_default(),
+            account_id,
+            account_code: opt_str(line, "code").ok_or_else(malformed)?,
+            account_name: opt_str(line, "name").ok_or_else(malformed)?,
+            description: opt_str(line, "description").ok_or_else(malformed)?,
             debit_minor,
             credit_minor: opt_minor(line, "credit_minor")?,
         });
@@ -1175,7 +2049,7 @@ fn invoice_detail_of(row: &Value, id: &str) -> Result<InvoiceDetail, FinanceErro
         invoice,
         version,
         kind,
-        source_type: req_text(row, "source_type").unwrap_or_default(),
+        source_type: opt_str(row, "source_type").ok_or_else(malformed)?,
         access: Access::none(),
     })
 }
@@ -1561,7 +2435,7 @@ fn bank_txn_of(row: &Value) -> Option<BankTransaction> {
     Some(BankTransaction {
         id,
         external_id: req_text(row, "external_id")?,
-        description: req_text(row, "description").unwrap_or_default(),
+        description: opt_str(row, "description")?,
         transaction_date: req_text(row, "transaction_date")?,
         amount_minor: req_minor(row, "amount_minor")?,
         currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
@@ -1569,8 +2443,8 @@ fn bank_txn_of(row: &Value) -> Option<BankTransaction> {
         matched_type: opt_text(row, "matched_type")?,
         matched_id: opt_text(row, "matched_id")?,
         version,
-        bank_account: req_text(row, "bank_account").unwrap_or_default(),
-        statement_number: req_text(row, "statement_number").unwrap_or_default(),
+        bank_account: opt_str(row, "bank_account")?,
+        statement_number: opt_str(row, "statement_number")?,
     })
 }
 
@@ -1708,7 +2582,7 @@ fn payment_of(row: &Value) -> Option<Payment> {
         .filter(|value| *value >= 0 && *value <= amount_minor)?;
     Some(Payment {
         id,
-        number: req_text(row, "payment_number").unwrap_or_default(),
+        number: opt_str(row, "payment_number")?,
         kind: req_text(row, "kind").filter(|value| !value.is_empty())?,
         counterparty: opt_text(row, "party_name")?.unwrap_or_default(),
         payment_date: req_text(row, "payment_date").filter(|value| !value.is_empty())?,
@@ -1723,7 +2597,7 @@ fn allocation_of(row: &Value) -> Option<PaymentAllocation> {
     Some(PaymentAllocation {
         id: req_text(row, "id").filter(|value| !value.is_empty())?,
         invoice_id: req_text(row, "invoice_id").filter(|value| !value.is_empty())?,
-        invoice_number: req_text(row, "invoice_number").unwrap_or_default(),
+        invoice_number: opt_str(row, "invoice_number")?,
         status: req_text(row, "status").filter(|value| !value.is_empty())?,
         amount_minor: req_minor(row, "amount_minor").filter(|value| *value > 0)?,
         created_at: req_minor(row, "created_at").filter(|value| *value >= 0)?,
@@ -1909,6 +2783,186 @@ fn refund_detail_of(data: &Value, id: &str) -> Result<RefundDetail, FinanceError
     })
 }
 
+fn book_rule_of(row: &Value) -> Option<BookRule> {
+    let id = req_text(row, "id").filter(|value| !value.is_empty())?;
+    let primary_chart_id =
+        req_text(row, "primary_chart_id").filter(|value| !value.is_empty())?;
+    let secondary_chart_id =
+        req_text(row, "secondary_chart_id").filter(|value| !value.is_empty())?;
+    if primary_chart_id == secondary_chart_id {
+        return None;
+    }
+    let effective_date =
+        req_text(row, "effective_date").filter(|value| valid_date(value))?;
+    let status = req_text(row, "status")?;
+    if !matches!(status.as_str(), "draft" | "approved" | "rejected") {
+        return None;
+    }
+    Some(BookRule {
+        id,
+        primary_chart_id,
+        secondary_chart_id,
+        primary_name: req_text(row, "primary_name").filter(|value| !value.is_empty())?,
+        secondary_name: req_text(row, "secondary_name").filter(|value| !value.is_empty())?,
+        effective_date,
+        status,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+    })
+}
+
+fn book_mapping_of(row: &Value) -> Option<BookMapping> {
+    let rule_id = req_text(row, "rule_id").filter(|value| !value.is_empty())?;
+    let primary_account_id =
+        req_text(row, "primary_account_id").filter(|value| !value.is_empty())?;
+    let secondary_account_id =
+        req_text(row, "secondary_account_id").filter(|value| !value.is_empty())?;
+    if primary_account_id == secondary_account_id {
+        return None;
+    }
+    Some(BookMapping {
+        rule_id,
+        primary_account_id,
+        secondary_account_id,
+    })
+}
+
+fn dimension_definition_of(row: &Value) -> Option<DimensionDefinition> {
+    let id = req_text(row, "id").filter(|value| !value.is_empty())?;
+    let code = req_text(row, "code")?;
+    let mut chars = code.chars();
+    let valid_code = matches!(chars.next(), Some(first) if first.is_ascii_lowercase())
+        && code.len() <= 40
+        && code
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_');
+    if !valid_code {
+        return None;
+    }
+    let status = req_text(row, "status")?;
+    if !matches!(status.as_str(), "active" | "inactive") {
+        return None;
+    }
+    let required = match row.get("required").and_then(Value::as_i64) {
+        Some(0) => false,
+        Some(1) => true,
+        _ => return None,
+    };
+    Some(DimensionDefinition {
+        id,
+        code,
+        name: req_text(row, "name").filter(|value| !value.is_empty())?,
+        required,
+        status,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+    })
+}
+
+fn dimension_value_of(row: &Value) -> Option<DimensionValue> {
+    let status = req_text(row, "status")?;
+    if !matches!(status.as_str(), "active" | "inactive") {
+        return None;
+    }
+    Some(DimensionValue {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        dimension_id: req_text(row, "dimension_id").filter(|value| !value.is_empty())?,
+        code: req_text(row, "code").filter(|value| !value.is_empty())?,
+        name: req_text(row, "name").filter(|value| !value.is_empty())?,
+        status,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+    })
+}
+
+fn book_chart_of(row: &Value) -> Option<BookChart> {
+    let base_currency = req_text(row, "base_currency")?;
+    if base_currency.len() != 3
+        || !base_currency.bytes().all(|byte| byte.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    Some(BookChart {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        name: req_text(row, "name").filter(|value| !value.is_empty())?,
+        base_currency,
+    })
+}
+
+fn book_account_of(row: &Value) -> Option<BookAccount> {
+    Some(BookAccount {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        chart_id: req_text(row, "chart_id").filter(|value| !value.is_empty())?,
+        code: req_text(row, "code").filter(|value| !value.is_empty())?,
+        name: req_text(row, "name").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn book_period_of(row: &Value) -> Option<BookPeriod> {
+    let start_date = req_text(row, "start_date").filter(|value| valid_date(value))?;
+    let end_date = req_text(row, "end_date").filter(|value| valid_date(value))?;
+    if start_date > end_date {
+        return None;
+    }
+    Some(BookPeriod {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        name: req_text(row, "name").filter(|value| !value.is_empty())?,
+        start_date,
+        end_date,
+    })
+}
+
+fn book_workspace_of(data: &Value, access: Access) -> Result<BookWorkspace, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed book workspace".into());
+    let rules = rows_of(data, "rules", "book rule")?
+        .iter()
+        .map(|row| book_rule_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<BookRule>, FinanceError>>()?;
+    let mappings = rows_of(data, "mappings", "book mapping")?
+        .iter()
+        .map(|row| book_mapping_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<BookMapping>, FinanceError>>()?;
+    if mappings
+        .iter()
+        .any(|mapping| !rules.iter().any(|rule| rule.id == mapping.rule_id))
+    {
+        return Err(malformed());
+    }
+    let definitions = rows_of(data, "definitions", "dimension definition")?
+        .iter()
+        .map(|row| dimension_definition_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<DimensionDefinition>, FinanceError>>()?;
+    let values = rows_of(data, "values", "dimension value")?
+        .iter()
+        .map(|row| dimension_value_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<DimensionValue>, FinanceError>>()?;
+    if values
+        .iter()
+        .any(|value| !definitions.iter().any(|item| item.id == value.dimension_id))
+    {
+        return Err(malformed());
+    }
+    let charts = rows_of(data, "charts", "book chart")?
+        .iter()
+        .map(|row| book_chart_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<BookChart>, FinanceError>>()?;
+    let accounts = rows_of(data, "accounts", "book account")?
+        .iter()
+        .map(|row| book_account_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<BookAccount>, FinanceError>>()?;
+    let periods = rows_of(data, "periods", "book period")?
+        .iter()
+        .map(|row| book_period_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<BookPeriod>, FinanceError>>()?;
+    Ok(BookWorkspace {
+        rules,
+        mappings,
+        definitions,
+        values,
+        charts,
+        accounts,
+        periods,
+        access,
+    })
+}
+
 fn approved_of(data: &Value, id: &str, expected_version: i64) -> Result<ApprovedRefund, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed approved refund".into());
     let approved = ApprovedRefund {
@@ -1971,6 +3025,896 @@ pub fn approve_key(nonce: &str) -> Option<String> {
         return None;
     }
     Some(wire_command_key("finance-refund-approve", &[nonce]))
+}
+
+fn prepared_book_of(data: &Value) -> Result<PreparedBookRule, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed prepared book rule".into());
+    let rows = data
+        .get("opening")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut opening = Vec::with_capacity(rows.len());
+    for row in rows {
+        opening.push(BookOpeningRow {
+            account_id: req_text(row, "accountId")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            dimensions: req_text(row, "dimensions").ok_or_else(malformed)?,
+            minor: req_minor(row, "minor").ok_or_else(malformed)?,
+        });
+    }
+    let prepared = PreparedBookRule {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        opening_hash: req_text(data, "openingHash")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        opening,
+    };
+    if prepared.status != "draft" || prepared.version != 1 {
+        return Err(malformed());
+    }
+    Ok(prepared)
+}
+
+fn decided_book_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+    approve: bool,
+) -> Result<DecidedBookRule, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed book rule decision".into());
+    let decided = DecidedBookRule {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let want_status = if approve { "approved" } else { "rejected" };
+    if decided.id != id || decided.status != want_status || decided.version != wanted {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+pub fn validate_book_prepare(input: &BookRulePrepareInput) -> Result<(), String> {
+    let bad = || "Review the book rule details.".to_owned();
+    if input.primary_chart_id.encode_utf16().count() < 1
+        || input.secondary_chart_id.encode_utf16().count() < 1
+        || input.opening_period_id.encode_utf16().count() < 1
+        || !valid_date(&input.effective_date)
+        || !(2..=2000).contains(&input.mappings.len())
+        || !(3..=2000).contains(&input.reason.trim().encode_utf16().count())
+    {
+        return Err(bad());
+    }
+    let mut primaries: Vec<&str> = Vec::with_capacity(input.mappings.len());
+    let mut secondaries: Vec<&str> = Vec::with_capacity(input.mappings.len());
+    for mapping in &input.mappings {
+        if mapping.primary_account_id.encode_utf16().count() < 1
+            || mapping.secondary_account_id.encode_utf16().count() < 1
+            || primaries.contains(&mapping.primary_account_id.as_str())
+            || secondaries.contains(&mapping.secondary_account_id.as_str())
+        {
+            return Err(bad());
+        }
+        primaries.push(&mapping.primary_account_id);
+        secondaries.push(&mapping.secondary_account_id);
+    }
+    Ok(())
+}
+
+pub fn book_prepare_body(input: &BookRulePrepareInput) -> Result<String, String> {
+    validate_book_prepare(input)?;
+    Ok(serde_json::json!({
+        "primaryChartId": input.primary_chart_id,
+        "secondaryChartId": input.secondary_chart_id,
+        "effectiveDate": input.effective_date,
+        "openingPeriodId": input.opening_period_id,
+        "reason": input.reason.trim(),
+        "mappings": input
+            .mappings
+            .iter()
+            .map(|mapping| serde_json::json!({
+                "primaryAccountId": mapping.primary_account_id,
+                "secondaryAccountId": mapping.secondary_account_id,
+            }))
+            .collect::<Vec<_>>(),
+    })
+    .to_string())
+}
+
+pub fn book_prepare_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-book-prepare", &[nonce]))
+}
+
+pub fn validate_book_decision(expected_version: i64, reason: &str) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the book rule, then decide it again.".into());
+    }
+    if !(3..=2000).contains(&reason.trim().encode_utf16().count()) {
+        return Err("Give a decision reason of at least 3 characters (at most 2,000).".into());
+    }
+    Ok(())
+}
+
+pub fn book_decision_body(expected_version: i64, reason: &str) -> Result<String, String> {
+    validate_book_decision(expected_version, reason)?;
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "reason": reason.trim(),
+    })
+    .to_string())
+}
+
+pub fn book_decision_key(approve: bool, nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key(
+        if approve {
+            "finance-book-approve"
+        } else {
+            "finance-book-reject"
+        },
+        &[nonce],
+    ))
+}
+
+fn due_draft_of(row: &Value) -> Option<DueDraft> {
+    let kind = req_text(row, "kind")?;
+    if !matches!(
+        kind.as_str(),
+        "billing" | "recognition" | "asset_depreciation" | "instrument_payment"
+    ) {
+        return None;
+    }
+    let run_on = req_text(row, "run_on").filter(|value| valid_date(value))?;
+    Some(DueDraft {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        kind,
+        source_id: req_text(row, "source_id").filter(|value| !value.is_empty())?,
+        run_on,
+        status: req_text(row, "status").filter(|value| !value.is_empty())?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+        reason: opt_str(row, "reason")?,
+    })
+}
+
+fn scheduled_due_of(data: &Value) -> Result<ScheduledDueDraft, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed scheduled due draft".into());
+    let scheduled = ScheduledDueDraft {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    if scheduled.status != "scheduled" || scheduled.version != 1 {
+        return Err(malformed());
+    }
+    Ok(scheduled)
+}
+
+fn decided_due_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+    retry: bool,
+) -> Result<DecidedDueDraft, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed due draft decision".into());
+    let decided = DecidedDueDraft {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let want_status = if retry { "scheduled" } else { "cancelled" };
+    if decided.id != id || decided.status != want_status || decided.version != wanted {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+pub fn validate_due_schedule(input: &DueDraftScheduleInput) -> Result<(), String> {
+    if !matches!(
+        input.kind.as_str(),
+        "billing" | "recognition" | "asset_depreciation" | "instrument_payment"
+    ) {
+        return Err("Choose a supported draft workflow.".into());
+    }
+    if input.source_id.trim().is_empty() {
+        return Err("Choose a draft source.".into());
+    }
+    if !valid_date(&input.run_on) {
+        return Err("Choose a valid run date.".into());
+    }
+    if !(3..=2000).contains(&input.reason.trim().encode_utf16().count()) {
+        return Err("State the draft reason.".into());
+    }
+    let payload: Value = serde_json::from_str(&input.input_json)
+        .map_err(|_| "The draft input must be valid JSON.".to_owned())?;
+    if !payload.is_object() {
+        return Err("The draft input must be valid JSON.".into());
+    }
+    if input.kind == "recognition" {
+        let bound = payload
+            .get("billingRunId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if bound != input.source_id.trim() {
+            return Err("Recognition must use the selected billing run.".into());
+        }
+    }
+    if let Some(expected) = payload.get("expectedVersion") {
+        let valid = match expected {
+            Value::Null => true,
+            Value::Number(_) => expected.as_i64().is_some_and(|value| value > 0),
+            _ => false,
+        };
+        if !valid {
+            return Err("Choose the current source version.".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn due_schedule_body(input: &DueDraftScheduleInput) -> Result<String, String> {
+    validate_due_schedule(input)?;
+    let payload: Value = serde_json::from_str(&input.input_json)
+        .map_err(|_| "The draft input must be valid JSON.".to_owned())?;
+    Ok(serde_json::json!({
+        "kind": input.kind,
+        "sourceId": input.source_id.trim(),
+        "runOn": input.run_on,
+        "input": payload,
+        "reason": input.reason.trim(),
+    })
+    .to_string())
+}
+
+pub fn due_schedule_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-due-schedule", &[nonce]))
+}
+
+pub fn validate_due_decision(expected_version: i64, reason: &str) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the due draft, then decide it again.".into());
+    }
+    if !(3..=2000).contains(&reason.trim().encode_utf16().count()) {
+        return Err("Give a decision reason of at least 3 characters (at most 2,000).".into());
+    }
+    Ok(())
+}
+
+pub fn due_decision_body(expected_version: i64, reason: &str) -> Result<String, String> {
+    validate_due_decision(expected_version, reason)?;
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "reason": reason.trim(),
+    })
+    .to_string())
+}
+
+pub fn due_decision_key(retry: bool, nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key(
+        if retry {
+            "finance-due-retry"
+        } else {
+            "finance-due-cancel"
+        },
+        &[nonce],
+    ))
+}
+
+fn book_adjustment_of(row: &Value) -> Option<BookAdjustment> {
+    let status = req_text(row, "status")?;
+    if !matches!(status.as_str(), "draft" | "posted" | "rejected" | "reversed") {
+        return None;
+    }
+    Some(BookAdjustment {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        chart_id: req_text(row, "chart_id").filter(|value| !value.is_empty())?,
+        primary_journal_id: req_text(row, "primary_journal_id")
+            .filter(|value| !value.is_empty())?,
+        source_version: req_minor(row, "source_version").filter(|value| *value >= 1)?,
+        status,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+        journal_id: opt_text(row, "journal_id")?,
+        reversal_journal_id: opt_text(row, "reversal_journal_id")?,
+        reason: req_text(row, "reason").filter(|value| !value.is_empty())?,
+        source_hash: req_text(row, "source_hash").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn prepared_adjustment_of(data: &Value) -> Result<PreparedBookAdjustment, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed prepared book adjustment".into());
+    let prepared = PreparedBookAdjustment {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        source_hash: req_text(data, "sourceHash")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+    };
+    if prepared.status != "draft" || prepared.version != 1 {
+        return Err(malformed());
+    }
+    Ok(prepared)
+}
+
+fn decided_adjustment_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+    post: bool,
+) -> Result<DecidedBookAdjustment, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed book adjustment decision".into());
+    let journal_id = opt_text(data, "journalId").ok_or_else(malformed)?;
+    let decided = DecidedBookAdjustment {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        journal_id,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let want_status = if post { "posted" } else { "rejected" };
+    let journal_ok = if post {
+        decided.journal_id.is_some()
+    } else {
+        decided.journal_id.is_none()
+    };
+    if decided.id != id || decided.status != want_status || decided.version != wanted || !journal_ok
+    {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+fn reversed_adjustment_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+) -> Result<ReversedBookAdjustment, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed book adjustment reversal".into());
+    let reversed = ReversedBookAdjustment {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        reversal_journal_id: req_text(data, "reversalJournalId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    if reversed.id != id || reversed.status != "reversed" || reversed.version != wanted {
+        return Err(malformed());
+    }
+    Ok(reversed)
+}
+
+fn id_in_range(value: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&value.encode_utf16().count())
+}
+
+pub fn validate_book_adjustment_prepare(input: &BookAdjustmentPrepareInput) -> Result<(), String> {
+    let bad = || "Review the book adjustment details.".to_owned();
+    if !id_in_range(&input.chart_id, 1, 128)
+        || !id_in_range(&input.period_id, 1, 128)
+        || input.primary_journal_id.trim().is_empty()
+        || !valid_date(&input.entry_date)
+        || !(2..=500).contains(&input.lines.len())
+        || !(3..=2000).contains(&input.reason.trim().encode_utf16().count())
+    {
+        return Err(bad());
+    }
+    let mut debit_total: i64 = 0;
+    let mut credit_total: i64 = 0;
+    let mut has_debit = false;
+    let mut has_credit = false;
+    for line in &input.lines {
+        let description_too_long = line
+            .description
+            .as_ref()
+            .is_some_and(|value| value.encode_utf16().count() > 500);
+        if !id_in_range(&line.account_id, 1, 128)
+            || description_too_long
+            || line.debit_minor < 0
+            || line.credit_minor < 0
+            || (line.debit_minor > 0) == (line.credit_minor > 0)
+        {
+            return Err(bad());
+        }
+        debit_total = debit_total.checked_add(line.debit_minor).ok_or_else(bad)?;
+        credit_total = credit_total.checked_add(line.credit_minor).ok_or_else(bad)?;
+        has_debit = has_debit || line.debit_minor > 0;
+        has_credit = has_credit || line.credit_minor > 0;
+    }
+    if !has_debit || !has_credit || debit_total != credit_total {
+        return Err("Debits and credits must balance.".into());
+    }
+    Ok(())
+}
+
+pub fn adjustment_prepare_body(input: &BookAdjustmentPrepareInput) -> Result<String, String> {
+    validate_book_adjustment_prepare(input)?;
+    let lines = input
+        .lines
+        .iter()
+        .map(|line| {
+            let mut row = serde_json::json!({
+                "accountId": line.account_id,
+                "debit": minor_text(line.debit_minor),
+                "credit": minor_text(line.credit_minor),
+            });
+            if let Some(description) = &line.description {
+                let text = description.trim();
+                if !text.is_empty() {
+                    row["description"] = Value::String(text.to_owned());
+                }
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    Ok(serde_json::json!({
+        "chartId": input.chart_id,
+        "periodId": input.period_id,
+        "entryDate": input.entry_date,
+        "lines": lines,
+        "primaryJournalId": input.primary_journal_id,
+        "reason": input.reason.trim(),
+    })
+    .to_string())
+}
+
+pub fn adjustment_prepare_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-book-adjustment-prepare", &[nonce]))
+}
+
+pub fn validate_adjustment_decision(expected_version: i64, reason: &str) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the book adjustment, then decide it again.".into());
+    }
+    if !(3..=2000).contains(&reason.trim().encode_utf16().count()) {
+        return Err("Give a decision reason of at least 3 characters (at most 2,000).".into());
+    }
+    Ok(())
+}
+
+pub fn adjustment_decision_body(expected_version: i64, reason: &str) -> Result<String, String> {
+    validate_adjustment_decision(expected_version, reason)?;
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "reason": reason.trim(),
+    })
+    .to_string())
+}
+
+pub fn adjustment_decision_key(post: bool, nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key(
+        if post {
+            "finance-book-adjustment-post"
+        } else {
+            "finance-book-adjustment-reject"
+        },
+        &[nonce],
+    ))
+}
+
+pub fn validate_adjustment_reverse(
+    expected_version: i64,
+    reason: &str,
+    period_id: &str,
+    entry_date: &str,
+) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the book adjustment, then reverse it again.".into());
+    }
+    if !(3..=2000).contains(&reason.trim().encode_utf16().count()) {
+        return Err("Give a reversal reason of at least 3 characters (at most 2,000).".into());
+    }
+    if period_id.trim().is_empty() {
+        return Err("Choose the reversal period.".into());
+    }
+    if !valid_date(entry_date) {
+        return Err("Choose a valid reversal entry date.".into());
+    }
+    Ok(())
+}
+
+pub fn adjustment_reverse_body(
+    expected_version: i64,
+    reason: &str,
+    period_id: &str,
+    entry_date: &str,
+) -> Result<String, String> {
+    validate_adjustment_reverse(expected_version, reason, period_id, entry_date)?;
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "reason": reason.trim(),
+        "periodId": period_id,
+        "entryDate": entry_date,
+    })
+    .to_string())
+}
+
+pub fn adjustment_reverse_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-book-adjustment-reverse", &[nonce]))
+}
+
+fn accrual_schedule_of(row: &Value) -> Option<AccrualSchedule> {
+    let status = req_text(row, "status")?;
+    if !matches!(status.as_str(), "draft" | "active" | "completed" | "cancelled") {
+        return None;
+    }
+    let frequency = req_text(row, "frequency")?;
+    if !matches!(frequency.as_str(), "monthly" | "quarterly" | "annual") {
+        return None;
+    }
+    let currency = req_text(row, "currency")?;
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(AccrualSchedule {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        description: req_text(row, "description")?,
+        debit_account_id: req_text(row, "debit_account_id").filter(|value| !value.is_empty())?,
+        credit_account_id: req_text(row, "credit_account_id").filter(|value| !value.is_empty())?,
+        debit_code: opt_str(row, "debit_code")?,
+        debit_name: opt_str(row, "debit_name")?,
+        credit_code: opt_str(row, "credit_code")?,
+        credit_name: opt_str(row, "credit_name")?,
+        currency,
+        total_minor: req_minor(row, "total_minor").filter(|value| *value >= 1)?,
+        start_date: req_text(row, "start_date").filter(|value| valid_date(value))?,
+        end_date: req_text(row, "end_date").filter(|value| valid_date(value))?,
+        next_run_date: opt_str(row, "next_run_date")?,
+        frequency,
+        status,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+        created_by: req_text(row, "created_by").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn accrual_run_of(row: &Value) -> Option<AccrualRun> {
+    let status = req_text(row, "status")?;
+    if !matches!(status.as_str(), "prepared" | "posted" | "rejected") {
+        return None;
+    }
+    Some(AccrualRun {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        schedule_id: req_text(row, "schedule_id").filter(|value| !value.is_empty())?,
+        description: opt_str(row, "description")?,
+        period_start: req_text(row, "period_start").filter(|value| valid_date(value))?,
+        period_end: req_text(row, "period_end").filter(|value| valid_date(value))?,
+        amount_minor: req_minor(row, "amount_minor").filter(|value| *value >= 1)?,
+        currency: req_text(row, "currency")?,
+        journal_id: opt_str(row, "journal_id")?,
+        schedule_version: req_minor(row, "schedule_version").filter(|value| *value >= 1)?,
+        status,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+        prepared_by: req_text(row, "prepared_by").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn accrual_account_of(row: &Value) -> Option<AccrualAccount> {
+    Some(AccrualAccount {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        code: req_text(row, "code")?,
+        name: req_text(row, "name")?,
+        currency: req_text(row, "currency")?,
+    })
+}
+
+fn accrual_workspace_of(
+    data: &Value,
+    access: Access,
+    current_user_id: Option<String>,
+) -> Result<AccrualWorkspace, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed accrual workspace".into());
+    let rows = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(|| FinanceError::Unavailable(format!("missing accrual {key} list")))
+    };
+    let schedules = rows("schedules")?
+        .iter()
+        .map(|row| accrual_schedule_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<AccrualSchedule>, FinanceError>>()?;
+    let runs = rows("runs")?
+        .iter()
+        .map(|row| accrual_run_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<AccrualRun>, FinanceError>>()?;
+    let accounts = rows("accounts")?
+        .iter()
+        .map(|row| accrual_account_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<AccrualAccount>, FinanceError>>()?;
+    Ok(AccrualWorkspace {
+        schedules,
+        runs,
+        accounts,
+        access,
+        current_user_id,
+    })
+}
+
+fn created_accrual_of(
+    data: &Value,
+    input: &AccrualScheduleInput,
+) -> Result<CreatedAccrual, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed created accrual".into());
+    let created = CreatedAccrual {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        description: req_text(data, "description").ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        period_count: req_minor(data, "periodCount")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        total: req_text(data, "total").ok_or_else(malformed)?,
+    };
+    if created.status != "draft"
+        || created.version != 1
+        || created.description != input.description.trim()
+    {
+        return Err(malformed());
+    }
+    let wanted = parse_minor(&input.total).ok_or_else(malformed)?;
+    if parse_minor(&created.total) != Some(wanted) {
+        return Err(malformed());
+    }
+    Ok(created)
+}
+
+fn decided_accrual_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+    approve: bool,
+) -> Result<DecidedAccrual, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed accrual decision".into());
+    let decided = DecidedAccrual {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    if decided.id != id
+        || decided.status != if approve { "active" } else { "cancelled" }
+        || decided.version != wanted
+    {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+fn prepared_run_of(data: &Value, schedule_id: &str) -> Result<PreparedAccrualRun, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed prepared accrual run".into());
+    let prepared = PreparedAccrualRun {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        schedule_id: req_text(data, "scheduleId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        journal_id: req_text(data, "journalId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        period_start: req_text(data, "periodStart")
+            .filter(|value| valid_date(value))
+            .ok_or_else(malformed)?,
+        period_end: req_text(data, "periodEnd")
+            .filter(|value| valid_date(value))
+            .ok_or_else(malformed)?,
+        amount_minor: req_minor(data, "amountMinor")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    if prepared.schedule_id != schedule_id || prepared.status != "prepared" || prepared.version != 1 {
+        return Err(malformed());
+    }
+    Ok(prepared)
+}
+
+fn posted_run_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+) -> Result<PostedAccrualRun, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed posted accrual run".into());
+    let posted = PostedAccrualRun {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        journal_id: req_text(data, "journalId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    if posted.id != id || posted.status != "posted" || posted.version != wanted {
+        return Err(malformed());
+    }
+    Ok(posted)
+}
+
+pub fn validate_accrual_create(input: &AccrualScheduleInput) -> Result<(), String> {
+    let bad = || "Review the accrual schedule details.".to_owned();
+    let description = input.description.trim();
+    if !(3..=240).contains(&description.encode_utf16().count()) {
+        return Err(bad());
+    }
+    if input.debit_account_id.is_empty() || input.credit_account_id.is_empty() {
+        return Err(bad());
+    }
+    if input.debit_account_id == input.credit_account_id {
+        return Err("Debit and credit accounts must be different.".into());
+    }
+    let currency = input.currency.trim();
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err(bad());
+    }
+    let total = parse_minor(&input.total).ok_or_else(bad)?;
+    if total < 1 {
+        return Err(bad());
+    }
+    if input.total.trim().split_once('.').is_some_and(|(_, fraction)| {
+        fraction.is_empty() || fraction.len() > 2 || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        return Err(bad());
+    }
+    if !valid_date(input.start_date.trim()) || !valid_date(input.end_date.trim()) {
+        return Err(bad());
+    }
+    if input.end_date.trim() < input.start_date.trim() {
+        return Err("Accrual end date must follow the start date.".into());
+    }
+    if !matches!(input.frequency.as_str(), "monthly" | "quarterly" | "annual") {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+pub fn accrual_create_body(input: &AccrualScheduleInput) -> Result<String, String> {
+    validate_accrual_create(input)?;
+    Ok(serde_json::json!({
+        "description": input.description.trim(),
+        "debitAccountId": input.debit_account_id,
+        "creditAccountId": input.credit_account_id,
+        "currency": input.currency.trim().to_uppercase(),
+        "total": input.total.trim(),
+        "startDate": input.start_date.trim(),
+        "endDate": input.end_date.trim(),
+        "frequency": input.frequency,
+    })
+    .to_string())
+}
+
+pub fn accrual_create_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-accrual-create", &[nonce]))
+}
+
+pub fn validate_accrual_decision(expected_version: i64, reason: &str) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the accrual, then decide it again.".into());
+    }
+    if !(3..=1000).contains(&reason.trim().encode_utf16().count()) {
+        return Err("Give a decision reason of at least 3 characters (at most 1,000).".into());
+    }
+    Ok(())
+}
+
+pub fn accrual_decision_body(expected_version: i64, reason: &str) -> Result<String, String> {
+    validate_accrual_decision(expected_version, reason)?;
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "reason": reason.trim(),
+    })
+    .to_string())
+}
+
+pub fn accrual_decision_key(approve: bool, nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key(
+        if approve {
+            "finance-accrual-approve"
+        } else {
+            "finance-accrual-cancel"
+        },
+        &[nonce],
+    ))
+}
+
+pub fn accrual_prepare_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-accrual-prepare", &[nonce]))
+}
+
+pub fn accrual_post_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-accrual-post", &[nonce]))
 }
 
 pub fn validate_journal_edit(
@@ -2066,7 +4010,10 @@ fn reversed_of(data: &Value, id: &str, key: &str) -> Result<ReversedJournal, Fin
     Ok(reversed)
 }
 
-pub fn validate_reverse(period_id: &str, entry_date: &str) -> Result<(), String> {
+pub fn validate_reverse(expected_version: i64, period_id: &str, entry_date: &str) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the journal, then reverse it again.".into());
+    }
     let period = period_id.trim();
     if period.is_empty() || period.chars().count() > 128 {
         return Err("Choose an open period for the reversal.".into());
@@ -2077,9 +4024,15 @@ pub fn validate_reverse(period_id: &str, entry_date: &str) -> Result<(), String>
     Ok(())
 }
 
-pub fn reverse_body(period_id: &str, entry_date: &str, memo: &str) -> Result<String, String> {
-    validate_reverse(period_id, entry_date)?;
+pub fn reverse_body(
+    expected_version: i64,
+    period_id: &str,
+    entry_date: &str,
+    memo: &str,
+) -> Result<String, String> {
+    validate_reverse(expected_version, period_id, entry_date)?;
     let mut body = serde_json::json!({
+        "expectedVersion": expected_version,
         "periodId": period_id.trim(),
         "entryDate": entry_date.trim(),
     });
@@ -2200,7 +4153,7 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
             if id.is_empty() {
                 return Err(FinanceError::Invalid("invoice id is required".into()));
             }
-            if expected_version < 1 {
+            if !(1..=9_007_199_254_740_990).contains(&expected_version) {
                 return Err(FinanceError::Invalid(
                     "refresh the invoice before voiding it".into(),
                 ));
@@ -2342,6 +4295,7 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
     fn reverse_journal<'a>(
         &'a self,
         id: &'a str,
+        expected_version: i64,
         period_id: &'a str,
         entry_date: &'a str,
         memo: &'a str,
@@ -2354,7 +4308,8 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
             if !valid_command_key(key) {
                 return Err(FinanceError::Invalid("idempotency key is required".into()));
             }
-            let body = reverse_body(period_id, entry_date, memo).map_err(FinanceError::Invalid)?;
+            let body = reverse_body(expected_version, period_id, entry_date, memo)
+                .map_err(FinanceError::Invalid)?;
             let extra = [
                 ("content-type".to_owned(), "application/json".to_owned()),
                 ("idempotency-key".to_owned(), key.to_owned()),
@@ -2501,6 +4456,166 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
     ) -> Fut<'a, DecidedPayment> {
         Box::pin(async move { self.payment_decision(id, expected_version, proof, key, false) })
     }
+
+    fn get_book_workspace<'a>(&'a self) -> Fut<'a, BookWorkspace> {
+        Box::pin(async move { self.book_workspace() })
+    }
+
+    fn create_book_rule<'a>(
+        &'a self,
+        input: &'a BookRulePrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedBookRule> {
+        Box::pin(async move { self.create_book(input, key) })
+    }
+
+    fn approve_book_rule<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedBookRule> {
+        Box::pin(async move { self.book_decision(id, expected_version, reason, key, true) })
+    }
+
+    fn reject_book_rule<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedBookRule> {
+        Box::pin(async move { self.book_decision(id, expected_version, reason, key, false) })
+    }
+
+    fn list_due_drafts<'a>(&'a self) -> Fut<'a, DueDraftPage> {
+        Box::pin(async move { self.due_page() })
+    }
+
+    fn schedule_due_draft<'a>(
+        &'a self,
+        input: &'a DueDraftScheduleInput,
+        key: &'a str,
+    ) -> Fut<'a, ScheduledDueDraft> {
+        Box::pin(async move { self.schedule_due(input, key) })
+    }
+
+    fn retry_due_draft<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedDueDraft> {
+        Box::pin(async move { self.due_decision(id, expected_version, reason, key, true) })
+    }
+
+    fn cancel_due_draft<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedDueDraft> {
+        Box::pin(async move { self.due_decision(id, expected_version, reason, key, false) })
+    }
+
+    fn list_book_adjustments<'a>(&'a self) -> Fut<'a, BookAdjustmentPage> {
+        Box::pin(async move { self.adjustment_page() })
+    }
+
+    fn create_book_adjustment<'a>(
+        &'a self,
+        input: &'a BookAdjustmentPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedBookAdjustment> {
+        Box::pin(async move { self.create_adjustment(input, key) })
+    }
+
+    fn post_book_adjustment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedBookAdjustment> {
+        Box::pin(async move { self.adjustment_decision(id, expected_version, reason, key, true) })
+    }
+
+    fn reject_book_adjustment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedBookAdjustment> {
+        Box::pin(async move { self.adjustment_decision(id, expected_version, reason, key, false) })
+    }
+
+    fn reverse_book_adjustment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        period_id: &'a str,
+        entry_date: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ReversedBookAdjustment> {
+        Box::pin(async move {
+            self.reverse_adjustment(id, expected_version, reason, period_id, entry_date, key)
+        })
+    }
+
+    fn get_accrual_workspace<'a>(&'a self) -> Fut<'a, AccrualWorkspace> {
+        Box::pin(async move { self.accrual_workspace() })
+    }
+
+    fn create_accrual<'a>(
+        &'a self,
+        input: &'a AccrualScheduleInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedAccrual> {
+        Box::pin(async move { self.create_accrual(input, key) })
+    }
+
+    fn approve_accrual<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedAccrual> {
+        Box::pin(async move { self.accrual_decision(id, expected_version, reason, key, true) })
+    }
+
+    fn cancel_accrual<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedAccrual> {
+        Box::pin(async move { self.accrual_decision(id, expected_version, reason, key, false) })
+    }
+
+    fn prepare_accrual_run<'a>(
+        &'a self,
+        schedule_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PreparedAccrualRun> {
+        Box::pin(async move { self.prepare_run(schedule_id, key) })
+    }
+
+    fn post_accrual_run<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PostedAccrualRun> {
+        Box::pin(async move { self.post_run(id, expected_version, reason, key) })
+    }
 }
 
 #[cfg(test)]
@@ -2552,12 +4667,18 @@ mod detail_tests {
 
     #[test]
     fn legacy_lines_without_credit_stay_unbalanced() {
-        let body = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","currency":"THB"},"lines":[{"debit_minor":10000},{"debit_minor":2345}]},"context":{}}"#;
+        let no_account = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","currency":"THB"},"lines":[{"debit_minor":10000},{"debit_minor":2345}]},"context":{}}"#;
+        assert!(journal_detail_of(&data(no_account), "j1").is_err());
+        let body = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","currency":"THB"},"lines":[{"account_id":"cash","debit_minor":10000},{"account_id":"sales","debit_minor":2345}]},"context":{}}"#;
         let detail = journal_detail_of(&data(body), "j1").expect("detail");
         assert_eq!(detail.journal.total_minor, 12_345);
         assert_eq!(detail.credit_total, 0);
         assert!(!detail.balanced());
         assert_eq!(detail.gap_minor(), 12_345);
+        let wrong_type = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","currency":"THB"},"lines":[{"account_id":"cash","code":1000,"debit_minor":10000,"credit_minor":10000}]},"context":{}}"#;
+        assert!(journal_detail_of(&data(wrong_type), "j1").is_err());
+        let empty_account = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","currency":"THB"},"lines":[{"account_id":"","debit_minor":10000,"credit_minor":10000}]},"context":{}}"#;
+        assert!(journal_detail_of(&data(empty_account), "j1").is_err());
     }
 
     #[test]
@@ -2848,6 +4969,13 @@ mod detail_tests {
         let error =
             run(port.void_invoice("inv1", 0, &command_key("inv1", 0))).expect_err("rejected");
         assert!(matches!(error, FinanceError::Invalid(_)));
+        let error = run(port.void_invoice(
+            "inv1",
+            9_007_199_254_740_991,
+            &command_key("inv1", 9_007_199_254_740_991),
+        ))
+        .expect_err("rejected");
+        assert!(matches!(error, FinanceError::Invalid(_)));
         assert!(seen.lock().expect("lock").is_empty());
     }
 
@@ -3093,7 +5221,7 @@ mod detail_tests {
     fn detail_basis_wrong_type_is_malformed() {
         let body = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"draft","currency":"THB","version":"3"},"lines":[{"debit_minor":5}]},"context":{}}"#;
         assert!(journal_detail_of(&data(body), "j1").is_err());
-        let absent = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"draft","currency":"THB"},"lines":[{"debit_minor":5}]},"context":{}}"#;
+        let absent = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"draft","currency":"THB"},"lines":[{"account_id":"cash","debit_minor":5}]},"context":{}}"#;
         let detail = journal_detail_of(&data(absent), "j1").expect("detail");
         assert_eq!(detail.version, None);
         assert_eq!(detail.chart_id, None);
@@ -3472,25 +5600,28 @@ mod detail_tests {
 
     #[test]
     fn reverse_body_is_strict_wire_shape() {
-        let body = reverse_body(" period-2 ", "2026-02-01", " Correction posted ").expect("body");
+        let body = reverse_body(3, " period-2 ", "2026-02-01", " Correction posted ").expect("body");
         let sent: Value = serde_json::from_str(&body).expect("sent json");
         assert_eq!(
             sent,
             serde_json::json!({
+                "expectedVersion": 3,
                 "periodId": "period-2",
                 "entryDate": "2026-02-01",
                 "memo": "Correction posted"
             })
         );
-        let bare = reverse_body("period-2", "2026-02-01", "  ").expect("body");
+        let bare = reverse_body(3, "period-2", "2026-02-01", "  ").expect("body");
         let sent: Value = serde_json::from_str(&bare).expect("sent json");
         assert_eq!(
             sent,
-            serde_json::json!({"periodId": "period-2", "entryDate": "2026-02-01"})
+            serde_json::json!({"expectedVersion": 3, "periodId": "period-2", "entryDate": "2026-02-01"})
         );
-        assert!(reverse_body(" ", "2026-02-01", "").is_err());
-        assert!(reverse_body("period-2", "2026-02-30", "").is_err());
-        assert!(reverse_body("period-2", "01/02/2026", "").is_err());
+        assert!(reverse_body(3, " ", "2026-02-01", "").is_err());
+        assert!(reverse_body(3, "period-2", "2026-02-30", "").is_err());
+        assert!(reverse_body(3, "period-2", "01/02/2026", "").is_err());
+        assert!(reverse_body(0, "period-2", "2026-02-01", "").is_err());
+        assert!(reverse_body(9_007_199_254_740_991, "period-2", "2026-02-01", "").is_err());
     }
 
     #[test]
@@ -3525,15 +5656,22 @@ mod detail_tests {
                 seen: seen.clone(),
             },
         );
-        let done =
-            run(port.reverse_journal("j1", "period-2", "2026-02-01", "Correction posted", &key))
-                .expect("reversed");
+        let done = run(port.reverse_journal(
+            "j1",
+            3,
+            "period-2",
+            "2026-02-01",
+            "Correction posted",
+            &key,
+        ))
+        .expect("reversed");
         assert_eq!(done.reversed_journal_id, "j1");
         assert_eq!(done.reversal_journal_id, format!("reversal-{key}"));
         let calls = seen.lock().expect("lock");
         assert_eq!(calls.len(), 1);
         assert!(calls[0].0.ends_with("/finance/journals/j1/reverse"));
         let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(sent["expectedVersion"], 3);
         assert_eq!(sent["periodId"], "period-2");
         assert_eq!(sent["entryDate"], "2026-02-01");
         assert_eq!(sent["memo"], "Correction posted");
@@ -3555,7 +5693,7 @@ mod detail_tests {
             },
         );
         let key = reverse_key("0123456789abcdef0123456789abcdef").expect("key");
-        let error = run(port.reverse_journal("j1", "period-2", "2026-02-01", "", &key))
+        let error = run(port.reverse_journal("j1", 3, "period-2", "2026-02-01", "", &key))
             .expect_err("denied");
         assert_eq!(error, FinanceError::Forbidden("No access.".to_owned()));
     }
@@ -3574,7 +5712,7 @@ mod detail_tests {
             },
         );
         let key = reverse_key("0123456789abcdef0123456789abcdef").expect("key");
-        let error = run(port.reverse_journal("j1", "period-2", "2026-13-01", "", &key))
+        let error = run(port.reverse_journal("j1", 3, "period-2", "2026-13-01", "", &key))
             .expect_err("rejected");
         assert!(matches!(error, FinanceError::Invalid(_)));
         assert!(seen.lock().expect("lock").is_empty());
@@ -3940,6 +6078,51 @@ mod detail_tests {
         assert!(seen.lock().expect("lock").is_empty());
     }
 
+    #[test]
+    fn privileged_then_context_less_get_downgrades_access() {
+        let privileged = r#"{"data":[],"context":{"permissions":["finance.read","finance.write"]}}"#;
+        let plain = r#"{"data":[],"context":{}}"#;
+        let (port, _seen) = get_port(vec![
+            reply(privileged),
+            reply(plain),
+            reply(privileged),
+            reply(plain),
+        ]);
+        let due = run(port.list_due_drafts()).expect("due");
+        assert!(due.access.can_write());
+        let due = run(port.list_due_drafts()).expect("due");
+        assert_eq!(due.access, Access::none());
+        assert_eq!(run(port.access()).expect("access"), Access::none());
+        let adjustments = run(port.list_book_adjustments()).expect("adjustments");
+        assert!(adjustments.access.can_write());
+        let adjustments = run(port.list_book_adjustments()).expect("adjustments");
+        assert_eq!(adjustments.access, Access::none());
+    }
+
+    #[test]
+    fn conflict_409_is_definite_not_unavailable() {
+        let (port, _seen) = get_port(vec![err_reply(
+            409,
+            "VERSION_CONFLICT",
+            "The record changed. Refresh it.",
+        )]);
+        let error = run(port.list_invoices(None)).expect_err("conflict");
+        assert_eq!(
+            error,
+            FinanceError::Conflict("The record changed. Refresh it.".to_owned())
+        );
+        assert!(!matches!(error, FinanceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn amounts_over_max_minor_are_malformed() {
+        let mut row = invoice_row("inv1");
+        row["total_minor"] = serde_json::json!(9_007_199_254_740_992);
+        assert!(invoice_detail_of(&row, "inv1").is_err());
+        let body = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","currency":"THB"},"lines":[{"account_id":"cash","debit_minor":9007199254740992,"credit_minor":0}]},"context":{}}"#;
+        assert!(journal_detail_of(&data(body), "j1").is_err());
+    }
+
     fn refund_row(id: &str) -> Value {
         serde_json::json!({
             "id": id,
@@ -4198,5 +6381,489 @@ mod detail_tests {
             error,
             FinanceError::Forbidden("The refund requires independent review.".to_owned())
         );
+    }
+
+    fn book_rule_row(id: &str) -> Value {
+        serde_json::json!({
+            "id": id,
+            "company_id": "co1",
+            "primary_chart_id": "chart-1",
+            "secondary_chart_id": "chart-2",
+            "primary_name": "Main",
+            "secondary_name": "Second",
+            "effective_date": "2026-01-01",
+            "status": "approved",
+            "version": 2,
+            "prepared_by": "user-1",
+            "reviewed_by": "user-2",
+            "reason": "Statutory ledger",
+            "opening_hash": "hash-1"
+        })
+    }
+
+    fn book_workspace_data() -> Value {
+        serde_json::json!({
+            "definitions": [{
+                "id": "dim-1",
+                "company_id": "co1",
+                "code": "region",
+                "name": "Region",
+                "required": 1,
+                "status": "active",
+                "version": 1
+            }],
+            "values": [{
+                "id": "val-1",
+                "dimension_id": "dim-1",
+                "company_id": "co1",
+                "code": "north",
+                "name": "North",
+                "status": "active",
+                "version": 1
+            }],
+            "rules": [book_rule_row("rule-1")],
+            "mappings": [{
+                "rule_id": "rule-1",
+                "primary_account_id": "acct-1",
+                "secondary_account_id": "acct-2"
+            }],
+            "charts": [
+                {"id": "chart-1", "name": "Main", "base_currency": "THB"},
+                {"id": "chart-2", "name": "Second", "base_currency": "THB"}
+            ],
+            "accounts": [
+                {"id": "acct-1", "chart_id": "chart-1", "code": "1000", "name": "Cash"},
+                {"id": "acct-2", "chart_id": "chart-2", "code": "1000", "name": "Cash"}
+            ],
+            "periods": [{
+                "id": "per-1",
+                "name": "2026-01",
+                "start_date": "2026-01-01",
+                "end_date": "2026-01-31"
+            }]
+        })
+    }
+
+    fn book_workspace_body() -> String {
+        serde_json::json!({
+            "data": book_workspace_data(),
+            "context": {"role": "accountant", "permissions": ["finance.read", "finance.write"]}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn book_rule_parses_strictly() {
+        let rule = book_rule_of(&book_rule_row("rule-1")).expect("rule");
+        assert_eq!(rule.primary_name, "Main");
+        assert_eq!(rule.secondary_name, "Second");
+        assert_eq!(rule.effective_date, "2026-01-01");
+        assert_eq!(rule.status, "approved");
+        assert_eq!(rule.version, 2);
+        let mut same_chart = book_rule_row("rule-1");
+        same_chart["secondary_chart_id"] = serde_json::json!("chart-1");
+        assert!(book_rule_of(&same_chart).is_none());
+        let mut bad_status = book_rule_row("rule-1");
+        bad_status["status"] = serde_json::json!("posted");
+        assert!(book_rule_of(&bad_status).is_none());
+        let mut bad_date = book_rule_row("rule-1");
+        bad_date["effective_date"] = serde_json::json!("2026-02-30");
+        assert!(book_rule_of(&bad_date).is_none());
+        let mut zero_version = book_rule_row("rule-1");
+        zero_version["version"] = serde_json::json!(0);
+        assert!(book_rule_of(&zero_version).is_none());
+        let mut numeric_name = book_rule_row("rule-1");
+        numeric_name["primary_name"] = serde_json::json!(7);
+        assert!(book_rule_of(&numeric_name).is_none());
+    }
+
+    #[test]
+    fn book_workspace_reads_real_shape() {
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            GetFake {
+                status: 200,
+                body: book_workspace_body(),
+            },
+        );
+        let workspace = run(port.get_book_workspace()).expect("book workspace");
+        assert_eq!(workspace.rules.len(), 1);
+        assert_eq!(workspace.rules[0].secondary_name, "Second");
+        assert_eq!(workspace.mappings.len(), 1);
+        assert_eq!(workspace.mappings[0].secondary_account_id, "acct-2");
+        assert_eq!(workspace.definitions.len(), 1);
+        assert!(workspace.definitions[0].required);
+        assert_eq!(workspace.values[0].code, "north");
+        assert_eq!(workspace.charts.len(), 2);
+        assert_eq!(workspace.accounts[1].chart_id, "chart-2");
+        assert_eq!(workspace.periods.len(), 1);
+        assert_eq!(workspace.periods[0].end_date, "2026-01-31");
+        assert!(workspace.access.read && workspace.access.can_write());
+        assert_eq!(workspace.access.role.as_deref(), Some("accountant"));
+    }
+
+    #[test]
+    fn book_workspace_rejects_malformed_sections() {
+        let missing = book_workspace_of(
+            &serde_json::json!({"definitions": []}),
+            Access::none(),
+        )
+        .expect_err("missing sections must fail");
+        assert!(matches!(missing, FinanceError::Unavailable(_)));
+        let mut orphan_mapping = book_workspace_data();
+        orphan_mapping["mappings"][0]["rule_id"] = serde_json::json!("gone");
+        assert!(matches!(
+            book_workspace_of(&orphan_mapping, Access::none()).expect_err("orphan mapping"),
+            FinanceError::Unavailable(_)
+        ));
+        let mut orphan_value = book_workspace_data();
+        orphan_value["values"][0]["dimension_id"] = serde_json::json!("gone");
+        assert!(matches!(
+            book_workspace_of(&orphan_value, Access::none()).expect_err("orphan value"),
+            FinanceError::Unavailable(_)
+        ));
+        let mut bad_required = book_workspace_data();
+        bad_required["definitions"][0]["required"] = serde_json::json!(2);
+        assert!(matches!(
+            book_workspace_of(&bad_required, Access::none()).expect_err("bad required"),
+            FinanceError::Unavailable(_)
+        ));
+        let mut bad_currency = book_workspace_data();
+        bad_currency["charts"][0]["base_currency"] = serde_json::json!("TH");
+        assert!(matches!(
+            book_workspace_of(&bad_currency, Access::none()).expect_err("bad currency"),
+            FinanceError::Unavailable(_)
+        ));
+        let mut reversed_period = book_workspace_data();
+        reversed_period["periods"][0]["end_date"] = serde_json::json!("2025-12-31");
+        assert!(matches!(
+            book_workspace_of(&reversed_period, Access::none()).expect_err("reversed period"),
+            FinanceError::Unavailable(_)
+        ));
+        let mut same_account = book_workspace_data();
+        same_account["mappings"][0]["secondary_account_id"] = serde_json::json!("acct-1");
+        assert!(matches!(
+            book_workspace_of(&same_account, Access::none()).expect_err("same account"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn book_workspace_denied_and_unauthorized() {
+        let (port, _seen) =
+            get_port(vec![err_reply(403, "PACKAGE_REQUIRED", "An accounting product is required.")]);
+        assert_eq!(
+            run(port.get_book_workspace()).expect_err("denied"),
+            FinanceError::Forbidden("An accounting product is required.".to_owned())
+        );
+        let (port, _seen) = get_port(vec![err_reply(401, "UNAUTHORIZED", "Sign in required.")]);
+        assert_eq!(
+            run(port.get_book_workspace()).expect_err("unauthenticated"),
+            FinanceError::Unauthorized
+        );
+        let (port, seen) = get_port(vec![err_reply(500, "INTERNAL", "Boom.")]);
+        assert!(matches!(
+            run(port.get_book_workspace()).expect_err("server failure"),
+            FinanceError::Unavailable(_)
+        ));
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn book_workspace_default_is_unavailable_not_fabricated() {
+        let error = run(SummaryOnly.get_book_workspace()).expect_err("default must fail");
+        assert!(matches!(error, FinanceError::Unavailable(_)));
+    }
+
+    fn accrual_input() -> AccrualScheduleInput {
+        AccrualScheduleInput {
+            description: "Monthly rent accrual".to_owned(),
+            debit_account_id: "acct-debit".to_owned(),
+            credit_account_id: "acct-credit".to_owned(),
+            currency: "thb".to_owned(),
+            total: "1200.50".to_owned(),
+            start_date: "2025-01-01".to_owned(),
+            end_date: "2025-12-01".to_owned(),
+            frequency: "monthly".to_owned(),
+        }
+    }
+
+    fn accrual_workspace_body() -> String {
+        serde_json::json!({
+            "data": {
+                "schedules": [{
+                    "id": "sched-1",
+                    "description": "Monthly rent accrual",
+                    "debit_account_id": "acct-debit",
+                    "credit_account_id": "acct-credit",
+                    "debit_code": "6100",
+                    "debit_name": "Rent expense",
+                    "credit_code": "2100",
+                    "credit_name": "Accrued liabilities",
+                    "currency": "THB",
+                    "total_minor": 120050,
+                    "start_date": "2025-01-01",
+                    "end_date": "2025-12-01",
+                    "next_run_date": "2025-01-01",
+                    "frequency": "monthly",
+                    "status": "draft",
+                    "version": 1,
+                    "created_by": "user-1"
+                }],
+                "runs": [{
+                    "id": "run-1",
+                    "schedule_id": "sched-1",
+                    "description": "Monthly rent accrual",
+                    "period_start": "2025-01-01",
+                    "period_end": "2025-01-31",
+                    "amount_minor": 10004,
+                    "currency": "THB",
+                    "journal_id": "journal-1",
+                    "schedule_version": 1,
+                    "status": "prepared",
+                    "version": 1,
+                    "prepared_by": "user-2"
+                }],
+                "accounts": [
+                    {"id": "acct-debit", "code": "6100", "name": "Rent expense", "currency": "THB"},
+                    {"id": "acct-credit", "code": "2100", "name": "Accrued liabilities", "currency": "THB"}
+                ]
+            },
+            "context": {"role": "accountant", "userId": "user-9", "permissions": ["finance.read", "finance.write"]}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn accrual_workspace_parses_rows_and_rejects_malformed() {
+        let body = accrual_workspace_body();
+        let workspace = accrual_workspace_of(
+            &data(&body),
+            access_of_body(&body).expect("access"),
+            context_user_id(&body),
+        )
+        .expect("workspace");
+        assert_eq!(workspace.schedules.len(), 1);
+        assert_eq!(workspace.schedules[0].total_minor, 120_050);
+        assert_eq!(workspace.schedules[0].debit_code, "6100");
+        assert_eq!(workspace.runs[0].amount_minor, 10_004);
+        assert_eq!(workspace.accounts.len(), 2);
+        assert!(workspace.access.read && workspace.access.write && !workspace.access.approve);
+        assert_eq!(workspace.current_user_id.as_deref(), Some("user-9"));
+        let mut bad = data(&body);
+        bad["schedules"][0]["status"] = serde_json::json!("bogus");
+        assert!(matches!(
+            accrual_workspace_of(&bad, Access::none(), None).expect_err("bad status"),
+            FinanceError::Unavailable(_)
+        ));
+        let mut missing = data(&body);
+        missing.as_object_mut().expect("object").remove("runs");
+        assert!(matches!(
+            accrual_workspace_of(&missing, Access::none(), None).expect_err("missing runs"),
+            FinanceError::Unavailable(_)
+        ));
+        let mut empty_creator = data(&body);
+        empty_creator["schedules"][0]["created_by"] = serde_json::json!("");
+        assert!(accrual_workspace_of(&empty_creator, Access::none(), None).is_err());
+        let mut empty_preparer = data(&body);
+        empty_preparer["runs"][0]["prepared_by"] = serde_json::json!("");
+        assert!(accrual_workspace_of(&empty_preparer, Access::none(), None).is_err());
+        let mut numeric_code = data(&body);
+        numeric_code["schedules"][0]["debit_code"] = serde_json::json!(6100);
+        assert!(accrual_workspace_of(&numeric_code, Access::none(), None).is_err());
+    }
+
+    #[test]
+    fn accrual_create_body_and_validation() {
+        let input = accrual_input();
+        let body: Value = serde_json::from_str(&accrual_create_body(&input).expect("body")).expect("json");
+        assert_eq!(body["description"], "Monthly rent accrual");
+        assert_eq!(body["debitAccountId"], "acct-debit");
+        assert_eq!(body["currency"], "THB");
+        assert_eq!(body["total"], "1200.50");
+        assert_eq!(body["frequency"], "monthly");
+        let mut same = accrual_input();
+        same.credit_account_id = same.debit_account_id.clone();
+        assert_eq!(
+            validate_accrual_create(&same).expect_err("same account"),
+            "Debit and credit accounts must be different."
+        );
+        let mut reversed = accrual_input();
+        reversed.end_date = "2024-12-01".to_owned();
+        assert_eq!(
+            validate_accrual_create(&reversed).expect_err("reversed dates"),
+            "Accrual end date must follow the start date."
+        );
+        let mut zero = accrual_input();
+        zero.total = "0".to_owned();
+        assert!(validate_accrual_create(&zero).is_err());
+        let mut fraction = accrual_input();
+        fraction.total = "1.005".to_owned();
+        assert!(validate_accrual_create(&fraction).is_err());
+        let mut short = accrual_input();
+        short.description = "ab".to_owned();
+        assert!(validate_accrual_create(&short).is_err());
+        let mut bad_frequency = accrual_input();
+        bad_frequency.frequency = "weekly".to_owned();
+        assert!(validate_accrual_create(&bad_frequency).is_err());
+    }
+
+    #[test]
+    fn accrual_decision_validation_and_keys() {
+        assert!(validate_accrual_decision(1, "Reviewed the schedule.").is_ok());
+        assert!(validate_accrual_decision(0, "Reviewed the schedule.").is_err());
+        assert!(validate_accrual_decision(1, "no").is_err());
+        assert!(validate_accrual_decision(1, &"x".repeat(1001)).is_err());
+        let body: Value =
+            serde_json::from_str(&accrual_decision_body(2, "  Reviewed it.  ").expect("body")).expect("json");
+        assert_eq!(body["expectedVersion"], 2);
+        assert_eq!(body["reason"], "Reviewed it.");
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let approve = accrual_decision_key(true, nonce).expect("approve key");
+        let cancel = accrual_decision_key(false, nonce).expect("cancel key");
+        assert!(valid_command_key(&approve) && valid_command_key(&cancel));
+        assert_ne!(approve, cancel);
+        assert_eq!(approve, accrual_decision_key(true, nonce).expect("deterministic"));
+        assert!(accrual_decision_key(true, "short").is_none());
+        assert!(accrual_create_key("short").is_none());
+        assert!(accrual_prepare_key("short").is_none());
+        assert!(accrual_post_key(nonce).is_some());
+        assert_ne!(
+            accrual_prepare_key(nonce).expect("prepare key"),
+            accrual_post_key(nonce).expect("post key")
+        );
+    }
+
+    #[test]
+    fn accrual_http_create_and_decide_shapes() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{"id":"accrual-1","description":"Monthly rent accrual","status":"draft","version":1,"periodCount":12,"total":"1200.50"},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = accrual_create_key("0123456789abcdef0123456789abcdef").expect("key");
+        let created = run(port.create_accrual(&accrual_input(), &key)).expect("created");
+        assert_eq!(created.period_count, 12);
+        {
+            let calls = seen.lock().expect("lock");
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].0.ends_with("/finance/accrual-schedules"), "{}", calls[0].0);
+            assert_eq!(calls[0].2, key);
+            let body: Value = serde_json::from_str(&calls[0].1).expect("posted json");
+            assert_eq!(body["debitAccountId"], "acct-debit");
+        }
+        let seen2 = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port2 = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"sched-1","status":"active","version":2},"context":{}}"#.to_owned(),
+                seen: seen2.clone(),
+            },
+        );
+        let key2 = accrual_decision_key(true, "0123456789abcdef0123456789abcdef").expect("key2");
+        let decided = run(port2.approve_accrual("sched-1", 1, "Reviewed the schedule.", &key2))
+            .expect("decided");
+        assert_eq!(decided.status, "active");
+        let calls2 = seen2.lock().expect("lock2");
+        assert!(calls2[0].0.ends_with("/finance/accrual-schedules/sched-1/approve"), "{}", calls2[0].0);
+        assert_eq!(calls2[0].1, r#"{"expectedVersion":1,"reason":"Reviewed the schedule."}"#);
+        assert_eq!(calls2[0].2, key2);
+    }
+
+    #[test]
+    fn accrual_http_prepare_and_post_shapes() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{"id":"run-1","scheduleId":"sched-1","journalId":"journal-1","periodStart":"2025-01-01","periodEnd":"2025-01-31","amountMinor":10004,"status":"prepared","version":1},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = accrual_prepare_key("0123456789abcdef0123456789abcdef").expect("key");
+        let prepared = run(port.prepare_accrual_run("sched-1", &key)).expect("prepared");
+        assert_eq!(prepared.journal_id, "journal-1");
+        {
+            let calls = seen.lock().expect("lock");
+            assert!(calls[0].0.ends_with("/finance/accrual-schedules/sched-1/prepare"), "{}", calls[0].0);
+            assert_eq!(calls[0].1, "{}");
+            assert_eq!(calls[0].2, key);
+        }
+        let seen2 = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port2 = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"run-1","status":"posted","version":2,"journalId":"journal-1"},"context":{}}"#
+                    .to_owned(),
+                seen: seen2.clone(),
+            },
+        );
+        let key2 = accrual_post_key("0123456789abcdef0123456789abcdef").expect("key2");
+        let posted = run(port2.post_accrual_run("run-1", 1, "Posted after review.", &key2)).expect("posted");
+        assert_eq!(posted.status, "posted");
+        let calls2 = seen2.lock().expect("lock2");
+        assert!(calls2[0].0.ends_with("/finance/accrual-runs/run-1/post"), "{}", calls2[0].0);
+        assert_eq!(calls2[0].2, key2);
+    }
+
+    #[test]
+    fn accrual_http_rejects_before_transport() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: "{}".to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let mut bad = accrual_input();
+        bad.credit_account_id = bad.debit_account_id.clone();
+        assert!(matches!(
+            run(port.create_accrual(&bad, &accrual_create_key("0123456789abcdef0123456789abcdef").expect("key"))),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.approve_accrual("sched-1", 1, "Reviewed.", "bad-key")),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.prepare_accrual_run("  ", &accrual_prepare_key("0123456789abcdef0123456789abcdef").expect("key"))),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert_eq!(seen.lock().expect("lock").len(), 0);
+    }
+
+    #[test]
+    fn accrual_workspace_default_is_unavailable_not_fabricated() {
+        let error = run(SummaryOnly.get_accrual_workspace()).expect_err("default must fail");
+        assert!(matches!(error, FinanceError::Unavailable(_)));
+        let error = run(SummaryOnly.create_accrual(
+            &accrual_input(),
+            &accrual_create_key("0123456789abcdef0123456789abcdef").expect("key"),
+        ))
+        .expect_err("default create must fail");
+        assert!(matches!(error, FinanceError::Unavailable(_)));
     }
 }

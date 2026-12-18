@@ -4,14 +4,30 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_finance_product_ui::port::{
-    Access, ApprovedRefund, BankPage, BankTransaction, CreatedJournal, DecidedPayment,
+    Access, ApprovedRefund, BankPage, BankTransaction, BookAccount, BookAdjustment,
+    BookAdjustmentLineInput, BookAdjustmentPage, BookAdjustmentPrepareInput, BookChart,
+    BookMapping, BookPeriod, BookRule, BookRuleMappingInput, BookRulePrepareInput, BookWorkspace,
+    CreatedJournal, DecidedBookAdjustment, DecidedBookRule, DecidedDueDraft, DecidedPayment,
+    DimensionDefinition, DimensionValue, DueDraft, DueDraftPage, DueDraftScheduleInput,
     EditedJournal, FinanceError, FinancePort, Fut, HttpFinancePort, Invoice, InvoiceDetail,
     InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine, JournalLineDraft,
     JournalPage, Payment, PaymentCandidate, PaymentDetail, PaymentPage, PeriodRef, PostedJournal,
-    Reconciled, Refund, RefundDetail, RefundPage, ReversedJournal, Voided,
+    PreparedBookAdjustment, PreparedBookRule, Reconciled, Refund, RefundDetail, RefundPage,
+    ReversedBookAdjustment, ReversedJournal, ScheduledDueDraft, Voided,
 };
 use erpx_finance_product_ui::screens::{
-    approve_basis, approve_note, approve_notice, balance_line, bank_row, bank_rows, build_approve,
+    adjustment_decide_note, adjustment_decision_notice, adjustment_prepare_notice,
+    adjustment_reverse_note, adjustment_reverse_notice, adjustment_row, adjustment_rows,
+    adjustment_summary, adjustment_write_note, approve_basis, approve_note, approve_notice,
+    balance_line, bank_row, bank_rows, book_account_label, book_decide_note, book_decision_notice,
+    book_prepare_notice, book_rows, book_rule_row, book_summary, book_write_note, build_adjustment_decision,
+    build_adjustment_prepare, build_adjustment_reverse, build_approve, build_book_decision,
+    build_book_prepare, build_due_decision, build_due_schedule, can_decide_adjustment,
+    can_decide_book, can_decide_due, can_reverse_adjustment, confirm_adjustment_decision,
+    confirm_adjustment_prepare, confirm_adjustment_reverse, confirm_book_decision,
+    confirm_book_prepare, confirm_due_decision, confirm_due_schedule, due_decide_note,
+    due_decision_notice, due_kind_label, due_row, due_rows, due_schedule_notice, due_summary,
+    due_write_note,
     build_journal_draft, build_pay_decision, build_post, build_reconcile, build_reverse, can_approve_payment,
     can_approve_refund, can_correct, can_post, can_reconcile, can_reconcile_txn, can_release_payment,
     can_reverse, can_void, candidate_block, candidate_signed_minor, confirm_approve,
@@ -19,11 +35,12 @@ use erpx_finance_product_ui::screens::{
     confirm_reverse, correct_note, correction_receipt_line, create_perm_note, created_notice,
     edit_basis,
     error_line, form_totals, invoice_rows, journal_rows, line_account_label, line_desc,
-    merge_invoices, merge_journals, money, pay_approve_basis, pay_approve_note, pay_decision_notice,
+    mapping_count, mappings_for, merge_invoices, merge_journals, money, pay_approve_basis,
+    pay_approve_note, pay_decision_notice,
     pay_release_basis, pay_release_note, payment_row, payment_rows, period_date_block, post_basis,
     post_note, post_notice, reconcile_notice, reconcile_perm_note, refund_row, refund_rows,
     retryable, reverse_basis, reverse_note, reverse_notice, review_line, txn_note, void_note,
-    void_notice, LineForm,
+    void_notice, FinanceTab, LineForm, finance_tab,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -518,7 +535,7 @@ fn http_envelope_context_carries_field_access() {
 fn http_get_journal_parse_detail() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","currency":"THB"},"lines":[{"debit_minor":10000},{"debit_minor":2345}],"history":[]},"context":{}}"#,
+        r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","currency":"THB"},"lines":[{"account_id":"cash","debit_minor":10000},{"account_id":"sales","debit_minor":2345}],"history":[]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_journal("j1")).expect("journal");
@@ -1608,7 +1625,7 @@ fn http_reverse_journal_posts_exact_shape() {
     );
     let rec = PostRec::new(201, &body);
     let port = http_post(rec.clone());
-    let reversed = run(port.reverse_journal("j1", "period-2", "2026-02-01", "Correction posted", &key))
+    let reversed = run(port.reverse_journal("j1", 3, "period-2", "2026-02-01", "Correction posted", &key))
         .expect("reversed");
     assert_eq!(reversed.reversed_journal_id, "j1");
     assert_eq!(reversed.reversal_journal_id, format!("reversal-{key}"));
@@ -1628,7 +1645,7 @@ fn http_reverse_journal_posts_exact_shape() {
     let sent = sent_json(&calls[0]);
     assert_eq!(
         sent,
-        serde_json::json!({"periodId": "period-2", "entryDate": "2026-02-01", "memo": "Correction posted"})
+        serde_json::json!({"expectedVersion": 3, "periodId": "period-2", "entryDate": "2026-02-01", "memo": "Correction posted"})
     );
 }
 
@@ -1638,13 +1655,16 @@ fn http_reverse_journal_rejections_stay_local_and_denied() {
         .expect("key");
     let rec = PostRec::new(201, "{}");
     let port = http_post(rec.clone());
-    let err = run(port.reverse_journal("j1", "period-2", "2026-13-01", "", &key))
+    let err = run(port.reverse_journal("j1", 3, "period-2", "2026-13-01", "", &key))
         .expect_err("bad date must fail");
     assert!(matches!(err, FinanceError::Invalid(_)));
-    let err = run(port.reverse_journal("j1", "  ", "2026-02-01", "", &key))
+    let err = run(port.reverse_journal("j1", 3, "  ", "2026-02-01", "", &key))
         .expect_err("blank period must fail");
     assert!(matches!(err, FinanceError::Invalid(_)));
-    let err = run(port.reverse_journal("j1", "period-2", "2026-02-01", "", "bad"))
+    let err = run(port.reverse_journal("j1", 0, "period-2", "2026-02-01", "", &key))
+        .expect_err("stale version must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)));
+    let err = run(port.reverse_journal("j1", 3, "period-2", "2026-02-01", "", "bad"))
         .expect_err("bad key must fail");
     assert!(matches!(err, FinanceError::Invalid(_)));
     assert!(rec.calls().is_empty());
@@ -1652,14 +1672,14 @@ fn http_reverse_journal_rejections_stay_local_and_denied() {
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access."},"context":{}}"#,
     ));
-    let err = run(denied.reverse_journal("j1", "period-2", "2026-02-01", "", &key))
+    let err = run(denied.reverse_journal("j1", 3, "period-2", "2026-02-01", "", &key))
         .expect_err("denied must fail");
     assert_eq!(err, FinanceError::Forbidden("No access.".to_owned()));
     let foreign = http_post(PostRec::new(
         201,
         r#"{"data":{"reversalJournalId":"reversal-other","reversedJournalId":"j1"},"context":{}}"#,
     ));
-    let err = run(foreign.reverse_journal("j1", "period-2", "2026-02-01", "", &key))
+    let err = run(foreign.reverse_journal("j1", 3, "period-2", "2026-02-01", "", &key))
         .expect_err("foreign reversal must fail");
     assert_eq!(
         err,
@@ -1842,7 +1862,7 @@ fn mock_default_writes_are_unavailable() {
         run(mock.void_invoice("inv1", 1, "k")).expect_err("void default"),
         run(mock.create_journal(&input, "THB", "k")).expect_err("create default"),
         run(mock.edit_journal("j1", &input, 1, "reason", "k")).expect_err("edit default"),
-        run(mock.reverse_journal("j1", "p1", "2026-01-15", "", "k")).expect_err("reverse default"),
+        run(mock.reverse_journal("j1", 1, "p1", "2026-01-15", "", "k")).expect_err("reverse default"),
         run(mock.post_journal("j1", 1, "k")).expect_err("post default"),
         run(mock.reconcile_bank("bt1", 1, "pay1", "proof", "k")).expect_err("reconcile default"),
         run(mock.approve_refund("rf1", 1, "reason", "Name", "acct", "k")).expect_err("refund default"),
@@ -2726,4 +2746,2138 @@ fn build_pay_decision_and_confirm() {
     wrong_amount.payment.amount_minor = 24_000;
     let err = confirm_pay_decision(&decided, &draft, &wrong_amount).expect_err("amount mismatch must fail");
     assert!(err.contains("amount differs"), "{err}");
+}
+
+fn book_sample() -> BookWorkspace {
+    BookWorkspace {
+        rules: vec![
+            BookRule {
+                id: "rule-1".to_owned(),
+                primary_chart_id: "chart-1".to_owned(),
+                secondary_chart_id: "chart-2".to_owned(),
+                primary_name: "Main".to_owned(),
+                secondary_name: "Second".to_owned(),
+                effective_date: "2026-01-01".to_owned(),
+                status: "approved".to_owned(),
+                version: 2,
+            },
+            BookRule {
+                id: "rule-2".to_owned(),
+                primary_chart_id: "chart-1".to_owned(),
+                secondary_chart_id: "chart-3".to_owned(),
+                primary_name: "Main".to_owned(),
+                secondary_name: "Tax".to_owned(),
+                effective_date: "2026-02-01".to_owned(),
+                status: "draft".to_owned(),
+                version: 1,
+            },
+        ],
+        mappings: vec![
+            BookMapping {
+                rule_id: "rule-1".to_owned(),
+                primary_account_id: "acct-1".to_owned(),
+                secondary_account_id: "acct-2".to_owned(),
+            },
+            BookMapping {
+                rule_id: "rule-1".to_owned(),
+                primary_account_id: "acct-3".to_owned(),
+                secondary_account_id: "acct-4".to_owned(),
+            },
+            BookMapping {
+                rule_id: "rule-2".to_owned(),
+                primary_account_id: "acct-1".to_owned(),
+                secondary_account_id: "acct-5".to_owned(),
+            },
+        ],
+        definitions: vec![DimensionDefinition {
+            id: "dim-1".to_owned(),
+            code: "region".to_owned(),
+            name: "Region".to_owned(),
+            required: true,
+            status: "active".to_owned(),
+            version: 1,
+        }],
+        values: vec![DimensionValue {
+            id: "val-1".to_owned(),
+            dimension_id: "dim-1".to_owned(),
+            code: "north".to_owned(),
+            name: "North".to_owned(),
+            status: "active".to_owned(),
+            version: 1,
+        }],
+        charts: vec![
+            BookChart {
+                id: "chart-1".to_owned(),
+                name: "Main".to_owned(),
+                base_currency: "THB".to_owned(),
+            },
+            BookChart {
+                id: "chart-2".to_owned(),
+                name: "Second".to_owned(),
+                base_currency: "THB".to_owned(),
+            },
+        ],
+        accounts: vec![
+            BookAccount {
+                id: "acct-1".to_owned(),
+                chart_id: "chart-1".to_owned(),
+                code: "1000".to_owned(),
+                name: "Cash".to_owned(),
+            },
+            BookAccount {
+                id: "acct-2".to_owned(),
+                chart_id: "chart-2".to_owned(),
+                code: "1000".to_owned(),
+                name: "Cash".to_owned(),
+            },
+        ],
+        periods: vec![BookPeriod {
+            id: "per-1".to_owned(),
+            name: "2026-01".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-01-31".to_owned(),
+        }],
+        access: Access {
+            read: true,
+            write: false,
+            approve: false,
+            pay: false,
+            role: Some("viewer".to_owned()),
+        },
+    }
+}
+
+fn book_body() -> String {
+    r#"{"data":{"definitions":[{"id":"dim-1","code":"region","name":"Region","required":1,"status":"active","version":1}],"values":[{"id":"val-1","dimension_id":"dim-1","code":"north","name":"North","status":"active","version":1}],"rules":[{"id":"rule-1","primary_chart_id":"chart-1","secondary_chart_id":"chart-2","primary_name":"Main","secondary_name":"Second","effective_date":"2026-01-01","status":"approved","version":2}],"mappings":[{"rule_id":"rule-1","primary_account_id":"acct-1","secondary_account_id":"acct-2"}],"charts":[{"id":"chart-1","name":"Main","base_currency":"THB"},{"id":"chart-2","name":"Second","base_currency":"THB"}],"accounts":[{"id":"acct-1","chart_id":"chart-1","code":"1000","name":"Cash"},{"id":"acct-2","chart_id":"chart-2","code":"1000","name":"Cash"}],"periods":[{"id":"per-1","name":"2026-01","start_date":"2026-01-01","end_date":"2026-01-31"}]},"context":{"role":"viewer","permissions":["finance.read"]}}"#
+        .to_owned()
+}
+
+#[test]
+fn http_get_book_workspace_request_shape_and_parse() {
+    let rec = Rec::new(200, &book_body());
+    let port = http(rec.clone());
+    let workspace = run(port.get_book_workspace()).expect("book workspace");
+    assert_eq!(workspace.rules.len(), 1);
+    assert_eq!(workspace.rules[0].id, "rule-1");
+    assert_eq!(workspace.rules[0].primary_name, "Main");
+    assert_eq!(workspace.rules[0].secondary_name, "Second");
+    assert_eq!(workspace.rules[0].status, "approved");
+    assert_eq!(workspace.mappings.len(), 1);
+    assert_eq!(workspace.mappings[0].secondary_account_id, "acct-2");
+    assert_eq!(workspace.charts.len(), 2);
+    assert_eq!(workspace.accounts.len(), 2);
+    assert_eq!(workspace.periods.len(), 1);
+    assert!(workspace.definitions[0].required);
+    assert_eq!(workspace.values[0].code, "north");
+    assert!(workspace.access.read && !workspace.access.can_write());
+    assert_eq!(workspace.access.role.as_deref(), Some("viewer"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/book-mappings"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_book_workspace_malformed_denied_and_down() {
+    let same_chart = book_body().replace(r#""secondary_chart_id":"chart-2""#, r#""secondary_chart_id":"chart-1""#);
+    let malformed = http(Rec::new(200, &same_chart));
+    let err = run(malformed.get_book_workspace()).expect_err("same chart must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+    let missing_section = http(Rec::new(
+        200,
+        r#"{"data":{"rules":[],"mappings":[]},"context":{"permissions":["finance.read"]}}"#,
+    ));
+    let err = run(missing_section.get_book_workspace()).expect_err("missing section must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+    let denied = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PACKAGE_REQUIRED","message":"An accounting product is required."}}"#,
+    ));
+    assert_eq!(
+        run(denied.get_book_workspace()).expect_err("denied must fail"),
+        FinanceError::Forbidden("An accounting product is required.".to_owned())
+    );
+    let signed_out = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHORIZED","message":"Sign in required."}}"#,
+    ));
+    assert_eq!(
+        run(signed_out.get_book_workspace()).expect_err("signed out must fail"),
+        FinanceError::Unauthorized
+    );
+    let down = http(Rec::down("connection refused"));
+    let err = run(down.get_book_workspace()).expect_err("transport failure must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+}
+
+#[test]
+fn book_helpers_rows_counts_labels_and_summary() {
+    let workspace = book_sample();
+    let row = book_rule_row(&workspace, &workspace.rules[0]);
+    assert_eq!(row.id, "rule-1");
+    assert_eq!(row.title, "Main → Second");
+    assert_eq!(row.sub, "2026-01-01 · approved");
+    assert_eq!(row.amount, "2 mappings");
+    let single = book_rule_row(&workspace, &workspace.rules[1]);
+    assert_eq!(single.title, "Main → Tax");
+    assert_eq!(single.amount, "1 mapping");
+    let rows = book_rows(&workspace);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].id, "rule-2");
+    assert_eq!(mapping_count(&workspace, "rule-1"), 2);
+    assert_eq!(mapping_count(&workspace, "rule-2"), 1);
+    assert_eq!(mapping_count(&workspace, "gone"), 0);
+    let found: Vec<&str> = mappings_for(&workspace, "rule-1")
+        .iter()
+        .map(|mapping| mapping.secondary_account_id.as_str())
+        .collect();
+    assert_eq!(found, vec!["acct-2", "acct-4"]);
+    assert!(mappings_for(&workspace, "gone").is_empty());
+    assert_eq!(book_account_label(&workspace, "acct-1"), "1000 · Cash");
+    assert_eq!(book_account_label(&workspace, "acct-9"), "acct-9");
+    assert_eq!(
+        book_summary(&workspace),
+        "2 charts · 2 accounts · 1 open periods · 1 dimensions · 1 dimension values"
+    );
+}
+
+#[test]
+fn books_tab_round_trips() {
+    assert_eq!(FinanceTab::Books.id(), "books");
+    assert_eq!(FinanceTab::Books.label(), "Books");
+    assert_eq!(finance_tab("books"), Some(FinanceTab::Books));
+    assert!(FinanceTab::ALL.contains(&FinanceTab::Books));
+    assert_eq!(finance_tab("book"), None);
+}
+
+#[test]
+fn mock_default_book_workspace_is_unavailable() {
+    let mock = Mock::sample();
+    let err = run(mock.get_book_workspace()).expect_err("book default must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)));
+}
+
+fn book_input() -> BookRulePrepareInput {
+    BookRulePrepareInput {
+        primary_chart_id: "chart-1".to_owned(),
+        secondary_chart_id: "chart-2".to_owned(),
+        effective_date: "2026-03-01".to_owned(),
+        opening_period_id: "per-1".to_owned(),
+        reason: "  Open the secondary book.  ".to_owned(),
+        mappings: vec![
+            BookRuleMappingInput {
+                primary_account_id: "acct-1".to_owned(),
+                secondary_account_id: "acct-2".to_owned(),
+            },
+            BookRuleMappingInput {
+                primary_account_id: "acct-3".to_owned(),
+                secondary_account_id: "acct-4".to_owned(),
+            },
+        ],
+    }
+}
+
+fn writer_book() -> BookWorkspace {
+    let mut workspace = book_sample();
+    workspace.accounts.push(BookAccount {
+        id: "acct-3".to_owned(),
+        chart_id: "chart-1".to_owned(),
+        code: "1001".to_owned(),
+        name: "Petty cash".to_owned(),
+    });
+    workspace.accounts.push(BookAccount {
+        id: "acct-4".to_owned(),
+        chart_id: "chart-2".to_owned(),
+        code: "1001".to_owned(),
+        name: "Petty cash".to_owned(),
+    });
+    workspace.access = Access {
+        read: true,
+        write: true,
+        approve: true,
+        pay: false,
+        role: Some("accountant".to_owned()),
+    };
+    workspace
+}
+
+#[test]
+fn http_create_book_rule_posts_exact_shape() {
+    let rec = PostRec::new(
+        201,
+        r#"{"data":{"id":"rule-9","status":"draft","version":1,"openingHash":"hash-9","opening":[{"accountId":"acct-1","dimensions":"{}","minor":0},{"accountId":"acct-3","dimensions":"{}","minor":1250}]},"context":{}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key = erpx_finance_product_ui::port::book_prepare_key("0123456789abcdef0123456789abcdef")
+        .expect("key");
+    let prepared = run(port.create_book_rule(&book_input(), &key)).expect("prepared");
+    assert_eq!(prepared.id, "rule-9");
+    assert_eq!(prepared.status, "draft");
+    assert_eq!(prepared.version, 1);
+    assert_eq!(prepared.opening_hash, "hash-9");
+    assert_eq!(prepared.opening.len(), 2);
+    assert_eq!(prepared.opening[1].minor, 1250);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/book-mappings"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let sent: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("sent json");
+    assert_eq!(sent["primaryChartId"], "chart-1");
+    assert_eq!(sent["secondaryChartId"], "chart-2");
+    assert_eq!(sent["effectiveDate"], "2026-03-01");
+    assert_eq!(sent["openingPeriodId"], "per-1");
+    assert_eq!(sent["reason"], "Open the secondary book.");
+    assert_eq!(sent["mappings"].as_array().expect("mappings").len(), 2);
+    assert_eq!(sent["mappings"][1]["primaryAccountId"], "acct-3");
+    assert_eq!(sent["mappings"][1]["secondaryAccountId"], "acct-4");
+}
+
+#[test]
+fn http_create_book_rule_validation_denied_and_replay() {
+    let rec = PostRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key = erpx_finance_product_ui::port::book_prepare_key("0123456789abcdef0123456789abcdef")
+        .expect("key");
+    let mut one_mapping = book_input();
+    one_mapping.mappings.pop();
+    let err = run(port.create_book_rule(&one_mapping, &key)).expect_err("one mapping must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut dup = book_input();
+    dup.mappings[1].primary_account_id = "acct-1".to_owned();
+    let err = run(port.create_book_rule(&dup, &key)).expect_err("duplicate primary must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut bad_date = book_input();
+    bad_date.effective_date = "2026-02-30".to_owned();
+    let err = run(port.create_book_rule(&bad_date, &key)).expect_err("bad date must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut short_reason = book_input();
+    short_reason.reason = "no".to_owned();
+    let err = run(port.create_book_rule(&short_reason, &key)).expect_err("short reason must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let err = run(port.create_book_rule(&book_input(), "bad")).expect_err("bad key must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    assert!(rec.calls().is_empty());
+    let err = run(port.create_book_rule(&book_input(), &key)).expect_err("denied must fail");
+    assert_eq!(
+        err,
+        FinanceError::Forbidden(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        erpx_finance_product_ui::port::book_prepare_key("0123456789abcdef0123456789abcdef"),
+        Some(key.clone())
+    );
+    assert_ne!(
+        erpx_finance_product_ui::port::book_prepare_key("fedcba9876543210fedcba9876543210")
+            .expect("other key"),
+        key
+    );
+    assert!(erpx_finance_product_ui::port::book_prepare_key("short").is_none());
+}
+
+#[test]
+fn http_approve_book_rule_posts_exact_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"rule-2","status":"approved","version":2},"context":{}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key =
+        erpx_finance_product_ui::port::book_decision_key(true, "0123456789abcdef0123456789abcdef")
+            .expect("key");
+    let decided = run(port.approve_book_rule("rule-2", 1, "  Reviewed the opening.  ", &key))
+        .expect("approved");
+    assert_eq!(decided.status, "approved");
+    assert_eq!(decided.version, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/book-mappings/rule-2/approve"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let sent: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("sent json");
+    assert_eq!(sent["expectedVersion"], 1);
+    assert_eq!(sent["reason"], "Reviewed the opening.");
+}
+
+#[test]
+fn http_reject_book_rule_posts_and_replays_identically() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"rule-2","status":"rejected","version":2},"context":{}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key =
+        erpx_finance_product_ui::port::book_decision_key(false, "fedcba9876543210fedcba9876543210")
+            .expect("key");
+    let first = run(port.reject_book_rule("rule-2", 1, "Opening does not balance", &key))
+        .expect("rejected");
+    let replay = run(port.reject_book_rule("rule-2", 1, "Opening does not balance", &key))
+        .expect("replay returns the stored decision");
+    assert_eq!(first, replay);
+    assert_eq!(first.status, "rejected");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/book-mappings/rule-2/reject"
+    );
+    assert_ne!(
+        erpx_finance_product_ui::port::book_decision_key(
+            true,
+            "fedcba9876543210fedcba9876543210"
+        )
+        .expect("approve key"),
+        key
+    );
+    assert!(erpx_finance_product_ui::port::book_decision_key(true, "short").is_none());
+}
+
+#[test]
+fn http_book_decision_denied_validation_and_malformed_receipts() {
+    let denied = PostRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        denied.clone(),
+    )
+    .with_context(ctx());
+    let key =
+        erpx_finance_product_ui::port::book_decision_key(true, "0123456789abcdef0123456789abcdef")
+            .expect("key");
+    let err = run(port.approve_book_rule("rule-2", 1, "Reviewed the opening", &key))
+        .expect_err("denied must fail");
+    assert_eq!(
+        err,
+        FinanceError::Forbidden(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
+    assert_eq!(denied.calls().len(), 1);
+    let err = run(port.approve_book_rule("rule-2", 1, "   ", &key)).expect_err("blank reason");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let err = run(port.approve_book_rule("rule-2", 0, "Reviewed the opening", &key))
+        .expect_err("zero version");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let err = run(port.reject_book_rule("rule-2", 1, "Reviewed the opening", "bad"))
+        .expect_err("bad key");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    assert_eq!(denied.calls().len(), 1);
+    for body in [
+        r#"{"data":{"id":"rule-9","status":"approved","version":2},"context":{}}"#,
+        r#"{"data":{"id":"rule-2","status":"rejected","version":2},"context":{}}"#,
+        r#"{"data":{"id":"rule-2","status":"approved","version":3},"context":{}}"#,
+        r#"{"data":{"id":"rule-2","status":"approved"},"context":{}}"#,
+    ] {
+        let rec = PostRec::new(200, body);
+        let port = HttpFinancePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            rec.clone(),
+        )
+        .with_context(ctx());
+        let err = run(port.approve_book_rule("rule-2", 1, "Reviewed the opening", &key))
+            .expect_err("malformed receipt must fail closed");
+        assert!(matches!(err, FinanceError::Unavailable(_)), "{err} for {body}");
+    }
+    let rec = PostRec::new(
+        201,
+        r#"{"data":{"id":"rule-9","status":"approved","version":1,"openingHash":"h","opening":[]},"context":{}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let pkey =
+        erpx_finance_product_ui::port::book_prepare_key("0123456789abcdef0123456789abcdef")
+            .expect("key");
+    let err = run(port.create_book_rule(&book_input(), &pkey))
+        .expect_err("non-draft prepare receipt must fail closed");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+}
+
+#[test]
+fn book_decision_gating_build_notice_and_confirm() {
+    let workspace = writer_book();
+    let draft_rule = &workspace.rules[1];
+    assert!(can_decide_book(draft_rule, &workspace.access));
+    assert_eq!(book_decide_note(draft_rule, &workspace.access), None);
+    let viewer = Access {
+        read: true,
+        write: true,
+        approve: false,
+        pay: false,
+        role: Some("preparer".to_owned()),
+    };
+    assert!(!can_decide_book(draft_rule, &viewer));
+    let note = book_decide_note(draft_rule, &viewer).expect("viewer note");
+    assert!(note.contains("finance.approve"), "{note}");
+    let approved_rule = &workspace.rules[0];
+    assert!(!can_decide_book(approved_rule, &workspace.access));
+    assert!(book_decide_note(approved_rule, &workspace.access)
+        .expect("approved note")
+        .contains("already approved"));
+    assert!(build_book_decision(draft_rule, &viewer, true, "Reviewed the opening").is_err());
+    assert!(build_book_decision(draft_rule, &workspace.access, true, "no").is_err());
+    let draft = build_book_decision(draft_rule, &workspace.access, true, "  Reviewed the opening.  ")
+        .expect("draft");
+    assert_eq!(draft.expected_version, 1);
+    assert_eq!(draft.reason, "Reviewed the opening.");
+    let decided = DecidedBookRule {
+        id: "rule-2".to_owned(),
+        status: "approved".to_owned(),
+        version: 2,
+    };
+    assert!(book_decision_notice(&decided, &draft).contains("approved"));
+    let mut after = workspace.clone();
+    after.rules[1].status = "approved".to_owned();
+    after.rules[1].version = 2;
+    assert!(confirm_book_decision(&decided, &draft, &after).is_ok());
+    assert!(confirm_book_decision(&decided, &draft, &workspace).is_err());
+    let wrong = DecidedBookRule {
+        id: "rule-9".to_owned(),
+        ..decided.clone()
+    };
+    assert!(confirm_book_decision(&wrong, &draft, &after).is_err());
+}
+
+#[test]
+fn book_prepare_build_gates_notice_and_confirm() {
+    let mut workspace = writer_book();
+    let pairs = vec![
+        ("acct-1".to_owned(), "acct-2".to_owned()),
+        ("acct-3".to_owned(), "acct-4".to_owned()),
+    ];
+    let draft = build_book_prepare(
+        &workspace,
+        "chart-1",
+        "chart-2",
+        "2026-03-01",
+        "per-1",
+        "  Open the secondary book.  ",
+        &pairs,
+    )
+    .expect("draft");
+    assert_eq!(draft.primary_name, "Main");
+    assert_eq!(draft.secondary_name, "Second");
+    assert_eq!(draft.input.reason, "Open the secondary book.");
+    assert_eq!(draft.input.mappings.len(), 2);
+    assert!(build_book_prepare(
+        &workspace, "chart-1", "chart-1", "2026-03-01", "per-1", "Open the book", &pairs,
+    )
+    .is_err());
+    assert!(build_book_prepare(
+        &workspace, "chart-1", "chart-2", "2026-03-01", "per-1", "Open the book",
+        &[("acct-2".to_owned(), "acct-2".to_owned()), ("acct-3".to_owned(), "acct-4".to_owned())],
+    )
+    .is_err());
+    assert!(build_book_prepare(
+        &workspace, "chart-1", "chart-2", "2026-02-30", "per-1", "Open the book", &pairs,
+    )
+    .is_err());
+    assert!(build_book_prepare(
+        &workspace, "chart-1", "chart-2", "2026-03-01", "per-9", "Open the book", &pairs,
+    )
+    .is_err());
+    workspace.access.write = false;
+    assert!(book_write_note(&workspace.access).expect("write note").contains("finance.write"));
+    assert!(build_book_prepare(
+        &workspace, "chart-1", "chart-2", "2026-03-01", "per-1", "Open the book", &pairs,
+    )
+    .is_err());
+    workspace.access.write = true;
+    let prepared = PreparedBookRule {
+        id: "rule-9".to_owned(),
+        status: "draft".to_owned(),
+        version: 1,
+        opening_hash: "hash-9".to_owned(),
+        opening: Vec::new(),
+    };
+    assert!(book_prepare_notice(&prepared, &draft).contains("prepared"));
+    let mut after = workspace.clone();
+    after.rules.push(BookRule {
+        id: "rule-9".to_owned(),
+        primary_chart_id: "chart-1".to_owned(),
+        secondary_chart_id: "chart-2".to_owned(),
+        primary_name: "Main".to_owned(),
+        secondary_name: "Second".to_owned(),
+        effective_date: "2026-03-01".to_owned(),
+        status: "draft".to_owned(),
+        version: 1,
+    });
+    after.mappings.push(BookMapping {
+        rule_id: "rule-9".to_owned(),
+        primary_account_id: "acct-1".to_owned(),
+        secondary_account_id: "acct-2".to_owned(),
+    });
+    assert!(confirm_book_prepare(&prepared, &draft, &after).is_err());
+    after.mappings.push(BookMapping {
+        rule_id: "rule-9".to_owned(),
+        primary_account_id: "acct-3".to_owned(),
+        secondary_account_id: "acct-4".to_owned(),
+    });
+    assert!(confirm_book_prepare(&prepared, &draft, &after).is_ok());
+    assert!(confirm_book_prepare(&prepared, &draft, &workspace).is_err());
+}
+
+#[test]
+fn mock_default_book_writes_are_unavailable() {
+    let mock = Mock::sample();
+    let err = run(mock.create_book_rule(&book_input(), "any-key-at-all"))
+        .expect_err("create default must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)));
+    let err = run(mock.approve_book_rule("rule-2", 1, "Reviewed the opening", "any-key-at-all"))
+        .expect_err("approve default must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)));
+    let err = run(mock.reject_book_rule("rule-2", 1, "Reviewed the opening", "any-key-at-all"))
+        .expect_err("reject default must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)));
+}
+
+fn due_sample() -> DueDraftPage {
+    DueDraftPage {
+        items: vec![
+            DueDraft {
+                id: "draft-1".to_owned(),
+                kind: "billing".to_owned(),
+                source_id: "contract-1".to_owned(),
+                run_on: "2026-03-05".to_owned(),
+                status: "scheduled".to_owned(),
+                version: 1,
+                reason: "Quarter billing run".to_owned(),
+            },
+            DueDraft {
+                id: "draft-2".to_owned(),
+                kind: "recognition".to_owned(),
+                source_id: "run-9".to_owned(),
+                run_on: "2026-03-01".to_owned(),
+                status: "blocked".to_owned(),
+                version: 2,
+                reason: "Waiting for source".to_owned(),
+            },
+            DueDraft {
+                id: "draft-3".to_owned(),
+                kind: "asset_depreciation".to_owned(),
+                source_id: "policy-7".to_owned(),
+                run_on: "2026-02-15".to_owned(),
+                status: "cancelled".to_owned(),
+                version: 3,
+                reason: "Superseded schedule".to_owned(),
+            },
+        ],
+        access: Access {
+            read: true,
+            write: true,
+            approve: false,
+            pay: false,
+            role: Some("writer".to_owned()),
+        },
+    }
+}
+
+fn due_body() -> String {
+    r#"{"data":[{"id":"draft-1","kind":"billing","source_id":"contract-1","run_on":"2026-03-05","status":"scheduled","version":1,"reason":"Quarter billing run"},{"id":"draft-2","kind":"recognition","source_id":"run-9","run_on":"2026-03-01","status":"blocked","version":2,"reason":"Waiting for source"}]}"#
+        .to_owned()
+}
+
+#[test]
+fn http_list_due_drafts_request_shape_and_parse() {
+    let rec = Rec::new(200, &due_body());
+    let port = http(rec.clone());
+    let page = run(port.list_due_drafts()).expect("due drafts");
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].id, "draft-1");
+    assert_eq!(page.items[0].kind, "billing");
+    assert_eq!(page.items[0].source_id, "contract-1");
+    assert_eq!(page.items[0].run_on, "2026-03-05");
+    assert_eq!(page.items[0].status, "scheduled");
+    assert_eq!(page.items[0].version, 1);
+    assert_eq!(page.items[0].reason, "Quarter billing run");
+    assert_eq!(page.items[1].kind, "recognition");
+    assert_eq!(page.items[1].status, "blocked");
+    assert_eq!(page.items[1].version, 2);
+    assert_eq!(page.access, Access::none());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/due-drafts"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_list_due_drafts_malformed_denied_and_down() {
+    let bad_kind = due_body().replace(r#""kind":"billing""#, r#""kind":"mystery""#);
+    let malformed = http(Rec::new(200, &bad_kind));
+    let err = run(malformed.list_due_drafts()).expect_err("unknown kind must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+    let no_version = due_body().replace(r#","version":1"#, "");
+    let malformed = http(Rec::new(200, &no_version));
+    let err = run(malformed.list_due_drafts()).expect_err("missing version must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+    let bad_date = due_body().replace("2026-03-05", "2026-02-30");
+    let malformed = http(Rec::new(200, &bad_date));
+    let err = run(malformed.list_due_drafts()).expect_err("invalid run date must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+    let denied = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PACKAGE_REQUIRED","message":"An accounting product is required."}}"#,
+    ));
+    assert_eq!(
+        run(denied.list_due_drafts()).expect_err("denied must fail"),
+        FinanceError::Forbidden("An accounting product is required.".to_owned())
+    );
+    let signed_out = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHORIZED","message":"Sign in required."}}"#,
+    ));
+    assert_eq!(
+        run(signed_out.list_due_drafts()).expect_err("signed out must fail"),
+        FinanceError::Unauthorized
+    );
+    let down = http(Rec::down("connection refused"));
+    let err = run(down.list_due_drafts()).expect_err("transport failure must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+}
+
+#[test]
+fn due_helpers_rows_summary_and_labels() {
+    let page = due_sample();
+    let row = due_row(&page.items[0]);
+    assert_eq!(row.id, "draft-1");
+    assert_eq!(row.title, "Billing");
+    assert_eq!(row.sub, "2026-03-05 · scheduled");
+    assert_eq!(row.amount, "contract-1");
+    let rows = due_rows(&page);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].title, "Recognition");
+    assert_eq!(rows[1].sub, "2026-03-01 · blocked");
+    assert_eq!(rows[2].title, "Asset depreciation");
+    assert_eq!(due_kind_label("instrument_payment"), "Instrument payment");
+    assert_eq!(due_kind_label("mystery"), "mystery");
+    assert_eq!(due_summary(&page), "3 due drafts · 1 scheduled · 1 blocked");
+}
+
+#[test]
+fn due_tab_round_trips() {
+    assert_eq!(FinanceTab::DueDrafts.id(), "due-drafts");
+    assert_eq!(FinanceTab::DueDrafts.label(), "Due drafts");
+    assert_eq!(finance_tab("due-drafts"), Some(FinanceTab::DueDrafts));
+    assert_eq!(finance_tab("due_drafts"), None);
+    assert_eq!(FinanceTab::ALL.len(), 10);
+}
+
+#[test]
+fn mock_default_due_drafts_are_unavailable() {
+    let mock = Mock::sample();
+    let err = run(mock.list_due_drafts()).expect_err("list default must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)));
+    let input = DueDraftScheduleInput {
+        kind: "billing".to_owned(),
+        source_id: "contract-1".to_owned(),
+        run_on: "2026-04-01".to_owned(),
+        input_json: "{}".to_owned(),
+        reason: "Quarter billing run".to_owned(),
+    };
+    let err = run(mock.schedule_due_draft(&input, "any-key-at-all"))
+        .expect_err("schedule default must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)));
+    let err = run(mock.retry_due_draft("draft-1", 1, "Retry the draft", "any-key-at-all"))
+        .expect_err("retry default must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)));
+    let err = run(mock.cancel_due_draft("draft-1", 1, "Cancel the draft", "any-key-at-all"))
+        .expect_err("cancel default must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)));
+}
+
+fn due_input() -> DueDraftScheduleInput {
+    DueDraftScheduleInput {
+        kind: "recognition".to_owned(),
+        source_id: "run-9".to_owned(),
+        run_on: "2026-04-01".to_owned(),
+        input_json: r#"{"billingRunId":"run-9","expectedVersion":4}"#.to_owned(),
+        reason: "  Schedule recognition run.  ".to_owned(),
+    }
+}
+
+#[test]
+fn http_schedule_due_draft_posts_exact_shape() {
+    let rec = PostRec::new(
+        201,
+        r#"{"data":{"id":"finance-due-key-1","status":"scheduled","version":1}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key =
+        erpx_finance_product_ui::port::due_schedule_key("0123456789abcdef0123456789abcdef")
+            .expect("key");
+    let scheduled = run(port.schedule_due_draft(&due_input(), &key)).expect("scheduled");
+    assert_eq!(scheduled.id, "finance-due-key-1");
+    assert_eq!(scheduled.status, "scheduled");
+    assert_eq!(scheduled.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/due-drafts"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let sent: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("sent json");
+    assert_eq!(sent["kind"], "recognition");
+    assert_eq!(sent["sourceId"], "run-9");
+    assert_eq!(sent["runOn"], "2026-04-01");
+    assert_eq!(sent["reason"], "Schedule recognition run.");
+    assert_eq!(sent["input"]["billingRunId"], "run-9");
+    assert_eq!(sent["input"]["expectedVersion"], 4);
+}
+
+#[test]
+fn http_schedule_due_draft_validation_denied_and_replay() {
+    let rec = PostRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key =
+        erpx_finance_product_ui::port::due_schedule_key("0123456789abcdef0123456789abcdef")
+            .expect("key");
+    let mut bad_kind = due_input();
+    bad_kind.kind = "mystery".to_owned();
+    let err = run(port.schedule_due_draft(&bad_kind, &key)).expect_err("bad kind must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut no_source = due_input();
+    no_source.source_id = "   ".to_owned();
+    let err = run(port.schedule_due_draft(&no_source, &key))
+        .expect_err("empty source must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut bad_date = due_input();
+    bad_date.run_on = "2026-02-30".to_owned();
+    let err = run(port.schedule_due_draft(&bad_date, &key)).expect_err("bad date must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut short_reason = due_input();
+    short_reason.reason = "no".to_owned();
+    let err = run(port.schedule_due_draft(&short_reason, &key))
+        .expect_err("short reason must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut list_input = due_input();
+    list_input.kind = "billing".to_owned();
+    list_input.input_json = "[1,2]".to_owned();
+    let err = run(port.schedule_due_draft(&list_input, &key))
+        .expect_err("non-object input must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut unbound = due_input();
+    unbound.input_json = r#"{"billingRunId":"run-8"}"#.to_owned();
+    let err = run(port.schedule_due_draft(&unbound, &key))
+        .expect_err("recognition mismatch must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut bad_version = due_input();
+    bad_version.kind = "billing".to_owned();
+    bad_version.input_json = r#"{"expectedVersion":0}"#.to_owned();
+    let err = run(port.schedule_due_draft(&bad_version, &key))
+        .expect_err("zero payload version must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let err = run(port.schedule_due_draft(&due_input(), "bad")).expect_err("bad key must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    assert!(rec.calls().is_empty());
+    let err = run(port.schedule_due_draft(&due_input(), &key)).expect_err("denied must fail");
+    assert_eq!(
+        err,
+        FinanceError::Forbidden(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        erpx_finance_product_ui::port::due_schedule_key("0123456789abcdef0123456789abcdef"),
+        Some(key.clone())
+    );
+    assert_ne!(
+        erpx_finance_product_ui::port::due_schedule_key("fedcba9876543210fedcba9876543210")
+            .expect("other key"),
+        key
+    );
+    assert!(erpx_finance_product_ui::port::due_schedule_key("short").is_none());
+}
+
+#[test]
+fn http_schedule_due_draft_rejects_wrong_receipt() {
+    let key =
+        erpx_finance_product_ui::port::due_schedule_key("0123456789abcdef0123456789abcdef")
+            .expect("key");
+    for body in [
+        r#"{"data":{"id":"finance-due-key-1","status":"cancelled","version":1}}"#,
+        r#"{"data":{"id":"finance-due-key-1","status":"scheduled","version":2}}"#,
+        r#"{"data":{"id":"finance-due-key-1","status":"scheduled"}}"#,
+    ] {
+        let rec = PostRec::new(201, body);
+        let port = HttpFinancePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            rec.clone(),
+        )
+        .with_context(ctx());
+        let err = run(port.schedule_due_draft(&due_input(), &key))
+            .expect_err("wrong receipt must fail closed");
+        assert!(matches!(err, FinanceError::Unavailable(_)), "{err} for {body}");
+    }
+}
+
+#[test]
+fn http_retry_due_draft_posts_and_replays_identically() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"draft-2","status":"scheduled","version":3}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key =
+        erpx_finance_product_ui::port::due_decision_key(true, "0123456789abcdef0123456789abcdef")
+            .expect("key");
+    let first = run(port.retry_due_draft("draft-2", 2, "  Source is active again.  ", &key))
+        .expect("retried");
+    let replay = run(port.retry_due_draft("draft-2", 2, "  Source is active again.  ", &key))
+        .expect("replay returns the stored decision");
+    assert_eq!(first, replay);
+    assert_eq!(first.status, "scheduled");
+    assert_eq!(first.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/due-drafts/draft-2/retry"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let sent: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("sent json");
+    assert_eq!(sent["expectedVersion"], 2);
+    assert_eq!(sent["reason"], "Source is active again.");
+    assert_ne!(
+        erpx_finance_product_ui::port::due_decision_key(
+            false,
+            "0123456789abcdef0123456789abcdef"
+        )
+        .expect("cancel key"),
+        key
+    );
+    assert!(erpx_finance_product_ui::port::due_decision_key(true, "short").is_none());
+}
+
+#[test]
+fn http_cancel_due_draft_posts_exact_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"draft-1","status":"cancelled","version":2}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key =
+        erpx_finance_product_ui::port::due_decision_key(false, "fedcba9876543210fedcba9876543210")
+            .expect("key");
+    let decided = run(port.cancel_due_draft("draft-1", 1, "Superseded by a new plan", &key))
+        .expect("cancelled");
+    assert_eq!(decided.status, "cancelled");
+    assert_eq!(decided.version, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/due-drafts/draft-1/cancel"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let sent: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("sent json");
+    assert_eq!(sent["expectedVersion"], 1);
+    assert_eq!(sent["reason"], "Superseded by a new plan");
+}
+
+#[test]
+fn http_due_decision_denied_validation_and_malformed_receipts() {
+    let denied = PostRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        denied.clone(),
+    )
+    .with_context(ctx());
+    let key =
+        erpx_finance_product_ui::port::due_decision_key(true, "0123456789abcdef0123456789abcdef")
+            .expect("key");
+    let err = run(port.retry_due_draft("draft-2", 2, "Source is active again", &key))
+        .expect_err("denied must fail");
+    assert_eq!(
+        err,
+        FinanceError::Forbidden(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
+    assert_eq!(denied.calls().len(), 1);
+    let err = run(port.retry_due_draft("draft-2", 2, "   ", &key)).expect_err("blank reason");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let err = run(port.retry_due_draft("draft-2", 0, "Source is active again", &key))
+        .expect_err("zero version");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let err = run(port.cancel_due_draft("draft-2", 2, "Cancel the blocked draft", "bad"))
+        .expect_err("bad key");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let err = run(port.retry_due_draft("  ", 2, "Source is active again", &key))
+        .expect_err("blank id");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    assert_eq!(denied.calls().len(), 1);
+    for body in [
+        r#"{"data":{"id":"draft-9","status":"scheduled","version":3}}"#,
+        r#"{"data":{"id":"draft-2","status":"cancelled","version":3}}"#,
+        r#"{"data":{"id":"draft-2","status":"scheduled","version":4}}"#,
+        r#"{"data":{"id":"draft-2","status":"scheduled"}}"#,
+    ] {
+        let rec = PostRec::new(200, body);
+        let port = HttpFinancePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            rec.clone(),
+        )
+        .with_context(ctx());
+        let err = run(port.retry_due_draft("draft-2", 2, "Source is active again", &key))
+            .expect_err("malformed receipt must fail closed");
+        assert!(matches!(err, FinanceError::Unavailable(_)), "{err} for {body}");
+    }
+}
+
+#[test]
+fn due_decision_gating_build_notice_and_confirm() {
+    let page = due_sample();
+    let blocked = &page.items[1];
+    assert!(can_decide_due(blocked, &page.access));
+    assert_eq!(due_decide_note(blocked, &page.access), None);
+    let viewer = Access {
+        read: true,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    };
+    assert!(!can_decide_due(blocked, &viewer));
+    let note = due_decide_note(blocked, &viewer).expect("viewer note");
+    assert!(note.contains("finance.write"), "{note}");
+    let cancelled = &page.items[2];
+    assert!(!can_decide_due(cancelled, &page.access));
+    assert!(due_decide_note(cancelled, &page.access)
+        .expect("cancelled note")
+        .contains("cancelled"));
+    assert!(build_due_decision(blocked, &viewer, true, "Source is active again").is_err());
+    assert!(build_due_decision(blocked, &page.access, true, "no").is_err());
+    let draft = build_due_decision(blocked, &page.access, true, "  Source is active again.  ")
+        .expect("draft");
+    assert_eq!(draft.expected_version, 2);
+    assert_eq!(draft.reason, "Source is active again.");
+    assert!(draft.retry);
+    let decided = DecidedDueDraft {
+        id: "draft-2".to_owned(),
+        status: "scheduled".to_owned(),
+        version: 3,
+    };
+    assert!(due_decision_notice(&decided, &draft).contains("retried"));
+    let cancel_draft =
+        build_due_decision(&page.items[0], &page.access, false, "Superseded by a new plan")
+            .expect("cancel draft");
+    let cancelled_decision = DecidedDueDraft {
+        id: "draft-1".to_owned(),
+        status: "cancelled".to_owned(),
+        version: 2,
+    };
+    assert!(due_decision_notice(&cancelled_decision, &cancel_draft).contains("cancelled"));
+    let mut after = page.clone();
+    after.items[1].status = "scheduled".to_owned();
+    after.items[1].version = 3;
+    assert!(confirm_due_decision(&decided, &draft, &after).is_ok());
+    assert!(confirm_due_decision(&decided, &draft, &page).is_err());
+    let wrong = DecidedDueDraft {
+        id: "draft-9".to_owned(),
+        ..decided.clone()
+    };
+    assert!(confirm_due_decision(&wrong, &draft, &after).is_err());
+}
+
+#[test]
+fn due_schedule_build_gates_notice_and_confirm() {
+    let page = due_sample();
+    let draft = build_due_schedule(
+        &page.access,
+        "recognition",
+        "  run-9  ",
+        "2026-04-01",
+        r#"{"billingRunId":"run-9","expectedVersion":4}"#,
+        "  Schedule recognition run.  ",
+    )
+    .expect("draft");
+    assert_eq!(draft.kind_label, "Recognition");
+    assert_eq!(draft.input.source_id, "run-9");
+    assert_eq!(draft.input.reason, "Schedule recognition run.");
+    assert!(build_due_schedule(
+        &page.access,
+        "mystery",
+        "run-9",
+        "2026-04-01",
+        "{}",
+        "Schedule the run",
+    )
+    .is_err());
+    assert!(build_due_schedule(
+        &page.access,
+        "recognition",
+        "run-9",
+        "2026-04-01",
+        r#"{"billingRunId":"run-8"}"#,
+        "Schedule the run",
+    )
+    .is_err());
+    assert!(build_due_schedule(
+        &page.access,
+        "billing",
+        "contract-1",
+        "2026-04-01",
+        "[1,2]",
+        "Schedule the run",
+    )
+    .is_err());
+    assert!(build_due_schedule(
+        &page.access,
+        "billing",
+        "contract-1",
+        "2026-02-30",
+        "{}",
+        "Schedule the run",
+    )
+    .is_err());
+    let viewer = Access {
+        read: true,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    };
+    assert!(due_write_note(&viewer)
+        .expect("write note")
+        .contains("finance.write"));
+    assert!(build_due_schedule(
+        &viewer,
+        "billing",
+        "contract-1",
+        "2026-04-01",
+        "{}",
+        "Schedule the run",
+    )
+    .is_err());
+    let scheduled = ScheduledDueDraft {
+        id: "finance-due-key-1".to_owned(),
+        status: "scheduled".to_owned(),
+        version: 1,
+    };
+    assert!(due_schedule_notice(&scheduled, &draft).contains("scheduled"));
+    let mut after = page.clone();
+    after.items.push(DueDraft {
+        id: "finance-due-key-1".to_owned(),
+        kind: "recognition".to_owned(),
+        source_id: "run-9".to_owned(),
+        run_on: "2026-04-01".to_owned(),
+        status: "scheduled".to_owned(),
+        version: 1,
+        reason: "Schedule recognition run.".to_owned(),
+    });
+    assert!(confirm_due_schedule(&scheduled, &draft, &after).is_ok());
+    assert!(confirm_due_schedule(&scheduled, &draft, &page).is_err());
+    let mut wrong_date = after.clone();
+    wrong_date.items[3].run_on = "2026-04-02".to_owned();
+    assert!(confirm_due_schedule(&scheduled, &draft, &wrong_date).is_err());
+}
+
+fn adjustment_sample() -> BookAdjustmentPage {
+    BookAdjustmentPage {
+        items: vec![
+            BookAdjustment {
+                id: "adj-1".to_owned(),
+                chart_id: "secondary".to_owned(),
+                primary_journal_id: "primary-journal-1".to_owned(),
+                source_version: 3,
+                status: "draft".to_owned(),
+                version: 1,
+                journal_id: None,
+                reversal_journal_id: None,
+                reason: "Correct the secondary projection.".to_owned(),
+                source_hash: "hash-1".to_owned(),
+            },
+            BookAdjustment {
+                id: "adj-2".to_owned(),
+                chart_id: "secondary".to_owned(),
+                primary_journal_id: "primary-journal-2".to_owned(),
+                source_version: 2,
+                status: "posted".to_owned(),
+                version: 2,
+                journal_id: Some("journal-9".to_owned()),
+                reversal_journal_id: None,
+                reason: "Correct the secondary projection.".to_owned(),
+                source_hash: "hash-2".to_owned(),
+            },
+            BookAdjustment {
+                id: "adj-3".to_owned(),
+                chart_id: "secondary".to_owned(),
+                primary_journal_id: "primary-journal-3".to_owned(),
+                source_version: 1,
+                status: "rejected".to_owned(),
+                version: 2,
+                journal_id: None,
+                reversal_journal_id: None,
+                reason: "Projection does not tie out.".to_owned(),
+                source_hash: "hash-3".to_owned(),
+            },
+        ],
+        access: Access {
+            read: true,
+            write: true,
+            approve: true,
+            pay: false,
+            role: Some("approver".to_owned()),
+        },
+    }
+}
+
+fn adjustment_body() -> String {
+    r#"{"data":[{"id":"adj-1","chart_id":"secondary","primary_journal_id":"primary-journal-1","source_version":3,"status":"draft","version":1,"journal_id":null,"reversal_journal_id":null,"reason":"Correct the secondary projection.","source_hash":"hash-1"},{"id":"adj-2","chart_id":"secondary","primary_journal_id":"primary-journal-2","source_version":2,"status":"posted","version":2,"journal_id":"journal-9","reversal_journal_id":null,"reason":"Correct the secondary projection.","source_hash":"hash-2"}]}"#
+        .to_owned()
+}
+
+#[test]
+fn http_list_book_adjustments_request_shape_and_parse() {
+    let rec = Rec::new(200, &adjustment_body());
+    let port = http(rec.clone());
+    let page = run(port.list_book_adjustments()).expect("book adjustments");
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].id, "adj-1");
+    assert_eq!(page.items[0].chart_id, "secondary");
+    assert_eq!(page.items[0].primary_journal_id, "primary-journal-1");
+    assert_eq!(page.items[0].source_version, 3);
+    assert_eq!(page.items[0].status, "draft");
+    assert_eq!(page.items[0].version, 1);
+    assert_eq!(page.items[0].journal_id, None);
+    assert_eq!(page.items[0].reversal_journal_id, None);
+    assert_eq!(page.items[0].reason, "Correct the secondary projection.");
+    assert_eq!(page.items[0].source_hash, "hash-1");
+    assert_eq!(page.items[1].status, "posted");
+    assert_eq!(page.items[1].journal_id.as_deref(), Some("journal-9"));
+    assert_eq!(page.access, Access::none());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/book-adjustments"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_list_book_adjustments_malformed_denied_and_down() {
+    let bad_status = adjustment_body().replace(r#""status":"draft""#, r#""status":"pending""#);
+    let malformed = http(Rec::new(200, &bad_status));
+    let err = run(malformed.list_book_adjustments()).expect_err("unknown status must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+    let no_version = adjustment_body().replace(r#","version":1"#, "");
+    let malformed = http(Rec::new(200, &no_version));
+    let err = run(malformed.list_book_adjustments()).expect_err("missing version must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+    let bad_journal = adjustment_body().replace(r#""journal_id":"journal-9""#, r#""journal_id":9"#);
+    let malformed = http(Rec::new(200, &bad_journal));
+    let err = run(malformed.list_book_adjustments()).expect_err("numeric journal must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+    let not_array = http(Rec::new(200, r#"{"data":{"items":[]}}"#));
+    let err = run(not_array.list_book_adjustments()).expect_err("object data must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+    let denied = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PACKAGE_REQUIRED","message":"An accounting product is required."}}"#,
+    ));
+    assert_eq!(
+        run(denied.list_book_adjustments()).expect_err("denied must fail"),
+        FinanceError::Forbidden("An accounting product is required.".to_owned())
+    );
+    let signed_out = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHORIZED","message":"Sign in required."}}"#,
+    ));
+    assert_eq!(
+        run(signed_out.list_book_adjustments()).expect_err("signed out must fail"),
+        FinanceError::Unauthorized
+    );
+    let down = http(Rec::down("connection refused"));
+    let err = run(down.list_book_adjustments()).expect_err("transport failure must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+}
+
+#[test]
+fn adjustment_helpers_rows_and_summary() {
+    let page = adjustment_sample();
+    let row = adjustment_row(&page.items[0]);
+    assert_eq!(row.id, "adj-1");
+    assert_eq!(row.title, "primary-journal-1");
+    assert_eq!(row.sub, "secondary · draft");
+    assert_eq!(row.amount, "v1");
+    let rows = adjustment_rows(&page);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].sub, "secondary · posted");
+    assert_eq!(rows[1].amount, "v2");
+    assert_eq!(
+        adjustment_summary(&page),
+        "3 book adjustments · 1 draft · 1 posted"
+    );
+}
+
+#[test]
+fn adjustment_tab_round_trips() {
+    assert_eq!(FinanceTab::BookAdjustments.id(), "book-adjustments");
+    assert_eq!(FinanceTab::BookAdjustments.label(), "Book adjustments");
+    assert_eq!(
+        finance_tab("book-adjustments"),
+        Some(FinanceTab::BookAdjustments)
+    );
+    assert_eq!(finance_tab("book_adjustments"), None);
+    assert_eq!(FinanceTab::ALL.len(), 10);
+}
+
+#[test]
+fn mock_default_book_adjustments_are_unavailable() {
+    let mock = Mock::sample();
+    let err = run(mock.list_book_adjustments()).expect_err("list default must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)));
+    let input = adjustment_input();
+    let err = run(mock.create_book_adjustment(&input, "any-key-at-all"))
+        .expect_err("create default must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)));
+    let err = run(mock.post_book_adjustment(
+        "adj-1",
+        1,
+        "Reviewed the projection",
+        "any-key-at-all",
+    ))
+    .expect_err("post default must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)));
+    let err = run(mock.reject_book_adjustment(
+        "adj-1",
+        1,
+        "Reviewed the projection",
+        "any-key-at-all",
+    ))
+    .expect_err("reject default must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)));
+    let err = run(mock.reverse_book_adjustment(
+        "adj-2",
+        2,
+        "Reverse the posted adjustment",
+        "period-2",
+        "2026-03-01",
+        "any-key-at-all",
+    ))
+    .expect_err("reverse default must fail");
+    assert!(matches!(err, FinanceError::Unavailable(_)));
+}
+
+fn adjustment_input() -> BookAdjustmentPrepareInput {
+    BookAdjustmentPrepareInput {
+        chart_id: "secondary".to_owned(),
+        period_id: "period-1".to_owned(),
+        entry_date: "2026-02-01".to_owned(),
+        lines: vec![
+            BookAdjustmentLineInput {
+                account_id: "cash-s".to_owned(),
+                description: None,
+                debit_minor: 12_550,
+                credit_minor: 0,
+            },
+            BookAdjustmentLineInput {
+                account_id: "suspense-s".to_owned(),
+                description: Some("Projection correction".to_owned()),
+                debit_minor: 0,
+                credit_minor: 12_550,
+            },
+        ],
+        primary_journal_id: "primary-journal-1".to_owned(),
+        reason: "  Correct the secondary projection.  ".to_owned(),
+    }
+}
+
+#[test]
+fn http_create_book_adjustment_posts_exact_shape() {
+    let rec = PostRec::new(
+        201,
+        r#"{"data":{"id":"adj-9","status":"draft","version":1,"sourceHash":"hash-9"}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key = erpx_finance_product_ui::port::adjustment_prepare_key(
+        "0123456789abcdef0123456789abcdef",
+    )
+    .expect("key");
+    let prepared = run(port.create_book_adjustment(&adjustment_input(), &key)).expect("prepared");
+    assert_eq!(prepared.id, "adj-9");
+    assert_eq!(prepared.status, "draft");
+    assert_eq!(prepared.version, 1);
+    assert_eq!(prepared.source_hash, "hash-9");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/book-adjustments"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let sent: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("sent json");
+    assert_eq!(sent["chartId"], "secondary");
+    assert_eq!(sent["periodId"], "period-1");
+    assert_eq!(sent["entryDate"], "2026-02-01");
+    assert_eq!(sent["primaryJournalId"], "primary-journal-1");
+    assert_eq!(sent["reason"], "Correct the secondary projection.");
+    assert_eq!(sent["lines"][0]["accountId"], "cash-s");
+    assert_eq!(sent["lines"][0]["debit"], "125.50");
+    assert_eq!(sent["lines"][0]["credit"], "0.00");
+    assert!(sent["lines"][0].get("description").is_none());
+    assert_eq!(sent["lines"][1]["accountId"], "suspense-s");
+    assert_eq!(sent["lines"][1]["debit"], "0.00");
+    assert_eq!(sent["lines"][1]["credit"], "125.50");
+    assert_eq!(sent["lines"][1]["description"], "Projection correction");
+}
+
+#[test]
+fn http_create_book_adjustment_validation_denied_and_replay() {
+    let rec = PostRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key = erpx_finance_product_ui::port::adjustment_prepare_key(
+        "0123456789abcdef0123456789abcdef",
+    )
+    .expect("key");
+    let mut unbalanced = adjustment_input();
+    unbalanced.lines[1].credit_minor = 100;
+    let err = run(port.create_book_adjustment(&unbalanced, &key))
+        .expect_err("unbalanced must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut both_sides = adjustment_input();
+    both_sides.lines[0].credit_minor = 12_550;
+    let err = run(port.create_book_adjustment(&both_sides, &key))
+        .expect_err("both-sides line must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut one_line = adjustment_input();
+    one_line.lines.truncate(1);
+    let err = run(port.create_book_adjustment(&one_line, &key)).expect_err("one line must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut bad_date = adjustment_input();
+    bad_date.entry_date = "2026-02-30".to_owned();
+    let err = run(port.create_book_adjustment(&bad_date, &key)).expect_err("bad date must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut short_reason = adjustment_input();
+    short_reason.reason = "no".to_owned();
+    let err = run(port.create_book_adjustment(&short_reason, &key))
+        .expect_err("short reason must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut empty_chart = adjustment_input();
+    empty_chart.chart_id = String::new();
+    let err = run(port.create_book_adjustment(&empty_chart, &key))
+        .expect_err("empty chart must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let mut empty_primary = adjustment_input();
+    empty_primary.primary_journal_id = "   ".to_owned();
+    let err = run(port.create_book_adjustment(&empty_primary, &key))
+        .expect_err("blank primary journal must fail locally");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let err = run(port.create_book_adjustment(&adjustment_input(), "bad"))
+        .expect_err("bad key must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    assert!(rec.calls().is_empty());
+    let err = run(port.create_book_adjustment(&adjustment_input(), &key))
+        .expect_err("denied must fail");
+    assert_eq!(
+        err,
+        FinanceError::Forbidden(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let replay_rec = PostRec::new(
+        201,
+        r#"{"data":{"id":"adj-9","status":"draft","version":1,"sourceHash":"hash-9"}}"#,
+    );
+    let replay_port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        replay_rec.clone(),
+    )
+    .with_context(ctx());
+    let first = run(replay_port.create_book_adjustment(&adjustment_input(), &key))
+        .expect("first prepare");
+    let replay = run(replay_port.create_book_adjustment(&adjustment_input(), &key))
+        .expect("replay returns the stored draft");
+    assert_eq!(first, replay);
+    let calls = replay_rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        erpx_finance_product_ui::port::adjustment_prepare_key(
+            "0123456789abcdef0123456789abcdef"
+        ),
+        Some(key.clone())
+    );
+    assert_ne!(
+        erpx_finance_product_ui::port::adjustment_prepare_key(
+            "fedcba9876543210fedcba9876543210"
+        )
+        .expect("other key"),
+        key
+    );
+    assert!(erpx_finance_product_ui::port::adjustment_prepare_key("short").is_none());
+}
+
+#[test]
+fn http_create_book_adjustment_rejects_wrong_receipt() {
+    let key = erpx_finance_product_ui::port::adjustment_prepare_key(
+        "0123456789abcdef0123456789abcdef",
+    )
+    .expect("key");
+    for body in [
+        r#"{"data":{"id":"adj-9","status":"posted","version":1,"sourceHash":"hash-9"}}"#,
+        r#"{"data":{"id":"adj-9","status":"draft","version":2,"sourceHash":"hash-9"}}"#,
+        r#"{"data":{"id":"adj-9","status":"draft","version":1}}"#,
+    ] {
+        let rec = PostRec::new(201, body);
+        let port = HttpFinancePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            rec.clone(),
+        )
+        .with_context(ctx());
+        let err = run(port.create_book_adjustment(&adjustment_input(), &key))
+            .expect_err("wrong receipt must fail closed");
+        assert!(matches!(err, FinanceError::Unavailable(_)), "{err} for {body}");
+    }
+}
+
+#[test]
+fn http_post_book_adjustment_posts_and_replays_identically() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"adj-1","status":"posted","version":2,"journalId":"journal-1"}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key = erpx_finance_product_ui::port::adjustment_decision_key(
+        true,
+        "0123456789abcdef0123456789abcdef",
+    )
+    .expect("key");
+    let first = run(port.post_book_adjustment(
+        "adj-1",
+        1,
+        "  Reviewed the projection.  ",
+        &key,
+    ))
+    .expect("posted");
+    let replay = run(port.post_book_adjustment(
+        "adj-1",
+        1,
+        "  Reviewed the projection.  ",
+        &key,
+    ))
+    .expect("replay returns the stored posting");
+    assert_eq!(first, replay);
+    assert_eq!(first.status, "posted");
+    assert_eq!(first.version, 2);
+    assert_eq!(first.journal_id.as_deref(), Some("journal-1"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/book-adjustments/adj-1/post"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let sent: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("sent json");
+    assert_eq!(sent["expectedVersion"], 1);
+    assert_eq!(sent["reason"], "Reviewed the projection.");
+    assert_ne!(
+        erpx_finance_product_ui::port::adjustment_decision_key(
+            false,
+            "0123456789abcdef0123456789abcdef"
+        )
+        .expect("reject key"),
+        key
+    );
+    assert!(erpx_finance_product_ui::port::adjustment_decision_key(true, "short").is_none());
+}
+
+#[test]
+fn http_reject_book_adjustment_posts_exact_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"adj-1","status":"rejected","version":2,"journalId":null}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key = erpx_finance_product_ui::port::adjustment_decision_key(
+        false,
+        "fedcba9876543210fedcba9876543210",
+    )
+    .expect("key");
+    let decided = run(port.reject_book_adjustment(
+        "adj-1",
+        1,
+        "Projection does not tie out",
+        &key,
+    ))
+    .expect("rejected");
+    assert_eq!(decided.status, "rejected");
+    assert_eq!(decided.version, 2);
+    assert_eq!(decided.journal_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/book-adjustments/adj-1/reject"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let sent: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("sent json");
+    assert_eq!(sent["expectedVersion"], 1);
+    assert_eq!(sent["reason"], "Projection does not tie out");
+}
+
+#[test]
+fn http_reverse_book_adjustment_posts_exact_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"adj-2","status":"reversed","version":3,"reversalJournalId":"owned-reversal-1"}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key = erpx_finance_product_ui::port::adjustment_reverse_key(
+        "0123456789abcdef0123456789abcdef",
+    )
+    .expect("key");
+    let reversed = run(port.reverse_book_adjustment(
+        "adj-2",
+        2,
+        "  Reverse the posted adjustment.  ",
+        "period-2",
+        "2026-03-01",
+        &key,
+    ))
+    .expect("reversed");
+    assert_eq!(reversed.status, "reversed");
+    assert_eq!(reversed.version, 3);
+    assert_eq!(reversed.reversal_journal_id, "owned-reversal-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/book-adjustments/adj-2/reverse"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let sent: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("sent json");
+    assert_eq!(sent["expectedVersion"], 2);
+    assert_eq!(sent["reason"], "Reverse the posted adjustment.");
+    assert_eq!(sent["periodId"], "period-2");
+    assert_eq!(sent["entryDate"], "2026-03-01");
+    assert!(erpx_finance_product_ui::port::adjustment_reverse_key("short").is_none());
+}
+
+#[test]
+fn http_adjustment_decision_denied_validation_and_malformed_receipts() {
+    let denied = PostRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        denied.clone(),
+    )
+    .with_context(ctx());
+    let key = erpx_finance_product_ui::port::adjustment_decision_key(
+        true,
+        "0123456789abcdef0123456789abcdef",
+    )
+    .expect("key");
+    let err = run(port.post_book_adjustment(
+        "adj-1",
+        1,
+        "Reviewed the projection",
+        &key,
+    ))
+    .expect_err("denied must fail");
+    assert_eq!(
+        err,
+        FinanceError::Forbidden(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
+    assert_eq!(denied.calls().len(), 1);
+    let err = run(port.post_book_adjustment("adj-1", 1, "   ", &key))
+        .expect_err("blank reason must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let err = run(port.post_book_adjustment("adj-1", 0, "Reviewed the projection", &key))
+        .expect_err("zero version must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let err = run(port.reject_book_adjustment(
+        "adj-1",
+        1,
+        "Reviewed the projection",
+        "bad",
+    ))
+    .expect_err("bad key must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let err = run(port.post_book_adjustment("  ", 1, "Reviewed the projection", &key))
+        .expect_err("blank id must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let err = run(port.reverse_book_adjustment(
+        "adj-2",
+        2,
+        "Reverse the posted adjustment",
+        "  ",
+        "2026-03-01",
+        &key,
+    ))
+    .expect_err("blank reversal period must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    let err = run(port.reverse_book_adjustment(
+        "adj-2",
+        2,
+        "Reverse the posted adjustment",
+        "period-2",
+        "2026-02-30",
+        &key,
+    ))
+    .expect_err("bad reversal date must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+    assert_eq!(denied.calls().len(), 1);
+    for body in [
+        r#"{"data":{"id":"adj-9","status":"posted","version":2,"journalId":"journal-1"}}"#,
+        r#"{"data":{"id":"adj-1","status":"rejected","version":2,"journalId":null}}"#,
+        r#"{"data":{"id":"adj-1","status":"posted","version":3,"journalId":"journal-1"}}"#,
+        r#"{"data":{"id":"adj-1","status":"posted","version":2}}"#,
+        r#"{"data":{"id":"adj-1","status":"posted","version":2,"journalId":null}}"#,
+    ] {
+        let rec = PostRec::new(200, body);
+        let port = HttpFinancePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            rec.clone(),
+        )
+        .with_context(ctx());
+        let err = run(port.post_book_adjustment(
+            "adj-1",
+            1,
+            "Reviewed the projection",
+            &key,
+        ))
+        .expect_err("malformed receipt must fail closed");
+        assert!(matches!(err, FinanceError::Unavailable(_)), "{err} for {body}");
+    }
+    let reject_key = erpx_finance_product_ui::port::adjustment_decision_key(
+        false,
+        "0123456789abcdef0123456789abcdef",
+    )
+    .expect("reject key");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"adj-1","status":"rejected","version":2,"journalId":"journal-1"}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let err = run(port.reject_book_adjustment(
+        "adj-1",
+        1,
+        "Projection does not tie out",
+        &reject_key,
+    ))
+    .expect_err("reject carrying a journal must fail closed");
+    assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+    let reverse_key = erpx_finance_product_ui::port::adjustment_reverse_key(
+        "0123456789abcdef0123456789abcdef",
+    )
+    .expect("reverse key");
+    for body in [
+        r#"{"data":{"id":"adj-2","status":"posted","version":3,"reversalJournalId":"owned-reversal-1"}}"#,
+        r#"{"data":{"id":"adj-2","status":"reversed","version":3}}"#,
+        r#"{"data":{"id":"adj-9","status":"reversed","version":3,"reversalJournalId":"owned-reversal-1"}}"#,
+    ] {
+        let rec = PostRec::new(200, body);
+        let port = HttpFinancePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            rec.clone(),
+        )
+        .with_context(ctx());
+        let err = run(port.reverse_book_adjustment(
+            "adj-2",
+            2,
+            "Reverse the posted adjustment",
+            "period-2",
+            "2026-03-01",
+            &reverse_key,
+        ))
+        .expect_err("malformed reversal receipt must fail closed");
+        assert!(matches!(err, FinanceError::Unavailable(_)), "{err} for {body}");
+    }
+}
+
+#[test]
+fn adjustment_decision_gating_build_notice_and_confirm() {
+    let page = adjustment_sample();
+    let draft = &page.items[0];
+    assert!(can_decide_adjustment(draft, &page.access));
+    assert_eq!(adjustment_decide_note(draft, &page.access), None);
+    let viewer = Access {
+        read: true,
+        write: true,
+        approve: false,
+        pay: false,
+        role: Some("writer".to_owned()),
+    };
+    assert!(!can_decide_adjustment(draft, &viewer));
+    let note = adjustment_decide_note(draft, &viewer).expect("viewer note");
+    assert!(note.contains("finance.approve"), "{note}");
+    let posted = &page.items[1];
+    assert!(!can_decide_adjustment(posted, &page.access));
+    assert!(adjustment_decide_note(posted, &page.access)
+        .expect("posted note")
+        .contains("reversed"));
+    assert!(build_adjustment_decision(draft, &viewer, true, "Reviewed the projection").is_err());
+    assert!(build_adjustment_decision(draft, &page.access, true, "no").is_err());
+    let built = build_adjustment_decision(draft, &page.access, true, "  Reviewed the projection.  ")
+        .expect("draft");
+    assert_eq!(built.expected_version, 1);
+    assert_eq!(built.reason, "Reviewed the projection.");
+    assert!(built.post);
+    let decided = DecidedBookAdjustment {
+        id: "adj-1".to_owned(),
+        status: "posted".to_owned(),
+        version: 2,
+        journal_id: Some("journal-1".to_owned()),
+    };
+    assert!(adjustment_decision_notice(&decided, &built).contains("posted"));
+    let mut after = page.clone();
+    after.items[0].status = "posted".to_owned();
+    after.items[0].version = 2;
+    after.items[0].journal_id = Some("journal-1".to_owned());
+    assert!(confirm_adjustment_decision(&decided, &built, &after).is_ok());
+    assert!(confirm_adjustment_decision(&decided, &built, &page).is_err());
+    let wrong = DecidedBookAdjustment {
+        id: "adj-9".to_owned(),
+        ..decided.clone()
+    };
+    assert!(confirm_adjustment_decision(&wrong, &built, &after).is_err());
+}
+
+#[test]
+fn adjustment_reverse_gating_build_notice_and_confirm() {
+    let page = adjustment_sample();
+    let posted = &page.items[1];
+    assert!(can_reverse_adjustment(posted, &page.access));
+    assert_eq!(adjustment_reverse_note(posted, &page.access), None);
+    let draft = &page.items[0];
+    assert!(!can_reverse_adjustment(draft, &page.access));
+    assert!(adjustment_reverse_note(draft, &page.access)
+        .expect("draft note")
+        .contains("Post it"));
+    let viewer = Access {
+        read: true,
+        write: true,
+        approve: false,
+        pay: false,
+        role: Some("writer".to_owned()),
+    };
+    assert!(!can_reverse_adjustment(posted, &viewer));
+    let note = adjustment_reverse_note(posted, &viewer).expect("viewer note");
+    assert!(note.contains("finance.approve"), "{note}");
+    assert!(build_adjustment_reverse(
+        posted,
+        &viewer,
+        "Reverse the posted adjustment",
+        "period-2",
+        "2026-03-01",
+    )
+    .is_err());
+    assert!(build_adjustment_reverse(
+        posted,
+        &page.access,
+        "Reverse the posted adjustment",
+        "",
+        "2026-03-01",
+    )
+    .is_err());
+    let built = build_adjustment_reverse(
+        posted,
+        &page.access,
+        "  Reverse the posted adjustment.  ",
+        "  period-2  ",
+        "2026-03-01",
+    )
+    .expect("draft");
+    assert_eq!(built.expected_version, 2);
+    assert_eq!(built.period_id, "period-2");
+    assert_eq!(built.reason, "Reverse the posted adjustment.");
+    let reversed = ReversedBookAdjustment {
+        id: "adj-2".to_owned(),
+        status: "reversed".to_owned(),
+        version: 3,
+        reversal_journal_id: "owned-reversal-1".to_owned(),
+    };
+    assert!(adjustment_reverse_notice(&reversed, &built).contains("owned-reversal-1"));
+    let mut after = page.clone();
+    after.items[1].status = "reversed".to_owned();
+    after.items[1].version = 3;
+    after.items[1].reversal_journal_id = Some("owned-reversal-1".to_owned());
+    assert!(confirm_adjustment_reverse(&reversed, &built, &after).is_ok());
+    assert!(confirm_adjustment_reverse(&reversed, &built, &page).is_err());
+    let wrong = ReversedBookAdjustment {
+        id: "adj-9".to_owned(),
+        ..reversed.clone()
+    };
+    assert!(confirm_adjustment_reverse(&wrong, &built, &after).is_err());
+}
+
+fn adjustment_lines() -> Vec<LineForm> {
+    vec![
+        LineForm {
+            account_id: "cash-s".to_owned(),
+            description: String::new(),
+            debit: "125.50".to_owned(),
+            credit: String::new(),
+        },
+        LineForm {
+            account_id: "suspense-s".to_owned(),
+            description: "Projection correction".to_owned(),
+            debit: String::new(),
+            credit: "125.50".to_owned(),
+        },
+    ]
+}
+
+#[test]
+fn adjustment_prepare_build_gates_notice_and_confirm() {
+    let page = adjustment_sample();
+    let draft = build_adjustment_prepare(
+        &page.access,
+        "  secondary  ",
+        "period-1",
+        "2026-02-01",
+        "  primary-journal-1  ",
+        "  Correct the secondary projection.  ",
+        &adjustment_lines(),
+    )
+    .expect("draft");
+    assert_eq!(draft.input.chart_id, "secondary");
+    assert_eq!(draft.input.primary_journal_id, "primary-journal-1");
+    assert_eq!(draft.input.lines.len(), 2);
+    assert_eq!(draft.input.lines[0].debit_minor, 12_550);
+    assert_eq!(draft.input.lines[0].description, None);
+    assert_eq!(
+        draft.input.lines[1].description.as_deref(),
+        Some("Projection correction")
+    );
+    let mut unbalanced = adjustment_lines();
+    unbalanced[1].credit = "1.00".to_owned();
+    assert!(build_adjustment_prepare(
+        &page.access, "secondary", "period-1", "2026-02-01", "primary-journal-1",
+        "Correct the projection", &unbalanced,
+    )
+    .is_err());
+    let mut both_sides = adjustment_lines();
+    both_sides[0].credit = "125.50".to_owned();
+    assert!(build_adjustment_prepare(
+        &page.access, "secondary", "period-1", "2026-02-01", "primary-journal-1",
+        "Correct the projection", &both_sides,
+    )
+    .is_err());
+    assert!(build_adjustment_prepare(
+        &page.access, "secondary", "period-1", "2026-02-01", "primary-journal-1",
+        "Correct the projection", &adjustment_lines()[..1],
+    )
+    .is_err());
+    assert!(build_adjustment_prepare(
+        &page.access, "secondary", "period-1", "2026-02-30", "primary-journal-1",
+        "Correct the projection", &adjustment_lines(),
+    )
+    .is_err());
+    assert!(build_adjustment_prepare(
+        &page.access, "secondary", "period-1", "2026-02-01", "  ",
+        "Correct the projection", &adjustment_lines(),
+    )
+    .is_err());
+    let viewer = Access {
+        read: true,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    };
+    assert!(adjustment_write_note(&viewer)
+        .expect("write note")
+        .contains("finance.write"));
+    assert!(build_adjustment_prepare(
+        &viewer, "secondary", "period-1", "2026-02-01", "primary-journal-1",
+        "Correct the projection", &adjustment_lines(),
+    )
+    .is_err());
+    let prepared = PreparedBookAdjustment {
+        id: "adj-9".to_owned(),
+        status: "draft".to_owned(),
+        version: 1,
+        source_hash: "hash-9".to_owned(),
+    };
+    assert!(adjustment_prepare_notice(&prepared, &draft).contains("prepared"));
+    let mut after = page.clone();
+    after.items.push(BookAdjustment {
+        id: "adj-9".to_owned(),
+        chart_id: "secondary".to_owned(),
+        primary_journal_id: "primary-journal-1".to_owned(),
+        source_version: 3,
+        status: "draft".to_owned(),
+        version: 1,
+        journal_id: None,
+        reversal_journal_id: None,
+        reason: "Correct the secondary projection.".to_owned(),
+        source_hash: "hash-9".to_owned(),
+    });
+    assert!(confirm_adjustment_prepare(&prepared, &draft, &after).is_ok());
+    assert!(confirm_adjustment_prepare(&prepared, &draft, &page).is_err());
+    let mut wrong_hash = after.clone();
+    wrong_hash.items[3].source_hash = "hash-x".to_owned();
+    assert!(confirm_adjustment_prepare(&prepared, &draft, &wrong_hash).is_err());
 }
