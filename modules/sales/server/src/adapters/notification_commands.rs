@@ -17,6 +17,7 @@ use crate::domain::notifications::{
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
+    lock_purchase_read_sources,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
@@ -267,6 +268,9 @@ impl NotificationCommandRepository for PgNotificationCommands<'_> {
     fn lock_command<'a>(&'a mut self, key: &'a str) -> NotificationFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready()?;
+            if self.mode != PackageEnforcementMode::Disabled {
+                lock_purchase_read_sources(&mut *self.connection).await?;
+            }
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
                 .bind(format!("sales-notification-command:{key}"))
                 .execute(&mut *self.connection)

@@ -23,6 +23,7 @@ const ASSERTION_CONDITIONS: Readonly<Record<string, string>> = {
   'asset-attachment-owner-version': 'EXISTS(SELECT 1 FROM operational_assets WHERE id=? AND company_id=? AND version=?)',
   'work-context': WORK_CONTEXT_CONDITION,
   'assignment-version': ASSIGNMENT_VERSION_CONDITION,
+  'sales-price-list-active': 'EXISTS(SELECT 1 FROM sales_price_lists WHERE id=? AND company_id=? AND version=? AND status=\'active\' AND valid_from<=? AND valid_until>=?)',
 };
 function assertionIdentifier(condition: string): string {
   if (Object.prototype.hasOwnProperty.call(ASSERTION_CONDITIONS, condition)) return condition;

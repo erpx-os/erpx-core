@@ -103,6 +103,7 @@ pub const ASSERTION_CONDITION_IDENTIFIERS: &[&str] = &[
     "asset-attachment-owner-version",
     "work-context",
     "assignment-version",
+    "sales-price-list-active",
 ];
 pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static str> {
     match identifier {
@@ -114,6 +115,7 @@ pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static st
         "asset-attachment-owner-version" => Some(ASSET_ATTACHMENT_OWNER_VERSION_CONDITION),
         "work-context" => Some(WORK_CONTEXT_CONDITION),
         "assignment-version" => Some(ASSIGNMENT_VERSION_CONDITION),
+        "sales-price-list-active" => Some(SALES_PRICE_LIST_ACTIVE_CONDITION),
         _ => None,
     }
 }
@@ -430,6 +432,8 @@ pub const WF_NATIVE_ASSET_FINANCIAL_PHYSICAL_LOCK: &str =
 /// retired JSON contract value.
 pub const ASSET_ATTACHMENT_OWNER_VERSION_CONDITION: &str =
     "EXISTS(SELECT 1 FROM operational_assets WHERE id=? AND company_id=? AND version=?)";
+pub const SALES_PRICE_LIST_ACTIVE_CONDITION: &str =
+    "EXISTS(SELECT 1 FROM sales_price_lists WHERE id=? AND company_id=? AND version=? AND status='active' AND valid_from<=? AND valid_until>=?)";
 /// Byte-exact caller-unit statements for the retired asset caller-unit
 /// JSON contract values, named so the arms below never duplicate literals.
 pub const ASSET_ATTACHMENT_VERSION_STEP_SQL: &str =

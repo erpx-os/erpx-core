@@ -20,6 +20,7 @@ use crate::domain::sales_notification_execution::{
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
+    lock_purchase_read_sources,
 };
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
@@ -98,6 +99,13 @@ impl PgNotificationExecution {
                 )
                 .into(),
             );
+        }
+        Ok(())
+    }
+
+    async fn lock_purchases(&self, connection: &mut PgConnection) -> Result<(), Error> {
+        if self.mode != PackageEnforcementMode::Disabled {
+            lock_purchase_read_sources(connection).await?;
         }
         Ok(())
     }
@@ -448,6 +456,7 @@ impl PgNotificationExecution {
         now: i64,
     ) -> Result<Option<DeliveryStage>, Error> {
         Self::ready(connection)?;
+        self.lock_purchases(connection).await?;
         // Same Company lock key as the original queue/retry purchase unit.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("commercial.package:company:{company}"))
@@ -572,6 +581,7 @@ impl PgNotificationExecution {
         let result: Result<(), Error> = async {
             let connection = &mut *transaction;
             Self::ready(connection)?;
+            self.lock_purchases(connection).await?;
             self.current(connection, stage, now).await?;
             self.flush_deferred(connection).await?;
             let source = self.current(connection, stage, now).await?;

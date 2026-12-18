@@ -983,10 +983,10 @@ async fn commerce_price_guard_matches_actual_typescript_sql() {
     };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let source = root.join("modules/sales/server/src/adapters/commerce-facts.ts");
-    let script = r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const m=await import(process.argv[1]);const db={prepare(sql){return{bind(...values){return{sql,values}}}}};const s=m.CommerceSalesFacts(db).guardRule18({key:'price-oracle',guardId:'price-list',values:['list','company',3,'2026-11-01','2026-11-01']});process.stdout.write(JSON.stringify(s));"#;
+    let script = r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const m=await import(process.argv[1]);const s=m.CommerceSalesFacts({}).guardRule18({key:'price-oracle',guardId:'price-list',values:['list','company',3,'2026-11-01','2026-11-01']});process.stdout.write(JSON.stringify(s));"#;
     let oracle =
         std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
-            .current_dir(root)
+            .current_dir(&root)
             .args(["--conditions=react-server", "-e", script])
             .arg(source)
             .output()
@@ -997,6 +997,8 @@ async fn commerce_price_guard_matches_actual_typescript_sql() {
         String::from_utf8_lossy(&oracle.stderr)
     );
     let step: serde_json::Value = serde_json::from_slice(&oracle.stdout).unwrap();
+    assert_eq!(step["kind"], "wf_native_command_assertions_3");
+    assert!(step.get("sql").is_none());
     assert_eq!(
         step["values"],
         serde_json::json!([
@@ -1006,10 +1008,22 @@ async fn commerce_price_guard_matches_actual_typescript_sql() {
             "company",
             3,
             "2026-11-01",
-            "2026-11-01"
+            "2026-11-01",
+            "sales-price-list-active"
         ])
     );
-    let raw = step["sql"].as_str().unwrap();
+    let plans: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            root.join("modules/sales/server/src/adapters/sales-guard-plans.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let condition = plans["sales_guard_price_list_active"].as_str().unwrap();
+    assert_eq!(condition.matches('?').count(), 5);
+    let raw = format!(
+        "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({condition}) THEN 1 ELSE 0 END)"
+    );
     assert_eq!(raw.matches('?').count(), 7);
     let mut n = 0;
     let sql: String = raw
