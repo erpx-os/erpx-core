@@ -1,6 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use erpx_client::wire::{error_code, error_message, escape};
 use erpx_client::{Context, Transport, TransportResponse};
@@ -1255,6 +1256,230 @@ impl ExceptionAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisitPurpose {
+    SitePhoto,
+    TechnicianReport,
+    SignedJobSheet,
+    ExceptionEvidence,
+}
+
+impl VisitPurpose {
+    pub const ALL: [VisitPurpose; 4] = [
+        VisitPurpose::SitePhoto,
+        VisitPurpose::TechnicianReport,
+        VisitPurpose::SignedJobSheet,
+        VisitPurpose::ExceptionEvidence,
+    ];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            VisitPurpose::SitePhoto => "site_photo",
+            VisitPurpose::TechnicianReport => "technician_report",
+            VisitPurpose::SignedJobSheet => "signed_job_sheet",
+            VisitPurpose::ExceptionEvidence => "exception_evidence",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VisitPurpose::SitePhoto => "Site photo",
+            VisitPurpose::TechnicianReport => "Technician report",
+            VisitPurpose::SignedJobSheet => "Signed job sheet",
+            VisitPurpose::ExceptionEvidence => "Exception evidence",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            VisitPurpose::SitePhoto => {
+                "Attach arrival, site-condition, or completed-work photos."
+            }
+            VisitPurpose::TechnicianReport => {
+                "Attach the technician's service report or checklist."
+            }
+            VisitPurpose::SignedJobSheet => {
+                "Attach the customer-confirmed or signed job sheet."
+            }
+            VisitPurpose::ExceptionEvidence => {
+                "Attach evidence supporting an access, safety, scope, or service exception."
+            }
+        }
+    }
+
+    pub fn allows_pdf(self) -> bool {
+        !matches!(self, VisitPurpose::SitePhoto)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisitLink {
+    pub id: String,
+    pub source_id: Option<String>,
+    pub filename: String,
+    pub media_type: String,
+    pub bytes: Option<i64>,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub caption: Option<String>,
+    pub preview_available: bool,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub bound_at: Option<i64>,
+}
+
+impl VisitLink {
+    pub fn active(&self) -> bool {
+        !matches!(self.link_state.as_str(), "withdrawn" | "expired")
+    }
+
+    pub fn ready(&self) -> bool {
+        self.active() && self.source_state.as_deref() == Some("available")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisitSet {
+    pub id: String,
+    pub target_id: String,
+    pub purpose_key: String,
+    pub expected_target_version: i64,
+    pub required_count: i64,
+    pub max_files: i64,
+    pub state: String,
+    pub links: Vec<VisitLink>,
+}
+
+impl VisitSet {
+    pub fn active_links(&self) -> Vec<&VisitLink> {
+        self.links.iter().filter(|link| link.active()).collect()
+    }
+
+    pub fn bindable(&self) -> bool {
+        if self.state != "draft" {
+            return false;
+        }
+        let active = self.active_links();
+        !active.is_empty()
+            && active.len() as i64 >= self.required_count
+            && active.iter().all(|link| link.ready())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisitFilesPage {
+    pub available: bool,
+    pub items: Vec<VisitSet>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisitReservation {
+    pub upload_intent_id: String,
+    pub attachment_link_id: String,
+    pub upload_url: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisitUpload {
+    pub upload_intent_id: String,
+    pub attachment_link_id: String,
+    pub source_id: String,
+    pub state: String,
+}
+
+pub const VISIT_UPLOAD_MAX_BYTES: i64 = 10 * 1024 * 1024;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct UploadFile {
+    pub name: String,
+    pub media_type: String,
+    pub bytes: std::sync::Arc<Vec<u8>>,
+}
+
+impl UploadFile {
+    pub fn new(name: String, media_type: String, bytes: Vec<u8>) -> Option<Self> {
+        let file = Self {
+            name,
+            media_type,
+            bytes: std::sync::Arc::new(bytes),
+        };
+        visit_file_shape_ok(&file).then_some(file)
+    }
+}
+
+impl fmt::Debug for UploadFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UploadFile")
+            .field("name", &self.name)
+            .field("media_type", &self.media_type)
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+pub trait BytesTransport: Send + Sync {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String>;
+}
+
+fn visit_file_shape_ok(file: &UploadFile) -> bool {
+    let name = file.name.trim();
+    !name.is_empty()
+        && name.chars().count() <= 255
+        && !name.chars().any(char::is_control)
+        && (1..=VISIT_UPLOAD_MAX_BYTES as usize).contains(&file.bytes.len())
+}
+
+pub fn visit_media_type(name: &str, content_type: Option<&str>) -> Option<String> {
+    const MEDIA: [&str; 6] = [
+        "application/pdf",
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/heic",
+        "image/heif",
+    ];
+    if let Some(content_type) = content_type {
+        let lowered = content_type.trim().to_lowercase();
+        if MEDIA.contains(&lowered.as_str()) {
+            return Some(lowered);
+        }
+    }
+    let lowered = name.to_lowercase();
+    let media = if lowered.ends_with(".pdf") {
+        "application/pdf"
+    } else if lowered.ends_with(".jpg") || lowered.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lowered.ends_with(".png") {
+        "image/png"
+    } else if lowered.ends_with(".webp") {
+        "image/webp"
+    } else if lowered.ends_with(".heic") {
+        "image/heic"
+    } else if lowered.ends_with(".heif") {
+        "image/heif"
+    } else {
+        return None;
+    };
+    Some(media.to_owned())
+}
+
+pub fn visit_file_ok(purpose: VisitPurpose, file: &UploadFile) -> bool {
+    if !visit_file_shape_ok(file) {
+        return false;
+    }
+    match file.media_type.as_str() {
+        "image/jpeg" | "image/png" | "image/webp" | "image/heic" | "image/heif" => true,
+        "application/pdf" => purpose.allows_pdf(),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServiceError {
     Unauthorized,
@@ -1923,6 +2148,72 @@ pub trait ServicePort: Send + Sync {
             ))
         })
     }
+
+    fn list_visit_files<'a>(
+        &'a self,
+        _job_id: &'a str,
+        _purpose: VisitPurpose,
+        _expected_version: i64,
+    ) -> Fut<'a, VisitFilesPage> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Visit files are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn visit_files_upload_available<'a>(&'a self) -> Fut<'a, bool> {
+        Box::pin(async move { Ok(false) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_visit_file<'a>(
+        &'a self,
+        _job_id: &'a str,
+        _purpose: VisitPurpose,
+        _expected_version: i64,
+        _file: &'a UploadFile,
+        _caption: Option<&'a str>,
+        _key: &'a str,
+    ) -> Fut<'a, VisitFilesPage> {
+        Box::pin(async move {
+            Err(ServiceError::Invalid(
+                "Adding visit files is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn bind_visit_files<'a>(
+        &'a self,
+        _job_id: &'a str,
+        _purpose: VisitPurpose,
+        _expected_version: i64,
+        _set_id: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, VisitFilesPage> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Visit files are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn withdraw_visit_file<'a>(
+        &'a self,
+        _job_id: &'a str,
+        _purpose: VisitPurpose,
+        _expected_version: i64,
+        _link_id: &'a str,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, VisitFilesPage> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Visit files are not available from this client.".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -1940,6 +2231,7 @@ pub struct HttpServicePort<T: Transport> {
     headers: Vec<(String, String)>,
     context: Option<Context>,
     transport: T,
+    documents: Option<Arc<dyn BytesTransport>>,
 }
 
 impl<T: Transport> HttpServicePort<T> {
@@ -1955,11 +2247,17 @@ impl<T: Transport> HttpServicePort<T> {
             headers,
             context: None,
             transport,
+            documents: None,
         }
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_document_transport(mut self, transport: Arc<dyn BytesTransport>) -> Self {
+        self.documents = Some(transport);
         self
     }
 
@@ -2001,6 +2299,15 @@ impl<T: Transport> HttpServicePort<T> {
     fn url(&self, suffix: &str) -> String {
         format!(
             "{}/api/v1/holdings/{}/field-service{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn root_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}{}",
             self.base,
             escape(&self.slug),
             suffix
@@ -2057,6 +2364,26 @@ impl<T: Transport> HttpServicePort<T> {
     }
 
     fn post(&self, suffix: &str, body: &str, key: &str) -> Result<TransportResponse, ServiceError> {
+        let url = self.url(suffix);
+        self.post_to(&url, body, key)
+    }
+
+    fn post_root(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, ServiceError> {
+        let url = self.root_url(suffix);
+        self.post_to(&url, body, key)
+    }
+
+    fn post_to(
+        &self,
+        url: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, ServiceError> {
         if self.slug.is_empty() {
             return Err(ServiceError::Invalid("holding slug is required".into()));
         }
@@ -2065,7 +2392,7 @@ impl<T: Transport> HttpServicePort<T> {
         headers.push(("idempotency-key".to_owned(), key.to_owned()));
         let reply = self
             .transport
-            .post(&self.url(suffix), &headers, body)
+            .post(url, &headers, body)
             .map_err(|e| FetchError::Transport(e).into_error())?;
         if !(200..300).contains(&reply.status) {
             return Err(FetchError::Http {
@@ -2078,6 +2405,351 @@ impl<T: Transport> HttpServicePort<T> {
         }
         data_of(&reply.body)?;
         Ok(reply)
+    }
+
+    fn visit_check(
+        &self,
+        job_id: &str,
+        expected_version: i64,
+        key: &str,
+        adding: bool,
+    ) -> Result<String, ServiceError> {
+        self.check_record(job_id, "job id is required")?;
+        if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+            return Err(ServiceError::Invalid(
+                if adding {
+                    "Refresh the job before adding visit files."
+                } else {
+                    "Refresh the job before changing visit files."
+                }
+                .into(),
+            ));
+        }
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+        }
+        Ok(key.to_owned())
+    }
+
+    fn visit_files_now(
+        &self,
+        job_id: &str,
+        purpose: VisitPurpose,
+    ) -> Result<VisitFilesPage, ServiceError> {
+        self.check_record(job_id, "job id is required")?;
+        let suffix = format!(
+            "/attachment-sets?targetType=field_service_visit&targetId={}&purposeKey={}&componentKind=record",
+            escape(job_id.trim()),
+            escape(purpose.wire()),
+        );
+        let reply = match self.send(&suffix) {
+            Ok(reply) => reply,
+            Err(FetchError::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if code == "ATTACHMENTS_DISABLED" => {
+                return Ok(VisitFilesPage {
+                    available: false,
+                    items: Vec::new(),
+                });
+            }
+            Err(error) => return Err(error.into_error()),
+        };
+        visit_page_of(&reply.body, job_id.trim(), purpose.wire())
+    }
+
+    fn visit_create_set_now(
+        &self,
+        job_id: &str,
+        purpose: VisitPurpose,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<VisitSet, ServiceError> {
+        let body = serde_json::json!({
+            "targetType": "field_service_visit",
+            "targetId": job_id.trim(),
+            "componentKind": "record",
+            "purposeKey": purpose.wire(),
+            "expectedTargetVersion": expected_version,
+        });
+        let reply = self.post("/attachment-sets", &body.to_string(), key)?;
+        let data = data_of(&reply.body)?;
+        let set = visit_set_of(&data, job_id.trim(), purpose.wire())
+            .ok_or_else(visit_malformed)?;
+        if set.state != "draft" || set.expected_target_version != expected_version {
+            return Err(visit_malformed());
+        }
+        Ok(set)
+    }
+
+    fn visit_reserve_now(
+        &self,
+        set_id: &str,
+        file: &UploadFile,
+        caption: Option<&str>,
+        key: &str,
+    ) -> Result<VisitReservation, ServiceError> {
+        let mut body = serde_json::json!({
+            "filename": file.name.trim(),
+            "mediaType": file.media_type,
+            "bytes": file.bytes.len() as i64,
+        });
+        if let Some(caption) = caption {
+            body["caption"] = Value::String(caption.to_owned());
+        }
+        let suffix = format!("/attachment-sets/{}/files", escape(set_id));
+        let reply = self.post(&suffix, &body.to_string(), key)?;
+        visit_reservation_of(&data_of(&reply.body)?)
+    }
+
+    fn visit_upload_url_for(
+        &self,
+        reservation: &VisitReservation,
+    ) -> Result<String, ServiceError> {
+        let expected = format!(
+            "/api/v1/holdings/{}/field-service/uploads/{}/content",
+            escape(&self.slug),
+            escape(&reservation.upload_intent_id),
+        );
+        if reservation.upload_url == expected {
+            return Ok(format!("{}{expected}", self.base));
+        }
+        if reservation
+            .upload_url
+            .strip_prefix(self.base.as_str())
+            .is_some_and(|path| path == expected)
+        {
+            return Ok(reservation.upload_url.clone());
+        }
+        Err(visit_malformed())
+    }
+
+    fn visit_upload_now(
+        &self,
+        reservation: &VisitReservation,
+        file: &UploadFile,
+    ) -> Result<VisitUpload, ServiceError> {
+        let transport = self.documents.as_ref().ok_or_else(|| {
+            ServiceError::Invalid(
+                "Adding visit files is not available in this workspace.".into(),
+            )
+        })?;
+        let url = self.visit_upload_url_for(reservation)?;
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("content-length")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
+        headers.push(("content-type".to_owned(), file.media_type.clone()));
+        headers.push((
+            "content-length".to_owned(),
+            file.bytes.len().to_string(),
+        ));
+        let reply = transport
+            .put_bytes(&url, &headers, &file.bytes)
+            .map_err(|message| FetchError::Transport(message).into_error())?;
+        if reply.status != 202 {
+            return Err(FetchError::Http {
+                status: reply.status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {}", reply.status)),
+            }
+            .into_error());
+        }
+        visit_upload_of(&data_of(&reply.body)?, reservation)
+    }
+
+    fn visit_add_now(
+        &self,
+        job_id: &str,
+        purpose: VisitPurpose,
+        expected_version: i64,
+        file: &UploadFile,
+        caption: Option<&str>,
+        key: &str,
+    ) -> Result<VisitFilesPage, ServiceError> {
+        let key = self.visit_check(job_id, expected_version, key, true)?;
+        if !visit_file_ok(purpose, file) {
+            return Err(ServiceError::Invalid(
+                if purpose.allows_pdf() {
+                    "Attach a JPEG, PNG, WebP, HEIC, HEIF, or PDF file between 1 byte and 10 MB."
+                } else {
+                    "Attach a JPEG, PNG, WebP, HEIC, or HEIF image between 1 byte and 10 MB."
+                }
+                .into(),
+            ));
+        }
+        let caption = caption.map(str::trim).filter(|value| !value.is_empty());
+        if caption.is_some_and(|value| value.chars().count() > 1000) {
+            return Err(ServiceError::Invalid(
+                "Check the filename and caption.".into(),
+            ));
+        }
+        if self.documents.is_none() {
+            return Err(ServiceError::Invalid(
+                "Adding visit files is not available in this workspace.".into(),
+            ));
+        }
+        let job_id = job_id.trim();
+        let page = self.visit_files_now(job_id, purpose)?;
+        if !page.available {
+            return Err(ServiceError::Unavailable(
+                "Visit files are not available in this workspace.".into(),
+            ));
+        }
+        let set_id = match page
+            .items
+            .iter()
+            .find(|set| set.state == "draft" && set.expected_target_version == expected_version)
+        {
+            Some(set) => set.id.clone(),
+            None => {
+                let version = expected_version.to_string();
+                let create_key = erpx_client::wire::command_key(
+                    "service-visit-file-create",
+                    &[job_id, purpose.wire(), version.as_str(), key.as_str()],
+                );
+                self.visit_create_set_now(job_id, purpose, expected_version, &create_key)?
+                    .id
+            }
+        };
+        let len = file.bytes.len().to_string();
+        let reserve_key = erpx_client::wire::command_key(
+            "service-visit-file-reserve",
+            &[set_id.as_str(), file.name.trim(), len.as_str(), key.as_str()],
+        );
+        let reservation = self.visit_reserve_now(set_id.as_str(), file, caption, &reserve_key)?;
+        self.visit_upload_now(&reservation, file)?;
+        let page = self.visit_files_now(job_id, purpose)?;
+        let appeared = page.items.iter().any(|set| {
+            set.links
+                .iter()
+                .any(|link| link.id == reservation.attachment_link_id)
+        });
+        if !appeared {
+            return Err(ServiceError::Unavailable(
+                "The uploaded file did not appear after saving. Refresh the visit files."
+                    .into(),
+            ));
+        }
+        Ok(page)
+    }
+
+    fn visit_bind_now(
+        &self,
+        job_id: &str,
+        purpose: VisitPurpose,
+        expected_version: i64,
+        set_id: &str,
+        key: &str,
+    ) -> Result<VisitFilesPage, ServiceError> {
+        let key = self.visit_check(job_id, expected_version, key, false)?;
+        if !visit_id_ok(set_id) {
+            return Err(ServiceError::Invalid("visit file set is required".into()));
+        }
+        let job_id = job_id.trim();
+        let page = self.visit_files_now(job_id, purpose)?;
+        if !page.available {
+            return Err(ServiceError::Unavailable(
+                "Visit files are not available in this workspace.".into(),
+            ));
+        }
+        let set = page
+            .items
+            .iter()
+            .find(|item| item.id == set_id)
+            .ok_or_else(|| {
+                ServiceError::Unavailable(
+                    "The visit file set is no longer available.".into(),
+                )
+            })?;
+        if !set.bindable() || set.expected_target_version != expected_version {
+            return Err(ServiceError::Invalid(
+                "Wait for every selected file to pass its security scan.".into(),
+            ));
+        }
+        let link_ids: Vec<String> = set
+            .active_links()
+            .iter()
+            .map(|link| link.id.clone())
+            .collect();
+        let body = serde_json::json!({ "expectedTargetVersion": expected_version });
+        let suffix = format!("/attachment-sets/{}/bind", escape(set_id.trim()));
+        let reply = self.post_root(&suffix, &body.to_string(), &key)?;
+        visit_bind_manifest_ok(
+            &data_of(&reply.body)?,
+            set_id.trim(),
+            purpose.wire(),
+            expected_version,
+            &link_ids,
+        )?;
+        let page = self.visit_files_now(job_id, purpose)?;
+        let bound = page.items.iter().any(|item| {
+            item.id == set_id.trim()
+                && item.state == "bound"
+                && !item.links.is_empty()
+                && item.links.iter().all(|link| link.ready())
+        });
+        if !bound {
+            return Err(ServiceError::Unavailable(
+                "The bound visit files did not appear after saving. Refresh the visit files."
+                    .into(),
+            ));
+        }
+        Ok(page)
+    }
+
+    fn visit_withdraw_now(
+        &self,
+        job_id: &str,
+        purpose: VisitPurpose,
+        expected_version: i64,
+        link_id: &str,
+        reason: &str,
+        key: &str,
+    ) -> Result<VisitFilesPage, ServiceError> {
+        let key = self.visit_check(job_id, expected_version, key, false)?;
+        if !visit_id_ok(link_id) {
+            return Err(ServiceError::Invalid("visit file is required".into()));
+        }
+        let reason = reason.trim();
+        if !(3..=3000).contains(&reason.chars().count()) {
+            return Err(ServiceError::Invalid(
+                "Give a reason between 3 and 3000 characters.".into(),
+            ));
+        }
+        let job_id = job_id.trim();
+        let body = serde_json::json!({ "reason": reason });
+        let suffix = format!("/attachment-links/{}/withdraw", escape(link_id.trim()));
+        let reply = self.post_root(&suffix, &body.to_string(), &key)?;
+        let data = data_of(&reply.body)?;
+        if req_text(&data, "linkId").as_deref() != Some(link_id.trim())
+            || req_text(&data, "linkState").as_deref() != Some("withdrawn")
+        {
+            return Err(visit_malformed());
+        }
+        let page = self.visit_files_now(job_id, purpose)?;
+        if !page.available {
+            return Err(ServiceError::Unavailable(
+                "Saved, but the visit files could not be re-read. Refresh the job.".into(),
+            ));
+        }
+        let cleared = page.items.iter().all(|set| {
+            set.links
+                .iter()
+                .filter(|link| link.id == link_id.trim())
+                .all(|link| !link.active())
+        });
+        if !cleared {
+            return Err(ServiceError::Unavailable(
+                "Saved, but the visit files could not be re-read. Refresh the job.".into(),
+            ));
+        }
+        Ok(page)
     }
 
     fn job_detail_now(&self, id: &str) -> Result<Option<JobDetail>, ServiceError> {
@@ -6825,6 +7497,269 @@ fn bool_of(parent: &Value, key: &str) -> Result<(), ServiceError> {
     }
 }
 
+fn visit_malformed() -> ServiceError {
+    ServiceError::Unavailable("malformed visit file response".into())
+}
+
+fn visit_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value != "."
+        && value != ".."
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !value.chars().any(char::is_control)
+}
+
+fn visit_nullable_text(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(value)) => Some(Some(value.clone())),
+        _ => None,
+    }
+}
+
+fn visit_link_of(row: &Value) -> Option<VisitLink> {
+    const SOURCES: [&str; 7] = [
+        "legacy_unscanned",
+        "quarantined",
+        "scanning",
+        "available",
+        "scan_error",
+        "malware_rejected",
+        "destroyed",
+    ];
+    let id = req_text(row, "id").filter(|value| visit_id_ok(value))?;
+    let filename = req_text(row, "filename")?;
+    if filename.is_empty() || filename.chars().count() > 255 {
+        return None;
+    }
+    let media_type = req_text(row, "mediaType")?;
+    if media_type.is_empty() || media_type.chars().count() > 100 {
+        return None;
+    }
+    let bytes = match row.get("bytes") {
+        Some(Value::Null) => None,
+        Some(Value::Number(value)) => Some(value.as_i64()?),
+        _ => return None,
+    };
+    if bytes.is_some_and(|value| !(1..=VISIT_UPLOAD_MAX_BYTES).contains(&value)) {
+        return None;
+    }
+    let source_state = visit_nullable_text(row, "sourceState")?;
+    if source_state
+        .as_deref()
+        .is_some_and(|state| !SOURCES.contains(&state))
+    {
+        return None;
+    }
+    let link_state = req_text(row, "linkState")?;
+    if !["draft", "bound", "withdrawn", "expired"].contains(&link_state.as_str()) {
+        return None;
+    }
+    let caption = visit_nullable_text(row, "caption")?;
+    if caption
+        .as_deref()
+        .is_some_and(|value| value.chars().count() > 1000)
+    {
+        return None;
+    }
+    let source_id = visit_nullable_text(row, "sourceId")?;
+    if source_id
+        .as_ref()
+        .is_some_and(|value| !visit_id_ok(value))
+    {
+        return None;
+    }
+    let bound_at = match row.get("boundAt") {
+        Some(Value::Null) => None,
+        Some(Value::Number(value)) => Some(value.as_i64()?),
+        _ => return None,
+    };
+    Some(VisitLink {
+        id,
+        source_id,
+        filename,
+        media_type,
+        bytes,
+        source_state,
+        link_state,
+        caption,
+        preview_available: row.get("previewAvailable")?.as_bool()?,
+        created_at: req_int(row, "createdAt").filter(|value| *value >= 0)?,
+        expires_at: req_int(row, "expiresAt").filter(|value| *value >= 1)?,
+        bound_at,
+    })
+}
+
+fn visit_set_of(row: &Value, target_id: &str, purpose_wire: &str) -> Option<VisitSet> {
+    if req_text(row, "targetType").as_deref() != Some("field_service_visit")
+        || req_text(row, "targetId").as_deref() != Some(target_id)
+        || req_text(row, "componentKind").as_deref() != Some("record")
+        || req_text(row, "purposeKey").as_deref() != Some(purpose_wire)
+    {
+        return None;
+    }
+    let state = req_text(row, "state")?;
+    if !["draft", "bound", "withdrawn", "expired"].contains(&state.as_str()) {
+        return None;
+    }
+    let required_count = req_int(row, "requiredCount")?;
+    let max_files = req_int(row, "maxFiles")?;
+    if required_count < 0 || !(1..=100).contains(&max_files) || required_count > max_files {
+        return None;
+    }
+    let rows = row.get("links")?.as_array()?;
+    if rows.len() > 100 {
+        return None;
+    }
+    let mut links = Vec::with_capacity(rows.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for link_row in rows {
+        let link = visit_link_of(link_row)?;
+        if !seen.insert(link.id.clone()) {
+            return None;
+        }
+        links.push(link);
+    }
+    Some(VisitSet {
+        id: req_text(row, "id").filter(|value| visit_id_ok(value))?,
+        target_id: target_id.to_owned(),
+        purpose_key: purpose_wire.to_owned(),
+        expected_target_version: req_int(row, "expectedTargetVersion")
+            .filter(|value| (1..=9_007_199_254_740_991).contains(value))?,
+        required_count,
+        max_files,
+        state,
+        links,
+    })
+}
+
+fn visit_page_of(body: &str, target_id: &str, purpose_wire: &str) -> Result<VisitFilesPage, ServiceError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|_| visit_malformed())?;
+    let rows = root
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(visit_malformed)?;
+    if rows.len() > 100 {
+        return Err(visit_malformed());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let set = visit_set_of(row, target_id, purpose_wire).ok_or_else(visit_malformed)?;
+        if !seen.insert(set.id.clone()) {
+            return Err(visit_malformed());
+        }
+        items.push(set);
+    }
+    Ok(VisitFilesPage {
+        available: true,
+        items,
+    })
+}
+
+fn visit_reservation_of(data: &Value) -> Result<VisitReservation, ServiceError> {
+    let upload_url = req_text(data, "uploadUrl").ok_or_else(visit_malformed)?;
+    if upload_url.is_empty() || upload_url.len() > 2048 {
+        return Err(visit_malformed());
+    }
+    Ok(VisitReservation {
+        upload_intent_id: req_text(data, "uploadIntentId")
+            .filter(|value| visit_id_ok(value))
+            .ok_or_else(visit_malformed)?,
+        attachment_link_id: req_text(data, "attachmentLinkId")
+            .filter(|value| visit_id_ok(value))
+            .ok_or_else(visit_malformed)?,
+        upload_url,
+        expires_at: req_int(data, "expiresAt")
+            .filter(|value| (1..=9_007_199_254_740_991).contains(value))
+            .ok_or_else(visit_malformed)?,
+    })
+}
+
+fn visit_upload_of(data: &Value, reservation: &VisitReservation) -> Result<VisitUpload, ServiceError> {
+    const SOURCES: [&str; 7] = [
+        "legacy_unscanned",
+        "quarantined",
+        "scanning",
+        "available",
+        "scan_error",
+        "malware_rejected",
+        "destroyed",
+    ];
+    let state = req_text(data, "state").ok_or_else(visit_malformed)?;
+    if !SOURCES.contains(&state.as_str())
+        || req_text(data, "status").as_deref() != Some("scan_pending")
+    {
+        return Err(visit_malformed());
+    }
+    let upload = VisitUpload {
+        upload_intent_id: req_text(data, "uploadIntentId").ok_or_else(visit_malformed)?,
+        attachment_link_id: req_text(data, "attachmentLinkId").ok_or_else(visit_malformed)?,
+        source_id: req_text(data, "sourceId")
+            .filter(|value| visit_id_ok(value))
+            .ok_or_else(visit_malformed)?,
+        state,
+    };
+    if upload.upload_intent_id != reservation.upload_intent_id
+        || upload.attachment_link_id != reservation.attachment_link_id
+    {
+        return Err(visit_malformed());
+    }
+    Ok(upload)
+}
+
+fn visit_bind_manifest_ok(
+    data: &Value,
+    set_id: &str,
+    purpose_wire: &str,
+    expected_version: i64,
+    link_ids: &[String],
+) -> Result<(), ServiceError> {
+    if req_text(data, "setId").as_deref() != Some(set_id)
+        || req_int(data, "version") != Some(expected_version + 1)
+    {
+        return Err(visit_malformed());
+    }
+    let rows = data
+        .get("manifest")
+        .and_then(Value::as_array)
+        .ok_or_else(visit_malformed)?;
+    if rows.len() != link_ids.len() || rows.is_empty() || rows.len() > 100 {
+        return Err(visit_malformed());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let link_id = req_text(row, "linkId")
+            .filter(|value| visit_id_ok(value))
+            .ok_or_else(visit_malformed)?;
+        if !link_ids.iter().any(|known| known == &link_id) || !seen.insert(link_id) {
+            return Err(visit_malformed());
+        }
+        let checksum = req_text(row, "checksumSha256").ok_or_else(visit_malformed)?;
+        if checksum.len() != 64
+            || !checksum
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || req_text(row, "sourceId")
+                .filter(|value| visit_id_ok(value))
+                .is_none()
+            || req_text(row, "purposeKey").as_deref() != Some(purpose_wire)
+            || req_text(row, "mediaType")
+                .filter(|value| !value.is_empty() && value.chars().count() <= 100)
+                .is_none()
+            || req_int(row, "bytes")
+                .filter(|value| (1..=VISIT_UPLOAD_MAX_BYTES).contains(value))
+                .is_none()
+        {
+            return Err(visit_malformed());
+        }
+    }
+    Ok(())
+}
+
 fn job_detail_of(data: &Value, id: &str) -> Result<JobDetail, ServiceError> {
     let raw = data
         .get("order")
@@ -8551,6 +9486,60 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
 
     fn executive_report<'a>(&'a self, query: &'a ExecutiveQuery) -> Fut<'a, ExecutiveReport> {
         Box::pin(async move { self.executive_report_now(query) })
+    }
+
+    fn list_visit_files<'a>(
+        &'a self,
+        job_id: &'a str,
+        purpose: VisitPurpose,
+        _expected_version: i64,
+    ) -> Fut<'a, VisitFilesPage> {
+        Box::pin(async move { self.visit_files_now(job_id, purpose) })
+    }
+
+    fn visit_files_upload_available<'a>(&'a self) -> Fut<'a, bool> {
+        Box::pin(async move { Ok(self.documents.is_some()) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_visit_file<'a>(
+        &'a self,
+        job_id: &'a str,
+        purpose: VisitPurpose,
+        expected_version: i64,
+        file: &'a UploadFile,
+        caption: Option<&'a str>,
+        key: &'a str,
+    ) -> Fut<'a, VisitFilesPage> {
+        Box::pin(async move {
+            self.visit_add_now(job_id, purpose, expected_version, file, caption, key)
+        })
+    }
+
+    fn bind_visit_files<'a>(
+        &'a self,
+        job_id: &'a str,
+        purpose: VisitPurpose,
+        expected_version: i64,
+        set_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, VisitFilesPage> {
+        Box::pin(async move { self.visit_bind_now(job_id, purpose, expected_version, set_id, key) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn withdraw_visit_file<'a>(
+        &'a self,
+        job_id: &'a str,
+        purpose: VisitPurpose,
+        expected_version: i64,
+        link_id: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, VisitFilesPage> {
+        Box::pin(async move {
+            self.visit_withdraw_now(job_id, purpose, expected_version, link_id, reason, key)
+        })
     }
 }
 
@@ -12502,5 +13491,338 @@ mod tests {
         ))
         .expect_err("usd rate");
         assert!(matches!(err, ServiceError::Invalid(_)));
+    }
+
+    fn visit_set_text(state: &str, link_state: &str, source_state: &str, source_id: &str) -> String {
+        format!(
+            r#"{{"id":"set-1","targetType":"field_service_visit","targetId":"job1","componentKind":"record","componentRef":null,"purposeKey":"site_photo","expectedTargetVersion":3,"policyVersion":1,"classification":"internal","requiredCount":0,"maxFiles":10,"state":"{state}","createdAt":1700000000000,"updatedAt":1700000000000,"links":[{{"id":"link-1","sourceId":{source_id},"filename":"site.jpg","mediaType":"image/jpeg","bytes":12,"sourceState":"{source_state}","linkState":"{link_state}","caption":null,"previewAvailable":true,"createdAt":1700000000000,"expiresAt":1700001000000,"boundAt":null}}]}}"#
+        )
+    }
+
+    fn visit_empty_set_text() -> &'static str {
+        r#"{"id":"set-1","targetType":"field_service_visit","targetId":"job1","componentKind":"record","componentRef":null,"purposeKey":"site_photo","expectedTargetVersion":3,"policyVersion":1,"classification":"internal","requiredCount":0,"maxFiles":10,"state":"draft","createdAt":1700000000000,"updatedAt":1700000000000,"links":[]}"#
+    }
+
+    #[derive(Clone)]
+    struct BytesStub {
+        log: Arc<Mutex<Vec<(String, Vec<(String, String)>, Vec<u8>)>>>,
+        reply: Arc<(u16, String)>,
+    }
+
+    impl BytesStub {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                reply: Arc::new((status, body.to_owned())),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, Vec<(String, String)>, Vec<u8>)> {
+            self.log.lock().expect("bytes lock").clone()
+        }
+    }
+
+    impl BytesTransport for BytesStub {
+        fn put_bytes(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &[u8],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("bytes lock").push((
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_vec(),
+            ));
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+    }
+
+    fn visit_port(stub: StubSeq, bytes: BytesStub) -> HttpServicePort<StubSeq> {
+        seq_port(stub).with_document_transport(Arc::new(bytes))
+    }
+
+    fn visit_upload_reply() -> BytesStub {
+        BytesStub::new(
+            202,
+            r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-1","sourceId":"src-1","state":"quarantined","status":"scan_pending"}}"#,
+        )
+    }
+
+    fn visit_file() -> UploadFile {
+        UploadFile::new("site.jpg".to_owned(), "image/jpeg".to_owned(), b"bytes".to_vec())
+            .expect("valid visit file")
+    }
+
+    #[test]
+    fn visit_list_parses_sets_disabled_and_malformed() {
+        let set = visit_set_text("draft", "draft", "available", "\"src-1\"");
+        let body = format!("{{\"data\":[{set}]}}");
+        let stub = StubSeq::new(&[(200, body.as_str())]);
+        let page = run(seq_port(stub.clone()).list_visit_files("job1", VisitPurpose::SitePhoto, 3))
+            .expect("visit list");
+        assert!(page.available);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "set-1");
+        assert!(page.items[0].links[0].ready());
+        assert!(page.items[0].bindable());
+        assert!(stub.calls()[0]
+            .1
+            .contains("/field-service/attachment-sets?targetType=field_service_visit&targetId=job1&purposeKey=site_photo&componentKind=record"));
+        let stub = StubSeq::new(&[(
+            404,
+            r#"{"error":{"code":"ATTACHMENTS_DISABLED","message":"disabled"}}"#,
+        )]);
+        let page = run(seq_port(stub).list_visit_files("job1", VisitPurpose::SitePhoto, 3))
+            .expect("disabled page");
+        assert!(!page.available);
+        assert!(page.items.is_empty());
+        let stub = StubSeq::new(&[(
+            200,
+            r#"{"data":[{"id":"set-1","targetType":"field_service_visit","targetId":"job1","componentKind":"record","purposeKey":"site_photo","expectedTargetVersion":3,"requiredCount":0,"maxFiles":10,"state":"draft"}]}"#,
+        )]);
+        let err = run(seq_port(stub).list_visit_files("job1", VisitPurpose::SitePhoto, 3))
+            .expect_err("missing links");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn visit_add_creates_reserves_uploads_and_rereads() {
+        let listed = format!(
+            "{{\"data\":[{}]}}",
+            visit_set_text("draft", "draft", "available", "\"src-1\"")
+        );
+        let created = format!("{{\"data\":{}}}", visit_empty_set_text());
+        let stub = StubSeq::new(&[
+            (200, "{\"data\":[]}"),
+            (201, created.as_str()),
+            (
+                201,
+                r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-1","uploadUrl":"/api/v1/holdings/acme/field-service/uploads/up-1/content","expiresAt":1700001000000}}"#,
+            ),
+            (200, listed.as_str()),
+        ]);
+        let bytes = visit_upload_reply();
+        let page = run(visit_port(stub.clone(), bytes.clone()).add_visit_file(
+            "job1",
+            VisitPurpose::SitePhoto,
+            3,
+            &visit_file(),
+            Some("  Arrival  "),
+            "k1",
+        ))
+        .expect("visit file added");
+        assert_eq!(page.items[0].links[0].id, "link-1");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(calls[1].0, "POST");
+        assert!(calls[1]
+            .1
+            .ends_with("/field-service/attachment-sets"));
+        assert!(calls[1].3.contains("\"targetType\":\"field_service_visit\""));
+        assert!(calls[1].3.contains("\"purposeKey\":\"site_photo\""));
+        assert!(calls[1].3.contains("\"expectedTargetVersion\":3"));
+        assert!(calls[1]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v.starts_with("erpx-v1-")));
+        assert_eq!(calls[2].0, "POST");
+        assert!(calls[2].1.ends_with("/attachment-sets/set-1/files"));
+        assert!(calls[2].3.contains("\"filename\":\"site.jpg\""));
+        assert!(calls[2].3.contains("\"mediaType\":\"image/jpeg\""));
+        assert!(calls[2].3.contains("\"bytes\":5"));
+        assert!(calls[2].3.contains("\"caption\":\"Arrival\""));
+        assert_eq!(calls[3].0, "GET");
+        let uploads = bytes.calls();
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(
+            uploads[0].0,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/uploads/up-1/content"
+        );
+        assert_eq!(uploads[0].2, b"bytes".to_vec());
+        assert!(uploads[0]
+            .1
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("content-type") && v == "image/jpeg"));
+    }
+
+    #[test]
+    fn visit_add_validation_and_missing_transport_skip_network() {
+        let pdf = UploadFile::new(
+            "report.pdf".to_owned(),
+            "application/pdf".to_owned(),
+            b"bytes".to_vec(),
+        )
+        .expect("pdf shape");
+        let stub = StubSeq::new(&[]);
+        let err = run(visit_port(stub.clone(), visit_upload_reply()).add_visit_file(
+            "job1",
+            VisitPurpose::SitePhoto,
+            3,
+            &pdf,
+            None,
+            "k1",
+        ))
+        .expect_err("pdf site photo");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+        let stub = StubSeq::new(&[]);
+        let err = run(seq_port(stub.clone()).add_visit_file(
+            "job1",
+            VisitPurpose::SitePhoto,
+            3,
+            &visit_file(),
+            None,
+            "k1",
+        ))
+        .expect_err("no bytes transport");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+        let stub = StubSeq::new(&[]);
+        let err = run(visit_port(stub.clone(), visit_upload_reply()).add_visit_file(
+            "job1",
+            VisitPurpose::SitePhoto,
+            3,
+            &visit_file(),
+            None,
+            " ",
+        ))
+        .expect_err("empty key");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+        assert!(UploadFile::new(
+            "empty.jpg".to_owned(),
+            "image/jpeg".to_owned(),
+            Vec::new(),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn visit_bind_verifies_manifest_at_root_route() {
+        let draft = format!(
+            "{{\"data\":[{}]}}",
+            visit_set_text("draft", "draft", "available", "\"src-1\"")
+        );
+        let bound = format!(
+            "{{\"data\":[{}]}}",
+            visit_set_text("bound", "bound", "available", "\"src-1\"")
+        );
+        let stub = StubSeq::new(&[
+            (200, draft.as_str()),
+            (
+                200,
+                "{\"data\":{\"setId\":\"set-1\",\"version\":4,\"manifest\":[{\"linkId\":\"link-1\",\"sourceId\":\"src-1\",\"purposeKey\":\"site_photo\",\"checksumSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"image/jpeg\",\"bytes\":12}]},\"context\":{}}",
+            ),
+            (200, bound.as_str()),
+        ]);
+        let page = run(seq_port(stub.clone()).bind_visit_files(
+            "job1",
+            VisitPurpose::SitePhoto,
+            3,
+            "set-1",
+            "k1",
+        ))
+        .expect("visit files bound");
+        assert_eq!(page.items[0].state, "bound");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(
+            calls[1].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-sets/set-1/bind"
+        );
+        assert!(calls[1].3.contains("\"expectedTargetVersion\":3"));
+        assert!(calls[1]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "k1"));
+    }
+
+    #[test]
+    fn visit_bind_rejects_unready_link_without_post() {
+        let draft = format!(
+            "{{\"data\":[{}]}}",
+            visit_set_text("draft", "draft", "scanning", "null")
+        );
+        let stub = StubSeq::new(&[(200, draft.as_str())]);
+        let err = run(seq_port(stub.clone()).bind_visit_files(
+            "job1",
+            VisitPurpose::SitePhoto,
+            3,
+            "set-1",
+            "k1",
+        ))
+        .expect_err("unready bind");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert_eq!(stub.calls().len(), 1);
+    }
+
+    #[test]
+    fn visit_withdraw_posts_root_route_and_rereads() {
+        let withdrawn = format!(
+            "{{\"data\":[{}]}}",
+            visit_set_text("draft", "withdrawn", "scanning", "null")
+        );
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"linkId":"link-1","setId":"set-1","sourceId":null,"sourceState":"scanning","linkState":"withdrawn","scan":{"attempts":0,"lastResult":null,"lastError":null,"signature":null,"definitionUpdatedAt":null,"scannedAt":null},"previewAvailable":false,"bindable":false,"expiresAt":1700001000000,"boundAt":null,"withdrawnAt":1700000001000},"context":{}}"#,
+            ),
+            (200, withdrawn.as_str()),
+        ]);
+        let page = run(seq_port(stub.clone()).withdraw_visit_file(
+            "job1",
+            VisitPurpose::SitePhoto,
+            3,
+            "link-1",
+            "  Wrong site photo  ",
+            "k1",
+        ))
+        .expect("visit file withdrawn");
+        assert!(!page.items[0].links[0].active());
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-links/link-1/withdraw"
+        );
+        assert!(calls[0].3.contains("\"reason\":\"Wrong site photo\""));
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "k1"));
+    }
+
+    #[test]
+    fn visit_media_type_and_file_rules_match_server() {
+        assert_eq!(
+            visit_media_type("report.PDF", None).as_deref(),
+            Some("application/pdf")
+        );
+        assert_eq!(
+            visit_media_type("photo.bin", Some("IMAGE/JPEG")).as_deref(),
+            Some("image/jpeg")
+        );
+        assert_eq!(visit_media_type("notes.txt", None), None);
+        let pdf = UploadFile::new(
+            "report.pdf".to_owned(),
+            "application/pdf".to_owned(),
+            b"bytes".to_vec(),
+        )
+        .expect("pdf shape");
+        assert!(!visit_file_ok(VisitPurpose::SitePhoto, &pdf));
+        assert!(visit_file_ok(VisitPurpose::TechnicianReport, &pdf));
+        assert!(visit_file_ok(VisitPurpose::SitePhoto, &visit_file()));
+        let text = UploadFile {
+            name: "notes.txt".to_owned(),
+            media_type: "text/plain".to_owned(),
+            bytes: Arc::new(b"bytes".to_vec()),
+        };
+        assert!(!visit_file_ok(VisitPurpose::SignedJobSheet, &text));
     }
 }

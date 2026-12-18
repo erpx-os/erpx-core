@@ -18,8 +18,10 @@ pub use port::{
     PartsMapping, PartsPrerequisites, PartsReceipt, PartsSetup, Person, Policy, PrereqAccountReceipt,
     PrereqChartReceipt, PrereqPeriod, PrereqPeriodReceipt, PrereqRate, PrereqRateReceipt, Relation,
     RequestReceipt, Reservation,
-    SalesIdentity, ServiceError, ServicePort, StockMasterReceipt, Support, SupportDetail,
-    TicketReference,
+    BytesTransport, SalesIdentity, ServiceError, ServicePort, StockMasterReceipt, Support,
+    SupportDetail, TicketReference, UploadFile, VISIT_UPLOAD_MAX_BYTES, VisitFilesPage,
+    VisitLink, VisitPurpose, VisitReservation, VisitSet, VisitUpload, visit_file_ok,
+    visit_media_type,
 };
 pub use screens::{
     AgreementDraft, AgreementReviewDraft, AgreementScreen, BillingReleaseDraft, CancelDraft,
@@ -57,5 +59,9 @@ pub use screens::{
     prereq_period_row, prereq_rate_ok, prereq_rate_open, prereq_rate_replay_held, prereq_rate_row,
     request_draft_ok, request_open, request_scheduled_of,
     stock_product_draft_ok, stock_product_open, stock_tax_of, stock_warehouse_draft_ok,
-    stock_warehouse_open, warranty_bps_of,
+    stock_warehouse_open, warranty_bps_of, VisitAddDraft, VisitBindDraft, VisitFilesPanel,
+    VisitWithdrawDraft, visit_add_open, visit_add_replay_held, visit_bind_open,
+    visit_bind_replay_held, visit_caption_ok, visit_current_set, visit_history_sets,
+    visit_link_row, visit_link_state_text, visit_purpose_of, visit_size_text, visit_withdraw_ok,
+    visit_withdraw_replay_held,
 };

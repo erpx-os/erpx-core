@@ -17,7 +17,8 @@ use crate::port::{
     PartsMapping, PartsPrerequisites, PartsReceipt, PartsSetup, Person, PrereqAccountReceipt,
     PrereqChartReceipt, PrereqPeriod, PrereqPeriodReceipt, PrereqRate, PrereqRateReceipt,
     Relation, RequestReceipt, Reservation, SalesIdentity, ServiceError, ServicePort,
-    StockMasterReceipt, Support, SupportDetail, TicketReference,
+    StockMasterReceipt, Support, SupportDetail, TicketReference, UploadFile, VisitFilesPage,
+    VisitLink, VisitPurpose, VisitSet, visit_file_ok, visit_media_type,
 };
 
 const CSS: &str = include_str!("service.css");
@@ -1786,6 +1787,145 @@ fn intent_key() -> Option<String> {
         return None;
     }
     Some(nonce)
+}
+
+pub fn visit_purpose_of(wire: &str) -> Option<VisitPurpose> {
+    VisitPurpose::ALL
+        .into_iter()
+        .find(|purpose| purpose.wire() == wire)
+}
+
+pub fn visit_size_text(bytes: Option<i64>) -> String {
+    match bytes {
+        Some(value) if value >= 1024 * 1024 => {
+            if value < 10 * 1024 * 1024 {
+                format!("{:.1} MB", value as f64 / 1048576.0)
+            } else {
+                format!("{} MB", (value as f64 / 1048576.0).round() as i64)
+            }
+        }
+        Some(value) if value >= 1024 => format!("{} KB", (value + 1023) / 1024),
+        Some(value) if value >= 0 => format!("{value} B"),
+        _ => "—".to_owned(),
+    }
+}
+
+pub fn visit_link_state_text(link: &VisitLink) -> String {
+    if link.link_state == "bound" {
+        "Bound".to_owned()
+    } else if link.ready() {
+        "Available".to_owned()
+    } else if let Some(state) = &link.source_state {
+        state.clone()
+    } else {
+        link.link_state.clone()
+    }
+}
+
+pub fn visit_link_row(link: &VisitLink) -> Row {
+    Row {
+        id: link.id.clone(),
+        title: link.filename.trim().to_owned(),
+        sub: join_bits(&[
+            &link.media_type,
+            &visit_size_text(link.bytes),
+            &visit_link_state_text(link),
+        ]),
+        tag: link.link_state.clone(),
+    }
+}
+
+pub fn visit_current_set(page: &VisitFilesPage, expected_version: i64) -> Option<VisitSet> {
+    page.items
+        .iter()
+        .find(|set| set.state == "draft" && set.expected_target_version == expected_version)
+        .or_else(|| {
+            page.items
+                .iter()
+                .find(|set| set.expected_target_version == expected_version)
+        })
+        .cloned()
+}
+
+pub fn visit_history_sets(page: &VisitFilesPage, expected_version: i64) -> Vec<VisitSet> {
+    let current_id = visit_current_set(page, expected_version).map(|set| set.id);
+    page.items
+        .iter()
+        .filter(|set| set.state == "bound" && Some(&set.id) != current_id.as_ref())
+        .cloned()
+        .collect()
+}
+
+pub fn visit_add_open(can_edit: bool, status: &str) -> bool {
+    can_edit && !matches!(status, "billed" | "cancelled")
+}
+
+pub fn visit_caption_ok(text: &str) -> bool {
+    text.trim().chars().count() <= 1000
+}
+
+pub fn visit_withdraw_ok(reason: &str) -> bool {
+    (3..=3000).contains(&reason.trim().chars().count())
+}
+
+pub fn visit_bind_open(page: &VisitFilesPage, expected_version: i64) -> bool {
+    visit_current_set(page, expected_version)
+        .is_some_and(|set| set.expected_target_version == expected_version && set.bindable())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisitAddDraft {
+    pub job_id: String,
+    pub purpose: VisitPurpose,
+    pub expected_version: i64,
+    pub file: UploadFile,
+    pub caption: Option<String>,
+    pub key: String,
+}
+
+pub fn visit_add_replay_held(
+    held: Option<&VisitAddDraft>,
+    job_id: &str,
+    purpose: VisitPurpose,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.job_id == job_id && draft.purpose == purpose)
+        && error.is_some_and(retryable)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisitBindDraft {
+    pub job_id: String,
+    pub purpose: VisitPurpose,
+    pub expected_version: i64,
+    pub set_id: String,
+    pub key: String,
+}
+
+pub fn visit_bind_replay_held(
+    held: Option<&VisitBindDraft>,
+    set_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.set_id == set_id) && error.is_some_and(retryable)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisitWithdrawDraft {
+    pub job_id: String,
+    pub purpose: VisitPurpose,
+    pub expected_version: i64,
+    pub link_id: String,
+    pub reason: String,
+    pub key: String,
+}
+
+pub fn visit_withdraw_replay_held(
+    held: Option<&VisitWithdrawDraft>,
+    link_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.link_id == link_id) && error.is_some_and(retryable)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3704,6 +3844,622 @@ fn spare_choice_of<'a>(choices: &'a [SpareChoice], pick: &str) -> Option<&'a Spa
     choices
         .iter()
         .find(|choice| format!("{}:{}", choice.warehouse_id, choice.product_id) == pick)
+}
+
+#[allow(non_snake_case)]
+pub fn VisitFilesPanel(
+    port: Arc<dyn ServicePort>,
+    job: Job,
+    can_edit: bool,
+    refresh: Callback<()>,
+) -> Element {
+    let job_id = job.id.clone();
+    let job_version = job.version;
+    let mut purpose = use_signal(|| VisitPurpose::SitePhoto);
+    let mut picked = use_signal(|| None::<dioxus::html::FileData>);
+    let mut caption_text = use_signal(String::new);
+    let mut withdraw_reason = use_signal(String::new);
+    let mut withdraw_link = use_signal(|| None::<String>);
+    let mut add_draft = use_signal(|| None::<VisitAddDraft>);
+    let mut bind_draft = use_signal(|| None::<VisitBindDraft>);
+    let mut withdraw_draft = use_signal(|| None::<VisitWithdrawDraft>);
+    let mut key_error = use_signal(|| None::<String>);
+    let files_port = port.clone();
+    let files_job = job_id.clone();
+    let files = use_resource(move || {
+        let p = files_port.clone();
+        let want = files_job.clone();
+        async move {
+            let current = purpose.read();
+            p.list_visit_files(&want, *current, job_version).await
+        }
+    });
+    let avail_port = port.clone();
+    let upload_ok = use_resource(move || {
+        let p = avail_port.clone();
+        async move { p.visit_files_upload_available().await }
+    });
+    let pick_picked = picked;
+    let pick_read = use_resource(move || {
+        let chosen = pick_picked;
+        async move {
+            match chosen.read().clone() {
+                Some(data) => {
+                    let name = data.name();
+                    let size = data.size();
+                    let invalid = "Select a file between 1 byte and 10 MB.";
+                        match visit_media_type(&name, data.content_type().as_deref()) {
+                            Some(media_type) if (1..=10_485_760u64).contains(&size) => {
+                                match data.read_bytes().await {
+                                    Ok(bytes) => {
+                                        match UploadFile::new(name, media_type, bytes.to_vec()) {
+                                            Some(file) => Ok(Some(file)),
+                                            None => Err(invalid.to_owned()),
+                                        }
+                                    }
+                                    Err(_) => Err("The selected file could not be read.".to_owned()),
+                                }
+                            }
+                            _ => Err(invalid.to_owned()),
+                        }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let add_port = port.clone();
+    let add_write = use_resource(move || {
+        let p = add_port.clone();
+        async move {
+            let current = add_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.add_visit_file(
+                        &want.job_id,
+                        want.purpose,
+                        want.expected_version,
+                        &want.file,
+                        want.caption.as_deref(),
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let bind_port = port.clone();
+    let bind_write = use_resource(move || {
+        let p = bind_port.clone();
+        async move {
+            let current = bind_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.bind_visit_files(
+                        &want.job_id,
+                        want.purpose,
+                        want.expected_version,
+                        &want.set_id,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let withdraw_port = port.clone();
+    let withdraw_write = use_resource(move || {
+        let p = withdraw_port.clone();
+        async move {
+            let current = withdraw_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.withdraw_visit_file(
+                        &want.job_id,
+                        want.purpose,
+                        want.expected_version,
+                        &want.link_id,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let purpose_now = *purpose.read();
+    let editable = visit_add_open(can_edit, &job.status);
+    let got_files = files.read();
+    let list_page = match view((*got_files).as_ref()) {
+        View::Ready(page) => Some(page.clone()),
+        _ => None,
+    };
+    let hidden = list_page.as_ref().is_some_and(|page| !page.available);
+    let waiting_files = (*got_files).is_none();
+    let list_error = match view((*got_files).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saved_page = |value: Option<&Result<Option<VisitFilesPage>, ServiceError>>| match value {
+        Some(Ok(Some(page))) => Some(page.clone()),
+        _ => None,
+    };
+    let got_add = add_write.read();
+    let got_bind = bind_write.read();
+    let got_withdraw = withdraw_write.read();
+    let saved_add = saved_page((*got_add).as_ref());
+    let saved_bind = saved_page((*got_bind).as_ref());
+    let saved_withdraw = saved_page((*got_withdraw).as_ref());
+    let add_error = match view((*got_add).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let bind_error = match view((*got_bind).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let withdraw_error = match view((*got_withdraw).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let shown_page = saved_bind
+        .clone()
+        .or_else(|| saved_withdraw.clone())
+        .or_else(|| saved_add.clone())
+        .or_else(|| list_page.clone());
+    let current_set = shown_page
+        .as_ref()
+        .and_then(|page| visit_current_set(page, job_version));
+    let history_sets = shown_page
+        .as_ref()
+        .map(|page| visit_history_sets(page, job_version))
+        .unwrap_or_default();
+    let bindable_now = shown_page
+        .as_ref()
+        .is_some_and(|page| visit_bind_open(page, job_version));
+    let upload_available = match (*upload_ok.read()).as_ref() {
+        Some(Ok(value)) => Some(*value),
+        _ => None,
+    };
+    let ready_file = match &*pick_read.read() {
+        Some(Ok(Some(file))) if visit_file_ok(purpose_now, file) => Some(file.clone()),
+        _ => None,
+    };
+    let pick_error = match &*pick_read.read() {
+        Some(Err(message)) => Some(message.clone()),
+        Some(Ok(None)) => None,
+        Some(Ok(Some(file))) if !visit_file_ok(purpose_now, file) => Some(
+            if purpose_now.allows_pdf() {
+                "Select a PDF or image between 1 byte and 10 MB.".to_owned()
+            } else {
+                "Site photos must be an image between 1 byte and 10 MB.".to_owned()
+            },
+        ),
+        _ => None,
+    };
+    let picked_name = match &*pick_read.read() {
+        Some(Ok(Some(file))) => Some(format!(
+            "{} · {} bytes",
+            file.name.trim(),
+            file.bytes.len()
+        )),
+        _ => None,
+    };
+    let caption_now = caption_text.read().clone();
+    let withdraw_reason_now = withdraw_reason.read().clone();
+    let withdraw_link_now = withdraw_link.read().clone();
+    let held_add_now = add_draft.read().clone();
+    let held_bind_now = bind_draft.read().clone();
+    let held_withdraw_now = withdraw_draft.read().clone();
+    let locked_add = visit_add_replay_held(
+        held_add_now.as_ref(),
+        &job_id,
+        purpose_now,
+        add_error.as_ref(),
+    );
+    let locked_bind = visit_bind_replay_held(
+        held_bind_now.as_ref(),
+        current_set.as_ref().map(|set| set.id.as_str()).unwrap_or(""),
+        bind_error.as_ref(),
+    );
+    let locked_withdraw = visit_withdraw_replay_held(
+        held_withdraw_now.as_ref(),
+        withdraw_link_now.as_deref().unwrap_or(""),
+        withdraw_error.as_ref(),
+    );
+    let saving_add = add_draft.read().is_some() && (*got_add).is_none();
+    let saving_bind = bind_draft.read().is_some() && (*got_bind).is_none();
+    let saving_withdraw = withdraw_draft.read().is_some() && (*got_withdraw).is_none();
+    let key_error_now = key_error.read().clone();
+    let job_for_actions = job_id.clone();
+    let submit_add = {
+        let job_for_submit = job_for_actions.clone();
+        let ready_for_submit = ready_file.clone();
+        Callback::new(move |_: ()| {
+            if !editable || locked_add || upload_available != Some(true) {
+                return;
+            }
+            let Some(file) = ready_for_submit.clone() else {
+                return;
+            };
+            let text = caption_text.read().clone();
+            if !visit_caption_ok(&text) {
+                return;
+            }
+            let Some(key) = intent_key() else {
+                key_error.set(Some(
+                    "A secure submission key could not be created. Try again.".to_owned(),
+                ));
+                return;
+            };
+            key_error.set(None);
+            let caption = text.trim();
+            add_draft.set(Some(VisitAddDraft {
+                job_id: job_for_submit.clone(),
+                purpose: purpose_now,
+                expected_version: job_version,
+                file,
+                caption: (!caption.is_empty()).then(|| caption.to_owned()),
+                key,
+            }));
+        })
+    };
+    let submit_bind = {
+        let set_for_submit = current_set.clone();
+        let job_for_bind = job_for_actions.clone();
+        Callback::new(move |_: ()| {
+            if !editable || locked_bind || !bindable_now {
+                return;
+            }
+            let Some(set) = set_for_submit.clone() else {
+                return;
+            };
+            let Some(key) = intent_key() else {
+                key_error.set(Some(
+                    "A secure submission key could not be created. Try again.".to_owned(),
+                ));
+                return;
+            };
+            key_error.set(None);
+            bind_draft.set(Some(VisitBindDraft {
+                job_id: job_for_bind.clone(),
+                purpose: purpose_now,
+                expected_version: job_version,
+                set_id: set.id.clone(),
+                key,
+            }));
+        })
+    };
+    let submit_withdraw = {
+        let set_for_submit = current_set.clone();
+        Callback::new(move |link_id: String| {
+            if !editable || locked_withdraw {
+                return;
+            }
+            let text = withdraw_reason.read().clone();
+            if !visit_withdraw_ok(&text) {
+                return;
+            }
+            let Some(set) = set_for_submit.clone() else {
+                return;
+            };
+            if !set
+                .links
+                .iter()
+                .any(|link| link.id == link_id && link.link_state == "draft" && link.active())
+            {
+                return;
+            }
+            let Some(key) = intent_key() else {
+                key_error.set(Some(
+                    "A secure submission key could not be created. Try again.".to_owned(),
+                ));
+                return;
+            };
+            key_error.set(None);
+            withdraw_draft.set(Some(VisitWithdrawDraft {
+                job_id: job_for_actions.clone(),
+                purpose: purpose_now,
+                expected_version: job_version,
+                link_id: link_id.clone(),
+                reason: text.trim().to_owned(),
+                key,
+            }));
+            withdraw_link.set(Some(link_id));
+        })
+    };
+    let retry_files = Callback::new(move |_: ()| {
+        let mut r = files;
+        r.restart();
+    });
+    let retry_add = Callback::new(move |_: ()| {
+        let mut r = add_write;
+        r.restart();
+    });
+    let retry_bind = Callback::new(move |_: ()| {
+        let mut r = bind_write;
+        r.restart();
+    });
+    let retry_withdraw = Callback::new(move |_: ()| {
+        let mut r = withdraw_write;
+        r.restart();
+    });
+    let refresh_files = Callback::new(move |_: ()| {
+        add_draft.set(None);
+        bind_draft.set(None);
+        withdraw_draft.set(None);
+        withdraw_link.set(None);
+        withdraw_reason.set(String::new());
+        picked.set(None);
+        caption_text.set(String::new());
+        key_error.set(None);
+        let mut r = files;
+        r.restart();
+    });
+    let refresh_job = Callback::new(move |_: ()| {
+        add_draft.set(None);
+        bind_draft.set(None);
+        withdraw_draft.set(None);
+        withdraw_link.set(None);
+        withdraw_reason.set(String::new());
+        key_error.set(None);
+        let mut r = files;
+        r.restart();
+        refresh.call(());
+    });
+    let purpose_change = Callback::new(move |value: String| {
+        purpose.set(visit_purpose_of(&value).unwrap_or(VisitPurpose::SitePhoto));
+        picked.set(None);
+        caption_text.set(String::new());
+        withdraw_link.set(None);
+        withdraw_reason.set(String::new());
+        add_draft.set(None);
+        bind_draft.set(None);
+        withdraw_draft.set(None);
+        key_error.set(None);
+    });
+    let dismiss_add = Callback::new(move |_: ()| {
+        add_draft.set(None);
+        key_error.set(None);
+    });
+    let dismiss_bind = Callback::new(move |_: ()| {
+        bind_draft.set(None);
+        key_error.set(None);
+    });
+    let dismiss_withdraw = Callback::new(move |_: ()| {
+        withdraw_draft.set(None);
+        key_error.set(None);
+    });
+    rsx! {
+        if !hidden {
+            section { class: "svc-card", aria_label: "Field visit files",
+                h2 { class: "svc-h2", "Field visit files" }
+                p { class: "svc-muted", "Files stay private and must pass a security scan before they can be bound to this visit." }
+                div { class: "svc-field",
+                    label { class: "svc-label", r#for: "svc-visit-purpose", "Document purpose" }
+                    select {
+                        id: "svc-visit-purpose",
+                        class: "svc-input",
+                        value: "{purpose_now.wire()}",
+                        onchange: move |event| purpose_change.call(event.value()),
+                        for item in VisitPurpose::ALL {
+                            option { key: "{item.wire()}", value: "{item.wire()}", selected: item == purpose_now, "{item.label()}" }
+                        }
+                    }
+                    p { class: "svc-muted", "{purpose_now.description()}" }
+                }
+                if waiting_files {
+                    p { class: "svc-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_files)}
+                }
+                if !waiting_files && list_error.is_none() {
+                    if let Some(set) = &current_set {
+                        p { class: "svc-muted", "{purpose_now.label()} · {set.state} · {set.active_links().len()} of {set.max_files} files" }
+                        if set.links.is_empty() {
+                            p { class: "svc-muted", "No {purpose_now.label()} files yet." }
+                        }
+                        if !set.links.is_empty() {
+                            ul { class: "svc-lines",
+                                for link in set.links.clone() {
+                                    li { key: "{link.id}",
+                                        {visit_link_row(&link).title}
+                                        " · {visit_link_row(&link).sub}"
+                                        if let Some(caption) = &link.caption {
+                                            if !caption.trim().is_empty() {
+                                                div { class: "svc-muted", "{caption}" }
+                                            }
+                                        }
+                                        if editable && link.link_state == "draft" && link.active() {
+                                            if withdraw_link_now.as_deref() == Some(link.id.as_str()) {
+                                                div { class: "svc-field",
+                                                    label { class: "svc-label", r#for: "svc-withdraw-reason", "Reason" }
+                                                    input {
+                                                        id: "svc-withdraw-reason",
+                                                        class: "svc-input",
+                                                        value: "{withdraw_reason_now}",
+                                                        disabled: saving_withdraw || locked_withdraw,
+                                                        oninput: move |event| withdraw_reason.set(event.value()),
+                                                    }
+                                                    div { class: "svc-actions",
+                                                        button {
+                                                            class: "svc-btn svc-btn-ghost",
+                                                            disabled: saving_withdraw || locked_withdraw || !visit_withdraw_ok(&withdraw_reason_now),
+                                                            onclick: {
+                                                                let link_id = link.id.clone();
+                                                                move |_| submit_withdraw.call(link_id.clone())
+                                                            },
+                                                            if saving_withdraw { "Withdrawing…" } else { "Confirm withdrawal" }
+                                                        }
+                                                        button {
+                                                            class: "svc-btn svc-btn-ghost",
+                                                            disabled: saving_withdraw,
+                                                            onclick: move |_| {
+                                                                withdraw_link.set(None);
+                                                                withdraw_reason.set(String::new());
+                                                            },
+                                                            "Cancel withdrawal"
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                div { class: "svc-actions",
+                                                    button {
+                                                        class: "svc-btn svc-btn-ghost",
+                                                        disabled: saving_withdraw || locked_withdraw,
+                                                        onclick: {
+                                                            let link_id = link.id.clone();
+                                                            move |_| withdraw_link.set(Some(link_id.clone()))
+                                                        },
+                                                        "Withdraw file"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if set.state == "draft" && !set.active_links().is_empty() && !set.bindable() {
+                            p { class: "svc-muted", "Wait for every selected file to pass its security scan." }
+                        }
+                    } else {
+                        p { class: "svc-muted", "No {purpose_now.label()} files yet." }
+                    }
+                    for set in history_sets.clone() {
+                        p { class: "svc-muted", "{purpose_now.label()} · bound · {set.active_links().len()} attached" }
+                    }
+                }
+                if let Some(message) = key_error_now.as_deref() {
+                    p { class: "svc-error", role: "alert", "{message}" }
+                }
+                if saved_add.is_some() && !locked_add {
+                    div { class: "svc-notice", role: "status",
+                        p { class: "svc-notice-title", "Saved" }
+                        p { class: "svc-muted", "File added. Refresh to reload visit files." }
+                        div { class: "svc-actions",
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh_files.call(()), "Refresh visit files" }
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| dismiss_add.call(()), "Dismiss" }
+                        }
+                    }
+                }
+                if saved_bind.is_some() && !locked_bind {
+                    div { class: "svc-notice", role: "status",
+                        p { class: "svc-notice-title", "Saved" }
+                        p { class: "svc-muted", "Files bound to this visit. Refresh the job to reload its new version." }
+                        div { class: "svc-actions",
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh_job.call(()), "Refresh job" }
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| dismiss_bind.call(()), "Dismiss" }
+                        }
+                    }
+                }
+                if saved_withdraw.is_some() && !locked_withdraw {
+                    div { class: "svc-notice", role: "status",
+                        p { class: "svc-notice-title", "Saved" }
+                        p { class: "svc-muted", "File withdrawn. Refresh to reload visit files." }
+                        div { class: "svc-actions",
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh_files.call(()), "Refresh visit files" }
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| dismiss_withdraw.call(()), "Dismiss" }
+                        }
+                    }
+                }
+                if locked_add {
+                    div { class: "svc-notice", role: "alert",
+                        p { class: "svc-muted", "This file submission was saved but not confirmed. Retry the original submission or dismiss it." }
+                        div { class: "svc-actions",
+                            button { class: "svc-btn svc-btn-ghost", disabled: saving_add, onclick: move |_| retry_add.call(()), "Retry submitted file" }
+                            button { class: "svc-btn svc-btn-ghost", disabled: saving_add, onclick: move |_| dismiss_add.call(()), "Dismiss" }
+                        }
+                    }
+                } else if let Some(error) = &add_error {
+                    {fail_block(error, retry_add)}
+                }
+                if locked_bind {
+                    div { class: "svc-notice", role: "alert",
+                        p { class: "svc-muted", "This binding was saved but not confirmed. Retry the original submission or dismiss it." }
+                        div { class: "svc-actions",
+                            button { class: "svc-btn svc-btn-ghost", disabled: saving_bind, onclick: move |_| retry_bind.call(()), "Retry submitted binding" }
+                            button { class: "svc-btn svc-btn-ghost", disabled: saving_bind, onclick: move |_| dismiss_bind.call(()), "Dismiss" }
+                        }
+                    }
+                } else if let Some(error) = &bind_error {
+                    {fail_block(error, retry_bind)}
+                }
+                if locked_withdraw {
+                    div { class: "svc-notice", role: "alert",
+                        p { class: "svc-muted", "This withdrawal was saved but not confirmed. Retry the original submission or dismiss it." }
+                        div { class: "svc-actions",
+                            button { class: "svc-btn svc-btn-ghost", disabled: saving_withdraw, onclick: move |_| retry_withdraw.call(()), "Retry submitted withdrawal" }
+                            button { class: "svc-btn svc-btn-ghost", disabled: saving_withdraw, onclick: move |_| dismiss_withdraw.call(()), "Dismiss" }
+                        }
+                    }
+                } else if let Some(error) = &withdraw_error {
+                    {fail_block(error, retry_withdraw)}
+                }
+                if !editable {
+                    p { class: "svc-muted", "You do not have access to change visit files in this workspace. You can still view the job." }
+                } else if upload_available == Some(false) {
+                    p { class: "svc-muted", "Adding visit files is not available in this workspace." }
+                } else if upload_available.is_none() {
+                    p { class: "svc-muted", "Loading…" }
+                } else {
+                    div { class: "svc-field",
+                        label { class: "svc-label", r#for: "svc-visit-file", "Visit file" }
+                        input {
+                            id: "svc-visit-file",
+                            class: "svc-input",
+                            r#type: "file",
+                            accept: if purpose_now.allows_pdf() { ".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif" } else { ".jpg,.jpeg,.png,.webp,.heic,.heif" },
+                            disabled: saving_add || locked_add,
+                            onchange: move |event| {
+                                if let Some(data) = event.files().into_iter().next() {
+                                    picked.set(Some(data));
+                                }
+                            },
+                        }
+                        if let Some(name) = &picked_name {
+                            p { class: "svc-muted", "{name}" }
+                        }
+                        if let Some(message) = &pick_error {
+                            p { class: "svc-error", role: "alert", "{message}" }
+                        }
+                    }
+                    div { class: "svc-field",
+                        label { class: "svc-label", r#for: "svc-visit-caption", "Caption for the next file (optional)" }
+                        input {
+                            id: "svc-visit-caption",
+                            class: "svc-input",
+                            value: "{caption_now}",
+                            disabled: saving_add || locked_add,
+                            oninput: move |event| caption_text.set(event.value()),
+                        }
+                    }
+                    div { class: "svc-actions",
+                        button {
+                            class: "svc-btn",
+                            disabled: saving_add || locked_add || ready_file.is_none() || !visit_caption_ok(&caption_now),
+                            onclick: move |_| submit_add.call(()),
+                            if saving_add { "Adding…" } else { "Add file" }
+                        }
+                        if bindable_now {
+                            button {
+                                class: "svc-btn svc-btn-ghost",
+                                disabled: saving_bind || locked_bind,
+                                onclick: move |_| submit_bind.call(()),
+                                if saving_bind { "Binding…" } else { "Bind files" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub struct OpenHandlers {
@@ -6629,6 +7385,9 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                     View::Ready(Some(detail)) => rsx! {
                         div {
                             {job_detail(detail)}
+                            if let Some(shown) = &shown_job {
+                                {VisitFilesPanel(port.clone(), shown.clone(), detail.can_edit_visit_files, refresh)}
+                            }
                             if let Some(shown) = &shown_job {
                                 {dispatch_view(shown, view((*got_roster).as_ref()), &tech_now, &at_now, &reason.read().clone(), action_now, saving, saved_job.as_ref(), visit_error.as_ref(), visit_key_error_now.as_deref(), handlers)}
                             }
@@ -15608,5 +16367,194 @@ mod tests {
             "ctx-1",
             Some(&err)
         ));
+    }
+
+    fn visit_link(link_state: &str, source_state: Option<&str>) -> VisitLink {
+        VisitLink {
+            id: "link-1".to_owned(),
+            source_id: Some("src-1".to_owned()),
+            filename: "site.jpg".to_owned(),
+            media_type: "image/jpeg".to_owned(),
+            bytes: Some(12),
+            source_state: source_state.map(str::to_owned),
+            link_state: link_state.to_owned(),
+            caption: None,
+            preview_available: true,
+            created_at: 1_700_000_000_000,
+            expires_at: 1_700_001_000_000,
+            bound_at: None,
+        }
+    }
+
+    fn visit_set(id: &str, state: &str, version: i64, links: Vec<VisitLink>) -> VisitSet {
+        VisitSet {
+            id: id.to_owned(),
+            target_id: "job1".to_owned(),
+            purpose_key: "site_photo".to_owned(),
+            expected_target_version: version,
+            required_count: 0,
+            max_files: 10,
+            state: state.to_owned(),
+            links,
+        }
+    }
+
+    #[test]
+    fn visit_purpose_wire_labels_and_pdf_rules() {
+        for purpose in VisitPurpose::ALL {
+            assert_eq!(visit_purpose_of(purpose.wire()), Some(purpose));
+            assert!(!purpose.label().is_empty());
+            assert!(!purpose.description().is_empty());
+        }
+        assert_eq!(visit_purpose_of("unknown"), None);
+        assert!(!VisitPurpose::SitePhoto.allows_pdf());
+        assert!(VisitPurpose::ExceptionEvidence.allows_pdf());
+    }
+
+    #[test]
+    fn visit_current_set_prefers_draft_at_version_and_history_is_bound() {
+        let page = VisitFilesPage {
+            available: true,
+            items: vec![
+                visit_set("set-old", "bound", 2, vec![visit_link("bound", Some("available"))]),
+                visit_set("set-draft", "draft", 3, vec![]),
+                visit_set("set-bound3", "bound", 3, vec![visit_link("bound", Some("available"))]),
+            ],
+        };
+        assert_eq!(
+            visit_current_set(&page, 3).map(|set| set.id),
+            Some("set-draft".to_owned())
+        );
+        let history = visit_history_sets(&page, 3);
+        assert_eq!(
+            history.iter().map(|set| set.id.as_str()).collect::<Vec<_>>(),
+            vec!["set-old", "set-bound3"]
+        );
+        let bound_only = VisitFilesPage {
+            available: true,
+            items: vec![visit_set("set-b", "bound", 3, vec![])],
+        };
+        assert_eq!(
+            visit_current_set(&bound_only, 3).map(|set| set.id),
+            Some("set-b".to_owned())
+        );
+        assert_eq!(visit_current_set(&bound_only, 9), None);
+    }
+
+    #[test]
+    fn visit_bind_open_requires_ready_draft_links() {
+        let ready = VisitFilesPage {
+            available: true,
+            items: vec![visit_set(
+                "set-1",
+                "draft",
+                3,
+                vec![visit_link("draft", Some("available"))],
+            )],
+        };
+        assert!(visit_bind_open(&ready, 3));
+        assert!(!visit_bind_open(&ready, 4));
+        let scanning = VisitFilesPage {
+            available: true,
+            items: vec![visit_set(
+                "set-1",
+                "draft",
+                3,
+                vec![visit_link("draft", Some("scanning"))],
+            )],
+        };
+        assert!(!visit_bind_open(&scanning, 3));
+        let bound = VisitFilesPage {
+            available: true,
+            items: vec![visit_set(
+                "set-1",
+                "bound",
+                3,
+                vec![visit_link("bound", Some("available"))],
+            )],
+        };
+        assert!(!visit_bind_open(&bound, 3));
+        let mut required = ready.clone();
+        required.items[0].required_count = 2;
+        assert!(!visit_bind_open(&required, 3));
+    }
+
+    #[test]
+    fn visit_add_caption_and_withdraw_gates_match_server() {
+        assert!(visit_add_open(true, "in_visit"));
+        assert!(visit_add_open(true, "open"));
+        assert!(!visit_add_open(true, "billed"));
+        assert!(!visit_add_open(true, "cancelled"));
+        assert!(!visit_add_open(false, "in_visit"));
+        assert!(visit_caption_ok(""));
+        assert!(visit_caption_ok(&"a".repeat(1000)));
+        assert!(!visit_caption_ok(&"a".repeat(1001)));
+        assert!(!visit_withdraw_ok("ab"));
+        assert!(visit_withdraw_ok("  abc  "));
+        assert!(!visit_withdraw_ok(&"a".repeat(3001)));
+    }
+
+    #[test]
+    fn visit_link_row_and_size_text() {
+        let link = visit_link("draft", Some("available"));
+        assert_eq!(visit_link_state_text(&link), "Available");
+        let row = visit_link_row(&link);
+        assert_eq!(row.title, "site.jpg");
+        assert_eq!(row.tag, "draft");
+        assert!(row.sub.contains("image/jpeg"));
+        assert!(row.sub.contains("12 B"));
+        assert_eq!(visit_link_state_text(&visit_link("bound", Some("available"))), "Bound");
+        assert_eq!(visit_link_state_text(&visit_link("draft", Some("scanning"))), "scanning");
+        assert_eq!(visit_size_text(None), "—");
+        assert_eq!(visit_size_text(Some(512)), "512 B");
+        assert_eq!(visit_size_text(Some(2048)), "2 KB");
+        assert_eq!(visit_size_text(Some(2 * 1024 * 1024)), "2.0 MB");
+    }
+
+    #[test]
+    fn visit_replay_held_only_for_retryable_same_action() {
+        let err = ServiceError::Unavailable("saved but unconfirmed".to_owned());
+        let file = UploadFile::new("site.jpg".to_owned(), "image/jpeg".to_owned(), b"bytes".to_vec())
+            .expect("visit file");
+        let add = VisitAddDraft {
+            job_id: "job1".to_owned(),
+            purpose: VisitPurpose::SitePhoto,
+            expected_version: 3,
+            file,
+            caption: None,
+            key: "k1".to_owned(),
+        };
+        assert!(visit_add_replay_held(Some(&add), "job1", VisitPurpose::SitePhoto, Some(&err)));
+        assert!(!visit_add_replay_held(
+            Some(&add),
+            "job1",
+            VisitPurpose::TechnicianReport,
+            Some(&err)
+        ));
+        assert!(!visit_add_replay_held(
+            Some(&add),
+            "job1",
+            VisitPurpose::SitePhoto,
+            Some(&ServiceError::Forbidden)
+        ));
+        let bind = VisitBindDraft {
+            job_id: "job1".to_owned(),
+            purpose: VisitPurpose::SitePhoto,
+            expected_version: 3,
+            set_id: "set-1".to_owned(),
+            key: "k2".to_owned(),
+        };
+        assert!(visit_bind_replay_held(Some(&bind), "set-1", Some(&err)));
+        assert!(!visit_bind_replay_held(Some(&bind), "set-2", Some(&err)));
+        let withdraw = VisitWithdrawDraft {
+            job_id: "job1".to_owned(),
+            purpose: VisitPurpose::SitePhoto,
+            expected_version: 3,
+            link_id: "link-1".to_owned(),
+            reason: "Wrong site photo".to_owned(),
+            key: "k3".to_owned(),
+        };
+        assert!(visit_withdraw_replay_held(Some(&withdraw), "link-1", Some(&err)));
+        assert!(!visit_withdraw_replay_held(None, "link-1", Some(&err)));
     }
 }
