@@ -42,7 +42,7 @@ describe('PMS stripe-payments POST and feature-catalogue native owner routes', (
     expect(http).toContain('post(create_stripe_payment_command)');
     expect(http).toContain('parse_create_stripe_payment_command');
     expect(http).toContain('PMS_STRIPE_PAYMENT_UNAVAILABLE');
-    expect(http).toContain('"folio_id"');
+    expect(http).toContain('"guestAccountId"');
     const status = read('modules/pms/server/src/adapters/payment_status_http.rs');
     expect(status).toContain('get(payment_status)');
     expect(read('modules/pms/server/src/public/stripe_payment.rs')).toContain(
