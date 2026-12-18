@@ -380,6 +380,22 @@ pub struct GuestHistory {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeadGuestCandidate {
+    pub id: String,
+    pub name: String,
+    pub property_id: String,
+    pub property_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeadGuestContext {
+    pub lead_id: String,
+    pub contact_id: Option<String>,
+    pub can_manage: Option<bool>,
+    pub candidates: Vec<LeadGuestCandidate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkEntry {
     pub id: String,
     pub kind: String,
@@ -829,6 +845,16 @@ pub trait CrmPort: Send + Sync {
             ))
         })
     }
+    fn get_lead_guest_context<'a>(
+        &'a self,
+        _lead_id: &'a str,
+    ) -> Fut<'a, Option<LeadGuestContext>> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Lead guest review is unavailable in this port".into(),
+            ))
+        })
+    }
     fn get_report<'a>(&'a self, _filters: &'a ReportFilters) -> Fut<'a, ReportView> {
         Box::pin(async move {
             Err(CrmError::Unavailable(
@@ -1240,6 +1266,29 @@ fn linked_sales_of(data: &Value) -> Vec<LinkedSales> {
                         number: text_of(row, &["number"]),
                         version,
                         state: text_of(row, &["state"]),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn guest_candidates_of(data: &Value) -> Vec<LeadGuestCandidate> {
+    data.get("guestCandidates")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let id = opt_text(row, &["id"])?;
+                    let property_id = opt_text(row, &["property_id", "propertyId"])?;
+                    if !valid_create_id(&id) || !valid_create_id(&property_id) {
+                        return None;
+                    }
+                    Some(LeadGuestCandidate {
+                        id,
+                        name: text_of(row, &["name"]),
+                        property_id,
+                        property_name: text_of(row, &["property_name", "propertyName"]),
                     })
                 })
                 .collect()
@@ -4757,6 +4806,37 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
         })
     }
 
+    fn get_lead_guest_context<'a>(
+        &'a self,
+        lead_id: &'a str,
+    ) -> Fut<'a, Option<LeadGuestContext>> {
+        Box::pin(async move {
+            if lead_id.is_empty() {
+                return Err(CrmError::Invalid("lead id is required".into()));
+            }
+            let Some(data) = self.workspace_data(lead_id)? else {
+                return Ok(None);
+            };
+            let row = data
+                .get("row")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| {
+                    CrmError::Unavailable("missing lead row in CRM response".into())
+                })?;
+            if text_of(row, &["id"]) != lead_id {
+                return Err(CrmError::Unavailable(
+                    "malformed lead row in CRM response".into(),
+                ));
+            }
+            Ok(Some(LeadGuestContext {
+                lead_id: lead_id.to_owned(),
+                contact_id: opt_text(row, &["contact_id", "contactId"]),
+                can_manage: data.get("canManage").and_then(Value::as_bool),
+                candidates: guest_candidates_of(&data),
+            }))
+        })
+    }
+
     fn get_report<'a>(&'a self, filters: &'a ReportFilters) -> Fut<'a, ReportView> {
         Box::pin(async move {
             let wanted = report_normalized(filters)?;
@@ -7449,6 +7529,121 @@ mod tests {
         ));
         assert!(matches!(
             run(BarePort.get_attachment_opportunity_policy(&attach_opportunity_query())),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    fn guest_ctx_body(candidates: Value, can_manage: bool) -> String {
+        serde_json::json!({
+            "data": {
+                "row": {"id": "lead-1", "contact_id": "contact-1"},
+                "canManage": can_manage,
+                "guestCandidates": candidates,
+            },
+            "context": {},
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn http_get_lead_guest_context_parse_and_request_shape() {
+        let body = guest_ctx_body(
+            serde_json::json!([
+                {"id": "guest-1", "name": "Ada Lovelace", "property_id": "property-1", "property_name": "Hotel One"},
+                {"id": "guest-2", "name": "", "property_id": "property-2", "property_name": ""},
+                {"id": "", "property_id": "property-3"},
+                {"id": "guest-4"},
+                "junk",
+            ]),
+            true,
+        );
+        let (port, log) = hist_http(Ok((200, body)));
+        let ctx = run(port.get_lead_guest_context("lead-1"))
+            .expect("guest context")
+            .expect("found");
+        assert_eq!(ctx.lead_id, "lead-1");
+        assert_eq!(ctx.contact_id.as_deref(), Some("contact-1"));
+        assert_eq!(ctx.can_manage, Some(true));
+        assert_eq!(ctx.candidates.len(), 2);
+        assert_eq!(ctx.candidates[0].id, "guest-1");
+        assert_eq!(ctx.candidates[0].name, "Ada Lovelace");
+        assert_eq!(ctx.candidates[0].property_id, "property-1");
+        assert_eq!(ctx.candidates[0].property_name, "Hotel One");
+        assert_eq!(ctx.candidates[1].id, "guest-2");
+        assert_eq!(ctx.candidates[1].property_id, "property-2");
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["https://host.test/api/v1/holdings/acme/crm/workspace/lead-1"]
+        );
+        let (port, _) = hist_http(Ok((200, guest_ctx_body(serde_json::json!([]), false))));
+        let ctx = run(port.get_lead_guest_context("lead-1"))
+            .expect("denied manager context")
+            .expect("found");
+        assert_eq!(ctx.can_manage, Some(false));
+        assert!(ctx.candidates.is_empty());
+        let bare =
+            "{\"data\":{\"row\":{\"id\":\"lead-1\"},\"canManage\":true},\"context\":{}}".to_owned();
+        let (port, _) = hist_http(Ok((200, bare)));
+        let ctx = run(port.get_lead_guest_context("lead-1"))
+            .expect("bare context")
+            .expect("found");
+        assert_eq!(ctx.contact_id, None);
+        assert!(ctx.candidates.is_empty());
+    }
+
+    #[test]
+    fn http_get_lead_guest_context_fail_closed_shapes() {
+        let missing = "{\"error\":{\"code\":\"CRM_LEAD_NOT_FOUND\",\"message\":\"gone\"}}".to_owned();
+        let (port, _) = hist_http(Ok((404, missing)));
+        assert_eq!(run(port.get_lead_guest_context("lead-1")).expect("absent"), None);
+        let generic =
+            "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}".to_owned();
+        let (port, _) = hist_http(Ok((404, generic)));
+        assert!(matches!(
+            run(port.get_lead_guest_context("lead-1")),
+            Err(CrmError::NotFound)
+        ));
+        let denied = "{\"error\":{\"code\":\"CRM_SCOPE_REQUIRED\",\"message\":\"denied\"}}".to_owned();
+        let (port, _) = hist_http(Ok((403, denied.clone())));
+        assert_eq!(
+            run(port.get_lead_guest_context("lead-1")),
+            Err(CrmError::Denied("denied".to_owned()))
+        );
+        let (port, _) = hist_http(Ok((401, denied)));
+        assert_eq!(
+            run(port.get_lead_guest_context("lead-1")),
+            Err(CrmError::Unauthorized)
+        );
+        let (port, _) = hist_http(Err("down".to_owned()));
+        assert_eq!(
+            run(port.get_lead_guest_context("lead-1")),
+            Err(CrmError::Unavailable("down".to_owned()))
+        );
+        let wrong = "{\"data\":{\"row\":{\"id\":\"lead-9\"},\"canManage\":true,\"guestCandidates\":[]},\"context\":{}}"
+            .to_owned();
+        let (port, _) = hist_http(Ok((200, wrong)));
+        assert!(matches!(
+            run(port.get_lead_guest_context("lead-1")),
+            Err(CrmError::Unavailable(_))
+        ));
+        let no_row = "{\"data\":{\"canManage\":true},\"context\":{}}".to_owned();
+        let (port, _) = hist_http(Ok((200, no_row)));
+        assert!(matches!(
+            run(port.get_lead_guest_context("lead-1")),
+            Err(CrmError::Unavailable(_))
+        ));
+        let (port, log) = hist_http(Ok((200, guest_ctx_body(serde_json::json!([]), true))));
+        assert!(matches!(
+            run(port.get_lead_guest_context("")),
+            Err(CrmError::Invalid(_))
+        ));
+        assert_eq!(log.lock().expect("log lock").len(), 0);
+    }
+
+    #[test]
+    fn default_port_lead_guest_context_is_unavailable() {
+        assert!(matches!(
+            run(BarePort.get_lead_guest_context("lead-1")),
             Err(CrmError::Unavailable(_))
         ));
     }

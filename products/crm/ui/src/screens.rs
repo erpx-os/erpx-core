@@ -11,13 +11,15 @@ use crate::port::{
     GuestHistory, GuestStay, Identities, IdentityAccount, IdentityAccountCreate,
     IdentityContact,
     IdentityContactCreate, IdentityGuestLink, IdentityGuestSharing, IdentityLinkFinance,
-    IdentityLinkGuest, Lead, LeadCreate, LeadPage, LeadQualify, LeadReassign, LeadStateChange,
+    IdentityLinkGuest, Lead, LeadCreate, LeadGuestCandidate, LeadGuestContext, LeadPage,
+    LeadQualify, LeadReassign, LeadStateChange,
     LinkedSales, MarketingReportView, MarketingTouch,
     OpenOpportunitiesQuery, OpenOpportunity, OpportunityCount, OpportunityCountsQuery,
     Opportunity, OpportunityChange, QualifyCustomer, ReportAccess, ReportBreak, ReportFilters,
     ReportMetric, ReportOutcome, ReportValue, ReportView, WorkEntry,
     activity_change_receipt_matches,
     activity_create_receipt_matches, command_key, identity_account_key, identity_contact_key,
+    identity_link_guest_receipt_matches,
     lead_create_key, lead_create_receipt_matches, lead_state_key, qualify_key, reassign_key,
     valid_activity_date, valid_case_event_id, valid_expected_value, valid_guest_contact_id,
     valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
@@ -1813,6 +1815,79 @@ pub fn guest_history_block(link: &IdentityGuestLink) -> Option<String> {
         return Some(HISTORY_CONTACT_BLOCKED.to_owned());
     }
     None
+}
+
+const LEAD_GUEST_MANAGER_BLOCKED: &str =
+    "Reviewing PMS guest links is not available for your role. Ask a sales manager to confirm this link.";
+const LEAD_GUEST_UNKNOWN_BLOCKED: &str =
+    "Guest review availability is unknown — reload the lead before reviewing a guest link.";
+const LEAD_GUEST_CONTACT_BLOCKED: &str =
+    "This lead has no usable contact reference — reload the lead before reviewing a guest link.";
+const LEAD_GUEST_CANDIDATES_BLOCKED: &str =
+    "No PMS guest is available to link to this lead's contact.";
+
+pub fn lead_guest_link_block(ctx: &LeadGuestContext) -> Option<String> {
+    match ctx.can_manage {
+        Some(true) => {}
+        Some(false) => return Some(LEAD_GUEST_MANAGER_BLOCKED.to_owned()),
+        None => return Some(LEAD_GUEST_UNKNOWN_BLOCKED.to_owned()),
+    }
+    if !ctx
+        .contact_id
+        .as_deref()
+        .is_some_and(valid_guest_contact_id)
+    {
+        return Some(LEAD_GUEST_CONTACT_BLOCKED.to_owned());
+    }
+    if ctx.candidates.is_empty() {
+        return Some(LEAD_GUEST_CANDIDATES_BLOCKED.to_owned());
+    }
+    None
+}
+
+pub fn guest_candidate_label(candidate: &LeadGuestCandidate) -> String {
+    let name = if candidate.name.trim().is_empty() {
+        candidate.id.as_str()
+    } else {
+        candidate.name.as_str()
+    };
+    join_bits(&[name, &candidate.property_name])
+}
+
+pub fn build_lead_guest_link(
+    ctx: &LeadGuestContext,
+    guest_id: &str,
+    evidence: &str,
+    sharing_evidence: &str,
+) -> Result<IdentityLinkGuest, String> {
+    if let Some(note) = lead_guest_link_block(ctx) {
+        return Err(note);
+    }
+    let candidate = ctx
+        .candidates
+        .iter()
+        .find(|item| item.id == guest_id.trim())
+        .ok_or_else(|| "Choose a PMS guest from the list.".to_owned())?;
+    if !bounded_text(evidence, 3, 2_000) {
+        return Err("Add identity review evidence of at least 3 characters.".to_owned());
+    }
+    let sharing = sharing_evidence.trim();
+    let sharing_evidence = if sharing.is_empty() {
+        None
+    } else if bounded_text(sharing, 3, 2_000) {
+        Some(sharing.to_owned())
+    } else {
+        return Err("Use guest authorization evidence of 3 to 2,000 characters.".to_owned());
+    };
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_IDENTITY.to_owned())?;
+    Ok(IdentityLinkGuest {
+        contact_id: ctx.contact_id.as_deref().unwrap_or_default().trim().to_owned(),
+        guest_id: candidate.id.clone(),
+        property_id: candidate.property_id.clone(),
+        evidence: evidence.trim().to_owned(),
+        sharing_evidence,
+        intent,
+    })
 }
 
 fn stay_property_name(ids: &Identities, property_id: &str) -> String {
@@ -3907,6 +3982,266 @@ pub fn ActivityChangePanel(
                         p { class: "crm-muted",
                             "Choose an action, add a reason, then record the change."
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn LeadGuestLink(port: ActPort, holding_slug: String, lead_id: String) -> Element {
+    LeadGuestLinkPanel(port.0, holding_slug, lead_id)
+}
+
+#[allow(non_snake_case)]
+pub fn LeadGuestLinkPanel(
+    port: Arc<dyn CrmPort>,
+    _holding_slug: String,
+    lead_id: String,
+) -> Element {
+    let first = port.clone();
+    let want_lead = lead_id.clone();
+    let ctx_res = use_resource(move || {
+        let p = first.clone();
+        let want_lead = want_lead.clone();
+        async move { p.get_lead_guest_context(&want_lead).await }
+    });
+    let mut guest = use_signal(String::new);
+    let mut evidence = use_signal(String::new);
+    let mut sharing = use_signal(String::new);
+    let mut intent = use_signal(|| None::<IdentityLinkGuest>);
+    let mut intent_for = use_signal(|| None::<String>);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match intent.read().clone() {
+                Some(link) => p.link_identity_guest(&link).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_ctx = ctx_res.read();
+    let ctx_waiting = (*got_ctx).is_none();
+    let (context, ctx_error, ctx_missing) = match (*got_ctx).as_ref() {
+        None => (None, None, false),
+        Some(Ok(Some(found))) if found.lead_id == lead_id => {
+            (Some(found.clone()), None, false)
+        }
+        Some(Ok(Some(_))) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The lead response did not match this lead. Reload the lead.".to_owned(),
+            )),
+            false,
+        ),
+        Some(Ok(None)) => (None, None, true),
+        Some(Err(error)) => (None, Some(error.clone()), false),
+    };
+    let got_submit = submit.read();
+    let held_link = intent.read().clone();
+    let held_for = intent_for.read().clone();
+    let held_bound = held_link.is_some() && held_for.as_deref() == Some(lead_id.as_str());
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), &held_link) {
+        (Some(Ok(Some(done))), Some(link))
+            if held_bound && identity_link_guest_receipt_matches(done, link) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) if held_bound => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this guest link. Retry this link or reload the lead."
+                    .to_owned(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) if held_bound => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = held_bound && (*got_submit).is_none();
+    let held_uncertain = matches!(&submit_error, Some(CrmError::Unavailable(_)));
+    let locked = submitting || held_uncertain;
+    let block_note = context.as_ref().and_then(lead_guest_link_block);
+    let candidates_now: Vec<LeadGuestCandidate> = context
+        .as_ref()
+        .map(|found| found.candidates.clone())
+        .unwrap_or_default();
+    let guest_now = guest.read().clone();
+    let evidence_now = evidence.read().clone();
+    let sharing_now = sharing.read().clone();
+    let validation_now = validation.read().clone();
+    let retry_ctx = Callback::new(move |_: ()| {
+        let mut r = ctx_res;
+        r.restart();
+    });
+    let link_definitive = definitive_error(submit_error.as_ref());
+    let link_conflict = matches!(submit_error, Some(CrmError::Conflict(_)));
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if link_definitive {
+            intent.set(None);
+            intent_for.set(None);
+        }
+        let mut s = submit;
+        s.restart();
+        if link_conflict {
+            let mut c = ctx_res;
+            c.restart();
+        }
+    });
+    let ctx_for_submit = context.clone();
+    let lead_for_submit = lead_id.clone();
+    let uncertain_for_submit = held_uncertain;
+    let link_restore = restore_intent(submit_error.as_ref());
+    rsx! {
+        section { class: "crm-card", aria_label: "Review PMS guest link",
+            h2 { class: "crm-h2", "Review PMS guest link" }
+            if ctx_waiting {
+                p { class: "crm-muted", "Loading…" }
+            }
+            if let Some(error) = &ctx_error {
+                {fail_block(error, retry_ctx)}
+            }
+            if ctx_missing {
+                {not_found("Lead not found")}
+            }
+            if let Some(_found_ctx) = &context {
+                if let Some(note) = &block_note {
+                    p { class: "crm-muted", role: "status", "{note}" }
+                    p { class: "crm-muted", "Hotel service history stays private until sharing is granted." }
+                } else if let Some(done) = &receipt {
+                    div { class: "crm-done", role: "status",
+                        p { class: "crm-empty-title", "Guest link recorded" }
+                        p { class: "crm-muted",
+                            "Linked to contact {done.id} (version {done.version})."
+                        }
+                        button {
+                            class: "crm-btn crm-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                intent.set(None);
+                                intent_for.set(None);
+                                guest.set(String::new());
+                                evidence.set(String::new());
+                                sharing.set(String::new());
+                                let mut s = submit;
+                                s.restart();
+                                let mut c = ctx_res;
+                                c.restart();
+                            },
+                            "Reload lead"
+                        }
+                    }
+                } else {
+                    label { class: "crm-form-label", r#for: "crm-lead-guest",
+                        "PMS guest"
+                        select {
+                            id: "crm-lead-guest",
+                            class: "crm-input",
+                            value: "{guest_now}",
+                            disabled: locked,
+                            onchange: move |event| guest.set(event.value()),
+                            option { value: "", "Select guest" }
+                            for candidate in candidates_now.clone() {
+                                option {
+                                    key: "{candidate.id}",
+                                    value: "{candidate.id}",
+                                    "{guest_candidate_label(&candidate)}"
+                                }
+                            }
+                        }
+                    }
+                    label { class: "crm-form-label", r#for: "crm-lead-guest-evidence",
+                        "Identity review evidence"
+                        textarea {
+                            id: "crm-lead-guest-evidence",
+                            class: "crm-input crm-area",
+                            value: "{evidence_now}",
+                            disabled: locked,
+                            oninput: move |event| evidence.set(event.value()),
+                        }
+                    }
+                    label { class: "crm-form-label", r#for: "crm-lead-guest-sharing",
+                        "Guest service-history authorization evidence (optional)"
+                        input {
+                            id: "crm-lead-guest-sharing",
+                            class: "crm-input",
+                            value: "{sharing_now}",
+                            disabled: locked,
+                            oninput: move |event| sharing.set(event.value()),
+                        }
+                    }
+                    p { class: "crm-muted",
+                        "Without authority evidence, the identity link is retained but hotel history stays private."
+                    }
+                    if let Some(message) = &validation_now {
+                        p { class: "crm-error", role: "alert", "{message}" }
+                    }
+                    if let Some(error) = &submit_error {
+                        {fail_block(error, retry_submit)}
+                    }
+                    button {
+                        class: "crm-btn",
+                        type: "button",
+                        disabled: locked,
+                        onclick: move |_| {
+                            let Some(found) = ctx_for_submit.clone() else {
+                                return;
+                            };
+                            if let Some(stale) = intent_for.read().clone() {
+                                if stale != lead_for_submit {
+                                    validation.set(Some(
+                                        "Reload the lead before confirming this link.".to_owned(),
+                                    ));
+                                    return;
+                                }
+                            }
+                            if uncertain_for_submit {
+                                let Some(prev) = intent.read().clone() else {
+                                    return;
+                                };
+                                let same = guest.read().trim() == prev.guest_id.as_str()
+                                    && evidence.read().trim() == prev.evidence.as_str()
+                                    && sharing.read().trim()
+                                        == prev.sharing_evidence.as_deref().unwrap_or("");
+                                if same {
+                                    validation.set(None);
+                                    let mut s = submit;
+                                    s.restart();
+                                } else {
+                                    validation.set(Some(
+                                        "This guest link is already being recorded. Retry the recorded link or reload the lead."
+                                            .to_owned(),
+                                    ));
+                                }
+                                return;
+                            }
+                            match build_lead_guest_link(
+                                &found,
+                                &guest.read(),
+                                &evidence.read(),
+                                &sharing.read(),
+                            ) {
+                                Ok(mut link) => {
+                                    validation.set(None);
+                                    if let Some(prev) = intent.read().clone() {
+                                        let mut held = link.clone();
+                                        held.intent = prev.intent.clone();
+                                        if held == prev && link_restore {
+                                            link.intent = prev.intent;
+                                        }
+                                    }
+                                    intent_for.set(Some(lead_for_submit.clone()));
+                                    intent.set(Some(link));
+                                    let mut s = submit;
+                                    s.restart();
+                                }
+                                Err(message) => validation.set(Some(message)),
+                            }
+                        },
+                        if submitting { "Recording…" } else { "Confirm guest link" }
                     }
                 }
             }
@@ -6097,6 +6432,14 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                 }
             }
             if let Some(id) = &activities_id {
+                LeadGuestLink {
+                    key: "guest-{id}",
+                    port: ActPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    lead_id: id.clone(),
+                }
+            }
+            if let Some(id) = &activities_id {
                 LeadActivities {
                     key: "{id}",
                     port: ActivitiesPort(port.clone()),
@@ -7106,6 +7449,14 @@ pub fn LeadRecord(
                 }
             }
             if lead_shown {
+                LeadGuestLink {
+                    key: "guest-{id}",
+                    port: ActPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    lead_id: id.clone(),
+                }
+            }
+            if lead_shown {
                 LeadCaseHistory {
                     port: HistPort(port.clone()),
                     holding_slug: holding_slug.clone(),
@@ -7520,6 +7871,9 @@ mod tests {
         QUALIFY_VERSIONS_BLOCKED, REASSIGN_MANAGER_BLOCKED, REASSIGN_RECIPIENTS_BLOCKED,
         REASSIGN_UNKNOWN_BLOCKED, REASSIGN_VERSIONS_BLOCKED, REOPEN_MANAGER_BLOCKED,
         REOPEN_UNKNOWN_BLOCKED, REOPEN_VERSIONS_BLOCKED, StageAction,
+        LEAD_GUEST_CANDIDATES_BLOCKED, LEAD_GUEST_CONTACT_BLOCKED, LEAD_GUEST_MANAGER_BLOCKED,
+        LEAD_GUEST_UNKNOWN_BLOCKED, build_lead_guest_link, guest_candidate_label,
+        lead_guest_link_block,
         STAGE_FILTERS, activity_change_actions, append_leads, build_close_change,
         build_disqualify, build_identity_account, build_identity_contact, build_identity_guest_link,
         guest_history_block, guest_history_state, guest_stay_rows, stay_row,
@@ -7548,7 +7902,8 @@ mod tests {
         GuestHistory, GuestStay,
         Identities,
         IdentityAccount,
-        IdentityContact, IdentityGuestLink, Lead, LeadPage, Opportunity, OpportunityChange,
+        IdentityContact, IdentityGuestLink, Lead, LeadGuestCandidate, LeadGuestContext, LeadPage,
+        Opportunity, OpportunityChange,
         QualifyCustomer,
         ReportAccess, ReportBreak, ReportDefinition, ReportMetric, ReportOption, ReportOutcome,
         AttachmentAccountPolicy, AttachmentAccountQuery, AttachmentOpportunityPolicy,
@@ -9227,5 +9582,93 @@ mod tests {
         let ineligible = attachment_opportunity_policy("owner-1", false, None);
         let row = attachment_opportunity_row(&opportunity_query, &ineligible);
         assert_eq!(row.sub, "branch-1 · Owner not eligible · version 2");
+    }
+
+    fn lead_guest_ctx(
+        can_manage: Option<bool>,
+        contact_id: Option<&str>,
+        candidates: Vec<LeadGuestCandidate>,
+    ) -> LeadGuestContext {
+        LeadGuestContext {
+            lead_id: "lead-1".to_owned(),
+            contact_id: contact_id.map(str::to_owned),
+            can_manage,
+            candidates,
+        }
+    }
+
+    fn guest_candidate() -> LeadGuestCandidate {
+        LeadGuestCandidate {
+            id: "guest-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            property_id: "property-1".to_owned(),
+            property_name: "Hotel One".to_owned(),
+        }
+    }
+
+    #[test]
+    fn lead_guest_link_block_gates_role_contact_and_candidates() {
+        let ready = lead_guest_ctx(Some(true), Some("contact-1"), vec![guest_candidate()]);
+        assert_eq!(lead_guest_link_block(&ready), None);
+        let denied = lead_guest_ctx(Some(false), Some("contact-1"), vec![guest_candidate()]);
+        assert_eq!(
+            lead_guest_link_block(&denied).as_deref(),
+            Some(LEAD_GUEST_MANAGER_BLOCKED)
+        );
+        let unknown = lead_guest_ctx(None, Some("contact-1"), vec![guest_candidate()]);
+        assert_eq!(
+            lead_guest_link_block(&unknown).as_deref(),
+            Some(LEAD_GUEST_UNKNOWN_BLOCKED)
+        );
+        let no_contact = lead_guest_ctx(Some(true), None, vec![guest_candidate()]);
+        assert_eq!(
+            lead_guest_link_block(&no_contact).as_deref(),
+            Some(LEAD_GUEST_CONTACT_BLOCKED)
+        );
+        let no_candidates = lead_guest_ctx(Some(true), Some("contact-1"), vec![]);
+        assert_eq!(
+            lead_guest_link_block(&no_candidates).as_deref(),
+            Some(LEAD_GUEST_CANDIDATES_BLOCKED)
+        );
+    }
+
+    #[test]
+    fn lead_guest_link_builder_uses_candidate_property_and_gates_fields() {
+        let ready = lead_guest_ctx(Some(true), Some("contact-1"), vec![guest_candidate()]);
+        let link = build_lead_guest_link(&ready, " guest-1 ", "Confirmed stay reviewed", "")
+            .expect("guest link");
+        assert_eq!(link.contact_id, "contact-1");
+        assert_eq!(link.guest_id, "guest-1");
+        assert_eq!(link.property_id, "property-1");
+        assert_eq!(link.evidence, "Confirmed stay reviewed");
+        assert_eq!(link.sharing_evidence, None);
+        assert_eq!(link.intent.len(), 32);
+        let shared =
+            build_lead_guest_link(&ready, "guest-1", "Confirmed stay reviewed", "Guest consented")
+                .expect("shared guest link");
+        assert_eq!(shared.sharing_evidence.as_deref(), Some("Guest consented"));
+        assert_eq!(
+            build_lead_guest_link(&ready, "guest-9", "Confirmed stay reviewed", ""),
+            Err("Choose a PMS guest from the list.".to_owned())
+        );
+        assert!(build_lead_guest_link(&ready, "guest-1", "ab", "").is_err());
+        assert!(build_lead_guest_link(&ready, "guest-1", "Confirmed stay reviewed", "ab").is_err());
+        let denied = lead_guest_ctx(Some(false), Some("contact-1"), vec![guest_candidate()]);
+        assert_eq!(
+            build_lead_guest_link(&denied, "guest-1", "Confirmed stay reviewed", ""),
+            Err(LEAD_GUEST_MANAGER_BLOCKED.to_owned())
+        );
+    }
+
+    #[test]
+    fn guest_candidate_label_shows_name_and_property() {
+        assert_eq!(guest_candidate_label(&guest_candidate()), "Ada Lovelace · Hotel One");
+        let unnamed = LeadGuestCandidate {
+            id: "guest-2".to_owned(),
+            name: String::new(),
+            property_id: "property-2".to_owned(),
+            property_name: String::new(),
+        };
+        assert_eq!(guest_candidate_label(&unnamed), "guest-2");
     }
 }
