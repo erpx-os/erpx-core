@@ -17,7 +17,7 @@ use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, RecordId,
     TimestampMillis, UserId,
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Routine-template visibility scope operand: the canonical retained
 /// visibility head (published, creator, or holding-owner assignment)
@@ -722,9 +722,38 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_ORGANIZATION_LANE23_INVALID")?,
     );
 
+    let mut pos_actor_authorities = BTreeMap::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        pos_actor_authorities.insert(
+            (
+                holding.host.clone(),
+                holding.registration.slug.clone(),
+            ),
+            (
+                Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pools[i + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.account_policy()).clone(),
+                        Arc::new(SystemAccountClock),
+                        config.configured_holdings(),
+                    )
+                    .map_err(|_| "PRIVATE_API_POS_ACTOR_INVALID")?,
+                ),
+                holding.registration.holding_id.clone(),
+            ),
+        );
+    }
+    let pos_actor: Arc<dyn erpx_pos_server::public::actor_context::PosActorContextPort> =
+        Arc::new(crate::pos_owner_writes::SessionPosActorContextPort::new(
+            config.account_policy(),
+            pos_actor_authorities,
+        ));
+
     // POS lane 25: executive transaction evidence.
     router = router.merge(
-        erpx_pos_server::public::native_lane_25::router_for_holdings(
+        erpx_pos_server::public::native_lane_25::router_for_holdings_with_actor(
             config
                 .holdings
                 .iter()
@@ -739,6 +768,7 @@ pub fn mount(
                     )
                 })
                 .collect(),
+            pos_actor.clone(),
         )
         .map_err(|_| "PRIVATE_API_POS_LANE25_INVALID")?,
     );
@@ -2230,7 +2260,7 @@ pub fn mount(
 
     // POS: room-charge reversal queue read.
     router = router.merge(
-        erpx_pos_server::public::native_room_charges::router_for_holdings(
+        erpx_pos_server::public::native_room_charges::router_for_holdings_with_actor(
             config
                 .holdings
                 .iter()
@@ -2245,6 +2275,7 @@ pub fn mount(
                     )
                 })
                 .collect(),
+            pos_actor.clone(),
         )
         .map_err(|_| "PRIVATE_API_POS_ROOM_CHARGES_INVALID")?,
     );
@@ -2658,7 +2689,7 @@ pub fn mount(
 
     // POS: customer search.
     router = router.merge(
-        erpx_pos_server::public::native_customer_search::router_for_holdings(
+        erpx_pos_server::public::native_customer_search::router_for_holdings_with_actor(
             config
                 .holdings
                 .iter()
@@ -2673,6 +2704,7 @@ pub fn mount(
                     )
                 })
                 .collect(),
+            pos_actor.clone(),
         )
         .map_err(|_| "PRIVATE_API_POS_CUSTOMER_SEARCH_INVALID")?,
     );
@@ -2692,8 +2724,31 @@ pub fn mount(
     );
 
     // Quality: executive inspection evidence search.
+    let mut evidence_authorities = BTreeMap::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        evidence_authorities.insert(
+            (
+                holding.host.clone(),
+                holding.registration.slug.clone(),
+            ),
+            (
+                Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pools[i + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.account_policy()).clone(),
+                        Arc::new(SystemAccountClock),
+                        config.configured_holdings(),
+                    )
+                    .map_err(|_| "PRIVATE_API_QUALITY_EVIDENCE_INVALID")?,
+                ),
+                holding.registration.holding_id.clone(),
+            ),
+        );
+    }
     router = router.merge(
-        erpx_quality_server::public::quality_evidence::router_for_holdings(
+        erpx_quality_server::public::quality_evidence::router_for_holdings_with_actor(
             config
                 .holdings
                 .iter()
@@ -2708,6 +2763,10 @@ pub fn mount(
                     )
                 })
                 .collect(),
+            Arc::new(QualityEvidenceActorPortImpl {
+                policy: config.account_policy(),
+                targets: evidence_authorities,
+            }),
         )
         .map_err(|_| "PRIVATE_API_QUALITY_EVIDENCE_INVALID")?,
     );
@@ -3553,6 +3612,127 @@ impl erpx_pms_server::public::native_r3_hospitality_setup::SetupActorResolver
     }
 }
 
+struct QualityEvidenceActorPortImpl {
+    policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
+    targets: BTreeMap<(String, String), (Arc<HoldingWorkAuthorizer>, HoldingId)>,
+}
+
+fn quality_evidence_actor_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "QUALITY_EVIDENCE_ACTOR_UNAVAILABLE",
+        "The native Quality evidence actor is unavailable.",
+    )
+}
+
+fn quality_evidence_actor_unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "QUALITY_EVIDENCE_ACTOR_UNAUTHENTICATED",
+        "Use an authorized Quality assignment.",
+    )
+}
+
+impl erpx_quality_server::public::quality_evidence::QualityEvidenceActorPort
+    for QualityEvidenceActorPortImpl
+{
+    fn actor<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        host: &'a str,
+        holding_slug: &'a str,
+    ) -> erpx_quality_server::public::quality_evidence::QualityEvidenceActorFuture<'a> {
+        Box::pin(async move {
+            let (authorizer, holding_id) = self
+                .targets
+                .get(&(host.to_owned(), holding_slug.to_owned()))
+                .ok_or_else(quality_evidence_actor_unavailable)?;
+            let company_name = erpx_platform_runtime_server::public::http_support::HeaderName::from_static(
+                "x-erpx-context-company",
+            );
+            let mut companies = headers.get_all(company_name).iter();
+            let company = companies
+                .next()
+                .ok_or_else(quality_evidence_actor_unauthenticated)?;
+            if companies.next().is_some() {
+                return Err(quality_evidence_actor_unauthenticated());
+            }
+            let company = company
+                .to_str()
+                .map_err(|_| quality_evidence_actor_unauthenticated())?
+                .to_owned();
+            if company.is_empty()
+                || company.chars().count() > 200
+                || !company.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+                })
+            {
+                return Err(quality_evidence_actor_unauthenticated());
+            }
+            let inbound =
+                erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                    &self.policy,
+                    headers,
+                )?;
+            if !matches!(
+                inbound.audience(),
+                erpx_identity_access_server::public::RequestAudience::Holding { .. }
+            ) {
+                return Err(quality_evidence_actor_unauthenticated());
+            }
+            let holding = holding_id.clone();
+            let claimed = company.clone();
+            authorizer
+                .execute(
+                    host,
+                    inbound.into_proof(),
+                    erpx_identity_access_server::public::work_context::HoldingWorkspaceRequest {
+                        company_id: CompanyId::new(company)?,
+                        branch_slug: None,
+                        department_slug: None,
+                        expected: None,
+                        mutation: false,
+                    },
+                    erpx_identity_access_server::public::effective_authority::WorkAuthorizationRequest {
+                        permission: "quality.read".into(),
+                        module: Some("quality".into()),
+                        destination: "quality".into(),
+                        api: true,
+                    },
+                    move |_connection, current| {
+                        let holding = holding.clone();
+                        let claimed = claimed.clone();
+                        Box::pin(async move {
+                            let workspace = current.selection().workspace();
+                            if current.holding_id() != &holding
+                                || workspace.company_id.as_str() != claimed
+                            {
+                                return Err(BusinessError::new(
+                                    FailureKind::Forbidden,
+                                    "QUALITY_EVIDENCE_SCOPE_REQUIRED",
+                                    "Choose the current authorized Company workspace.",
+                                )
+                                .into());
+                            }
+                            Ok(erpx_quality_server::public::quality_read::QualityActor {
+                                user_id: current.user_id().clone(),
+                                company_id: workspace.company_id.clone(),
+                                branch_id: workspace.branch_id.clone(),
+                                department_id: workspace.department_id.clone(),
+                                permissions: current.command_iam_metadata().permissions.clone(),
+                            })
+                        })
+                    },
+                )
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => quality_evidence_actor_unavailable(),
+                })
+        })
+    }
+}
+
 struct WorkflowNativeCommandBackend {
     pool: DatabasePool,
 }
@@ -3597,18 +3777,69 @@ impl erpx_workflow_server::public::native_command::NativeCommandHttpBackend
         &'a self,
         request: erpx_workflow_server::public::native_command::NativeCommandHttpRequest<'a>,
     ) -> erpx_workflow_server::public::native_command::NativeCommandHttpFuture<'a> {
+        use erpx_workflow_server::public::commands::{
+            CommandActor, CommandField, WorkAuthority,
+        };
         Box::pin(async move {
             let company = workflow_native_header(request.headers, "x-erpx-context-company")?;
-            let actor = request
-                .headers
-                .get("x-erpx-context-user")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or("system");
-            let assignment = request
-                .headers
-                .get("x-erpx-context-assignment")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or("");
+            let user = workflow_native_header(request.headers, "x-erpx-context-user")?;
+            let assignment =
+                workflow_native_header(request.headers, "x-erpx-context-assignment")?;
+            let role = workflow_native_header(request.headers, "x-erpx-context-role")?;
+            let branch = workflow_native_header(request.headers, "x-erpx-context-branch-id")?;
+            let department =
+                workflow_native_header(request.headers, "x-erpx-context-department-id")?;
+            let optional_header = |name: &str| {
+                request
+                    .headers
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            };
+            let scope_kind = optional_header("x-erpx-context-scope-kind")
+                .unwrap_or_else(|| "holding".to_owned());
+            let scope_node = optional_header("x-erpx-context-scope-node");
+            let authority = match (
+                optional_header("x-erpx-context-session"),
+                optional_header("x-erpx-context-revision"),
+                optional_header("x-erpx-context-assignment-version"),
+            ) {
+                (Some(session_id), Some(revision), Some(assignment_version)) => {
+                    CommandField::Value(WorkAuthority {
+                        session_id,
+                        revision: revision
+                            .parse()
+                            .map_err(|_| workflow_native_invalid())?,
+                        assignment_version: assignment_version
+                            .parse()
+                            .map_err(|_| workflow_native_invalid())?,
+                    })
+                }
+                (None, None, None) => CommandField::Omitted,
+                _ => return Err(workflow_native_invalid()),
+            };
+            let field = |value: &str| {
+                if value == "-" {
+                    CommandField::Null
+                } else {
+                    CommandField::Value(value.to_owned())
+                }
+            };
+            let actor = CommandActor {
+                user_id: UserId::new(user.to_owned()).map_err(|_| workflow_native_invalid())?,
+                assignment_id: AssignmentId::new(assignment.to_owned())
+                    .map_err(|_| workflow_native_invalid())?,
+                role: role.to_owned(),
+                company_id: CompanyId::new(company.to_owned())
+                    .map_err(|_| workflow_native_invalid())?,
+                branch_id: field(branch),
+                department_id: field(department),
+                authority,
+                iam: CommandField::Omitted,
+                assignment_scope_kind: scope_kind,
+                assignment_scope_node_id: scope_node,
+            };
             let command = request.command.clone();
             let key = request.key.as_str().to_owned();
             let now = if request.command.now > 0 {
@@ -3617,25 +3848,14 @@ impl erpx_workflow_server::public::native_command::NativeCommandHttpBackend
                 SystemAccountClock.now().get()
             };
             let pool = self.pool.clone();
-            let company = company.to_owned();
-            let actor = actor.to_owned();
-            let assignment = assignment.to_owned();
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let command = command.clone();
                     let key = key.clone();
                     let actor = actor.clone();
-                    let assignment = assignment.clone();
-                    let company = company.clone();
                     Box::pin(async move {
                         erpx_workflow_server::public::native_command::execute_native_command(
-                            connection,
-                            &command,
-                            &key,
-                            &actor,
-                            &assignment,
-                            &company,
-                            now,
+                            connection, &command, &key, &actor, now,
                         )
                         .await
                     })

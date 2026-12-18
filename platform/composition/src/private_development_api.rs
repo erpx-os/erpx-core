@@ -18761,6 +18761,35 @@ if !finance_payment_export_stub_targets.is_empty() {
                 )
                 .map_err(|_| "PRIVATE_API_FINANCE_OWNER_WRITE_CONFIGURATION_INVALID")?,
             );
+            let mut pos_actor_authorities = std::collections::BTreeMap::new();
+            for (i, holding) in config.holdings.iter().enumerate() {
+                pos_actor_authorities.insert(
+                    (
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                    ),
+                    (
+                        Arc::new(
+                            HoldingWorkAuthorizer::new(
+                                pools[0].clone(),
+                                pools[i + 1].clone(),
+                                holding.registration.holding_id.clone(),
+                                (*config.policy).clone(),
+                                clock.clone(),
+                                config.holdings_registry.clone(),
+                            )
+                            .map_err(|_| "PRIVATE_API_POS_OWNER_WRITE_CONFIGURATION_INVALID")?,
+                        ),
+                        holding.registration.holding_id.clone(),
+                    ),
+                );
+            }
+            let pos_actor: Arc<
+                dyn erpx_pos_server::public::actor_context::PosActorContextPort,
+            > = Arc::new(crate::pos_owner_writes::SessionPosActorContextPort::new(
+                config.policy.clone(),
+                pos_actor_authorities,
+            ));
             if !pos_owner_write_company_pools.is_empty() {
                 router = router.merge(
                     crate::pos_owner_writes::pos_owner_write_company_backend_router_with_default(
@@ -18776,6 +18805,7 @@ if !finance_payment_export_stub_targets.is_empty() {
                             .chain(std::iter::once("system".to_owned()))
                             .collect(),
                         matches!(config.profile, Profile::Test),
+                        pos_actor.clone(),
                     )
                     .map_err(|_| "PRIVATE_API_POS_OWNER_WRITE_CONFIGURATION_INVALID")?,
                 );
@@ -18824,8 +18854,9 @@ if !finance_payment_export_stub_targets.is_empty() {
             }
             if !pos_native_targets.is_empty() {
                 router = router.merge(
-                    erpx_pos_server::public::owner_writes_http::pos_owner_write_router(
+                    erpx_pos_server::public::owner_writes_http::pos_owner_write_router_with_actor(
                         pos_native_targets,
+                        pos_actor.clone(),
                     )
                     .map_err(|_| "PRIVATE_API_POS_OWNER_WRITE_CONFIGURATION_INVALID")?,
                 );

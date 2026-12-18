@@ -8,7 +8,7 @@
 //! admitted owner statement and commits the receipt/audit/outbox ledger in
 //! that same unit. No TypeScript writer or SQL mirror remains on this path.
 use erpx_inventory_server::public::native_command::{
-    PgNativeCommandRepository, admit, execute_native_command,
+    ActorScope, PgNativeCommandRepository, admit, execute_native_command,
 };
 use erpx_inventory_server::public::native_command_http::{
     NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
@@ -27,6 +27,7 @@ use std::sync::Arc;
 type Error = PgTransactionError<BusinessError>;
 const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
 const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
 const CONTEXT_REVISION: HeaderName = HeaderName::from_static("x-erpx-context-revision");
 const CONTEXT_ASSIGNMENT_VERSION: HeaderName =
@@ -233,6 +234,7 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for InventoryNat
     fn execute<'a>(&'a self, request: NativeCommandHttpRequest<'a>) -> NativeCommandHttpFuture<'a> {
         Box::pin(async move {
             let caller = caller(request.headers)?;
+            let actor = ActorScope::from_headers(request.headers, CONTEXT_BRANCH)?;
             let command = erpx_inventory_server::public::native_command::NativeCommand {
                 kind: request.command.kind.clone(),
                 values: request.command.values.clone(),
@@ -246,7 +248,7 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for InventoryNat
             } else {
                 self.clock.now().get()
             };
-            admit(&command)?;
+            admit(&command, &actor)?;
             let company_label = caller.company_id.clone();
             let kind_label = kind.clone();
             let pool = self
@@ -263,11 +265,12 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for InventoryNat
                     let write_command = write_command.clone();
                     let write_key = write_key.clone();
                     let caller = caller.clone();
+                    let actor = actor.clone();
                     let kind = kind.clone();
                     Box::pin(async move {
                         let outcome = {
                             let mut repository = PgNativeCommandRepository::new(connection);
-                            execute_native_command(&write_command, &write_key, &mut repository)
+                            execute_native_command(&write_command, &write_key, &actor, &mut repository)
                                 .await
                                 .map_err(PgTransactionError::Business)?
                         };

@@ -315,6 +315,8 @@ pub mod manufacturing_wave3;
 pub mod marketing;
 #[cfg(feature = "existing-business")]
 pub mod marketing_read;
+#[cfg(feature = "module-example")]
+pub mod forms;
 #[cfg(feature = "existing-business")]
 pub mod member_profile_http;
 #[cfg(feature = "existing-business")]

@@ -5025,7 +5025,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsRegistryHttpBackend for RecordsBac
                             SuggestionOperation::Request {
                                 field_key: input.field_key,
                             },
-                            key,
+                            Some(key),
                         )
                         .await;
                 }
@@ -5037,7 +5037,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsRegistryHttpBackend for RecordsBac
                     key,
                 } => {
                     return self.execute_suggestion(request.host, request.headers, module_id, record_id,
-                        SuggestionOperation::Decide { suggestion_id, expected_version: input.expected_version, apply: input.action == erpx_records_server::public::record_social::SuggestionDecision::Apply }, key).await;
+                        SuggestionOperation::Decide { suggestion_id, expected_version: input.expected_version, apply: input.action == erpx_records_server::public::record_social::SuggestionDecision::Apply }, Some(key)).await;
                 }
                 command => command,
             };
@@ -5060,7 +5060,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsRegistryHttpBackend for RecordsBac
                             module_id,
                             record_id,
                             mention: input,
-                            key,
+                            key: Some(key),
                         },
                     )
                     .await

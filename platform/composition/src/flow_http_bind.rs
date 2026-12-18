@@ -32,6 +32,15 @@ use erpx_workflow_server::public::command_guards::work_context_guards;
 use erpx_workflow_server::public::commands::{CommandActor, CommandField, WorkAuthority};
 use erpx_workflow_server::public::flow_assign::{FlowAssignPorts, FlowAssignScope};
 #[cfg(feature = "private-field-api")]
+use erpx_platform_shared_server::public::TimestampMillis;
+#[cfg(feature = "private-field-api")]
+use erpx_workflow_server::public::flow_resolution::{
+    CommerceFlowPurchaseGuard, ExpenseFlowGuard, InventoryFlowPurchaseGuard, InvoiceFlowGuard,
+    JournalFlowGuard, WorkforceFlowPurchaseGuard,
+};
+#[cfg(feature = "private-field-api")]
+use erpx_workflow_server::public::routing_attention_ports::RoutingFlowAccessPort;
+#[cfg(feature = "private-field-api")]
 use erpx_workflow_server::public::flow_http_impl::{FlowGuards, FlowHttpPortImpl};
 use erpx_workflow_server::public::flow_http_postgres::{FlowHttpActorOf, FlowHttpContext};
 use erpx_workflow_server::public::flow_resolution::FlowResolutionActor;
@@ -354,6 +363,73 @@ pub fn flow_actor_of() -> FlowHttpActorOf {
     })
 }
 
+#[cfg(feature = "private-field-api")]
+fn flow_access_reader_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "ROUTING_FLOW_ACCESS_PORT_UNAVAILABLE",
+        "The routing flow-access port is not bound.",
+    )
+}
+
+#[cfg(feature = "private-field-api")]
+struct RoutingFlowAccessPortImpl {
+    inventory: crate::work_probe::OtherFlowInventoryGuard,
+    authority: crate::work_probe::OtherFlowMarkedAuthority,
+    workforce: crate::work_probe::OtherFlowWorkforceGuard,
+    journal: crate::work_probe::OtherFlowJournalGuard,
+    order: crate::work_probe::OrderFlowGuard,
+    invoice: crate::work_probe::OtherFlowInvoiceGuard,
+    expense: crate::expenses_flow::PgExpenseFlowGuardAdapter,
+}
+
+#[cfg(feature = "private-field-api")]
+impl RoutingFlowAccessPort for RoutingFlowAccessPortImpl {
+    fn require_flow_access<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a FlowResolutionActor,
+        kind: FlowKind,
+        id: &'a str,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            match kind {
+                FlowKind::Expense => {
+                    self.expense.expense_access(connection, actor, id, now).await?;
+                }
+                FlowKind::Leave => {
+                    self.workforce.leave_access(connection, actor, id, now).await?;
+                }
+                FlowKind::StockCount => {
+                    self.inventory
+                        .count_access(connection, actor, id, &self.authority, now)
+                        .await?;
+                }
+                FlowKind::Transfer => {
+                    self.inventory.transfer_access(connection, actor, id, now).await?;
+                }
+                FlowKind::Order => {
+                    self.order.order_access(connection, actor, id, now).await?;
+                }
+                FlowKind::Invoice => {
+                    self.invoice.invoice_access(connection, actor, id, now).await?;
+                }
+                FlowKind::Journal => {
+                    self.journal.journal_guard(connection, actor, id, now).await?;
+                }
+                FlowKind::Payroll => {
+                    self.workforce.payroll_access(connection, actor, id, now).await?;
+                }
+                FlowKind::StaffTask | FlowKind::Request | FlowKind::Record => {
+                    return Err(flow_access_reader_unavailable());
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
 /// Owner-local generic flow port over the work-probe guard instances
 /// plus [`FlowAssignPortsImpl`]. `production` is the composition
 /// environment verdict (`environment == "production"`).
@@ -375,6 +451,19 @@ pub(crate) fn flow_port_impl(
     crate::work_probe::OtherFlowMarkedAuthority,
     FlowAssignPortsImpl,
 > {
+    let access = Arc::new(RoutingFlowAccessPortImpl {
+        inventory: crate::work_probe::OtherFlowInventoryGuard {
+            holding: holding.clone(),
+        },
+        authority: crate::work_probe::OtherFlowMarkedAuthority,
+        workforce: crate::work_probe::OtherFlowWorkforceGuard,
+        journal: crate::work_probe::OtherFlowJournalGuard,
+        order: crate::work_probe::OrderFlowGuard {
+            holding: holding.clone(),
+        },
+        invoice: crate::work_probe::OtherFlowInvoiceGuard,
+        expense: crate::expenses_flow::PgExpenseFlowGuardAdapter,
+    });
     FlowHttpPortImpl::new(
         FlowGuards {
             inventory: crate::work_probe::OtherFlowInventoryGuard {
@@ -394,4 +483,5 @@ pub(crate) fn flow_port_impl(
         FlowAssignPortsImpl,
         production,
     )
+    .with_flow_access(access)
 }
