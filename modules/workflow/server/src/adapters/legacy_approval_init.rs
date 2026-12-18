@@ -41,8 +41,8 @@
 use crate::domain::read_fragments::fragment;
 use crate::domain::workflow_wave3::{
     WF_INITIALIZELEGACYAPPROVAL, WF_INITIALIZELEGACYAPPROVAL2, WF_INITIALIZELEGACYAPPROVAL4,
-    WF_INITIALIZELEGACYAPPROVAL5, WF_INITIALIZELEGACYAPPROVAL6, WF_NATIVE_COMMAND_ASSERTIONS_3,
-    WorkflowWave3Statement, plan,
+    WF_INITIALIZELEGACYAPPROVAL5, WF_INITIALIZELEGACYAPPROVAL6, WorkflowWave3Statement,
+    assertion_statement, plan,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::BusinessError;
@@ -140,20 +140,13 @@ fn optional(value: &Option<String>) -> Value {
     }
 }
 
-/// One `command_assertions` statement through the native planner,
-/// identical to `command_guards::assertion`.
 fn assertion(
     key: &str,
     step: String,
     condition: &str,
     args: Vec<Value>,
 ) -> Result<WorkflowWave3Statement, BusinessError> {
-    let mut values = Vec::with_capacity(args.len() + 3);
-    values.push(Value::String(key.to_owned()));
-    values.push(Value::String(step));
-    values.extend(args);
-    values.push(Value::String(condition.to_owned()));
-    plan(WF_NATIVE_COMMAND_ASSERTIONS_3, values)
+    assertion_statement(key, &step, condition, args)
 }
 
 /// `legacy-route` guard condition: `${approvalInstanceStatePrefix}blocked') AND ${noApprovalStepExistsPrefix} WHERE instance_id=?)`
@@ -449,10 +442,26 @@ async fn execute_statements(
         for value in &statement.values {
             query = match value {
                 Value::String(text) => query.bind(text.clone()),
-                Value::Number(number) => query.bind(number.as_i64().unwrap_or_default()),
+                Value::Number(number) => {
+                    let integer = number
+                        .as_i64()
+                        .or_else(|| number.as_u64().and_then(|unsigned| i64::try_from(unsigned).ok()))
+                        .ok_or_else(|| {
+                            Error::Business(BusinessError::invalid(
+                                "LEGACY_APPROVAL_INIT_INVALID",
+                                "Guard binds must be exact integers.",
+                            ))
+                        })?;
+                    query.bind(integer)
+                }
                 Value::Bool(flag) => query.bind(*flag),
                 Value::Null => query.bind(Option::<String>::None),
-                other => query.bind(other.to_string()),
+                Value::Array(_) | Value::Object(_) => {
+                    return Err(Error::Business(BusinessError::invalid(
+                        "LEGACY_APPROVAL_INIT_INVALID",
+                        "Guard binds must be scalars.",
+                    )));
+                }
             };
         }
         query.execute(&mut *connection).await?;

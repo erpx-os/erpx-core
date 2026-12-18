@@ -51,16 +51,17 @@ impl CompanyAuthorityReader for PgCompanyAuthority {
         Box::pin(async move {
             let now = now.get();
             sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM assignments WHERE id=$1 AND company_id=$2 \
-                 AND iam_role_allows(role,company_id,$3) \
+                "SELECT EXISTS(SELECT 1 FROM assignments WHERE id=$1 AND company_id=$2 AND user_id=$3 \
+                 AND iam_role_allows(role,company_id,$4) \
                  AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
                  AND scope_kind='holding' AND revoked_at IS NULL \
                  AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
                  AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
-                 AND valid_from<=$4 AND valid_until>$5)",
+                 AND valid_from<=$5 AND valid_until>$6)",
             )
             .bind(&actor.assignment_id)
             .bind(&actor.company_id)
+            .bind(&actor.user_id)
             .bind(COMPANY_MANAGE_PERMISSION)
             .bind(now)
             .bind(now)

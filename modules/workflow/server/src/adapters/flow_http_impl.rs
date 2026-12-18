@@ -24,10 +24,11 @@ use crate::application::flow_resolution::{
     InventoryFlowPurchaseGuard, InvoiceFlowFactsPort, InvoiceFlowGuard, JournalFlowGuard,
     MarkedCountAuthorityPort, RequestFlowFactsPort, WorkforceFlowPurchaseGuard,
 };
+use crate::adapters::routing_attention_ports::RoutingFlowAccessPort;
 use crate::domain::flow_http::AssignFlowInput;
 use crate::domain::routing_attention::FlowKind;
 use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
-use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::sync::Arc;
@@ -102,6 +103,15 @@ pub struct FlowHttpPortImpl<I, W, J, G, F, V, S, E, FE, RF, A, P> {
     ports: P,
     production: bool,
     special: Option<Arc<dyn FlowSpecialPort>>,
+    access: Option<Arc<dyn RoutingFlowAccessPort>>,
+}
+
+fn flow_access_unbound() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FLOW_ACCESS_PORT_UNAVAILABLE",
+        "The flow access port is not bound.",
+    )
 }
 
 impl<I, W, J, G, F, V, S, E, FE, RF, A, P> FlowHttpPortImpl<I, W, J, G, F, V, S, E, FE, RF, A, P>
@@ -128,6 +138,7 @@ where
             ports,
             production,
             special: None,
+            access: None,
         }
     }
 
@@ -135,6 +146,11 @@ where
     /// field journal, service invoice) ahead of the generic resolver.
     pub fn with_special(mut self, special: Arc<dyn FlowSpecialPort>) -> Self {
         self.special = Some(special);
+        self
+    }
+
+    pub fn with_flow_access(mut self, access: Arc<dyn RoutingFlowAccessPort>) -> Self {
+        self.access = Some(access);
         self
     }
 }
@@ -163,8 +179,10 @@ where
         id: &'a str,
     ) -> PgWorkFuture<'a, Value, BusinessError> {
         Box::pin(async move {
-            // Error map (business verbatim, persistence → 503
-            // `NATIVE_WORKFLOW_UNAVAILABLE`) lives in the backend.
+            let access = self.access.as_ref().ok_or_else(flow_access_unbound)?;
+            access
+                .require_flow_access(connection, &context.actor, kind, id, now())
+                .await?;
             self.resolver
                 .resolve_flow_view(connection, &context.actor, kind, id, now())
                 .await
@@ -516,5 +534,98 @@ mod tests {
         let port = FlowHttpPortImpl::new(guards(), (), true);
         assert!(port.production);
         assert!(now().get() > 0);
+    }
+
+    struct DenyAccess;
+
+    impl RoutingFlowAccessPort for DenyAccess {
+        fn require_flow_access<'a>(
+            &'a self,
+            _connection: &'a mut PgConnection,
+            _actor: &'a FlowResolutionActor,
+            _kind: FlowKind,
+            _id: &'a str,
+            _now: TimestampMillis,
+        ) -> PgWorkFuture<'a, (), BusinessError> {
+            Box::pin(async {
+                Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "FLOW_ACCESS_DENIED",
+                    "Denied.",
+                ))
+            })
+        }
+    }
+
+    fn context() -> FlowHttpContext {
+        FlowHttpContext {
+            actor: FlowResolutionActor {
+                user_id: "user-1".into(),
+                company_id: "company-1".into(),
+                assignment_id: "assignment-1".into(),
+                role: "owner".into(),
+                branch_id: None,
+                department_id: None,
+                has_inventory_read: false,
+                has_commerce_read: false,
+                has_leave_evidence_read: false,
+                has_authority_context: true,
+                session_id: None,
+                authority_revision: None,
+                assignment_version: None,
+                role_revision: None,
+                identity_version: None,
+                emergency_until: None,
+                hr_appointment_version: None,
+                permissions: None,
+                display_name: None,
+            },
+            cookie: None,
+        }
+    }
+
+    async fn lazy_connection() -> PgConnection {
+        sqlx::postgres::PgConnectOptions::new()
+            .host("127.0.0.1")
+            .port(1)
+            .database("erpx")
+            .connect_lazy()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn resolve_without_access_port_fails_closed() {
+        let port = FlowHttpPortImpl::new(guards(), (), false);
+        let mut connection = lazy_connection().await;
+        let error = port
+            .resolve(
+                &mut connection,
+                &context(),
+                FlowKind::Expense,
+                "expense-1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "FLOW_ACCESS_PORT_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn resolve_propagates_access_denial_before_resolving() {
+        let port =
+            FlowHttpPortImpl::new(guards(), (), false).with_flow_access(Arc::new(DenyAccess));
+        let mut connection = lazy_connection().await;
+        let error = port
+            .resolve(
+                &mut connection,
+                &context(),
+                FlowKind::Order,
+                "order-1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "FLOW_ACCESS_DENIED");
     }
 }

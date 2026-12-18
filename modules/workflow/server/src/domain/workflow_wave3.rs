@@ -85,6 +85,99 @@ pub const ROUTE_CHECK_CONDITIONS: &[&str] = &[
     "EXISTS(SELECT 1 FROM (SELECT \"department_id\",\"company_id\",\"person_id\",\"version\",\"updated_by\",\"updated_at\" FROM department_heads) h JOIN (SELECT \"id\",\"kind\",\"slug\",\"display_name\",\"parent_id\",\"company_id\",\"branch_id\",\"status\",\"hierarchy_revision\" FROM organization_nodes) n ON n.id=h.department_id WHERE h.department_id=? AND h.company_id=? AND h.version=? AND n.status='active')",
     "EXISTS(SELECT 1 FROM hr_engagements WHERE id=? AND version=? AND status='active')",
 ];
+pub const WORK_CONTEXT_CONDITION: &str = "EXISTS(SELECT 1 FROM active_work_contexts WHERE session_id=? AND company_id=? AND user_id=? AND assignment_id=? AND revision=? AND assignment_version=? AND expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
+pub const ASSIGNMENT_VERSION_CONDITION: &str = concat!(
+    "EXISTS(SELECT 1 FROM assignments a WHERE a.id=? AND a.version=? AND a.user_id=? AND a.role=? AND a.company_id=?\n",
+    "         AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n",
+    "         AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=?) OR (a.scope_kind='department' AND a.scope_node_id=?))\n",
+    "         AND EXISTS(SELECT 1 FROM (SELECT \"id\", \"kind\", \"slug\", \"display_name\", \"parent_id\", \"company_id\", \"branch_id\", \"status\", \"hierarchy_revision\" FROM organization_nodes) c WHERE c.id=a.company_id AND c.status='active')\n",
+    "         AND (a.scope_kind='holding' OR EXISTS(SELECT 1 FROM (SELECT \"id\", \"kind\", \"slug\", \"display_name\", \"parent_id\", \"company_id\", \"branch_id\", \"status\", \"hierarchy_revision\" FROM organization_nodes) n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.status='active'\n",
+    "           AND (n.branch_id IS NULL OR EXISTS(SELECT 1 FROM (SELECT \"id\", \"kind\", \"slug\", \"display_name\", \"parent_id\", \"company_id\", \"branch_id\", \"status\", \"hierarchy_revision\" FROM organization_nodes) b WHERE b.id=n.branch_id AND b.company_id=a.company_id AND b.status='active')))))"
+);
+pub const ASSERTION_CONDITION_IDENTIFIERS: &[&str] = &[
+    "route-check.department-policy-version",
+    "route-check.staff-engagement-version-company-active",
+    "route-check.department-head",
+    "route-check.staff-engagement-version-active",
+    "override-independent",
+    "asset-attachment-owner-version",
+    "work-context",
+    "assignment-version",
+];
+pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static str> {
+    match identifier {
+        "route-check.department-policy-version" => ROUTE_CHECK_CONDITIONS.first().copied(),
+        "route-check.staff-engagement-version-company-active" => ROUTE_CHECK_CONDITIONS.get(1).copied(),
+        "route-check.department-head" => ROUTE_CHECK_CONDITIONS.get(2).copied(),
+        "route-check.staff-engagement-version-active" => ROUTE_CHECK_CONDITIONS.get(3).copied(),
+        "override-independent" => Some(OVERRIDE_INDEPENDENT_CONDITION),
+        "asset-attachment-owner-version" => Some(ASSET_ATTACHMENT_OWNER_VERSION_CONDITION),
+        "work-context" => Some(WORK_CONTEXT_CONDITION),
+        "assignment-version" => Some(ASSIGNMENT_VERSION_CONDITION),
+        _ => None,
+    }
+}
+pub fn company_bind_indices(sql: &str) -> Vec<usize> {
+    let lower = sql.to_ascii_lowercase();
+    let mut indices = Vec::new();
+    let mut bind = 0usize;
+    let mut quote: Option<u8> = None;
+    let bytes = lower.as_bytes();
+    let mut position = 0usize;
+    while position < bytes.len() {
+        let byte = bytes[position];
+        match quote {
+            Some(active) => {
+                if byte == active {
+                    if bytes.get(position + 1) == Some(&active) {
+                        position += 1;
+                    } else {
+                        quote = None;
+                    }
+                }
+            }
+            None if byte == b'\'' || byte == b'"' => {
+                quote = Some(byte);
+            }
+            None if byte == b'?' => {
+                bind += 1;
+                let prefix = lower[..position].trim_end();
+                if prefix.ends_with("company_id=") || prefix.ends_with("companyid'=") {
+                    indices.push(bind);
+                }
+            }
+            None => {}
+        }
+        position += 1;
+    }
+    indices
+}
+
+pub fn assertion_statement(
+    key: &str,
+    step: &str,
+    condition: &str,
+    args: Vec<Value>,
+) -> Result<WorkflowWave3Statement, BusinessError> {
+    if condition.trim().is_empty()
+        || condition.chars().count() > 32768
+        || condition.contains(';')
+        || condition.contains("--")
+        || condition.contains("/*")
+        || condition.contains("*/")
+    {
+        return Err(invalid());
+    }
+    let sql = ASSERTION_GUARD_TEMPLATE.replace("%ASSERTION_CONDITION%", condition);
+    let mut values = Vec::with_capacity(args.len() + 2);
+    values.push(Value::String(key.to_owned()));
+    values.push(Value::String(step.to_owned()));
+    values.extend(args);
+    if sql.matches('?').count() != values.len() {
+        return Err(invalid());
+    }
+    Ok(WorkflowWave3Statement { sql, values })
+}
 pub const WF_NATIVE_FINANCE_BOOK_ADJUSTMENT_EFFECTS_4: &str =
     "wf_native_finance_book_adjustment_effects_4";
 pub const WF_NATIVE_FINANCE_BUSINESS_CONTRACT_EFFECTS_5: &str =
@@ -1199,14 +1292,6 @@ fn invalid() -> BusinessError {
 }
 
 pub fn plan(kind: &str, values: Vec<Value>) -> Result<WorkflowWave3Statement, BusinessError> {
-    // Assertion writes carry the audited code-owned condition as their last
-    // value; the remaining values are the positional binds. Bound the
-    // fragment and reject statement/comment separators. The bound admits the
-    // legitimate manufacturing file-purchase witness (observed 22578 bytes
-    // for two-Company concurrent binds) while staying well under the 64 KiB
-    // transport body limit; authority stays narrow because the fragment is
-    // still code-owned, placeholder-exact, and executed with the caller-unit
-    // receipt/replay/audit.
     if kind == WF_NATIVE_COMMAND_ASSERTIONS_3
         || kind == WF_NATIVE_ROUTE_CHECK_ASSERTION
         || kind == WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION
@@ -1240,7 +1325,7 @@ pub fn plan(kind: &str, values: Vec<Value>) -> Result<WorkflowWave3Statement, Bu
             }
             OVERRIDE_INDEPENDENT_CONDITION
         } else {
-            selected
+            assertion_condition_by_identifier(selected).ok_or_else(invalid)?
         };
         if condition.trim().is_empty()
             || condition.chars().count() > 32768
@@ -1586,64 +1671,105 @@ mod tests {
         assert!(plan(WF_NATIVE_GUARD_FLOW_DEFAULTS, vec![json!("k"), json!("s")]).is_err());
     }
 
-    /// The assertion-condition bound admits the legitimate two-Company
-    /// concurrent-binds witness (observed 22578 bytes) while rejecting
-    /// anything over the bound, empty conditions, statement/comment
-    /// separators and placeholder-inexact fragments.
     #[test]
-    fn assertion_condition_bound_admits_concurrent_binds() {
-        fn condition_of(len: usize) -> String {
-            let mut condition = String::from("EXISTS(SELECT 1 FROM command_receipts WHERE operation=$1");
-            while condition.len() < len {
-                condition.push_str(" AND TRUE");
+    fn assertions_3_kind_resolves_only_allowlisted_identifiers() {
+        for identifier in ASSERTION_CONDITION_IDENTIFIERS {
+            assert!(supported(WF_NATIVE_COMMAND_ASSERTIONS_3));
+            let condition = assertion_condition_by_identifier(identifier)
+                .expect("registered identifier must resolve");
+            let binds = condition.matches('?').count();
+            let mut values = vec![json!("command-1"), json!("step-0")];
+            for index in 0..binds {
+                values.push(json!(format!("bind-{index}")));
             }
-            condition.truncate(len);
-            condition
-        }
-        let binds = || vec![json!("command-1"), json!(1)];
-        let mut admitted = binds();
-        admitted.push(json!(condition_of(22578)));
-        let planned = plan(WF_NATIVE_COMMAND_ASSERTIONS_3, admitted)
-            .expect("concurrent-binds witness must be admitted");
-        assert!(planned.sql.contains("EXISTS(SELECT 1"));
-        for oversized in [32769, 65536] {
-            let mut values = binds();
-            values.push(json!(condition_of(oversized)));
+            values.push(json!(*identifier));
+            let planned = plan(WF_NATIVE_COMMAND_ASSERTIONS_3, values.clone())
+                .expect("allowlisted identifier must be admitted");
+            assert_eq!(
+                planned.sql,
+                format!(
+                    "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({condition}) THEN 1 ELSE 0 END)"
+                )
+            );
+            assert_eq!(planned.values, values[..values.len() - 1]);
+            assert_eq!(planned.sql.matches('?').count(), planned.values.len());
+            let raw = {
+                let mut raw = values.clone();
+                *raw.last_mut().expect("selector") = json!(condition);
+                raw
+            };
             assert!(
-                plan(WF_NATIVE_COMMAND_ASSERTIONS_3, values).is_err(),
-                "condition of {oversized} bytes must be rejected"
+                plan(WF_NATIVE_COMMAND_ASSERTIONS_3, raw).is_err(),
+                "raw condition text must be rejected for {identifier}"
             );
         }
-        for forbidden in ["", "   ", "SELECT 1; SELECT 2", "x--y", "x/*y", "x*/y"] {
-            let mut values = binds();
-            values.push(json!(forbidden));
+        for unknown in [
+            "",
+            "unknown-identifier",
+            "EXISTS(SELECT 1 FROM t WHERE a=?)",
+            "SELECT 1; DELETE FROM approval_instances",
+            "é".repeat(32768),
+        ] {
+            let values = vec![json!("command-1"), json!("step-0"), json!(unknown)];
             assert!(
                 plan(WF_NATIVE_COMMAND_ASSERTIONS_3, values).is_err(),
-                "condition {forbidden:?} must be rejected"
+                "unknown selector must be rejected: {unknown:?}"
             );
         }
-        let mut inexact = binds();
-        inexact.push(json!("EXISTS(SELECT 1 FROM t WHERE a=?)"));
-        assert!(
-            plan(WF_NATIVE_COMMAND_ASSERTIONS_3, inexact).is_err(),
-            "placeholder-inexact condition must be rejected"
-        );
+        let known = assertion_condition_by_identifier("override-independent")
+            .expect("override-independent identifier");
+        let binds = known.matches('?').count();
+        let mut inexact = vec![json!("command-1"), json!("step-0")];
+        for index in 0..binds - 1 {
+            inexact.push(json!(format!("bind-{index}")));
+        }
+        inexact.push(json!("override-independent"));
+        assert!(plan(WF_NATIVE_COMMAND_ASSERTIONS_3, inexact).is_err());
+        let non_string = vec![json!("command-1"), json!("step-0"), Value::Null];
+        assert!(plan(WF_NATIVE_COMMAND_ASSERTIONS_3, non_string).is_err());
     }
 
     #[test]
-    fn assertion_condition_bound_counts_unicode_scalars() {
-        let at_limit = vec![
-            json!("command-1"),
-            json!(1),
-            json!("é".repeat(32768)),
-        ];
-        assert!(plan(WF_NATIVE_COMMAND_ASSERTIONS_3, at_limit).is_ok());
-        let over_limit = vec![
-            json!("command-1"),
-            json!(1),
-            json!("é".repeat(32769)),
-        ];
-        assert!(plan(WF_NATIVE_COMMAND_ASSERTIONS_3, over_limit).is_err());
+    fn company_bind_indices_find_tenant_positions() {
+        assert_eq!(
+            company_bind_indices("SELECT * FROM t WHERE company_id=? AND id=?"),
+            vec![1]
+        );
+        assert_eq!(
+            company_bind_indices("SELECT * FROM t WHERE id=? AND company_id = ? AND version=?"),
+            vec![2]
+        );
+        assert_eq!(
+            company_bind_indices("SELECT * FROM command_receipts WHERE authority_json::jsonb->>'companyId'=?"),
+            vec![1]
+        );
+        assert_eq!(
+            company_bind_indices("SELECT '?' , ? WHERE company_id=?"),
+            vec![2]
+        );
+        assert!(company_bind_indices("SELECT * FROM t WHERE id=?").is_empty());
+    }
+
+    #[test]
+    fn assertion_statement_wraps_server_owned_conditions_only() {
+        let planned = assertion_statement(
+            "command-1",
+            "step-0",
+            "EXISTS(SELECT 1 FROM t WHERE a=?)",
+            vec![json!("bind-0")],
+        )
+        .expect("server-owned condition must wrap");
+        assert_eq!(
+            planned.sql,
+            "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (EXISTS(SELECT 1 FROM t WHERE a=?)) THEN 1 ELSE 0 END)"
+        );
+        assert_eq!(planned.values, vec![json!("command-1"), json!("step-0"), json!("bind-0")]);
+        assert!(assertion_statement("k", "s", "", vec![]).is_err());
+        assert!(assertion_statement("k", "s", "SELECT 1; SELECT 2", vec![]).is_err());
+        assert!(assertion_statement("k", "s", "x--y", vec![]).is_err());
+        assert!(
+            assertion_statement("k", "s", "EXISTS(SELECT 1 FROM t WHERE a=?)", vec![]).is_err()
+        );
     }
 
     /// Route-check assertions are closed to the four byte-exact producer

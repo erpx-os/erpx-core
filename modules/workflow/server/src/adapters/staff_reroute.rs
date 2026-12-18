@@ -38,7 +38,7 @@ use crate::domain::staff_approvals::{
     rewrite_department_policy_snapshot,
 };
 use crate::domain::workflow_wave3::{
-    WF_NATIVE_COMMAND_ASSERTIONS_3, WF_NATIVE_GUARD_ROUTE_VERSION, WorkflowWave3Statement,
+    WF_NATIVE_GUARD_ROUTE_VERSION, WorkflowWave3Statement, assertion_statement,
     plan as wave_plan,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
@@ -286,20 +286,13 @@ pub fn plan_from_resolved(
     plan_staff_reroute(input, &narrow_instance(instance), &narrow, &facts)
 }
 
-/// One `command_assertions` statement through the native planner,
-/// identical to `approval_open_guards::assertion`.
 fn assertion(
     key: &str,
     step: String,
     condition: &str,
     args: Vec<Value>,
 ) -> Result<WorkflowWave3Statement, BusinessError> {
-    let mut values = Vec::with_capacity(args.len() + 3);
-    values.push(Value::String(key.to_owned()));
-    values.push(Value::String(step));
-    values.extend(args);
-    values.push(Value::String(condition.to_owned()));
-    wave_plan(WF_NATIVE_COMMAND_ASSERTIONS_3, values)
+    assertion_statement(key, &step, condition, args)
 }
 
 fn text(value: &str) -> Value {

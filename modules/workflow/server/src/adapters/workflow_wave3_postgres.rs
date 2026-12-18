@@ -81,7 +81,10 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
             Value::Number(number) => {
                 if let Some(int) = number.as_i64() {
                     arguments.add(int).map_err(|_| invalid())?;
-                } else if let Some(float) = number.as_f64() {
+                } else if let Some(unsigned) = number.as_u64() {
+                    let int = i64::try_from(unsigned).map_err(|_| invalid())?;
+                    arguments.add(int).map_err(|_| invalid())?;
+                } else if let Some(float) = number.as_f64().filter(|float| float.is_finite()) {
                     arguments.add(float).map_err(|_| invalid())?;
                 } else {
                     return Err(invalid());
@@ -89,23 +92,53 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
             }
             Value::String(text) => arguments.add(text.clone()).map_err(|_| invalid())?,
             Value::Array(items) => {
+                if items.is_empty() {
+                    return Err(invalid());
+                }
                 if items.iter().all(|item| matches!(item, Value::String(_))) {
                     let texts: Vec<String> = items
                         .iter()
-                        .map(|item| item.as_str().unwrap_or_default().to_owned())
+                        .map(|item| item.as_str().expect("checked string element").to_owned())
                         .collect();
                     arguments.add(texts).map_err(|_| invalid())?;
                 } else if items.iter().all(|item| matches!(item, Value::Number(_))) {
-                    let numbers: Vec<i64> =
-                        items.iter().filter_map(Value::as_i64).collect();
-                    if numbers.len() != items.len() {
+                    let numbers: Vec<&serde_json::Number> = items
+                        .iter()
+                        .map(|item| item.as_number().expect("checked number element"))
+                        .collect();
+                    if numbers.iter().any(|number| {
+                        number
+                            .as_u64()
+                            .is_some_and(|unsigned| i64::try_from(unsigned).is_err())
+                    }) {
                         return Err(invalid());
                     }
-                    arguments.add(numbers).map_err(|_| invalid())?;
+                    if numbers.iter().all(|number| {
+                        number.as_i64().is_some()
+                            || number.as_u64().is_some_and(|unsigned| i64::try_from(unsigned).is_ok())
+                    }) {
+                        let ints: Vec<i64> = numbers
+                            .iter()
+                            .map(|number| {
+                                number
+                                    .as_i64()
+                                    .or_else(|| number.as_u64().map(|u| u as i64))
+                                    .expect("checked integer element")
+                            })
+                            .collect();
+                        arguments.add(ints).map_err(|_| invalid())?;
+                    } else {
+                        let mut floats = Vec::with_capacity(numbers.len());
+                        for number in &numbers {
+                            match number.as_f64() {
+                                Some(float) if float.is_finite() => floats.push(float),
+                                _ => return Err(invalid()),
+                            }
+                        }
+                        arguments.add(floats).map_err(|_| invalid())?;
+                    }
                 } else {
-                    arguments
-                        .add(Value::Array(items.clone()).to_string())
-                        .map_err(|_| invalid())?;
+                    return Err(invalid());
                 }
             }
             Value::Object(_) => arguments
@@ -286,6 +319,52 @@ fn unique_header(
     Ok(first)
 }
 
+fn unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "WORKFLOW_WAVE3_UNAUTHENTICATED",
+        "Sign in with a current work context.",
+    )
+}
+
+fn actor_context_of(request: &WorkflowWave3Request) -> Result<(), BusinessError> {
+    for name in ["x-erpx-context-user", "x-erpx-context-assignment"] {
+        let value = unique_header(request.headers, header::HeaderName::from_static(name))
+            .map_err(|_| unauthenticated())?;
+        if value.is_empty() || value.chars().count() > 200 {
+            return Err(unauthenticated());
+        }
+    }
+    Ok(())
+}
+
+fn verify_company_binds(
+    statement: &WorkflowWave3Statement,
+    company: &str,
+) -> Result<(), BusinessError> {
+    for index in crate::domain::workflow_wave3::company_bind_indices(&statement.sql) {
+        let bound = statement
+            .values
+            .get(index - 1)
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                BusinessError::new(
+                    FailureKind::Forbidden,
+                    "WORKFLOW_WAVE3_TENANT_MISMATCH",
+                    "The command belongs to another Company.",
+                )
+            })?;
+        if bound != company {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "WORKFLOW_WAVE3_TENANT_MISMATCH",
+                "The command belongs to another Company.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn scope_of(request: &WorkflowWave3Request) -> Result<String, BusinessError> {
     let name: &'static str = if request.holding_slug.is_empty() {
         "x-erpx-context-company"
@@ -314,6 +393,7 @@ impl WorkflowWave3Backend for PgWorkflowWave3Executor {
     ) -> WorkflowWave3Future<'a> {
         Box::pin(async move {
             scope_of(&request)?;
+            actor_context_of(&request)?;
             plan_workflow_wave3(&command_of(&request))
         })
     }
@@ -323,8 +403,14 @@ impl WorkflowWave3Backend for PgWorkflowWave3Executor {
         request: WorkflowWave3Request<'a>,
     ) -> WorkflowWave3ExecutePlanFuture<'a> {
         Box::pin(async move {
-            scope_of(&request)?;
-            self.execute(&command_of(&request)).await.map(Some)
+            let scope = scope_of(&request)?;
+            actor_context_of(&request)?;
+            let command = command_of(&request);
+            if request.holding_slug.is_empty() {
+                let statement = plan_workflow_wave3(&command)?;
+                verify_company_binds(&statement, &scope)?;
+            }
+            self.execute(&command).await.map(Some)
         })
     }
 }
@@ -332,18 +418,17 @@ impl WorkflowWave3Backend for PgWorkflowWave3Executor {
 impl WorkflowWave3ExecuteBackend for PgWorkflowWave3Executor {
     fn execute<'a>(
         &'a self,
-        kind: &'a str,
-        values: &'a [Value],
-        now: i64,
+        _kind: &'a str,
+        _values: &'a [Value],
+        _now: i64,
         _key: &'a str,
     ) -> WorkflowWave3ExecuteFuture<'a> {
         Box::pin(async move {
-            let command = WorkflowWave3Command {
-                kind: kind.to_owned(),
-                values: values.to_vec(),
-                now,
-            };
-            self.execute(&command).await
+            Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "WORKFLOW_WAVE3_AUTHORITY_REQUIRED",
+                "The wave3 execute backend requires a validated actor context.",
+            ))
         })
     }
 }
@@ -389,10 +474,20 @@ mod tests {
             json!("company-1"),
             json!(["a", "b"]),
             json!([1, 2]),
-            json!([]),
+            json!([1.5, 2.5]),
             json!({"a": 1}),
         ])
         .is_ok());
+    }
+
+    #[test]
+    fn bind_values_rejects_unbindable_numbers_and_arrays() {
+        assert!(bind_values(&[json!(u64::MAX)]).is_err());
+        assert!(bind_values(&[json!([1, u64::MAX])]).is_err());
+        assert!(bind_values(&[json!([])]).is_err());
+        assert!(bind_values(&[json!(["a", 1])]).is_err());
+        assert!(bind_values(&[json!([true])]).is_err());
+        assert!(bind_values(&[json!([[1]])]).is_err());
     }
 
     #[test]
@@ -508,7 +603,11 @@ mod tests {
     async fn statement_requires_scope_header() {
         let executor = dead_executor();
         let values = updater_command();
-        let scoped = headers(&[("x-erpx-context-company", "company-1")]);
+        let scoped = headers(&[
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+        ]);
         let statement = <PgWorkflowWave3Executor as WorkflowWave3Backend>::statement(
             &executor,
             request(&scoped, "", &values),
@@ -530,7 +629,11 @@ mod tests {
     async fn execute_plan_dead_pool_is_unavailable_not_planned() {
         let executor = dead_executor();
         let values = updater_command();
-        let scoped = headers(&[("x-erpx-context-company", "company-1")]);
+        let scoped = headers(&[
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+        ]);
         let error = executor
             .execute_plan(request(&scoped, "", &values))
             .await
@@ -546,7 +649,29 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(error.code, "WORKFLOW_WAVE3_UNAVAILABLE");
+        assert_eq!(error.code, "WORKFLOW_WAVE3_AUTHORITY_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn execute_plan_rejects_company_bind_outside_scope() {
+        let executor = dead_executor();
+        let scoped = headers(&[
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+        ]);
+        let other_company = vec![json!("company-2")];
+        let mut request = request(&scoped, "", &other_company);
+        request.kind = crate::domain::workflow_wave3::WF_NATIVE_FLOW_ROUTES_BY_COMPANY;
+        let error = executor.execute_plan(request).await.unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "WORKFLOW_WAVE3_TENANT_MISMATCH");
+        let unscoped = headers(&[("x-erpx-context-company", "company-1")]);
+        let mut request = request(&unscoped, "", &updater_command());
+        request.kind = crate::domain::workflow_wave3::WF_NATIVE_FLOW_ROUTES_BY_COMPANY;
+        let error = executor.execute_plan(request).await.unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+        assert_eq!(error.code, "WORKFLOW_WAVE3_UNAUTHENTICATED");
     }
 
     #[tokio::test]

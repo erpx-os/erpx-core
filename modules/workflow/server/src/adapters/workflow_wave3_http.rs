@@ -115,6 +115,52 @@ fn configuration_invalid() -> BusinessError {
         "Use exact distinct registered targets.",
     )
 }
+fn unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "WORKFLOW_WAVE3_UNAUTHENTICATED",
+        "Sign in with a current work context.",
+    )
+}
+fn tenant_mismatch() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "WORKFLOW_WAVE3_TENANT_MISMATCH",
+        "The command belongs to another Company.",
+    )
+}
+fn required_context_header(
+    headers: &HeaderMap,
+    name: header::HeaderName,
+) -> Result<String, BusinessError> {
+    let value = unique_header(headers, name)?.ok_or_else(unauthenticated)?;
+    if value.is_empty() || value.chars().count() > 200 {
+        return Err(unauthenticated());
+    }
+    Ok(value.to_owned())
+}
+fn actor_context(headers: &HeaderMap) -> Result<(), BusinessError> {
+    required_context_header(
+        headers,
+        header::HeaderName::from_static("x-erpx-context-user"),
+    )?;
+    required_context_header(
+        headers,
+        header::HeaderName::from_static("x-erpx-context-assignment"),
+    )?;
+    Ok(())
+}
+fn require_scope_equals(
+    headers: &HeaderMap,
+    name: header::HeaderName,
+    expected: &str,
+) -> Result<(), BusinessError> {
+    if required_context_header(headers, name)? == expected {
+        Ok(())
+    } else {
+        Err(tenant_mismatch())
+    }
+}
 fn unique_header(
     headers: &HeaderMap,
     name: header::HeaderName,
@@ -219,6 +265,12 @@ async fn execute_write(
             .get(&holding_id)
             .or(state.default_execute.as_ref())
             .ok_or_else(missing)?;
+        actor_context(&headers)?;
+        require_scope_equals(
+            &headers,
+            header::HeaderName::from_static("x-erpx-context-holding"),
+            &holding_id,
+        )?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
             .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
@@ -246,6 +298,7 @@ async fn browser_write(
     let headers = request.headers().clone();
     let result = async {
         let target = browser_target(&state, &headers, &slug)?;
+        actor_context(&headers)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
             .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
@@ -285,6 +338,12 @@ async fn holding_write(
     let headers = request.headers().clone();
     let result = async {
         let backend = state.holding_targets.get(&holding_id).ok_or_else(missing)?;
+        actor_context(&headers)?;
+        require_scope_equals(
+            &headers,
+            header::HeaderName::from_static("x-erpx-context-holding"),
+            &holding_id,
+        )?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
             .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
@@ -327,6 +386,12 @@ async fn company_write(
             .get(&company_id)
             .or(state.default_company.as_ref())
             .ok_or_else(missing)?;
+        actor_context(&headers)?;
+        require_scope_equals(
+            &headers,
+            header::HeaderName::from_static("x-erpx-context-company"),
+            &company_id,
+        )?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
             .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
@@ -450,6 +515,8 @@ mod tests {
     const INVALID_BODY: &str = r#"{"error":{"code":"WORKFLOW_WAVE3_REQUEST_INVALID","message":"Use one bounded Customer Authority write request."}}"#;
     const NOT_FOUND_BODY: &str = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
     const ORIGIN_BODY: &str = r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the registered application origin."}}"#;
+    const UNAUTHENTICATED_BODY: &str = r#"{"error":{"code":"WORKFLOW_WAVE3_UNAUTHENTICATED","message":"Sign in with a current work context."}}"#;
+    const TENANT_MISMATCH_BODY: &str = r#"{"error":{"code":"WORKFLOW_WAVE3_TENANT_MISMATCH","message":"The command belongs to another Company."}}"#;
     const COMMAND: &str = r#"{"kind":"wf_command_receipt","values":[1],"now":1}"#;
 
     #[test]
@@ -577,7 +644,11 @@ mod tests {
         let mut builder = Request::builder()
             .method("POST")
             .header("host", "acme.example.test")
-            .header("content-type", "application/json");
+            .header("content-type", "application/json")
+            .header("x-erpx-context-user", "user-1")
+            .header("x-erpx-context-assignment", "assignment-1")
+            .header("x-erpx-context-company", "company-1")
+            .header("x-erpx-context-holding", "holding-1");
         if let Some(origin) = origin {
             builder = builder.header("origin", origin);
         }
@@ -901,6 +972,123 @@ mod tests {
             ]
         );
         assert_eq!(*backend.statements.lock().unwrap(), 0);
+    }
+
+    fn bare_request(origin: Option<&str>, key: Option<&str>, body: &str) -> Request {
+        let mut builder = Request::builder()
+            .method("POST")
+            .header("host", "acme.example.test")
+            .header("content-type", "application/json");
+        if let Some(origin) = origin {
+            builder = builder.header("origin", origin);
+        }
+        if let Some(key) = key {
+            builder = builder.header("idempotency-key", key);
+        }
+        builder.body(Body::from(body.to_owned())).unwrap()
+    }
+
+    #[tokio::test]
+    async fn browser_and_company_writes_require_actor_context() {
+        let backend = Arc::new(ExecutingBackend::new());
+        let state = executing_browser_state(backend.clone());
+        let response = browser_write(
+            State(state),
+            Path("acme".into()),
+            bare_request(
+                Some("https://acme.example.test"),
+                Some("workflow-key-0001"),
+                COMMAND,
+            ),
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::UNAUTHORIZED, UNAUTHENTICATED_BODY.to_owned())
+        );
+        assert!(backend.seen.lock().unwrap().is_empty());
+        let company = Arc::new(AppState {
+            targets: BTreeMap::new(),
+            holding_targets: BTreeMap::new(),
+            company_targets: BTreeMap::from([(
+                "company-1".to_owned(),
+                backend.clone() as Arc<dyn WorkflowWave3Backend>,
+            )]),
+            execute_targets: BTreeMap::new(),
+            default_company: None,
+            default_execute: None,
+        });
+        let mut mismatched = bare_request(None, Some("workflow-key-0001"), COMMAND);
+        mismatched.headers_mut().insert(
+            "x-erpx-context-user",
+            header::HeaderValue::from_static("user-1"),
+        );
+        mismatched.headers_mut().insert(
+            "x-erpx-context-assignment",
+            header::HeaderValue::from_static("assignment-1"),
+        );
+        mismatched.headers_mut().insert(
+            "x-erpx-context-company",
+            header::HeaderValue::from_static("company-2"),
+        );
+        let response = company_write(State(company), Path("company-1".into()), mismatched).await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::FORBIDDEN, TENANT_MISMATCH_BODY.to_owned())
+        );
+        assert!(backend.seen.lock().unwrap().is_empty());
+    }
+
+    struct ExecuteFake {
+        seen: Arc<std::sync::Mutex<usize>>,
+    }
+
+    impl WorkflowWave3ExecuteBackend for ExecuteFake {
+        fn execute<'a>(
+            &'a self,
+            _kind: &'a str,
+            _values: &[Value],
+            _now: i64,
+            _key: &'a str,
+        ) -> WorkflowWave3ExecuteFuture<'a> {
+            *self.seen.lock().unwrap() += 1;
+            Box::pin(async move { Ok(serde_json::json!({"ok": true})) })
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_write_requires_actor_context_and_holding_scope() {
+        let seen = Arc::new(std::sync::Mutex::new(0usize));
+        let state = Arc::new(AppState {
+            targets: BTreeMap::new(),
+            holding_targets: BTreeMap::new(),
+            company_targets: BTreeMap::new(),
+            execute_targets: BTreeMap::from([(
+                "holding-1".to_owned(),
+                Arc::new(ExecuteFake { seen: seen.clone() }) as Arc<dyn WorkflowWave3ExecuteBackend>,
+            )]),
+            default_company: None,
+            default_execute: None,
+        });
+        let response = execute_write(
+            State(state.clone()),
+            Path("holding-1".into()),
+            bare_request(None, Some("workflow-key-0001"), COMMAND),
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::UNAUTHORIZED, UNAUTHENTICATED_BODY.to_owned())
+        );
+        assert_eq!(*seen.lock().unwrap(), 0);
+        let response = execute_write(
+            State(state),
+            Path("holding-1".into()),
+            request(None, Some("workflow-key-0001"), COMMAND),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(*seen.lock().unwrap(), 1);
     }
 
     #[tokio::test]

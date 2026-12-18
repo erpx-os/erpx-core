@@ -932,30 +932,24 @@ fn render(sql: &str) -> String {
 fn bind(
     query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
     value: Value,
-) -> sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments> {
+) -> Result<sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>, Error> {
+    use crate::adapters::native_command::{ExactArray, ExactNumber, exact_array, exact_number};
     match value {
-        Value::Null => query.bind(Option::<&str>::None),
-        Value::Bool(flag) => query.bind(flag),
-        Value::Number(number) => match number.as_i64() {
-            Some(integer) => query.bind(integer),
-            None => query.bind(number.as_f64().unwrap_or(0.0)),
+        Value::Null => Ok(query.bind(Option::<&str>::None)),
+        Value::Bool(flag) => Ok(query.bind(flag)),
+        Value::Number(number) => match exact_number(&number) {
+            Ok(ExactNumber::Int(integer)) => Ok(query.bind(integer)),
+            Ok(ExactNumber::Float(float)) => Ok(query.bind(float)),
+            Err(error) => Err(error),
         },
-        Value::String(text) => query.bind(text),
-        Value::Array(items) => {
-            if items.iter().all(|item| matches!(item, Value::String(_))) {
-                let values: Vec<String> = items
-                    .into_iter()
-                    .map(|item| item.as_str().unwrap_or_default().to_owned())
-                    .collect();
-                query.bind(values)
-            } else if items.iter().all(|item| matches!(item, Value::Number(_))) {
-                let values: Vec<i64> = items.into_iter().filter_map(|item| item.as_i64()).collect();
-                query.bind(values)
-            } else {
-                query.bind(Value::Array(items).to_string())
-            }
-        }
-        Value::Object(_) => query.bind(value.to_string()),
+        Value::String(text) => Ok(query.bind(text)),
+        Value::Array(items) => match exact_array(&items) {
+            Ok(ExactArray::Texts(values)) => Ok(query.bind(values)),
+            Ok(ExactArray::Ints(values)) => Ok(query.bind(values)),
+            Ok(ExactArray::Floats(values)) => Ok(query.bind(values)),
+            Err(error) => Err(error),
+        },
+        Value::Object(_) => Ok(query.bind(value.to_string())),
     }
 }
 
@@ -971,7 +965,7 @@ async fn execute_statement(
     let (sql, values) = plan_rendered(&statement.kind, statement.values.clone())?;
     let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
     for value in &values {
-        query = bind(query, value.clone());
+        query = bind(query, value.clone())?;
     }
     Ok(query.execute(&mut *connection).await?.rows_affected())
 }
@@ -985,7 +979,10 @@ async fn clear_assertions(connection: &mut PgConnection, key: &str) {
     ) {
         let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
         for value in &values {
-            query = bind(query, value.clone());
+            match bind(query, value.clone()) {
+                Ok(bound) => query = bound,
+                Err(_) => return,
+            }
         }
         let _ = query.execute(&mut *connection).await;
     }
@@ -1069,7 +1066,7 @@ async fn read_existing_steps_json(
     )?;
     let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
     for value in &values {
-        query = bind(query, value.clone());
+        query = bind(query, value.clone())?;
     }
     match query.fetch_optional(&mut *connection).await? {
         Some(row) => Ok(Some(

@@ -36,7 +36,7 @@ use crate::adapters::approval_open_guards::ApprovalOpenGuardPort;
 use crate::adapters::native_workflow_assertion_conditions::assertion_condition;
 use crate::adapters::staff_approval::StaffApprovalStep;
 use crate::domain::read_fragments::fragment;
-use crate::domain::workflow_wave3::{WF_NATIVE_COMMAND_ASSERTIONS_3, WorkflowWave3Statement, plan};
+use crate::domain::workflow_wave3::{WorkflowWave3Statement, assertion_statement};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -165,19 +165,13 @@ fn optional(value: Option<&str>) -> Value {
     }
 }
 
-/// One `command_assertions` statement through the native planner.
 fn assertion(
     key: &str,
     step: &str,
     condition: &str,
     args: Vec<Value>,
 ) -> Result<WorkflowWave3Statement, BusinessError> {
-    let mut values = Vec::with_capacity(args.len() + 3);
-    values.push(text(key));
-    values.push(text(step));
-    values.extend(args);
-    values.push(text(condition));
-    plan(WF_NATIVE_COMMAND_ASSERTIONS_3, values)
+    assertion_statement(key, step, condition, args)
 }
 
 /// Retained `roleGuard` permission mapping.
