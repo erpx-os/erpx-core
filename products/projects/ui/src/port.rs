@@ -386,6 +386,75 @@ pub struct CreateProjectTaskReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectTaskDelegation {
+    pub id: String,
+    pub delegate_user_id: String,
+    pub expires_at: i64,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectTaskDetail {
+    pub task: ProjectTask,
+    pub permitted_actions: Vec<String>,
+    pub blocked_reason: Option<String>,
+    pub can_decide: bool,
+    pub has_start_approvers: bool,
+    pub has_completion_approvers: bool,
+    pub active_delegation: Option<ProjectTaskDelegation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviseProjectTask {
+    pub task_id: String,
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub assignee_user_id: String,
+    pub due_at: Option<String>,
+    pub expected_version: i64,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitionProjectTask {
+    pub task_id: String,
+    pub action: String,
+    pub expected_version: i64,
+    pub note: String,
+    pub from_state: String,
+    pub has_start_approvers: bool,
+    pub has_completion_approvers: bool,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DelegateProjectTask {
+    pub task_id: String,
+    pub delegate_user_id: String,
+    pub expires_at: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevokeProjectTaskDelegation {
+    pub task_id: String,
+    pub delegation_id: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectTaskReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffView {
     pub id: String,
     pub project_id: String,
@@ -1033,6 +1102,56 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
+    fn get_project_task<'a>(
+        &'a self,
+        _task_id: &'a str,
+    ) -> Fut<'a, Option<ProjectTaskDetail>> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "project task detail is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn revise_project_task<'a>(
+        &'a self,
+        _input: &'a ReviseProjectTask,
+    ) -> Fut<'a, ProjectTaskReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "project task revise is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn transition_project_task<'a>(
+        &'a self,
+        _input: &'a TransitionProjectTask,
+    ) -> Fut<'a, ProjectTaskReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "project task transition is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn delegate_project_task<'a>(
+        &'a self,
+        _input: &'a DelegateProjectTask,
+    ) -> Fut<'a, ProjectTaskReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "project task delegate is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn revoke_project_task_delegation<'a>(
+        &'a self,
+        _input: &'a RevokeProjectTaskDelegation,
+    ) -> Fut<'a, ProjectTaskReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "project task delegation revoke is unavailable".to_owned(),
+            ))
+        })
+    }
     fn list_handoffs<'a>(&'a self, _project_id: &'a str) -> Fut<'a, HandoffPage> {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
@@ -1499,7 +1618,9 @@ fn map_status(status: u16, body: &str) -> ProjectsError {
         403 => ProjectsError::Forbidden(message),
         404 if matches!(
             error_code(body).as_deref(),
-            Some("PROJECT_NOT_FOUND" | "PROJECT_MILESTONE_NOT_FOUND")
+            Some(
+                "PROJECT_NOT_FOUND" | "PROJECT_MILESTONE_NOT_FOUND" | "TASK_NOT_FOUND",
+            )
         ) =>
         {
             ProjectsError::NotFound
@@ -3208,6 +3329,402 @@ fn create_project_task_receipt_of(
     Ok(CreateProjectTaskReceipt { id, version, state })
 }
 
+pub fn transition_task_states(
+    action: &str,
+    from_state: &str,
+    has_start_approvers: bool,
+    has_completion_approvers: bool,
+) -> Option<Vec<&'static str>> {
+    if !matches!(
+        from_state,
+        "draft"
+            | "start_approval"
+            | "ready"
+            | "in_progress"
+            | "completion_approval"
+            | "rework"
+            | "completed"
+            | "cancelled"
+    ) {
+        return None;
+    }
+    let states = match action {
+        "submit" => {
+            if has_start_approvers {
+                vec!["start_approval"]
+            } else {
+                vec!["ready"]
+            }
+        }
+        "start" => vec!["in_progress"],
+        "save-progress" => {
+            if from_state == "rework" {
+                vec!["rework"]
+            } else {
+                vec!["in_progress"]
+            }
+        }
+        "complete" => {
+            if has_completion_approvers {
+                vec!["completion_approval"]
+            } else {
+                vec!["completed"]
+            }
+        }
+        "approve" => {
+            let mut out = vec!["ready", "completed"];
+            if !out.contains(&from_state) {
+                out.push(match from_state {
+                    "draft" => "draft",
+                    "start_approval" => "start_approval",
+                    "ready" => "ready",
+                    "in_progress" => "in_progress",
+                    "completion_approval" => "completion_approval",
+                    "rework" => "rework",
+                    _ => return None,
+                });
+            }
+            out
+        }
+        "reject" => {
+            if from_state == "start_approval" {
+                vec!["draft"]
+            } else {
+                vec!["rework"]
+            }
+        }
+        "cancel" => vec!["cancelled"],
+        _ => return None,
+    };
+    Some(states)
+}
+
+pub fn validate_revise_project_task(
+    input: &ReviseProjectTask,
+) -> Result<(), ProjectsError> {
+    if !bare_id(&input.task_id) || !bare_id(&input.project_id) {
+        return Err(ProjectsError::Invalid(
+            "Reload the project task and try again.".to_owned(),
+        ));
+    }
+    let title_len = js_trim(&input.title).chars().count();
+    if !(2..=200).contains(&title_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a title of 2 to 200 characters.".to_owned(),
+        ));
+    }
+    if js_trim(&input.description).chars().count() > 10_000 {
+        return Err(ProjectsError::Invalid(
+            "Review the task details.".to_owned(),
+        ));
+    }
+    if input.assignee_user_id.is_empty()
+        || input.assignee_user_id.chars().count() > 160
+        || input.assignee_user_id.chars().any(char::is_control)
+    {
+        return Err(ProjectsError::Invalid(
+            "Choose a current active staff member as the assignee.".to_owned(),
+        ));
+    }
+    if let Some(due_at) = &input.due_at {
+        if due_millis(due_at).is_none() {
+            return Err(ProjectsError::Invalid("Enter a valid due date.".to_owned()));
+        }
+    }
+    if input.expected_version < 1 {
+        return Err(ProjectsError::Invalid(
+            "Reload the project task and try again.".to_owned(),
+        ));
+    }
+    if !key_ok(&input.key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the project tasks and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_transition_project_task(
+    input: &TransitionProjectTask,
+) -> Result<(), ProjectsError> {
+    if !bare_id(&input.task_id) {
+        return Err(ProjectsError::Invalid(
+            "Reload the project task and try again.".to_owned(),
+        ));
+    }
+    if transition_task_states(
+        &input.action,
+        &input.from_state,
+        input.has_start_approvers,
+        input.has_completion_approvers,
+    )
+    .is_none()
+    {
+        return Err(ProjectsError::Invalid(
+            "Choose an action available for this task.".to_owned(),
+        ));
+    }
+    if input.expected_version < 1 {
+        return Err(ProjectsError::Invalid(
+            "Reload the project task and try again.".to_owned(),
+        ));
+    }
+    let note = js_trim(&input.note);
+    if note.chars().count() > 10_000 {
+        return Err(ProjectsError::Invalid(
+            "Use a shorter note.".to_owned(),
+        ));
+    }
+    if input.action == "cancel" && note.is_empty() {
+        return Err(ProjectsError::Invalid(
+            "Explain why the task is being cancelled.".to_owned(),
+        ));
+    }
+    if input.action == "complete" && input.has_completion_approvers && note.is_empty() {
+        return Err(ProjectsError::Invalid(
+            "Add a completion note for the reviewer.".to_owned(),
+        ));
+    }
+    if !key_ok(&input.key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the project tasks and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_delegate_project_task(
+    input: &DelegateProjectTask,
+) -> Result<(), ProjectsError> {
+    if !bare_id(&input.task_id) {
+        return Err(ProjectsError::Invalid(
+            "Reload the project task and try again.".to_owned(),
+        ));
+    }
+    if input.delegate_user_id.is_empty()
+        || input.delegate_user_id.chars().count() > 160
+        || input.delegate_user_id.chars().any(char::is_control)
+    {
+        return Err(ProjectsError::Invalid(
+            "Choose a current active staff member as the delegate.".to_owned(),
+        ));
+    }
+    if due_millis(&input.expires_at).is_none() {
+        return Err(ProjectsError::Invalid(
+            "Enter a valid delegation expiry.".to_owned(),
+        ));
+    }
+    let reason_len = js_trim(&input.reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a reason of 3 to 2000 characters.".to_owned(),
+        ));
+    }
+    if input.expected_version < 1 {
+        return Err(ProjectsError::Invalid(
+            "Reload the project task and try again.".to_owned(),
+        ));
+    }
+    if !key_ok(&input.key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the project tasks and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_revoke_project_task_delegation(
+    input: &RevokeProjectTaskDelegation,
+) -> Result<(), ProjectsError> {
+    if !bare_id(&input.task_id) || !bare_id(&input.delegation_id) {
+        return Err(ProjectsError::Invalid(
+            "Reload the project task and try again.".to_owned(),
+        ));
+    }
+    let reason_len = js_trim(&input.reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a reason of 3 to 2000 characters.".to_owned(),
+        ));
+    }
+    if input.expected_version < 1 {
+        return Err(ProjectsError::Invalid(
+            "Reload the project task and try again.".to_owned(),
+        ));
+    }
+    if !key_ok(&input.key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the project tasks and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn revise_project_task_body(input: &ReviseProjectTask) -> String {
+    let mut body = serde_json::json!({
+        "title": js_trim(&input.title),
+        "description": js_trim(&input.description),
+        "assigneeUserId": input.assignee_user_id,
+        "projectId": input.project_id,
+        "startApprovers": [],
+        "completionApprovers": [],
+        "expectedVersion": input.expected_version,
+        "reason": "",
+    });
+    body["dueAt"] = match &input.due_at {
+        Some(due_at) => serde_json::json!(due_at),
+        None => serde_json::Value::Null,
+    };
+    body.to_string()
+}
+
+fn transition_project_task_body(input: &TransitionProjectTask) -> String {
+    serde_json::json!({
+        "action": input.action,
+        "expectedVersion": input.expected_version,
+        "note": js_trim(&input.note),
+        "attachmentSetIds": [],
+    })
+    .to_string()
+}
+
+fn delegate_project_task_body(input: &DelegateProjectTask) -> String {
+    serde_json::json!({
+        "delegateUserId": input.delegate_user_id,
+        "expiresAt": input.expires_at,
+        "expectedVersion": input.expected_version,
+        "reason": js_trim(&input.reason),
+    })
+    .to_string()
+}
+
+fn revoke_project_task_delegation_body(
+    input: &RevokeProjectTaskDelegation,
+) -> String {
+    serde_json::json!({
+        "delegationId": input.delegation_id,
+        "expectedVersion": input.expected_version,
+        "reason": js_trim(&input.reason),
+    })
+    .to_string()
+}
+
+fn project_task_receipt_of(
+    data: &Value,
+    task_id: &str,
+    expected_version: i64,
+    states: &[&str],
+    kind: &str,
+) -> Result<ProjectTaskReceipt, ProjectsError> {
+    let id = req_nonempty(data, "id", kind)?;
+    let version = req_num(data, "version", kind)?;
+    let state = req_text(data, "state", kind)?;
+    if id != task_id
+        || version != expected_version + 1
+        || !states.iter().any(|seen| *seen == state)
+    {
+        return Err(malformed(kind));
+    }
+    Ok(ProjectTaskReceipt { id, version, state })
+}
+
+fn approver_json_nonempty(row: &Value, key: &str, kind: &str) -> Result<bool, ProjectsError> {
+    let raw = req_text(row, key, kind)?;
+    let parsed: Vec<Value> =
+        serde_json::from_str(&raw).map_err(|_| malformed(kind))?;
+    if parsed
+        .iter()
+        .any(|value| value.as_str().is_none_or(|found| found.is_empty()))
+    {
+        return Err(malformed(kind));
+    }
+    Ok(!parsed.is_empty())
+}
+
+fn project_task_detail_of(
+    data: &Value,
+    task_id: &str,
+) -> Result<ProjectTaskDetail, ProjectsError> {
+    let row = data.get("task").ok_or_else(|| malformed("project task"))?;
+    let task = project_task_of(row)?;
+    if task.id != task_id {
+        return Err(malformed("project task"));
+    }
+    let has_start_approvers =
+        approver_json_nonempty(row, "start_approvers_json", "project task")?;
+    let has_completion_approvers =
+        approver_json_nonempty(row, "completion_approvers_json", "project task")?;
+    let raw_actions = data
+        .get("permitted_actions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed("project task"))?;
+    let mut permitted_actions: Vec<String> = Vec::new();
+    for found in raw_actions {
+        let action = found
+            .as_str()
+            .filter(|value| {
+                matches!(
+                    *value,
+                    "edit"
+                        | "revise"
+                        | "cancel"
+                        | "delegate"
+                        | "start"
+                        | "save-progress"
+                        | "complete"
+                        | "submit"
+                        | "approve"
+                        | "reject"
+                )
+            })
+            .ok_or_else(|| malformed("project task"))?;
+        if permitted_actions.iter().any(|seen| seen == action) {
+            return Err(malformed("project task"));
+        }
+        permitted_actions.push(action.to_owned());
+    }
+    let blocked_reason = match data.get("blocked_reason") {
+        Some(Value::Null) => None,
+        Some(Value::String(found)) => Some(found.clone()),
+        _ => return Err(malformed("project task")),
+    };
+    let approval = data
+        .get("approval")
+        .ok_or_else(|| malformed("project task"))?;
+    let can_decide = approval
+        .get("can_decide")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| malformed("project task"))?;
+    let active_delegation = match data.get("delegation") {
+        Some(Value::Null) => None,
+        Some(found) => {
+            let id = req_nonempty(found, "id", "project task")?;
+            let delegate_user_id = req_nonempty(found, "delegate_user_id", "project task")?;
+            let expires_at = req_num(found, "expires_at", "project task")?;
+            let version = req_num(found, "version", "project task")?;
+            if expires_at < 0 || version < 1 {
+                return Err(malformed("project task"));
+            }
+            Some(ProjectTaskDelegation {
+                id,
+                delegate_user_id,
+                expires_at,
+                version,
+            })
+        }
+        None => return Err(malformed("project task")),
+    };
+    Ok(ProjectTaskDetail {
+        task,
+        permitted_actions,
+        blocked_reason,
+        can_decide,
+        has_start_approvers,
+        has_completion_approvers,
+        active_delegation,
+    })
+}
+
 pub fn handoff_next_state(action: &str) -> Option<&'static str> {
     match action {
         "prepare-handoff" => Some("handoff_pending"),
@@ -4837,6 +5354,137 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let reply = self.post_task(&url, &create_project_task_body(input), &input.key)?;
             let data = data_of(&reply.body)?;
             create_project_task_receipt_of(&data, input)
+        })
+    }
+
+    fn get_project_task<'a>(
+        &'a self,
+        task_id: &'a str,
+    ) -> Fut<'a, Option<ProjectTaskDetail>> {
+        Box::pin(async move {
+            if !bare_id(task_id) {
+                return Err(ProjectsError::Invalid(
+                    "task id is required".into(),
+                ));
+            }
+            let url = format!("{}/{}", self.staff_tasks_url(), escape(task_id));
+            let reply = match self.get_at(&url) {
+                Ok(found) => found,
+                Err(ProjectsError::NotFound) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(project_task_detail_of(&data, task_id)?))
+        })
+    }
+
+    fn revise_project_task<'a>(
+        &'a self,
+        input: &'a ReviseProjectTask,
+    ) -> Fut<'a, ProjectTaskReceipt> {
+        Box::pin(async move {
+            validate_revise_project_task(input)?;
+            let url = format!(
+                "{}/{}/revise",
+                self.staff_tasks_url(),
+                escape(&input.task_id)
+            );
+            let reply =
+                self.post_task(&url, &revise_project_task_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            project_task_receipt_of(
+                &data,
+                &input.task_id,
+                input.expected_version,
+                &["ready"],
+                "project task revise",
+            )
+        })
+    }
+
+    fn transition_project_task<'a>(
+        &'a self,
+        input: &'a TransitionProjectTask,
+    ) -> Fut<'a, ProjectTaskReceipt> {
+        Box::pin(async move {
+            validate_transition_project_task(input)?;
+            let states = transition_task_states(
+                &input.action,
+                &input.from_state,
+                input.has_start_approvers,
+                input.has_completion_approvers,
+            )
+            .ok_or_else(|| {
+                ProjectsError::Invalid("Choose an action available for this task.".to_owned())
+            })?;
+            let url = format!(
+                "{}/{}/transition",
+                self.staff_tasks_url(),
+                escape(&input.task_id)
+            );
+            let reply =
+                self.post_task(&url, &transition_project_task_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            let refs: Vec<&str> = states.iter().copied().collect();
+            project_task_receipt_of(
+                &data,
+                &input.task_id,
+                input.expected_version,
+                &refs,
+                "project task transition",
+            )
+        })
+    }
+
+    fn delegate_project_task<'a>(
+        &'a self,
+        input: &'a DelegateProjectTask,
+    ) -> Fut<'a, ProjectTaskReceipt> {
+        Box::pin(async move {
+            validate_delegate_project_task(input)?;
+            let url = format!(
+                "{}/{}/delegate",
+                self.staff_tasks_url(),
+                escape(&input.task_id)
+            );
+            let reply =
+                self.post_task(&url, &delegate_project_task_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            project_task_receipt_of(
+                &data,
+                &input.task_id,
+                input.expected_version,
+                &["delegated"],
+                "project task delegate",
+            )
+        })
+    }
+
+    fn revoke_project_task_delegation<'a>(
+        &'a self,
+        input: &'a RevokeProjectTaskDelegation,
+    ) -> Fut<'a, ProjectTaskReceipt> {
+        Box::pin(async move {
+            validate_revoke_project_task_delegation(input)?;
+            let url = format!(
+                "{}/{}/delegate/revoke/{}",
+                self.staff_tasks_url(),
+                escape(&input.task_id),
+                escape(&input.delegation_id)
+            );
+            let reply = self.post_task(
+                &url,
+                &revoke_project_task_delegation_body(input),
+                &input.key,
+            )?;
+            let data = data_of(&reply.body)?;
+            project_task_receipt_of(
+                &data,
+                &input.task_id,
+                input.expected_version,
+                &["revoked"],
+                "project task delegation revoke",
+            )
         })
     }
 
@@ -8147,5 +8795,253 @@ mod tests {
                 )
             );
         }
+    }
+
+    fn task_detail_body(permitted: &str, delegation: &str) -> String {
+        let task = project_task_json("task-1", "in_progress", "null", "\"project-1\"");
+        format!(
+            r#"{{"data":{{"task":{task},"approval":{{"state":"none","phase":null,"can_decide":false,"blocked_reason":null,"steps":[]}},"permitted_actions":{permitted},"blocked_reason":null,"delegation":{delegation},"delegation_history":[],"attachments":[]}},"context":{{}}}}"#
+        )
+    }
+
+    fn revise_task_w() -> ReviseProjectTask {
+        ReviseProjectTask {
+            task_id: "task-1".to_owned(),
+            project_id: "project-1".to_owned(),
+            title: "Pour slab level two".to_owned(),
+            description: "Site build".to_owned(),
+            assignee_user_id: "user-2".to_owned(),
+            due_at: Some("2026-01-20T00:00:00Z".to_owned()),
+            expected_version: 3,
+            key: "proj-task-revise-nonce1234-v3".to_owned(),
+        }
+    }
+
+    fn transition_task_w() -> TransitionProjectTask {
+        TransitionProjectTask {
+            task_id: "task-1".to_owned(),
+            action: "complete".to_owned(),
+            expected_version: 3,
+            note: "Done".to_owned(),
+            from_state: "in_progress".to_owned(),
+            has_start_approvers: false,
+            has_completion_approvers: false,
+            key: "proj-task-move-nonce1234-v3".to_owned(),
+        }
+    }
+
+    #[test]
+    fn get_project_task_parses_detail_and_approvers() {
+        let body = task_detail_body(
+            r#"["save-progress","complete"]"#,
+            r#"{"id":"delegation-1","delegate_user_id":"user-3","delegate_name":"Bee","expires_at":1769000000000,"reason":"Cover","version":2}"#,
+        );
+        let rec = mk_rec(200, &body);
+        let log = rec.log.clone();
+        let got = run(http(rec).get_project_task("task-1"))
+            .expect("detail")
+            .expect("some detail");
+        assert_eq!(got.task.id, "task-1");
+        assert_eq!(got.task.state, "in_progress");
+        assert_eq!(got.permitted_actions, vec!["save-progress", "complete"]);
+        assert!(!got.can_decide);
+        assert!(!got.has_start_approvers);
+        assert!(!got.has_completion_approvers);
+        let delegation = got.active_delegation.expect("active delegation");
+        assert_eq!(delegation.id, "delegation-1");
+        assert_eq!(delegation.delegate_user_id, "user-3");
+        assert_eq!(delegation.version, 2);
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["http://127.0.0.1:4100/api/v1/holdings/acme/staff-tasks/task-1"]
+        );
+        let reviewed = project_task_json("task-1", "draft", "null", "\"project-1\"")
+            .replace("\"[]\",\"completion_approvers_json\":\"[]\"", "\"[\\\"user-9\\\"]\",\"completion_approvers_json\":\"[]\"");
+        let body = format!(
+            r#"{{"data":{{"task":{reviewed},"approval":{{"state":"pending","phase":"start","can_decide":true,"blocked_reason":null,"steps":[]}},"permitted_actions":["approve","reject"],"blocked_reason":"Waiting","delegation":null,"delegation_history":[],"attachments":[]}}}}"#
+        );
+        let got = run(http(mk_rec(200, &body)).get_project_task("task-1"))
+            .expect("reviewed detail")
+            .expect("some detail");
+        assert!(got.has_start_approvers);
+        assert!(got.can_decide);
+        assert_eq!(got.blocked_reason.as_deref(), Some("Waiting"));
+    }
+
+    #[test]
+    fn get_project_task_missing_denied_and_malformed_never_fake() {
+        let missing = run(http(mk_rec(
+            404,
+            r#"{"error":{"code":"TASK_NOT_FOUND","message":"Task not found."}}"#,
+        ))
+        .get_project_task("task-1"))
+        .expect("missing reads as none");
+        assert!(missing.is_none());
+        let denied = run(http(mk_rec(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+        ))
+        .get_project_task("task-1"))
+        .expect_err("denied must fail");
+        assert_eq!(denied, ProjectsError::Forbidden("No access".to_owned()));
+        let idle = mk_rec(200, "{}");
+        let log = idle.log.clone();
+        assert!(run(http(idle).get_project_task("")).is_err());
+        assert!(log.lock().expect("log lock").is_empty());
+        for body in [
+            task_detail_body(r#"["explode"]"#, "null"),
+            task_detail_body(r#"["start","start"]"#, "null"),
+            task_detail_body(r#"["start"]"#, r#"{"id":"","delegate_user_id":"user-3","expires_at":1,"version":1}"#),
+            r#"{"data":{"task":{},"permitted_actions":[],"blocked_reason":null,"delegation":null}}"#.to_owned(),
+        ] {
+            let err = run(http(mk_rec(200, &body)).get_project_task("task-1"))
+                .expect_err("malformed detail must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Unavailable(
+                    "malformed project task row in projects response".to_owned()
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn revise_and_transition_post_and_read_receipts() {
+        let rec = mk_rec(200, r#"{"data":{"id":"task-1","state":"ready","version":4}}"#);
+        let log = rec.log.clone();
+        let got = run(http(rec).revise_project_task(&revise_task_w())).expect("revise receipt");
+        assert_eq!(got.state, "ready");
+        assert_eq!(got.version, 4);
+        let calls = log.lock().expect("log lock").clone();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("/staff-tasks/task-1/revise"), "{}", calls[0]);
+        assert!(calls[0].contains(r#""expectedVersion":3"#), "{}", calls[0]);
+        assert!(calls[0].contains(r#""projectId":"project-1""#), "{}", calls[0]);
+        assert_eq!(calls[0].matches("idempotency-key:").count(), 1, "{}", calls[0]);
+        let wrong_state = run(http(mk_rec(
+            200,
+            r#"{"data":{"id":"task-1","state":"in_progress","version":4}}"#,
+        ))
+        .revise_project_task(&revise_task_w()))
+        .expect_err("wrong revise state must fail");
+        assert!(matches!(wrong_state, ProjectsError::Unavailable(_)));
+        let rec = mk_rec(200, r#"{"data":{"id":"task-1","state":"completed","version":4}}"#);
+        let log = rec.log.clone();
+        let got = run(http(rec).transition_project_task(&transition_task_w()))
+            .expect("transition receipt");
+        assert_eq!(got.state, "completed");
+        let calls = log.lock().expect("log lock").clone();
+        assert!(calls[0].contains("/staff-tasks/task-1/transition"), "{}", calls[0]);
+        assert!(calls[0].contains(r#""action":"complete""#), "{}", calls[0]);
+        assert!(calls[0].contains(r#""attachmentSetIds":[]"#), "{}", calls[0]);
+        let mut reviewed = transition_task_w();
+        reviewed.has_completion_approvers = true;
+        let err = run(http(mk_rec(200, r#"{"data":{"id":"task-1","state":"completed","version":4}}"#)).transition_project_task(&reviewed))
+            .expect_err("reviewed completion must read completion_approval");
+        assert!(matches!(err, ProjectsError::Unavailable(_)));
+        let denied = run(http(mk_rec(
+            403,
+            r#"{"error":{"code":"TASK_ACTION_UNAVAILABLE","message":"Unavailable"}}"#,
+        ))
+        .transition_project_task(&transition_task_w()))
+        .expect_err("denied transition must fail");
+        assert_eq!(denied, ProjectsError::Forbidden("Unavailable".to_owned()));
+        let conflict = run(http(mk_rec(
+            409,
+            r#"{"error":{"code":"TASK_VERSION_CHANGED","message":"Changed"}}"#,
+        ))
+        .transition_project_task(&transition_task_w()))
+        .expect_err("conflict transition must fail");
+        assert_eq!(conflict, ProjectsError::Conflict("Changed".to_owned()));
+    }
+
+    #[test]
+    fn task_commands_validate_before_any_request() {
+        let mut bad_revise = revise_task_w();
+        bad_revise.title = "x".to_owned();
+        let mut bad_move = transition_task_w();
+        bad_move.action = "explode".to_owned();
+        let mut cancel_no_note = transition_task_w();
+        cancel_no_note.action = "cancel".to_owned();
+        cancel_no_note.note = String::new();
+        let mut complete_no_note = transition_task_w();
+        complete_no_note.has_completion_approvers = true;
+        complete_no_note.note = "  ".to_owned();
+        let delegate = DelegateProjectTask {
+            task_id: "task-1".to_owned(),
+            delegate_user_id: "user-3".to_owned(),
+            expires_at: "soon".to_owned(),
+            expected_version: 3,
+            reason: "Cover leave".to_owned(),
+            key: "proj-task-delegate-nonce1234-v3".to_owned(),
+        };
+        let revoke = RevokeProjectTaskDelegation {
+            task_id: "task-1".to_owned(),
+            delegation_id: "delegation-1".to_owned(),
+            expected_version: 3,
+            reason: "x".to_owned(),
+            key: "proj-task-revoke-nonce1234-v3".to_owned(),
+        };
+        for check in 0..6 {
+            let idle = mk_rec(200, "{}");
+            let log = idle.log.clone();
+            let port = http(idle);
+            let failed = match check {
+                0 => run(port.revise_project_task(&bad_revise)).is_err(),
+                1 => run(port.transition_project_task(&bad_move)).is_err(),
+                2 => run(port.transition_project_task(&cancel_no_note)).is_err(),
+                3 => run(port.transition_project_task(&complete_no_note)).is_err(),
+                4 => run(port.delegate_project_task(&delegate)).is_err(),
+                _ => run(port.revoke_project_task_delegation(&revoke)).is_err(),
+            };
+            assert!(failed, "case {check} must fail");
+            assert!(log.lock().expect("log lock").is_empty(), "case {check}");
+        }
+    }
+
+    #[test]
+    fn delegate_and_revoke_post_and_read_receipts() {
+        let delegate = DelegateProjectTask {
+            task_id: "task-1".to_owned(),
+            delegate_user_id: "user-3".to_owned(),
+            expires_at: "2026-02-01T00:00:00Z".to_owned(),
+            expected_version: 3,
+            reason: "Cover leave".to_owned(),
+            key: "proj-task-delegate-nonce1234-v3".to_owned(),
+        };
+        let rec = mk_rec(200, r#"{"data":{"id":"task-1","state":"delegated","version":4}}"#);
+        let log = rec.log.clone();
+        let got = run(http(rec).delegate_project_task(&delegate)).expect("delegate receipt");
+        assert_eq!(got.state, "delegated");
+        let calls = log.lock().expect("log lock").clone();
+        assert!(calls[0].contains("/staff-tasks/task-1/delegate"), "{}", calls[0]);
+        assert!(calls[0].contains(r#""delegateUserId":"user-3""#), "{}", calls[0]);
+        let revoke = RevokeProjectTaskDelegation {
+            task_id: "task-1".to_owned(),
+            delegation_id: "delegation-1".to_owned(),
+            expected_version: 4,
+            reason: "Back from leave".to_owned(),
+            key: "proj-task-revoke-nonce1234-v4".to_owned(),
+        };
+        let rec = mk_rec(200, r#"{"data":{"id":"task-1","state":"revoked","version":5}}"#);
+        let log = rec.log.clone();
+        let got = run(http(rec).revoke_project_task_delegation(&revoke)).expect("revoke receipt");
+        assert_eq!(got.state, "revoked");
+        assert_eq!(got.version, 5);
+        let calls = log.lock().expect("log lock").clone();
+        assert!(
+            calls[0].contains("/staff-tasks/task-1/delegate/revoke/delegation-1"),
+            "{}",
+            calls[0]
+        );
+        assert!(calls[0].contains(r#""delegationId":"delegation-1""#), "{}", calls[0]);
+        let denied = run(http(mk_rec(
+            403,
+            r#"{"error":{"code":"TASK_DELEGATION_REQUIRED","message":"No access"}}"#,
+        ))
+        .delegate_project_task(&delegate))
+        .expect_err("denied delegate must fail");
+        assert_eq!(denied, ProjectsError::Forbidden("No access".to_owned()));
     }
 }

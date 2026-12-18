@@ -6,14 +6,15 @@ use crate::port::{
     AssignTask, AttachmentLink, AttachmentLinkStatus, AttachmentSet, AttachmentSetPage,
     BindAttachment, CompleteAttachmentUpload, CostAllocation, CostAllocationPage, CostSource,
     CostSourcePage, CreateAttachmentSet, CreateCost, CreateMilestone, CreateProjectTask,
-    DecideCost, DecideHandoff, DecideWorkLog, GraphActual, GraphPackage, GraphTask, HandoffPage,
-    HandoffView, LinkActual, MemberPage, Milestone, MilestonePage, MilestonePlacement,
-    PlacementPreview, PrepareHandoff, PrepareWorker, Project, ProjectGraph, ProjectMember,
-    ProjectPage, ProjectTask, ProjectTaskPage, ProjectsError, ProjectsPort, ReserveAttachmentFile,
-    ReserveReceipt, ReviseMilestone, SaveProject, SaveWorkLog, TransitionMilestone, UnassignTask,
-    UploadStatus, Wbs, WorkLog, WorkLogPage, WorkerAccount, WorkerAccountsPage, WorkerPeoplePage,
-    WorkerPersonOption, WorkerPlacement, WorkerProfile, WorkerSelection, WorkerStartupView,
-    amount_minor_of, js_trim,
+    DecideCost, DecideHandoff, DecideWorkLog, DelegateProjectTask, GraphActual, GraphPackage,
+    GraphTask, HandoffPage, HandoffView, LinkActual, MemberPage, Milestone, MilestonePage,
+    MilestonePlacement, PlacementPreview, PrepareHandoff, PrepareWorker, Project, ProjectGraph,
+    ProjectMember, ProjectPage, ProjectTask, ProjectTaskDetail, ProjectTaskPage, ProjectsError,
+    ProjectsPort, ReserveAttachmentFile, ReserveReceipt, ReviseMilestone, ReviseProjectTask,
+    RevokeProjectTaskDelegation, SaveProject, SaveWorkLog, TransitionMilestone,
+    TransitionProjectTask, UnassignTask, UploadStatus, Wbs, WorkLog, WorkLogPage, WorkerAccount,
+    WorkerAccountsPage, WorkerPeoplePage, WorkerPersonOption, WorkerPlacement, WorkerProfile,
+    WorkerSelection, WorkerStartupView, amount_minor_of, js_trim,
 };
 
 const CSS: &str = include_str!("projects.css");
@@ -858,6 +859,240 @@ pub fn create_project_task_draft(
         description: description.to_owned(),
         assignee_user_id: assignee_user_id.to_owned(),
         due_at,
+        key: key.to_owned(),
+    })
+}
+
+pub fn project_task_detail_row(detail: &ProjectTaskDetail) -> Row {
+    let due = detail.task.due_at.map(day_text).unwrap_or_default();
+    Row {
+        id: detail.task.id.clone(),
+        title: detail.task.title.clone(),
+        sub: join_bits(&[
+            project_task_state_label(&detail.task.state),
+            &detail.task.assignee_user_id,
+            &due,
+        ]),
+    }
+}
+
+pub fn task_transition_actions(detail: &ProjectTaskDetail) -> Vec<&'static str> {
+    const ORDER: [&str; 7] = [
+        "submit", "start", "save-progress", "complete", "approve", "reject", "cancel",
+    ];
+    let mut out = Vec::new();
+    for action in ORDER {
+        if detail.permitted_actions.iter().any(|seen| seen == action) {
+            out.push(match action {
+                "submit" => "submit",
+                "start" => "start",
+                "save-progress" => "save-progress",
+                "complete" => "complete",
+                "approve" => "approve",
+                "reject" => "reject",
+                _ => "cancel",
+            });
+        }
+    }
+    out
+}
+
+pub fn task_can_revise(detail: &ProjectTaskDetail) -> bool {
+    (detail.permitted_actions.iter().any(|seen| seen == "edit")
+        || detail.permitted_actions.iter().any(|seen| seen == "revise"))
+        && !detail.has_start_approvers
+        && !detail.has_completion_approvers
+}
+
+pub fn task_can_delegate(detail: &ProjectTaskDetail) -> bool {
+    detail.permitted_actions.iter().any(|seen| seen == "delegate")
+        && detail.active_delegation.is_none()
+}
+
+pub fn task_action_label(action: &str) -> &'static str {
+    match action {
+        "submit" => "Submit",
+        "start" => "Start",
+        "save-progress" => "Save progress",
+        "complete" => "Complete",
+        "approve" => "Approve",
+        "reject" => "Reject",
+        "cancel" => "Cancel",
+        _ => "Task action",
+    }
+}
+
+fn task_key_ok(key: &str) -> bool {
+    (8..=180).contains(&key.chars().count())
+        && !key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
+}
+
+pub fn revise_task_key(nonce: &str, expected_version: i64) -> String {
+    format!("proj-task-revise-{nonce}-v{expected_version}")
+}
+
+pub fn transition_task_key(nonce: &str, expected_version: i64) -> String {
+    format!("proj-task-move-{nonce}-v{expected_version}")
+}
+
+pub fn delegate_task_key(nonce: &str, expected_version: i64) -> String {
+    format!("proj-task-delegate-{nonce}-v{expected_version}")
+}
+
+pub fn revoke_task_key(nonce: &str, expected_version: i64) -> String {
+    format!("proj-task-revoke-{nonce}-v{expected_version}")
+}
+
+pub fn revise_task_draft(
+    detail: &ProjectTaskDetail,
+    title: &str,
+    description: &str,
+    assignee_user_id: &str,
+    due_date: &str,
+    key: &str,
+) -> Result<ReviseProjectTask, String> {
+    if detail.task.version < 1 || detail.task.project_id.is_none() {
+        return Err("Reload the project task and try again.".to_owned());
+    }
+    if !task_can_revise(detail) {
+        return Err("This task cannot be revised from here.".to_owned());
+    }
+    let title_len = js_trim(title).chars().count();
+    if !(2..=200).contains(&title_len) {
+        return Err("Enter a title of 2 to 200 characters.".to_owned());
+    }
+    if js_trim(description).chars().count() > 10_000 {
+        return Err("Review the task details.".to_owned());
+    }
+    if assignee_user_id.is_empty()
+        || assignee_user_id.encode_utf16().count() > 200
+        || assignee_user_id.chars().any(char::is_control)
+    {
+        return Err("Choose an assignee from the project members.".to_owned());
+    }
+    let due_at = if js_trim(due_date).is_empty() {
+        None
+    } else {
+        Some(due_iso(js_trim(due_date)).ok_or_else(|| "Enter a valid due date.".to_owned())?)
+    };
+    if !task_key_ok(key) {
+        return Err("Reload the project tasks and try again.".to_owned());
+    }
+    Ok(ReviseProjectTask {
+        task_id: detail.task.id.clone(),
+        project_id: detail.task.project_id.clone().unwrap_or_default(),
+        title: title.to_owned(),
+        description: description.to_owned(),
+        assignee_user_id: assignee_user_id.to_owned(),
+        due_at,
+        expected_version: detail.task.version,
+        key: key.to_owned(),
+    })
+}
+
+pub fn transition_task_draft(
+    detail: &ProjectTaskDetail,
+    action: &str,
+    note: &str,
+    key: &str,
+) -> Result<TransitionProjectTask, String> {
+    if detail.task.version < 1 {
+        return Err("Reload the project task and try again.".to_owned());
+    }
+    if !task_transition_actions(detail).iter().any(|seen| *seen == action) {
+        return Err("Choose an action available for this task.".to_owned());
+    }
+    let note_len = js_trim(note).chars().count();
+    if note_len > 10_000 {
+        return Err("Use a shorter note.".to_owned());
+    }
+    if action == "cancel" && note_len == 0 {
+        return Err("Explain why the task is being cancelled.".to_owned());
+    }
+    if action == "complete" && detail.has_completion_approvers && note_len == 0 {
+        return Err("Add a completion note for the reviewer.".to_owned());
+    }
+    if !task_key_ok(key) {
+        return Err("Reload the project tasks and try again.".to_owned());
+    }
+    Ok(TransitionProjectTask {
+        task_id: detail.task.id.clone(),
+        action: action.to_owned(),
+        expected_version: detail.task.version,
+        note: note.to_owned(),
+        from_state: detail.task.state.clone(),
+        has_start_approvers: detail.has_start_approvers,
+        has_completion_approvers: detail.has_completion_approvers,
+        key: key.to_owned(),
+    })
+}
+
+pub fn delegate_task_draft(
+    detail: &ProjectTaskDetail,
+    delegate_user_id: &str,
+    expires_date: &str,
+    reason: &str,
+    key: &str,
+) -> Result<DelegateProjectTask, String> {
+    if detail.task.version < 1 {
+        return Err("Reload the project task and try again.".to_owned());
+    }
+    if !task_can_delegate(detail) {
+        return Err("This task cannot be delegated from here.".to_owned());
+    }
+    if delegate_user_id.is_empty()
+        || delegate_user_id.encode_utf16().count() > 200
+        || delegate_user_id.chars().any(char::is_control)
+    {
+        return Err("Choose a delegate from the project members.".to_owned());
+    }
+    let expires_at = due_iso(js_trim(expires_date))
+        .ok_or_else(|| "Enter a valid delegation expiry.".to_owned())?;
+    let reason_len = js_trim(reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err("Enter a reason of 3 to 2000 characters.".to_owned());
+    }
+    if !task_key_ok(key) {
+        return Err("Reload the project tasks and try again.".to_owned());
+    }
+    Ok(DelegateProjectTask {
+        task_id: detail.task.id.clone(),
+        delegate_user_id: delegate_user_id.to_owned(),
+        expires_at,
+        expected_version: detail.task.version,
+        reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
+pub fn revoke_task_draft(
+    detail: &ProjectTaskDetail,
+    reason: &str,
+    key: &str,
+) -> Result<RevokeProjectTaskDelegation, String> {
+    if detail.task.version < 1 {
+        return Err("Reload the project task and try again.".to_owned());
+    }
+    let Some(delegation) = &detail.active_delegation else {
+        return Err("This task has no active delegation to revoke.".to_owned());
+    };
+    if !detail.permitted_actions.iter().any(|seen| seen == "delegate") {
+        return Err("This delegation cannot be revoked from here.".to_owned());
+    }
+    let reason_len = js_trim(reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err("Enter a reason of 3 to 2000 characters.".to_owned());
+    }
+    if !task_key_ok(key) {
+        return Err("Reload the project tasks and try again.".to_owned());
+    }
+    Ok(RevokeProjectTaskDelegation {
+        task_id: detail.task.id.clone(),
+        delegation_id: delegation.id.clone(),
+        expected_version: detail.task.version,
+        reason: reason.to_owned(),
         key: key.to_owned(),
     })
 }
@@ -5008,6 +5243,672 @@ fn ProjectTaskCreate(
                         }
                     },
                     if submitting { "Creating…" } else { "Create task" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TaskTransitionPanel(
+    port: EditorPort,
+    detail: ProjectTaskDetail,
+    on_saved: Callback<()>,
+) -> Element {
+    TaskTransition(port.0, detail, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn TaskTransition(
+    port: Arc<dyn ProjectsPort>,
+    detail: ProjectTaskDetail,
+    on_saved: Callback<()>,
+) -> Element {
+    let actions = task_transition_actions(&detail);
+    let seed_action = actions.first().copied().unwrap_or_default().to_owned();
+    let mut chosen = use_signal(|| seed_action);
+    let mut note = use_signal(String::new);
+    let mut intent = use_signal(|| None::<TransitionProjectTask>);
+    let mut validation = use_signal(|| None::<String>);
+    let base = detail.clone();
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.transition_project_task(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let fields_blocked = submitting || held || receipt.is_some() || actions.is_empty();
+    let chosen_now = chosen.read().clone();
+    let note_now = note.read().clone();
+    let validation_now = validation.read().clone();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_detail = base.clone();
+    let draft_actions = actions.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Task actions",
+            h3 { class: "proj-h3", "Task actions" }
+            p { class: "proj-muted", "The server decides which actions your role can take on this task. Choose an action and add a note when the action needs one." }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Task updated" }
+                    p { class: "proj-muted", "Task {done.id} is now {done.state} (version {done.version}). Reload to review the task." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload project tasks"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload project tasks"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                span { class: "proj-label", "Action" }
+                div { class: "proj-tabs", role: "group", aria_label: "Task actions",
+                    for action in draft_actions.clone() {
+                        button {
+                            key: "{action}",
+                            class: if chosen_now == action { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if chosen_now == action { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| chosen.set(action.to_owned()),
+                            "{task_action_label(action)}"
+                        }
+                    }
+                }
+                label { class: "proj-label", r#for: "task-move-note-{detail.task.id}", "Note" }
+                textarea {
+                    id: "task-move-note-{detail.task.id}",
+                    class: "proj-input",
+                    value: "{note_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| note.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = transition_task_key(&nonce, draft_detail.task.version);
+                                match transition_task_draft(
+                                    &draft_detail,
+                                    &chosen.read().clone(),
+                                    &note.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => validation.set(Some(message)),
+                                }
+                            }
+                            None => validation.set(Some("Refresh the page and try again.".to_owned())),
+                        }
+                    },
+                    if submitting { "Saving…" } else { "Apply action" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TaskRevisePanel(
+    port: EditorPort,
+    detail: ProjectTaskDetail,
+    owner_id: Option<String>,
+    members: Vec<String>,
+    members_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    TaskRevise(port.0, detail, owner_id, members, members_ready, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn TaskRevise(
+    port: Arc<dyn ProjectsPort>,
+    detail: ProjectTaskDetail,
+    owner_id: Option<String>,
+    members: Vec<String>,
+    members_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    let options = owner_options(owner_id.as_deref(), &members);
+    let seed_assignee = options
+        .iter()
+        .find(|seen| **seen == detail.task.assignee_user_id)
+        .cloned()
+        .or_else(|| options.first().cloned())
+        .unwrap_or_default();
+    let seed_due = detail
+        .task
+        .due_at
+        .filter(|millis| *millis > 0)
+        .map(day_text)
+        .unwrap_or_default();
+    let mut title = use_signal(|| detail.task.title.clone());
+    let mut description = use_signal(|| detail.task.description.clone());
+    let mut due_date = use_signal(|| seed_due.clone());
+    let mut assignee = use_signal(|| seed_assignee.clone());
+    let mut intent = use_signal(|| None::<ReviseProjectTask>);
+    let mut validation = use_signal(|| None::<String>);
+    let base = detail.clone();
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.revise_project_task(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let title_now = title.read().clone();
+    let description_now = description.read().clone();
+    let due_now = due_date.read().clone();
+    let assignee_now = assignee.read().clone();
+    let validation_now = validation.read().clone();
+    let fields_blocked =
+        submitting || held || receipt.is_some() || !members_ready || options.is_empty();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_detail = base.clone();
+    let draft_options = options.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Revise task",
+            h3 { class: "proj-h3", "Revise task" }
+            p { class: "proj-muted", "Change the task title, details, assignee or due date. The server re-checks that you manage this task configuration." }
+            if !members_ready {
+                p { class: "proj-muted", role: "status", "Revising a task is available once the member list has loaded." }
+            }
+            if members_ready && options.is_empty() {
+                p { class: "proj-muted", role: "status", "No member can own this task yet. Add project members first." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Task revised" }
+                    p { class: "proj-muted", "Task {done.id} was revised ({done.state}, version {done.version}). Reload to review the task." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload project tasks"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload project tasks"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "task-revise-title-{detail.task.id}", "Title" }
+                input {
+                    id: "task-revise-title-{detail.task.id}",
+                    class: "proj-input",
+                    value: "{title_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| title.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "task-revise-desc-{detail.task.id}", "Description" }
+                textarea {
+                    id: "task-revise-desc-{detail.task.id}",
+                    class: "proj-input",
+                    value: "{description_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| description.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "task-revise-due-{detail.task.id}", "Due date (optional)" }
+                input {
+                    id: "task-revise-due-{detail.task.id}",
+                    r#type: "date",
+                    class: "proj-input",
+                    value: "{due_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| due_date.set(event.value()),
+                }
+                span { class: "proj-label", "Assignee" }
+                div { class: "proj-tabs", role: "group", aria_label: "Task assignees",
+                    for opt in options.clone() {
+                        button {
+                            key: "{opt}",
+                            class: if assignee_now == opt { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if assignee_now == opt { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| assignee.set(opt.to_owned()),
+                            "{opt}"
+                        }
+                    }
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        if !draft_options.iter().any(|seen| seen == &assignee.read().clone()) {
+                            validation.set(Some("Choose an assignee from the project members.".to_owned()));
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = revise_task_key(&nonce, draft_detail.task.version);
+                                match revise_task_draft(
+                                    &draft_detail,
+                                    &title.read().clone(),
+                                    &description.read().clone(),
+                                    &assignee.read().clone(),
+                                    &due_date.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => validation.set(Some(message)),
+                                }
+                            }
+                            None => validation.set(Some("Refresh the page and try again.".to_owned())),
+                        }
+                    },
+                    if submitting { "Saving…" } else { "Save revision" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TaskDelegatePanel(
+    port: EditorPort,
+    detail: ProjectTaskDetail,
+    members: Vec<String>,
+    members_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    TaskDelegate(port.0, detail, members, members_ready, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn TaskDelegate(
+    port: Arc<dyn ProjectsPort>,
+    detail: ProjectTaskDetail,
+    members: Vec<String>,
+    members_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    let delegate_options: Vec<String> = members
+        .iter()
+        .filter(|seen| **seen != detail.task.assignee_user_id && !seen.is_empty())
+        .cloned()
+        .collect();
+    let seed_delegate = delegate_options.first().cloned().unwrap_or_default();
+    let mut delegate = use_signal(|| seed_delegate.clone());
+    let mut expires_date = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<DelegateProjectTask>);
+    let mut revoke_intent = use_signal(|| None::<RevokeProjectTaskDelegation>);
+    let mut validation = use_signal(|| None::<String>);
+    let base = detail.clone();
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            if let Some(draft) = revoke_intent.read().clone() {
+                return p.revoke_project_task_delegation(&draft).await.map(Some);
+            }
+            match intent.read().clone() {
+                Some(draft) => p.delegate_project_task(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let held_any = intent.read().is_some() || revoke_intent.read().is_some();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), held_any) {
+        (Some(Ok(Some(done))), true) => (Some(done.clone()), None),
+        (Some(Err(error)), true) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = held_any && (*got_submit).is_none();
+    let delegate_now = delegate.read().clone();
+    let expires_now = expires_date.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let active = detail.active_delegation.clone();
+    let fields_blocked = submitting
+        || held_any
+        || receipt.is_some()
+        || !members_ready
+        || (active.is_none() && delegate_options.is_empty());
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        revoke_intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_detail = base.clone();
+    let draft_options = delegate_options.clone();
+    let submit_label = if submitting {
+        "Saving…"
+    } else if active.is_some() {
+        "Revoke delegation"
+    } else {
+        "Delegate task"
+    };
+    rsx! {
+        div { class: "proj-editor", aria_label: "Task delegation",
+            h3 { class: "proj-h3", "Task delegation" }
+            if let Some(delegation) = &active {
+                p { class: "proj-muted", "Delegated to {delegation.delegate_user_id} until {day_text(delegation.expires_at)}. The server re-checks that you manage this task." }
+            } else {
+                p { class: "proj-muted", "Temporarily hand this task to another project member. The server re-checks sign-in, your manage permission, and active staff for the delegate." }
+            }
+            if !members_ready {
+                p { class: "proj-muted", role: "status", "Delegation is available once the member list has loaded." }
+            }
+            if active.is_none() && members_ready && delegate_options.is_empty() {
+                p { class: "proj-muted", role: "status", "No other project member can take this task yet." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Delegation updated" }
+                    p { class: "proj-muted", "Task {done.id} delegation was saved ({done.state}, version {done.version}). Reload to review the task." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload project tasks"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload project tasks"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                if active.is_none() {
+                    span { class: "proj-label", "Delegate" }
+                    div { class: "proj-tabs", role: "group", aria_label: "Task delegates",
+                        for opt in delegate_options.clone() {
+                            button {
+                                key: "{opt}",
+                                class: if delegate_now == opt { "proj-tab proj-tab-active" } else { "proj-tab" },
+                                aria_pressed: if delegate_now == opt { "true" } else { "false" },
+                                disabled: fields_blocked,
+                                onclick: move |_| delegate.set(opt.to_owned()),
+                                "{opt}"
+                            }
+                        }
+                    }
+                    label { class: "proj-label", r#for: "task-delegate-expires-{detail.task.id}", "Delegation expiry" }
+                    input {
+                        id: "task-delegate-expires-{detail.task.id}",
+                        r#type: "date",
+                        class: "proj-input",
+                        value: "{expires_now}",
+                        disabled: fields_blocked,
+                        oninput: move |event| expires_date.set(event.value()),
+                    }
+                }
+                label { class: "proj-label", r#for: "task-delegate-reason-{detail.task.id}", "Reason" }
+                textarea {
+                    id: "task-delegate-reason-{detail.task.id}",
+                    class: "proj-input",
+                    value: "{reason_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| reason.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() || revoke_intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                if draft_detail.active_delegation.is_some() {
+                                    let key = revoke_task_key(&nonce, draft_detail.task.version);
+                                    match revoke_task_draft(
+                                        &draft_detail,
+                                        &reason.read().clone(),
+                                        &key,
+                                    ) {
+                                        Ok(draft) => {
+                                            validation.set(None);
+                                            revoke_intent.set(Some(draft));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                        Err(message) => validation.set(Some(message)),
+                                    }
+                                } else {
+                                    if !draft_options.iter().any(|seen| seen == &delegate.read().clone()) {
+                                        validation.set(Some("Choose a delegate from the project members.".to_owned()));
+                                        return;
+                                    }
+                                    let key = delegate_task_key(&nonce, draft_detail.task.version);
+                                    match delegate_task_draft(
+                                        &draft_detail,
+                                        &delegate.read().clone(),
+                                        &expires_date.read().clone(),
+                                        &reason.read().clone(),
+                                        &key,
+                                    ) {
+                                        Ok(draft) => {
+                                            validation.set(None);
+                                            intent.set(Some(draft));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                        Err(message) => validation.set(Some(message)),
+                                    }
+                                }
+                            }
+                            None => validation.set(Some("Refresh the page and try again.".to_owned())),
+                        }
+                    },
+                    "{submit_label}"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TaskRecordPanel(
+    port: EditorPort,
+    project_id: String,
+    task: ProjectTask,
+    owner_id: Option<String>,
+    members: Vec<String>,
+    members_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    TaskRecord(port.0, project_id, task, owner_id, members, members_ready, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn TaskRecord(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    task: ProjectTask,
+    owner_id: Option<String>,
+    members: Vec<String>,
+    members_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    let load_port = port.clone();
+    let want_id = task.id.clone();
+    let want_project = project_id.clone();
+    let detail = use_resource(move || {
+        let p = load_port.clone();
+        let want_id = want_id.clone();
+        async move {
+            if want_id.is_empty() {
+                Err(ProjectsError::Invalid("task id is required".into()))
+            } else {
+                p.get_project_task(&want_id).await
+            }
+        }
+    });
+    let got = detail.read();
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut d = detail;
+        d.restart();
+    });
+    let waiting = (*got).is_none();
+    let detail_value = match (*got).as_ref() {
+        Some(Ok(Some(found))) if found.task.project_id.as_deref() == Some(want_project.as_str()) => {
+            Some(found.clone())
+        }
+        _ => None,
+    };
+    let missing = matches!((*got).as_ref(), Some(Ok(None)))
+        || matches!((*got).as_ref(), Some(Ok(Some(found))) if found.task.project_id.as_deref() != Some(want_project.as_str()));
+    let load_error = match (*got).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    rsx! {
+        div {
+            if waiting {
+                p { class: "proj-muted", "Loading task…" }
+            }
+            if let Some(error) = &load_error {
+                {fail_block(error, retry_detail)}
+            }
+            if missing {
+                {not_found("Task not found")}
+            }
+            if let Some(found) = &detail_value {
+                div { key: "task-detail-{found.task.id}-v{found.task.version}-{found.task.state}",
+                    {project_task_detail(&found.task)}
+                    if let Some(blocked) = &found.blocked_reason {
+                        p { class: "proj-muted", role: "status", "Blocked: {blocked}" }
+                    }
+                    if let Some(delegation) = &found.active_delegation {
+                        p { class: "proj-muted", role: "status", "Delegated to {delegation.delegate_user_id} until {day_text(delegation.expires_at)}." }
+                    }
+                    if !task_transition_actions(found).is_empty() {
+                        TaskTransitionPanel {
+                            key: "task-move-{found.task.id}-v{found.task.version}",
+                            port: EditorPort(port.clone()),
+                            detail: found.clone(),
+                            on_saved,
+                        }
+                    }
+                    if task_can_revise(found) {
+                        TaskRevisePanel {
+                            key: "task-revise-{found.task.id}-v{found.task.version}",
+                            port: EditorPort(port.clone()),
+                            detail: found.clone(),
+                            owner_id: owner_id.clone(),
+                            members: members.clone(),
+                            members_ready,
+                            on_saved,
+                        }
+                    }
+                    if task_can_delegate(found)
+                        || (found.active_delegation.is_some()
+                            && found.permitted_actions.iter().any(|seen| seen == "delegate"))
+                    {
+                        TaskDelegatePanel {
+                            key: "task-delegate-{found.task.id}-v{found.task.version}",
+                            port: EditorPort(port.clone()),
+                            detail: found.clone(),
+                            members: members.clone(),
+                            members_ready,
+                            on_saved,
+                        }
+                    }
                 }
             }
         }
@@ -9415,8 +10316,15 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                     h2 { class: "proj-h2", "Task {id}" }
                     match &picked_task {
                         Some(task) => rsx! {
-                            div { key: "task-{task.id}-v{task.version}-{task.state}",
-                                {project_task_detail(task)}
+                            TaskRecordPanel {
+                                key: "task-{task.id}-v{task.version}-{task.state}",
+                                port: EditorPort(port.clone()),
+                                project_id: project_id.clone(),
+                                task: task.clone(),
+                                owner_id: owner_id.clone(),
+                                members: roster_ids.clone(),
+                                members_ready: roster_ready,
+                                on_saved: reload_tasks,
                             }
                         },
                         None => not_found("Task not found"),
@@ -11835,5 +12743,158 @@ mod tests {
             .expect_err("long description"),
             "Review the task details."
         );
+    }
+
+    fn task_detail(sample_permitted: &[&str]) -> ProjectTaskDetail {
+        ProjectTaskDetail {
+            task: ProjectTask {
+                id: "task-1".to_owned(),
+                title: "Pour slab".to_owned(),
+                description: "Site build".to_owned(),
+                creator_user_id: "user-1".to_owned(),
+                assignee_user_id: "user-2".to_owned(),
+                due_at: None,
+                project_id: Some("project-1".to_owned()),
+                state: "in_progress".to_owned(),
+                version: 3,
+                created_at: 1,
+                updated_at: 1,
+            },
+            permitted_actions: sample_permitted.iter().map(|seen| seen.to_string()).collect(),
+            blocked_reason: None,
+            can_decide: false,
+            has_start_approvers: false,
+            has_completion_approvers: false,
+            active_delegation: None,
+        }
+    }
+
+    #[test]
+    fn task_detail_actions_follow_server_permitted_only() {
+        let detail = task_detail(&["reject", "complete", "edit", "delegate"]);
+        assert_eq!(task_transition_actions(&detail), vec!["complete", "reject"]);
+        assert!(task_can_revise(&detail));
+        assert!(task_can_delegate(&detail));
+        assert_eq!(task_action_label("save-progress"), "Save progress");
+        assert_eq!(task_action_label("explode"), "Task action");
+        let reviewed = ProjectTaskDetail {
+            has_completion_approvers: true,
+            ..task_detail(&["approve", "edit"])
+        };
+        assert_eq!(task_transition_actions(&reviewed), vec!["approve"]);
+        assert!(!task_can_revise(&reviewed));
+        let delegated = ProjectTaskDetail {
+            active_delegation: Some(crate::port::ProjectTaskDelegation {
+                id: "delegation-1".to_owned(),
+                delegate_user_id: "user-3".to_owned(),
+                expires_at: 1_769_000_000_000,
+                version: 2,
+            }),
+            ..task_detail(&["delegate"])
+        };
+        assert!(!task_can_delegate(&delegated));
+        let row = project_task_detail_row(&detail);
+        assert_eq!(row.id, "task-1");
+        assert_eq!(row.title, "Pour slab");
+    }
+
+    #[test]
+    fn task_drafts_validate_against_detail() {
+        let detail = task_detail(&["edit", "complete", "cancel", "delegate"]);
+        let revise = revise_task_draft(
+            &detail,
+            "Pour slab level two",
+            "Site build",
+            "user-2",
+            "2026-02-01",
+            &revise_task_key("nonce1234", 3),
+        )
+        .expect("revise draft");
+        assert_eq!(revise.task_id, "task-1");
+        assert_eq!(revise.project_id, "project-1");
+        assert_eq!(revise.expected_version, 3);
+        assert!(revise.due_at.expect("due").contains("2026-02-01"));
+        assert_eq!(
+            revise_task_draft(&detail, "x", "", "user-2", "", "proj-task-revise-nonce1234-v3")
+                .expect_err("short title"),
+            "Enter a title of 2 to 200 characters."
+        );
+        let move_draft = transition_task_draft(
+            &detail,
+            "complete",
+            "",
+            &transition_task_key("nonce1234", 3),
+        )
+        .expect("complete draft");
+        assert_eq!(move_draft.from_state, "in_progress");
+        assert_eq!(
+            transition_task_draft(&detail, "start", "", "proj-task-move-nonce1234-v3")
+                .expect_err("unpermitted action"),
+            "Choose an action available for this task."
+        );
+        assert_eq!(
+            transition_task_draft(&detail, "cancel", "  ", "proj-task-move-nonce1234-v3")
+                .expect_err("cancel needs note"),
+            "Explain why the task is being cancelled."
+        );
+        let reviewed = ProjectTaskDetail {
+            has_completion_approvers: true,
+            ..task_detail(&["complete"])
+        };
+        assert_eq!(
+            transition_task_draft(&reviewed, "complete", "", "proj-task-move-nonce1234-v3")
+                .expect_err("completion note required"),
+            "Add a completion note for the reviewer."
+        );
+        assert_eq!(
+            revise_task_draft(
+                &reviewed,
+                "Pour slab level two",
+                "",
+                "user-2",
+                "",
+                "proj-task-revise-nonce1234-v3",
+            )
+            .expect_err("reviewed task not revisable here"),
+            "This task cannot be revised from here."
+        );
+        let delegate = delegate_task_draft(
+            &detail,
+            "user-3",
+            "2026-03-01",
+            "Cover leave",
+            &delegate_task_key("nonce1234", 3),
+        )
+        .expect("delegate draft");
+        assert_eq!(delegate.delegate_user_id, "user-3");
+        assert!(delegate.expires_at.contains("2026-03-01"));
+        assert_eq!(
+            delegate_task_draft(&detail, "user-3", "2026-03-01", "x", "proj-task-delegate-nonce1234-v3")
+                .expect_err("short reason"),
+            "Enter a reason of 3 to 2000 characters."
+        );
+        assert_eq!(
+            revoke_task_draft(&detail, "Back from leave", "proj-task-revoke-nonce1234-v3")
+                .expect_err("no active delegation"),
+            "This task has no active delegation to revoke."
+        );
+        let delegated = ProjectTaskDetail {
+            active_delegation: Some(crate::port::ProjectTaskDelegation {
+                id: "delegation-1".to_owned(),
+                delegate_user_id: "user-3".to_owned(),
+                expires_at: 1_769_000_000_000,
+                version: 2,
+            }),
+            ..task_detail(&["delegate"])
+        };
+        let revoke = revoke_task_draft(
+            &delegated,
+            "Back from leave",
+            &revoke_task_key("nonce1234", 3),
+        )
+        .expect("revoke draft");
+        assert_eq!(revoke.delegation_id, "delegation-1");
+        assert_eq!(revise_task_key("nonce1234", 3), "proj-task-revise-nonce1234-v3");
+        assert_eq!(transition_task_key("nonce1234", 3), "proj-task-move-nonce1234-v3");
     }
 }
