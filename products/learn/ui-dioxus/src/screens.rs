@@ -7,7 +7,8 @@ use crate::port::{
     AssignmentRequest, BenefitConsumption, BenefitReceipt, CAP_ASSIGNMENTS, CAP_CERTIFICATES,
     CAP_COURSES, CAP_LEARNER_REF, CAP_RESULTS, CertificateRevocation, Course, CourseAction,
     CourseChange, CoursePage, CourseRequest, DocumentLink, DocumentPage, EligibilityCertificate,
-    EligibilityFacts, EligibilityQuery, ExecutiveMetricKind, ExecutiveMetricQuery, LearnError,
+    EligibilityFacts, EligibilityQuery, EvidenceCursor, EvidenceQuery, EvidenceRow,
+    EvidenceSearchQuery, ExecutiveMetricKind, ExecutiveMetricQuery, LearnError,
     LearnPort, MetricBreakdown, MetricPage, Person, PurchaseControls, PurchasePurpose,
     WorkerAccount, WorkerOutcome, WorkerPersonOption, WorkerPlacementRequest, WorkerPrepare,
     WorkerPreview, WorkerProfile, WorkerSelection, WorkerView, WorkspaceAccess, purchased,
@@ -952,6 +953,61 @@ pub fn metric_allowed(kind: ExecutiveMetricKind, controls: Option<&PurchaseContr
     }
 }
 
+pub fn metric_breakdowns_for(kind: ExecutiveMetricKind) -> Vec<MetricBreakdown> {
+    match kind {
+        ExecutiveMetricKind::Completions => vec![
+            MetricBreakdown::Default,
+            MetricBreakdown::Month,
+            MetricBreakdown::Branch,
+            MetricBreakdown::Department,
+        ],
+        ExecutiveMetricKind::OverdueRequired => vec![
+            MetricBreakdown::Default,
+            MetricBreakdown::Status,
+            MetricBreakdown::Branch,
+            MetricBreakdown::Department,
+        ],
+    }
+}
+
+pub fn breakdown_label(breakdown: MetricBreakdown) -> &'static str {
+    match breakdown {
+        MetricBreakdown::Default => "Overall",
+        MetricBreakdown::Month => "Month",
+        MetricBreakdown::Branch => "Branch",
+        MetricBreakdown::Department => "Department",
+        MetricBreakdown::Status => "Status",
+    }
+}
+
+pub fn effective_breakdown(kind: ExecutiveMetricKind, pick: MetricBreakdown) -> MetricBreakdown {
+    let allowed = metric_breakdowns_for(kind);
+    if allowed.contains(&pick) {
+        pick
+    } else {
+        allowed.first().copied().unwrap_or(MetricBreakdown::Default)
+    }
+}
+
+pub fn metric_title(kind: ExecutiveMetricKind, breakdown: MetricBreakdown) -> String {
+    match kind {
+        ExecutiveMetricKind::Completions => match breakdown {
+            MetricBreakdown::Month => "Completions by month".to_owned(),
+            MetricBreakdown::Branch => "Completions by branch".to_owned(),
+            MetricBreakdown::Department => "Completions by department".to_owned(),
+            MetricBreakdown::Default | MetricBreakdown::Status => "Completions".to_owned(),
+        },
+        ExecutiveMetricKind::OverdueRequired => match breakdown {
+            MetricBreakdown::Status => "Overdue required learning by status".to_owned(),
+            MetricBreakdown::Branch => "Overdue required learning by branch".to_owned(),
+            MetricBreakdown::Department => "Overdue required learning by department".to_owned(),
+            MetricBreakdown::Default | MetricBreakdown::Month => {
+                "Overdue required learning".to_owned()
+            }
+        },
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn plan_metric_purchased(
     current: &Option<ExecutiveMetricQuery>,
@@ -968,9 +1024,9 @@ pub fn plan_metric_purchased(
 }
 
 fn purchases_state(
-    got: &Option<Result<Option<PurchaseControls>, LearnError>>,
+    got: Option<&Result<Option<PurchaseControls>, LearnError>>,
 ) -> (Option<PurchaseControls>, bool) {
-    match view(got.as_ref()) {
+    match view(got) {
         View::Ready(Some(controls)) => (Some(controls.clone()), true),
         View::Ready(None) => (None, true),
         _ => (Some(PurchaseControls::new()), false),
@@ -982,6 +1038,133 @@ pub fn metric_lines(page: &MetricPage) -> Vec<String> {
         .iter()
         .map(|row| format!("{}: {}", row.label, row.value))
         .collect()
+}
+
+pub const EVIDENCE_LIMIT: i64 = 25;
+
+pub fn can_read_evidence(
+    kind: ExecutiveMetricKind,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    metric_allowed(kind, controls)
+}
+
+fn evidence_range_ms(
+    kind: ExecutiveMetricKind,
+    from_date: &str,
+    to_date: &str,
+) -> Option<(Option<i64>, Option<i64>)> {
+    match kind {
+        ExecutiveMetricKind::Completions => {
+            let from_ms = day_ms(from_date)?;
+            let to_ms = day_ms(to_date)?;
+            if from_ms >= to_ms {
+                return None;
+            }
+            Some((Some(from_ms), Some(to_ms)))
+        }
+        ExecutiveMetricKind::OverdueRequired => Some((None, None)),
+    }
+}
+
+pub fn plan_evidence_search(
+    current: &Option<EvidenceSearchQuery>,
+    kind: ExecutiveMetricKind,
+    controls: Option<&PurchaseControls>,
+    query_text: &str,
+    from_date: &str,
+    to_date: &str,
+    cursor: Option<EvidenceCursor>,
+) -> Option<EvidenceSearchQuery> {
+    if !can_read_evidence(kind, controls) {
+        return None;
+    }
+    let text = query_text.trim();
+    if text.chars().count() > 100 {
+        return None;
+    }
+    let (from_ms, to_ms) = evidence_range_ms(kind, from_date, to_date)?;
+    let query = EvidenceSearchQuery {
+        kind,
+        query: text.to_owned(),
+        from_ms,
+        to_ms,
+        limit: EVIDENCE_LIMIT,
+        cursor,
+    };
+    if let Some(held) = current {
+        if held == &query {
+            return Some(held.clone());
+        }
+    }
+    Some(query)
+}
+
+pub fn plan_evidence_detail(
+    kind: ExecutiveMetricKind,
+    controls: Option<&PurchaseControls>,
+    id: &str,
+    from_date: &str,
+    to_date: &str,
+) -> Option<EvidenceQuery> {
+    if !can_read_evidence(kind, controls) {
+        return None;
+    }
+    let id = id.trim();
+    if id.is_empty() || id.chars().count() > 200 {
+        return None;
+    }
+    let (from_ms, to_ms) = evidence_range_ms(kind, from_date, to_date)?;
+    Some(EvidenceQuery {
+        kind,
+        id: id.to_owned(),
+        from_ms,
+        to_ms,
+    })
+}
+
+pub fn evidence_cursor_for(kind: ExecutiveMetricKind, row: &EvidenceRow) -> Option<EvidenceCursor> {
+    if row.id.is_empty() || row.id.chars().count() > 200 {
+        return None;
+    }
+    match kind {
+        ExecutiveMetricKind::Completions => row.created_at.map(|created_at| EvidenceCursor {
+            created_at: Some(created_at),
+            due_date: None,
+            id: row.id.clone(),
+        }),
+        ExecutiveMetricKind::OverdueRequired => row
+            .due_date
+            .as_deref()
+            .filter(|due| due_ok(due))
+            .map(|due| EvidenceCursor {
+                created_at: None,
+                due_date: Some(due.to_owned()),
+                id: row.id.clone(),
+            }),
+    }
+}
+
+pub fn next_evidence_cursor(
+    kind: ExecutiveMetricKind,
+    rows: &[EvidenceRow],
+) -> Option<EvidenceCursor> {
+    rows.last()
+        .and_then(|row| evidence_cursor_for(kind, row))
+}
+
+pub fn evidence_line(row: &EvidenceRow) -> String {
+    let state = state_label(&row.status);
+    let due = match &row.due_date {
+        Some(due) if !due.is_empty() => format!("Due {due}"),
+        _ => String::new(),
+    };
+    let required = row.required_for.as_deref().unwrap_or("");
+    join_bits(&[&row.course_title, &state, &due, required])
+}
+
+pub fn evidence_lines(rows: &[EvidenceRow]) -> Vec<String> {
+    rows.iter().map(evidence_line).collect()
 }
 
 pub fn can_enroll(course: &Course, access: &WorkspaceAccess) -> bool {
@@ -2897,6 +3080,8 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let completions_plan = use_signal(|| None::<ExecutiveMetricQuery>);
     let overdue_plan = use_signal(|| None::<ExecutiveMetricQuery>);
     let metric_hint = use_signal(|| None::<String>);
+    let mut completions_breakdown = use_signal(|| MetricBreakdown::Month);
+    let mut overdue_breakdown = use_signal(|| MetricBreakdown::Default);
     let third = port.clone();
     let completions_read = use_resource(move || {
         let p = third.clone();
@@ -2923,6 +3108,34 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let purchases = use_resource(move || {
         let p = fifth.clone();
         async move { p.get_purchase_controls().await }
+    });
+    let mut evidence_kind = use_signal(|| ExecutiveMetricKind::Completions);
+    let mut evidence_text = use_signal(String::new);
+    let mut evidence_id = use_signal(String::new);
+    let evidence_search_plan = use_signal(|| None::<EvidenceSearchQuery>);
+    let evidence_detail_plan = use_signal(|| None::<EvidenceQuery>);
+    let evidence_hint = use_signal(|| None::<String>);
+    let sixth = port.clone();
+    let evidence_search_read = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            let current = evidence_search_plan.read().clone();
+            match current {
+                Some(want) => p.search_evidence(&want).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let seventh = port.clone();
+    let evidence_detail_read = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            let current = evidence_detail_plan.read().clone();
+            match current {
+                Some(want) => p.get_evidence(&want).await.map(Some),
+                None => Ok(None),
+            }
+        }
     });
     let got_courses = courses.read();
     let (course_value, course_caption) = tile(view((*got_courses).as_ref()), |page: &CoursePage| {
@@ -3027,9 +3240,24 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         metric_allowed(ExecutiveMetricKind::Completions, shown_purchases.as_ref());
     let overdue_allowed =
         metric_allowed(ExecutiveMetricKind::OverdueRequired, shown_purchases.as_ref());
+    let completions_breakdown_now = effective_breakdown(
+        ExecutiveMetricKind::Completions,
+        completions_breakdown.read().clone(),
+    );
+    let overdue_breakdown_now = effective_breakdown(
+        ExecutiveMetricKind::OverdueRequired,
+        overdue_breakdown.read().clone(),
+    );
+    let completions_title = metric_title(
+        ExecutiveMetricKind::Completions,
+        completions_breakdown_now,
+    );
+    let overdue_title =
+        metric_title(ExecutiveMetricKind::OverdueRequired, overdue_breakdown_now);
     let load_completions = {
         let from_now = metric_from_now.clone();
         let to_now = metric_to_now.clone();
+        let breakdown_for_load = completions_breakdown_now;
         let purchases_for_load = shown_purchases.clone();
         let ready_for_load = purchases_ready;
         let mut plan_for_load = completions_plan;
@@ -3048,7 +3276,7 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             let Some(planned) = plan_metric(
                 &plan_for_load.read().clone(),
                 ExecutiveMetricKind::Completions,
-                MetricBreakdown::Month,
+                breakdown_for_load,
                 &from_now,
                 &to_now,
             ) else {
@@ -3064,6 +3292,7 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         })
     };
     let load_overdue = {
+        let breakdown_for_load = overdue_breakdown_now;
         let purchases_for_load = shown_purchases.clone();
         let ready_for_load = purchases_ready;
         let mut plan_for_load = overdue_plan;
@@ -3080,7 +3309,7 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             let Some(planned) = plan_metric(
                 &plan_for_load.read().clone(),
                 ExecutiveMetricKind::OverdueRequired,
-                MetricBreakdown::Default,
+                breakdown_for_load,
                 "",
                 "",
             ) else {
@@ -3091,6 +3320,189 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             r.restart();
         })
     };
+    let evidence_kind_now = evidence_kind.read().clone();
+    let evidence_allowed_now =
+        purchases_ready && can_read_evidence(evidence_kind_now, shown_purchases.as_ref());
+    let evidence_text_now = evidence_text.read().clone();
+    let evidence_id_now = evidence_id.read().clone();
+    let evidence_hint_now = evidence_hint.read().clone();
+    let got_evidence_search = evidence_search_read.read();
+    let evidence_search_matches_kind = evidence_search_plan
+        .read()
+        .as_ref()
+        .is_some_and(|plan| plan.kind == evidence_kind_now);
+    let evidence_rows_now: Vec<EvidenceRow> = if evidence_search_matches_kind {
+        match view((*got_evidence_search).as_ref()) {
+            View::Ready(Some(rows)) => rows.clone(),
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    let evidence_search_loaded = evidence_search_matches_kind
+        && matches!(view((*got_evidence_search).as_ref()), View::Ready(Some(_)));
+    let evidence_search_error = if evidence_search_matches_kind {
+        match view((*got_evidence_search).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let evidence_search_loading =
+        evidence_search_plan.read().is_some() && (*got_evidence_search).is_none();
+    let evidence_next_cursor = if evidence_rows_now.len() as i64 == EVIDENCE_LIMIT {
+        next_evidence_cursor(evidence_kind_now, &evidence_rows_now)
+    } else {
+        None
+    };
+    let got_evidence_detail = evidence_detail_read.read();
+    let evidence_detail_matches_kind = evidence_detail_plan
+        .read()
+        .as_ref()
+        .is_some_and(|plan| plan.kind == evidence_kind_now);
+    let evidence_detail_row: Option<EvidenceRow> = if evidence_detail_matches_kind {
+        match view((*got_evidence_detail).as_ref()) {
+            View::Ready(Some(Some(row))) => Some(row.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let evidence_detail_missing = evidence_detail_matches_kind
+        && matches!(view((*got_evidence_detail).as_ref()), View::Ready(Some(None)));
+    let evidence_detail_error = if evidence_detail_matches_kind {
+        match view((*got_evidence_detail).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let evidence_detail_loading =
+        evidence_detail_plan.read().is_some() && (*got_evidence_detail).is_none();
+    let load_evidence = {
+        let kind_for_load = evidence_kind_now;
+        let text_for_load = evidence_text_now.clone();
+        let from_for_load = metric_from_now.clone();
+        let to_for_load = metric_to_now.clone();
+        let purchases_for_load = shown_purchases.clone();
+        let ready_for_load = purchases_ready;
+        let mut plan_for_load = evidence_search_plan;
+        let mut hint_for_load = evidence_hint;
+        let read_for_load = evidence_search_read;
+        Callback::new(move |_: ()| {
+            if !ready_for_load || !can_read_evidence(kind_for_load, purchases_for_load.as_ref()) {
+                hint_for_load.set(Some(PACKAGE_TEXT.to_owned()));
+                return;
+            }
+            let Some(planned) = plan_evidence_search(
+                &plan_for_load.read().clone(),
+                kind_for_load,
+                purchases_for_load.as_ref(),
+                &text_for_load,
+                &from_for_load,
+                &to_for_load,
+                None,
+            ) else {
+                hint_for_load.set(Some(
+                    if kind_for_load == ExecutiveMetricKind::Completions {
+                        "Enter From and To dates (YYYY-MM-DD) with From before To, and keep the search to 100 characters."
+                    } else {
+                        "Keep the search to 100 characters."
+                    }
+                    .to_owned(),
+                ));
+                return;
+            };
+            hint_for_load.set(None);
+            plan_for_load.set(Some(planned));
+            let mut r = read_for_load;
+            r.restart();
+        })
+    };
+    let load_more_evidence = {
+        let kind_for_load = evidence_kind_now;
+        let text_for_load = evidence_text_now.clone();
+        let from_for_load = metric_from_now.clone();
+        let to_for_load = metric_to_now.clone();
+        let purchases_for_load = shown_purchases.clone();
+        let ready_for_load = purchases_ready;
+        let rows_for_load = evidence_rows_now.clone();
+        let mut plan_for_load = evidence_search_plan;
+        let mut hint_for_load = evidence_hint;
+        let read_for_load = evidence_search_read;
+        Callback::new(move |_: ()| {
+            if !ready_for_load || !can_read_evidence(kind_for_load, purchases_for_load.as_ref()) {
+                hint_for_load.set(Some(PACKAGE_TEXT.to_owned()));
+                return;
+            }
+            let Some(cursor) = next_evidence_cursor(kind_for_load, &rows_for_load) else {
+                return;
+            };
+            let Some(planned) = plan_evidence_search(
+                &plan_for_load.read().clone(),
+                kind_for_load,
+                purchases_for_load.as_ref(),
+                &text_for_load,
+                &from_for_load,
+                &to_for_load,
+                Some(cursor),
+            ) else {
+                return;
+            };
+            hint_for_load.set(None);
+            plan_for_load.set(Some(planned));
+            let mut r = read_for_load;
+            r.restart();
+        })
+    };
+    let load_evidence_detail = {
+        let kind_for_load = evidence_kind_now;
+        let id_for_load = evidence_id_now.clone();
+        let from_for_load = metric_from_now.clone();
+        let to_for_load = metric_to_now.clone();
+        let purchases_for_load = shown_purchases.clone();
+        let ready_for_load = purchases_ready;
+        let mut plan_for_load = evidence_detail_plan;
+        let mut hint_for_load = evidence_hint;
+        let read_for_load = evidence_detail_read;
+        Callback::new(move |_: ()| {
+            if !ready_for_load || !can_read_evidence(kind_for_load, purchases_for_load.as_ref()) {
+                hint_for_load.set(Some(PACKAGE_TEXT.to_owned()));
+                return;
+            }
+            let Some(planned) = plan_evidence_detail(
+                kind_for_load,
+                purchases_for_load.as_ref(),
+                &id_for_load,
+                &from_for_load,
+                &to_for_load,
+            ) else {
+                hint_for_load.set(Some(
+                    if kind_for_load == ExecutiveMetricKind::Completions {
+                        "Give one evidence id, and enter From and To dates (YYYY-MM-DD) with From before To."
+                    } else {
+                        "Give one evidence id."
+                    }
+                    .to_owned(),
+                ));
+                return;
+            };
+            hint_for_load.set(None);
+            plan_for_load.set(Some(planned));
+            let mut r = read_for_load;
+            r.restart();
+        })
+    };
+    let retry_evidence_search = Callback::new(move |_: ()| {
+        let mut r = evidence_search_read;
+        r.restart();
+    });
+    let retry_evidence_detail = Callback::new(move |_: ()| {
+        let mut r = evidence_detail_read;
+        r.restart();
+    });
     let retry_completions = Callback::new(move |_: ()| {
         let mut r = completions_read;
         r.restart();
@@ -3186,8 +3598,20 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             }
             section { class: "lrn-card", aria_label: "Learning activity",
                 h2 { class: "lrn-h2", "Learning activity" }
-                p { class: "lrn-muted", "Completions by month and overdue required learning for this workspace. Reading these figures records nothing." }
-                h3 { class: "lrn-h3", "Completions by month" }
+                p { class: "lrn-muted", "Completions and overdue required learning for this workspace, cut overall or by month, branch, department or status where available. Reading these figures records nothing." }
+                h3 { class: "lrn-h3", "{completions_title}" }
+                div { class: "lrn-controls", role: "group", aria_label: "Completions breakdown",
+                    for breakdown in metric_breakdowns_for(ExecutiveMetricKind::Completions) {
+                        button {
+                            key: "{breakdown.wire()}",
+                            class: if breakdown == completions_breakdown_now { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
+                            aria_pressed: if breakdown == completions_breakdown_now { "true" } else { "false" },
+                            disabled: completions_loading || !purchases_ready || !completions_allowed,
+                            onclick: move |_| completions_breakdown.set(breakdown),
+                            "{breakdown_label(breakdown)}"
+                        }
+                    }
+                }
                 div { class: "lrn-form",
                     div { class: "lrn-filter",
                         label { class: "lrn-label", r#for: "lrn-metric-from", "From" }
@@ -3240,7 +3664,19 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         p { class: "lrn-muted", "{line}" }
                     }
                 }
-                h3 { class: "lrn-h3", "Overdue required learning" }
+                h3 { class: "lrn-h3", "{overdue_title}" }
+                div { class: "lrn-controls", role: "group", aria_label: "Overdue required learning breakdown",
+                    for breakdown in metric_breakdowns_for(ExecutiveMetricKind::OverdueRequired) {
+                        button {
+                            key: "{breakdown.wire()}",
+                            class: if breakdown == overdue_breakdown_now { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
+                            aria_pressed: if breakdown == overdue_breakdown_now { "true" } else { "false" },
+                            disabled: overdue_loading || !purchases_ready || !overdue_allowed,
+                            onclick: move |_| overdue_breakdown.set(breakdown),
+                            "{breakdown_label(breakdown)}"
+                        }
+                    }
+                }
                 if purchases_ready && !overdue_allowed {
                     p { class: "lrn-muted", role: "status", "{PACKAGE_TEXT}" }
                 }
@@ -3265,6 +3701,97 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                     for line in metric_lines(page) {
                         p { class: "lrn-muted", "{line}" }
                     }
+                }
+                h3 { class: "lrn-h3", "Evidence drill-down" }
+                p { class: "lrn-muted", "Open the underlying completion or overdue evidence behind the figures above. Completions evidence uses the From and To dates above. Reading evidence records nothing." }
+                div { class: "lrn-controls", role: "group", aria_label: "Evidence kind",
+                    button {
+                        class: if evidence_kind_now == ExecutiveMetricKind::Completions { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
+                        aria_pressed: if evidence_kind_now == ExecutiveMetricKind::Completions { "true" } else { "false" },
+                        disabled: evidence_search_loading || evidence_detail_loading || !purchases_ready,
+                        onclick: move |_| evidence_kind.set(ExecutiveMetricKind::Completions),
+                        "Completions"
+                    }
+                    button {
+                        class: if evidence_kind_now == ExecutiveMetricKind::OverdueRequired { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
+                        aria_pressed: if evidence_kind_now == ExecutiveMetricKind::OverdueRequired { "true" } else { "false" },
+                        disabled: evidence_search_loading || evidence_detail_loading || !purchases_ready,
+                        onclick: move |_| evidence_kind.set(ExecutiveMetricKind::OverdueRequired),
+                        "Overdue required learning"
+                    }
+                }
+                div { class: "lrn-form",
+                    div { class: "lrn-filter",
+                        label { class: "lrn-label", r#for: "lrn-evidence-query", "Search evidence" }
+                        input {
+                            id: "lrn-evidence-query",
+                            class: "lrn-input",
+                            r#type: "text",
+                            placeholder: "Course title search",
+                            value: "{evidence_text_now}",
+                            oninput: move |event| evidence_text.set(event.value()),
+                        }
+                    }
+                    div { class: "lrn-filter",
+                        label { class: "lrn-label", r#for: "lrn-evidence-id", "Evidence id" }
+                        input {
+                            id: "lrn-evidence-id",
+                            class: "lrn-input",
+                            r#type: "text",
+                            placeholder: "Completion event or assignment id",
+                            value: "{evidence_id_now}",
+                            oninput: move |event| evidence_id.set(event.value()),
+                        }
+                    }
+                }
+                if let Some(hint) = &evidence_hint_now {
+                    p { class: "lrn-muted", role: "status", "{hint}" }
+                }
+                if purchases_ready && !evidence_allowed_now {
+                    p { class: "lrn-muted", role: "status", "{PACKAGE_TEXT}" }
+                }
+                div { class: "lrn-actions",
+                    button {
+                        class: "lrn-btn",
+                        disabled: evidence_search_loading || !evidence_allowed_now,
+                        onclick: move |_| load_evidence.call(()),
+                        if evidence_search_loading { "Loading…" } else { "Load evidence" }
+                    }
+                    button {
+                        class: "lrn-btn",
+                        disabled: evidence_detail_loading || !evidence_allowed_now,
+                        onclick: move |_| load_evidence_detail.call(()),
+                        if evidence_detail_loading { "Loading…" } else { "View evidence" }
+                    }
+                    if evidence_next_cursor.is_some() {
+                        button {
+                            class: "lrn-btn",
+                            disabled: evidence_search_loading || !evidence_allowed_now,
+                            onclick: move |_| load_more_evidence.call(()),
+                            "Load next page"
+                        }
+                    }
+                }
+                if evidence_search_loading || evidence_detail_loading {
+                    p { class: "lrn-muted", role: "status", "Loading…" }
+                }
+                if let Some(error) = &evidence_search_error {
+                    {fail_block(error, retry_evidence_search)}
+                }
+                if let Some(error) = &evidence_detail_error {
+                    {fail_block(error, retry_evidence_detail)}
+                }
+                if evidence_search_loaded && evidence_rows_now.is_empty() {
+                    p { class: "lrn-muted", "No matching evidence." }
+                }
+                for line in evidence_lines(&evidence_rows_now) {
+                    p { class: "lrn-muted", "{line}" }
+                }
+                if evidence_detail_missing {
+                    p { class: "lrn-muted", "No matching evidence for that id." }
+                }
+                if let Some(row) = &evidence_detail_row {
+                    p { class: "lrn-muted", "{evidence_line(row)}" }
                 }
             }
         }
@@ -7056,17 +7583,369 @@ mod tests {
     fn purchases_state_fails_closed_until_ready() {
         let waiting: Option<Result<Option<PurchaseControls>, LearnError>> = None;
         assert_eq!(
-            purchases_state(&waiting),
+            purchases_state(waiting.as_ref()),
             (Some(PurchaseControls::new()), false)
         );
         let failed = Some(Err(LearnError::Unauthorized));
         assert_eq!(
-            purchases_state(&failed),
+            purchases_state(failed.as_ref()),
             (Some(PurchaseControls::new()), false)
         );
         let absent = Some(Ok(None));
-        assert_eq!(purchases_state(&absent), (None, true));
+        assert_eq!(purchases_state(absent.as_ref()), (None, true));
         let ready = Some(Ok(Some(granted())));
-        assert_eq!(purchases_state(&ready), (Some(granted()), true));
+        assert_eq!(purchases_state(ready.as_ref()), (Some(granted()), true));
+    }
+
+    #[test]
+    fn metric_breakdown_matrix_matches_server_kinds() {
+        assert_eq!(
+            metric_breakdowns_for(ExecutiveMetricKind::Completions),
+            vec![
+                MetricBreakdown::Default,
+                MetricBreakdown::Month,
+                MetricBreakdown::Branch,
+                MetricBreakdown::Department,
+            ]
+        );
+        assert_eq!(
+            metric_breakdowns_for(ExecutiveMetricKind::OverdueRequired),
+            vec![
+                MetricBreakdown::Default,
+                MetricBreakdown::Status,
+                MetricBreakdown::Branch,
+                MetricBreakdown::Department,
+            ]
+        );
+        assert!(!metric_breakdowns_for(ExecutiveMetricKind::Completions)
+            .contains(&MetricBreakdown::Status));
+        assert!(!metric_breakdowns_for(ExecutiveMetricKind::OverdueRequired)
+            .contains(&MetricBreakdown::Month));
+    }
+
+    #[test]
+    fn effective_breakdown_keeps_valid_pick_and_clamps_stale_pick() {
+        assert_eq!(
+            effective_breakdown(ExecutiveMetricKind::Completions, MetricBreakdown::Branch),
+            MetricBreakdown::Branch
+        );
+        assert_eq!(
+            effective_breakdown(ExecutiveMetricKind::OverdueRequired, MetricBreakdown::Status),
+            MetricBreakdown::Status
+        );
+        assert_eq!(
+            effective_breakdown(ExecutiveMetricKind::Completions, MetricBreakdown::Status),
+            MetricBreakdown::Default
+        );
+        assert_eq!(
+            effective_breakdown(ExecutiveMetricKind::OverdueRequired, MetricBreakdown::Month),
+            MetricBreakdown::Default
+        );
+    }
+
+    #[test]
+    fn every_advertised_breakdown_plans_a_server_query() {
+        for breakdown in metric_breakdowns_for(ExecutiveMetricKind::Completions) {
+            let planned = plan_metric(
+                &None,
+                ExecutiveMetricKind::Completions,
+                breakdown,
+                "2026-01-01",
+                "2026-04-01",
+            )
+            .expect("completions breakdown must plan with a range");
+            assert_eq!(planned.breakdown, breakdown);
+            assert!(planned.from_ms.is_some() && planned.to_ms.is_some());
+        }
+        for breakdown in metric_breakdowns_for(ExecutiveMetricKind::OverdueRequired) {
+            let planned = plan_metric(
+                &None,
+                ExecutiveMetricKind::OverdueRequired,
+                breakdown,
+                "",
+                "",
+            )
+            .expect("overdue breakdown must plan without a range");
+            assert_eq!(planned.breakdown, breakdown);
+            assert!(planned.from_ms.is_none() && planned.to_ms.is_none());
+        }
+        assert!(plan_metric(
+            &None,
+            ExecutiveMetricKind::Completions,
+            MetricBreakdown::Status,
+            "2026-01-01",
+            "2026-04-01",
+        )
+        .is_none());
+        assert!(plan_metric(
+            &None,
+            ExecutiveMetricKind::OverdueRequired,
+            MetricBreakdown::Month,
+            "",
+            "",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn metric_titles_and_labels_cover_the_matrix() {
+        assert_eq!(breakdown_label(MetricBreakdown::Default), "Overall");
+        assert_eq!(breakdown_label(MetricBreakdown::Month), "Month");
+        assert_eq!(breakdown_label(MetricBreakdown::Branch), "Branch");
+        assert_eq!(breakdown_label(MetricBreakdown::Department), "Department");
+        assert_eq!(breakdown_label(MetricBreakdown::Status), "Status");
+        assert_eq!(
+            metric_title(ExecutiveMetricKind::Completions, MetricBreakdown::Default),
+            "Completions"
+        );
+        assert_eq!(
+            metric_title(ExecutiveMetricKind::Completions, MetricBreakdown::Month),
+            "Completions by month"
+        );
+        assert_eq!(
+            metric_title(ExecutiveMetricKind::Completions, MetricBreakdown::Branch),
+            "Completions by branch"
+        );
+        assert_eq!(
+            metric_title(ExecutiveMetricKind::Completions, MetricBreakdown::Department),
+            "Completions by department"
+        );
+        assert_eq!(
+            metric_title(ExecutiveMetricKind::OverdueRequired, MetricBreakdown::Default),
+            "Overdue required learning"
+        );
+        assert_eq!(
+            metric_title(ExecutiveMetricKind::OverdueRequired, MetricBreakdown::Status),
+            "Overdue required learning by status"
+        );
+        assert_eq!(
+            metric_title(ExecutiveMetricKind::OverdueRequired, MetricBreakdown::Branch),
+            "Overdue required learning by branch"
+        );
+        assert_eq!(
+            metric_title(ExecutiveMetricKind::OverdueRequired, MetricBreakdown::Department),
+            "Overdue required learning by department"
+        );
+    }
+
+    fn overdue_row() -> EvidenceRow {
+        EvidenceRow {
+            id: "a1".to_owned(),
+            assignment_id: None,
+            event_version: None,
+            version: Some(3),
+            status: "assigned".to_owned(),
+            created_at: None,
+            due_date: Some("2026-11-25".to_owned()),
+            updated_at: Some(1700000000000),
+            course_title: "Safety".to_owned(),
+            required_for: Some("Staff".to_owned()),
+        }
+    }
+
+    fn completion_evidence_row() -> EvidenceRow {
+        EvidenceRow {
+            id: "event-1".to_owned(),
+            assignment_id: Some("a1".to_owned()),
+            event_version: Some(2),
+            version: None,
+            status: "completed".to_owned(),
+            created_at: Some(1700000000000),
+            due_date: None,
+            updated_at: None,
+            course_title: "Safety".to_owned(),
+            required_for: None,
+        }
+    }
+
+    #[test]
+    fn evidence_gate_matches_metric_gate() {
+        let all = granted();
+        assert!(can_read_evidence(ExecutiveMetricKind::Completions, Some(&all)));
+        assert!(can_read_evidence(
+            ExecutiveMetricKind::OverdueRequired,
+            Some(&all)
+        ));
+        let no_results = without_cap(CAP_RESULTS);
+        assert!(!can_read_evidence(
+            ExecutiveMetricKind::Completions,
+            Some(&no_results)
+        ));
+        assert!(can_read_evidence(
+            ExecutiveMetricKind::OverdueRequired,
+            Some(&no_results)
+        ));
+        let no_assignments = without_cap(CAP_ASSIGNMENTS);
+        assert!(!can_read_evidence(
+            ExecutiveMetricKind::Completions,
+            Some(&no_assignments)
+        ));
+        assert!(!can_read_evidence(
+            ExecutiveMetricKind::OverdueRequired,
+            Some(&no_assignments)
+        ));
+        assert!(plan_evidence_search(
+            &None,
+            ExecutiveMetricKind::OverdueRequired,
+            Some(&no_assignments),
+            "",
+            "",
+            "",
+            None,
+        )
+        .is_none());
+        assert!(plan_evidence_detail(
+            ExecutiveMetricKind::Completions,
+            Some(&no_results),
+            "event-1",
+            "2026-01-01",
+            "2026-04-01",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn plan_evidence_search_ranges_and_bounds() {
+        let all = granted();
+        let completions = plan_evidence_search(
+            &None,
+            ExecutiveMetricKind::Completions,
+            Some(&all),
+            " saf ",
+            "2026-01-01",
+            "2026-04-01",
+            None,
+        )
+        .expect("completions search plans");
+        assert_eq!(completions.query, "saf");
+        assert_eq!(completions.limit, EVIDENCE_LIMIT);
+        assert!(completions.from_ms.is_some() && completions.to_ms.is_some());
+        assert!(completions.from_ms < completions.to_ms);
+        assert!(plan_evidence_search(
+            &None,
+            ExecutiveMetricKind::Completions,
+            Some(&all),
+            "",
+            "2026-04-01",
+            "2026-01-01",
+            None,
+        )
+        .is_none());
+        assert!(plan_evidence_search(
+            &None,
+            ExecutiveMetricKind::Completions,
+            Some(&all),
+            "",
+            "",
+            "",
+            None,
+        )
+        .is_none());
+        let overdue = plan_evidence_search(
+            &None,
+            ExecutiveMetricKind::OverdueRequired,
+            Some(&all),
+            "",
+            "2026-01-01",
+            "2026-04-01",
+            None,
+        )
+        .expect("overdue search plans without a range");
+        assert!(overdue.from_ms.is_none() && overdue.to_ms.is_none());
+        assert!(plan_evidence_search(
+            &None,
+            ExecutiveMetricKind::OverdueRequired,
+            Some(&all),
+            &"x".repeat(101),
+            "",
+            "",
+            None,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn plan_evidence_detail_bounds() {
+        let all = granted();
+        let detail = plan_evidence_detail(
+            ExecutiveMetricKind::OverdueRequired,
+            Some(&all),
+            " assignment-1 ",
+            "",
+            "",
+        )
+        .expect("overdue detail plans");
+        assert_eq!(detail.id, "assignment-1");
+        assert!(detail.from_ms.is_none() && detail.to_ms.is_none());
+        assert!(plan_evidence_detail(
+            ExecutiveMetricKind::OverdueRequired,
+            Some(&all),
+            "  ",
+            "",
+            "",
+        )
+        .is_none());
+        assert!(plan_evidence_detail(
+            ExecutiveMetricKind::Completions,
+            Some(&all),
+            "event-1",
+            "",
+            "",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn evidence_cursors_follow_kind_shape() {
+        let completion = evidence_cursor_for(
+            ExecutiveMetricKind::Completions,
+            &completion_evidence_row(),
+        )
+        .expect("completion cursor");
+        assert_eq!(completion.created_at, Some(1700000000000));
+        assert_eq!(completion.due_date, None);
+        assert_eq!(completion.id, "event-1");
+        assert!(evidence_cursor_for(
+            ExecutiveMetricKind::OverdueRequired,
+            &completion_evidence_row(),
+        )
+        .is_none());
+        let overdue = evidence_cursor_for(
+            ExecutiveMetricKind::OverdueRequired,
+            &overdue_row(),
+        )
+        .expect("overdue cursor");
+        assert_eq!(overdue.created_at, None);
+        assert_eq!(overdue.due_date.as_deref(), Some("2026-11-25"));
+        assert!(evidence_cursor_for(
+            ExecutiveMetricKind::Completions,
+            &overdue_row(),
+        )
+        .is_none());
+        let rows = vec![overdue_row()];
+        assert_eq!(
+            next_evidence_cursor(ExecutiveMetricKind::OverdueRequired, &rows),
+            Some(overdue.clone())
+        );
+        assert_eq!(
+            next_evidence_cursor(ExecutiveMetricKind::OverdueRequired, &[]),
+            None
+        );
+        let mut bad_due = overdue_row();
+        bad_due.due_date = Some("not-a-date".to_owned());
+        assert!(evidence_cursor_for(ExecutiveMetricKind::OverdueRequired, &bad_due).is_none());
+    }
+
+    #[test]
+    fn evidence_lines_render_real_row_fields() {
+        assert_eq!(
+            evidence_lines(&[overdue_row()]),
+            vec!["Safety · Assigned · Due 2026-11-25 · Staff".to_owned()]
+        );
+        assert_eq!(
+            evidence_lines(&[completion_evidence_row()]),
+            vec!["Safety · Completed".to_owned()]
+        );
+        assert!(evidence_lines(&[]).is_empty());
     }
 }

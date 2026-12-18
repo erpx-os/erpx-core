@@ -261,6 +261,45 @@ pub struct MetricPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceRow {
+    pub id: String,
+    pub assignment_id: Option<String>,
+    pub event_version: Option<i64>,
+    pub version: Option<i64>,
+    pub status: String,
+    pub created_at: Option<i64>,
+    pub due_date: Option<String>,
+    pub updated_at: Option<i64>,
+    pub course_title: String,
+    pub required_for: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceQuery {
+    pub kind: ExecutiveMetricKind,
+    pub id: String,
+    pub from_ms: Option<i64>,
+    pub to_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceCursor {
+    pub created_at: Option<i64>,
+    pub due_date: Option<String>,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceSearchQuery {
+    pub kind: ExecutiveMetricKind,
+    pub query: String,
+    pub from_ms: Option<i64>,
+    pub to_ms: Option<i64>,
+    pub limit: i64,
+    pub cursor: Option<EvidenceCursor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssignmentRequest {
     pub course_id: String,
     pub course_version: i64,
@@ -793,6 +832,25 @@ pub trait LearnPort: Send + Sync {
         })
     }
 
+    fn get_evidence<'a>(&'a self, _query: &'a EvidenceQuery) -> Fut<'a, Option<EvidenceRow>> {
+        Box::pin(async move {
+            Err(LearnError::Unavailable(
+                "Learning evidence detail is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn search_evidence<'a>(
+        &'a self,
+        _query: &'a EvidenceSearchQuery,
+    ) -> Fut<'a, Vec<EvidenceRow>> {
+        Box::pin(async move {
+            Err(LearnError::Unavailable(
+                "Learning evidence search is not available in this workspace.".into(),
+            ))
+        })
+    }
+
     fn get_purchase_controls<'a>(&'a self) -> Fut<'a, Option<PurchaseControls>> {
         Box::pin(async move { Ok(None) })
     }
@@ -1055,6 +1113,41 @@ impl<T: Transport> HttpLearnPort<T> {
 
     fn post_read(&self, suffix: &str, body: &str) -> Result<TransportResponse, LearnError> {
         self.send_post(suffix, body, None)
+    }
+
+    fn post_evidence(&self, suffix: &str, body: &str) -> Result<TransportResponse, LearnError> {
+        if self.slug.is_empty() {
+            return Err(LearnError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        if let Some(context) = &self.context {
+            if let Some(branch) = context.branch() {
+                headers.push(("x-erpx-context-branch".to_owned(), branch.to_owned()));
+            }
+            if let Some(department) = context.department() {
+                headers.push((
+                    "x-erpx-context-department".to_owned(),
+                    department.to_owned(),
+                ));
+            }
+        }
+        let url = self.url(suffix);
+        let reply = self
+            .transport
+            .post(&url, &headers, body)
+            .map_err(FetchError::Transport)
+            .map_err(FetchError::into_error)?;
+        if !(200..300).contains(&reply.status) {
+            return Err(FetchError::Http {
+                status: reply.status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {}", reply.status)),
+            }
+            .into_error());
+        }
+        Ok(reply)
     }
 
     fn post(&self, suffix: &str, body: &str, key: &str) -> Result<TransportResponse, LearnError> {
@@ -1576,6 +1669,206 @@ fn metric_rows(data: &Value) -> Result<Vec<MetricRow>, LearnError> {
         out.push(MetricRow { label, value });
     }
     Ok(out)
+}
+
+const MAX_SAFE_MS: i64 = 9_007_199_254_740_991;
+
+fn evidence_date_shape(value: &str) -> bool {
+    value.chars().count() == 10
+        && value.as_bytes().get(4) == Some(&b'-')
+        && value.as_bytes().get(7) == Some(&b'-')
+        && value
+            .bytes()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+}
+
+fn evidence_range(
+    kind: ExecutiveMetricKind,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+) -> Result<(), LearnError> {
+    match kind {
+        ExecutiveMetricKind::Completions => {
+            let (Some(from), Some(to)) = (from_ms, to_ms) else {
+                return Err(LearnError::Invalid(
+                    "Enter From and To dates for completions evidence.".into(),
+                ));
+            };
+            if from >= to
+                || !(-MAX_SAFE_MS..=MAX_SAFE_MS).contains(&from)
+                || !(-MAX_SAFE_MS..=MAX_SAFE_MS).contains(&to)
+            {
+                return Err(LearnError::Invalid(
+                    "Enter From before To for completions evidence.".into(),
+                ));
+            }
+            Ok(())
+        }
+        ExecutiveMetricKind::OverdueRequired => {
+            if from_ms.is_some() || to_ms.is_some() {
+                return Err(LearnError::Invalid(
+                    "Overdue evidence does not take a date range.".into(),
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn evidence_body(query: &EvidenceQuery) -> Result<String, LearnError> {
+    let id = query.id.trim();
+    if id.is_empty() || id.chars().count() > 200 {
+        return Err(LearnError::Invalid(
+            "Give one bounded evidence id.".into(),
+        ));
+    }
+    evidence_range(query.kind, query.from_ms, query.to_ms)?;
+    let mut body = serde_json::json!({
+        "kind": query.kind.wire(),
+        "id": id,
+    });
+    if let ExecutiveMetricKind::Completions = query.kind {
+        body["from"] = serde_json::json!(query.from_ms);
+        body["toExclusive"] = serde_json::json!(query.to_ms);
+    }
+    Ok(body.to_string())
+}
+
+fn evidence_search_body(query: &EvidenceSearchQuery) -> Result<String, LearnError> {
+    let text = query.query.trim();
+    if text.chars().count() > 100 {
+        return Err(LearnError::Invalid(
+            "Keep the evidence search to 100 characters.".into(),
+        ));
+    }
+    if !(1..=50).contains(&query.limit) {
+        return Err(LearnError::Invalid(
+            "Evidence search takes between 1 and 50 rows.".into(),
+        ));
+    }
+    evidence_range(query.kind, query.from_ms, query.to_ms)?;
+    if let Some(cursor) = &query.cursor {
+        if cursor.id.is_empty() || cursor.id.chars().count() > 200 {
+            return Err(LearnError::Invalid(
+                "Evidence page cursor needs one bounded id.".into(),
+            ));
+        }
+        let bad = match query.kind {
+            ExecutiveMetricKind::Completions => {
+                cursor.created_at.is_none() || cursor.due_date.is_some()
+            }
+            ExecutiveMetricKind::OverdueRequired => {
+                cursor.created_at.is_some()
+                    || !cursor
+                        .due_date
+                        .as_deref()
+                        .is_some_and(evidence_date_shape)
+            }
+        };
+        if bad {
+            return Err(LearnError::Invalid(
+                "Evidence page cursor does not match this evidence kind.".into(),
+            ));
+        }
+    }
+    let mut body = serde_json::json!({
+        "kind": query.kind.wire(),
+        "query": text,
+        "limit": query.limit,
+    });
+    if let ExecutiveMetricKind::Completions = query.kind {
+        body["from"] = serde_json::json!(query.from_ms);
+        body["toExclusive"] = serde_json::json!(query.to_ms);
+    }
+    if let Some(cursor) = &query.cursor {
+        body["cursor"] = serde_json::json!({
+            "createdAt": cursor.created_at,
+            "dueDate": cursor.due_date,
+            "id": cursor.id,
+        });
+    }
+    Ok(body.to_string())
+}
+
+fn ev_opt_text(row: &Value, key: &str, max: usize) -> Option<Option<String>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if text.chars().count() <= max => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn ev_opt_int(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(value) => value.as_i64().filter(|found| *found >= 0).map(Some),
+    }
+}
+
+fn evidence_row_of(row: &Value) -> Option<EvidenceRow> {
+    let id = req_text(row, "id")?;
+    let status = req_text(row, "status")?;
+    let course_title = req_text(row, "course_title")?;
+    if id.is_empty()
+        || id.chars().count() > 200
+        || status.is_empty()
+        || status.chars().count() > 200
+        || course_title.is_empty()
+        || course_title.chars().count() > 2000
+    {
+        return None;
+    }
+    let due_date = ev_opt_text(row, "due_date", 10)?;
+    if due_date
+        .as_deref()
+        .is_some_and(|due| !evidence_date_shape(due))
+    {
+        return None;
+    }
+    Some(EvidenceRow {
+        id,
+        assignment_id: ev_opt_text(row, "assignment_id", 200)?.filter(|v| !v.is_empty()),
+        event_version: ev_opt_int(row, "event_version")?,
+        version: ev_opt_int(row, "version")?,
+        status,
+        created_at: ev_opt_int(row, "created_at")?,
+        due_date,
+        updated_at: ev_opt_int(row, "updated_at")?,
+        course_title,
+        required_for: ev_opt_text(row, "required_for", 2000)?,
+    })
+}
+
+fn evidence_root(body: &str) -> Result<Value, LearnError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|error| LearnError::Unavailable(error.to_string()))?;
+    if let Some(data) = root.get("data") {
+        if data.get("row").is_some() || data.get("rows").is_some() {
+            return Ok(data.clone());
+        }
+    }
+    Ok(root)
+}
+
+fn evidence_one_of(root: &Value) -> Result<Option<EvidenceRow>, LearnError> {
+    let malformed = || LearnError::Unavailable("malformed learning evidence response".into());
+    match root.get("row") {
+        Some(Value::Null) => Ok(None),
+        Some(row) => evidence_row_of(row).map(Some).ok_or_else(malformed),
+        None => Err(malformed()),
+    }
+}
+
+fn evidence_rows_of(root: &Value) -> Result<Vec<EvidenceRow>, LearnError> {
+    let malformed = || LearnError::Unavailable("malformed learning evidence response".into());
+    let rows = root
+        .get("rows")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    rows.iter()
+        .map(|row| evidence_row_of(row).ok_or_else(malformed))
+        .collect()
 }
 
 fn consumption_of(row: &Value) -> Option<EligibilityConsumption> {
@@ -3164,6 +3457,27 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
         })
     }
 
+    fn get_evidence<'a>(&'a self, query: &'a EvidenceQuery) -> Fut<'a, Option<EvidenceRow>> {
+        Box::pin(async move {
+            let body = evidence_body(query)?;
+            let reply = self.post_evidence("/evidence-detail", &body)?;
+            let root = evidence_root(&reply.body)?;
+            evidence_one_of(&root)
+        })
+    }
+
+    fn search_evidence<'a>(
+        &'a self,
+        query: &'a EvidenceSearchQuery,
+    ) -> Fut<'a, Vec<EvidenceRow>> {
+        Box::pin(async move {
+            let body = evidence_search_body(query)?;
+            let reply = self.post_evidence("/evidence-search", &body)?;
+            let root = evidence_root(&reply.body)?;
+            evidence_rows_of(&root)
+        })
+    }
+
     fn get_purchase_controls<'a>(&'a self) -> Fut<'a, Option<PurchaseControls>> {
         Box::pin(async move {
             let reply = self.get("/workspace")?;
@@ -3499,6 +3813,268 @@ mod tests {
         assert!(course.history);
         assert_eq!(course.revision, "rev-9");
         assert_eq!(controls.len(), 1);
+    }
+
+    fn ev_run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(value) => return value,
+                std::task::Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct EvRec {
+        log: std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<(String, String)>)>>>,
+        status: u16,
+        body: String,
+    }
+
+    impl EvRec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                status,
+                body: body.to_owned(),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, Vec<(String, String)>)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for EvRec {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Err("get is not used by evidence reads".to_owned())
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log
+                .lock()
+                .expect("log lock")
+                .push((format!("{url} {body}"), headers.to_vec()));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by evidence reads".to_owned())
+        }
+    }
+
+    fn ev_port(rec: EvRec) -> HttpLearnPort<EvRec> {
+        HttpLearnPort::new("https://acme.test", "acme", Vec::new(), rec)
+    }
+
+    fn completion_row() -> &'static str {
+        r#"{"id":"event-1","assignment_id":"a1","event_version":2,"status":"completed","created_at":1700000000000,"course_title":"Safety","required_for":null}"#
+    }
+
+    #[test]
+    fn http_evidence_detail_request_and_parse() {
+        let rec = EvRec::new(200, &format!(r#"{{"row":{}}}"#, completion_row()));
+        let port = ev_port(rec.clone());
+        let query = EvidenceQuery {
+            kind: ExecutiveMetricKind::Completions,
+            id: " event-1 ".to_owned(),
+            from_ms: Some(100),
+            to_ms: Some(200),
+        };
+        let row = ev_run(port.get_evidence(&query))
+            .expect("detail read")
+            .expect("row present");
+        assert_eq!(row.id, "event-1");
+        assert_eq!(row.assignment_id.as_deref(), Some("a1"));
+        assert_eq!(row.event_version, Some(2));
+        assert_eq!(row.version, None);
+        assert_eq!(row.status, "completed");
+        assert_eq!(row.created_at, Some(1700000000000));
+        assert_eq!(row.due_date, None);
+        assert_eq!(row.course_title, "Safety");
+        assert_eq!(row.required_for, None);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].0.contains("/api/v1/holdings/acme/learning/evidence-detail"),
+            "{}",
+            calls[0].0
+        );
+        assert!(calls[0].0.contains(r#""kind":"learning-completions""#), "{}", calls[0].0);
+        assert!(calls[0].0.contains(r#""id":"event-1""#), "{}", calls[0].0);
+        assert!(calls[0].0.contains(r#""from":100"#), "{}", calls[0].0);
+        assert!(calls[0].0.contains(r#""toExclusive":200"#), "{}", calls[0].0);
+    }
+
+    #[test]
+    fn http_evidence_detail_null_and_malformed() {
+        let query = EvidenceQuery {
+            kind: ExecutiveMetricKind::OverdueRequired,
+            id: "assignment-1".to_owned(),
+            from_ms: None,
+            to_ms: None,
+        };
+        let missing = ev_port(EvRec::new(200, r#"{"row":null}"#));
+        assert_eq!(ev_run(missing.get_evidence(&query)), Ok(None));
+        let malformed = ev_port(EvRec::new(200, r#"{"row":{"id":"x","status":"assigned"}}"#));
+        assert!(matches!(
+            ev_run(malformed.get_evidence(&query)),
+            Err(LearnError::Unavailable(_))
+        ));
+        let denied = ev_port(EvRec::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"no"}}"#,
+        ));
+        assert_eq!(
+            ev_run(denied.get_evidence(&query)),
+            Err(LearnError::Unauthorized)
+        );
+    }
+
+    #[test]
+    fn http_evidence_search_cursor_and_parse() {
+        let body = r#"{"rows":[{"id":"a1","version":3,"status":"assigned","due_date":"2026-11-25","updated_at":1700000000000,"course_title":"Safety","required_for":"Staff"}]}"#;
+        let rec = EvRec::new(200, body);
+        let port = ev_port(rec.clone());
+        let query = EvidenceSearchQuery {
+            kind: ExecutiveMetricKind::OverdueRequired,
+            query: " saf ".to_owned(),
+            from_ms: None,
+            to_ms: None,
+            limit: 25,
+            cursor: Some(EvidenceCursor {
+                created_at: None,
+                due_date: Some("2026-11-30".to_owned()),
+                id: "a0".to_owned(),
+            }),
+        };
+        let rows = ev_run(port.search_evidence(&query)).expect("search read");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].due_date.as_deref(), Some("2026-11-25"));
+        assert_eq!(rows[0].required_for.as_deref(), Some("Staff"));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.contains("/learning/evidence-search"), "{}", calls[0].0);
+        assert!(calls[0].0.contains(r#""kind":"overdue-required-learning""#), "{}", calls[0].0);
+        assert!(calls[0].0.contains(r#""query":"saf""#), "{}", calls[0].0);
+        assert!(calls[0].0.contains(r#""limit":25"#), "{}", calls[0].0);
+        assert!(calls[0].0.contains(r#""dueDate":"2026-11-30""#), "{}", calls[0].0);
+        assert!(!calls[0].0.contains("toExclusive"), "{}", calls[0].0);
+    }
+
+    #[test]
+    fn http_evidence_validation_stays_local() {
+        let rec = EvRec::new(200, r#"{"rows":[]}"#);
+        let port = ev_port(rec.clone());
+        let bad_range = EvidenceQuery {
+            kind: ExecutiveMetricKind::Completions,
+            id: "event-1".to_owned(),
+            from_ms: Some(200),
+            to_ms: Some(200),
+        };
+        assert!(matches!(
+            ev_run(port.get_evidence(&bad_range)),
+            Err(LearnError::Invalid(_))
+        ));
+        let overdue_range = EvidenceSearchQuery {
+            kind: ExecutiveMetricKind::OverdueRequired,
+            query: String::new(),
+            from_ms: Some(100),
+            to_ms: Some(200),
+            limit: 25,
+            cursor: None,
+        };
+        assert!(matches!(
+            ev_run(port.search_evidence(&overdue_range)),
+            Err(LearnError::Invalid(_))
+        ));
+        let mut bad_limit = overdue_range.clone();
+        bad_limit.from_ms = None;
+        bad_limit.to_ms = None;
+        bad_limit.limit = 51;
+        assert!(matches!(
+            ev_run(port.search_evidence(&bad_limit)),
+            Err(LearnError::Invalid(_))
+        ));
+        let mut bad_cursor = bad_limit.clone();
+        bad_cursor.limit = 25;
+        bad_cursor.cursor = Some(EvidenceCursor {
+            created_at: Some(15),
+            due_date: None,
+            id: "a1".to_owned(),
+        });
+        assert!(matches!(
+            ev_run(port.search_evidence(&bad_cursor)),
+            Err(LearnError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+    }
+
+    struct BarePort;
+
+    impl LearnPort for BarePort {
+        fn list_courses<'a>(&'a self) -> Fut<'a, CoursePage> {
+            Box::pin(async { Ok(CoursePage { items: Vec::new() }) })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Course>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> Fut<'a, AssignmentPage> {
+            Box::pin(async { Ok(AssignmentPage { items: Vec::new() }) })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Assignment>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[test]
+    fn default_port_evidence_reads_fail_closed() {
+        let port = BarePort;
+        let query = EvidenceQuery {
+            kind: ExecutiveMetricKind::OverdueRequired,
+            id: "assignment-1".to_owned(),
+            from_ms: None,
+            to_ms: None,
+        };
+        assert!(matches!(
+            ev_run(port.get_evidence(&query)),
+            Err(LearnError::Unavailable(_))
+        ));
+        let search = EvidenceSearchQuery {
+            kind: ExecutiveMetricKind::OverdueRequired,
+            query: String::new(),
+            from_ms: None,
+            to_ms: None,
+            limit: 25,
+            cursor: None,
+        };
+        assert!(matches!(
+            ev_run(port.search_evidence(&search)),
+            Err(LearnError::Unavailable(_))
+        ));
     }
 
     #[test]
