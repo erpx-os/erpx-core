@@ -18734,10 +18734,39 @@ if !finance_payment_export_stub_targets.is_empty() {
                 supplementary_menu_gate,
             ));
             router = router.merge(menu_router);
+            let pair_owner_pool = agent_pools
+                .values()
+                .next()
+                .cloned()
+                .ok_or(PAIR_PEER_CONFIGURATION_INVALID)?;
             let pair_backend = Arc::new(
                 crate::pair_command_transport::PairCommandBackend::try_new(
                     agent_pools.clone(),
-                    Arc::new(crate::pair_command_transport::DeniedPairCommandOwner),
+                    Arc::new(crate::pair_pms_owner::PmsPairCommandOwner::new(
+                        pair_owner_pool,
+                        CompanyId::new("company-1").map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
+                        erpx_pms_server::public::guest_account::PmsGuestAccountActor {
+                            board: erpx_pms_server::public::room_board::PmsBoardActor {
+                                user_id: "user".into(),
+                                company_id: "company-1".into(),
+                                branch_id: Some("north".into()),
+                                department_id: None,
+                                permissions: vec!["pms.read".into(), "pms.cashier".into()],
+                                modules: vec!["pms".into()],
+                                expires_at: 9_007_199_254_740_991,
+                            },
+                            assignment_id: "assignment-1".into(),
+                            role: "cashier".into(),
+                            revision: 1,
+                            assignment_version: 1,
+                        },
+                        crate::pair_pms_owner::PmsPairChargeTarget {
+                            property_id: "property-1".into(),
+                            account_id: "account-1".into(),
+                            stay_id: "stay-1".into(),
+                            description: "POS room charge".into(),
+                        },
+                    )),
                     config
                         .installation
                         .as_ref()

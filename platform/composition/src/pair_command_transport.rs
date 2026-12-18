@@ -2009,7 +2009,7 @@ impl PairCommandDestination for PairCommandBackend {
             let envelope = envelope.clone();
             let pair_id = pair_id.to_owned();
             PgUnitOfWork::new(pool)
-                .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let owner = owner.clone();
                     let local = local.clone();
                     let sender = sender.clone();
@@ -2049,7 +2049,7 @@ impl PairCommandDestination for PairCommandBackend {
             let pair_id = pair_id.to_owned();
             let command_id = command_id.to_owned();
             PgUnitOfWork::new(pool)
-                .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let local = local.clone();
                     let sender = sender.clone();
                     let pair_id = pair_id.clone();

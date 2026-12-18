@@ -2,22 +2,6 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 
-pub mod pair_command_transport {
-    pub use erpx_platform_composition::pair_command_transport::{
-        PairCommandOwner, PairOwnerFuture,
-    };
-    pub fn sha256_hex(bytes: &[u8]) -> String {
-        use sha2::Digest;
-        sha2::Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
-}
-
-#[path = "../../../platform/composition/src/pair_pms_owner.rs"]
-mod pair_pms_owner;
-
 use erpx_identity_access_server::public::field_sharing::{
     AppGrantBatch, AppGrantChange, CommandEnvelope, CommandInput, CommandStatus,
     FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition, FieldSharingError,
@@ -36,6 +20,7 @@ use erpx_platform_composition::pair_command_transport::{
     HttpPairCommandTransport, PairCommandBackend, PairCommandDestination,
     PairInstallationIdentity, pair_command_router,
 };
+use erpx_platform_composition::pair_pms_owner::{PmsPairChargeTarget, PmsPairCommandOwner};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgUnitOfWork, TransactionOptions, load_migrations,
     migrate_database,
@@ -266,12 +251,12 @@ fn actor() -> PmsGuestAccountActor {
     }
 }
 
-fn owner(pool: &DatabasePool) -> Arc<pair_pms_owner::PmsPairCommandOwner> {
-    Arc::new(pair_pms_owner::PmsPairCommandOwner::new(
+fn owner(pool: &DatabasePool) -> Arc<PmsPairCommandOwner> {
+    Arc::new(PmsPairCommandOwner::new(
         pool.clone(),
         CompanyId::new("company-1").unwrap(),
         actor(),
-        pair_pms_owner::PmsPairChargeTarget {
+        PmsPairChargeTarget {
             property_id: "property-1".into(),
             account_id: "account-1".into(),
             stay_id: "stay-1".into(),
@@ -313,9 +298,13 @@ fn envelope(command_id: &str, company: &str, amount: i64) -> CommandEnvelope {
 }
 
 fn source_identity() -> PairInstallationIdentity {
+    use sha2::Digest;
     PairInstallationIdentity {
         installation_id: "install-a".to_owned(),
-        fingerprint: pair_command_transport::sha256_hex(&[0xdd; 32]),
+        fingerprint: sha2::Sha256::digest(&[0xdd; 32])
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
         public_key: "d".repeat(64),
     }
 }
@@ -482,50 +471,6 @@ async fn due(pool: &DatabasePool) -> i64 {
     .unwrap()
 }
 
-struct DestBackend {
-    inner: Arc<PairCommandBackend>,
-}
-
-impl PairCommandDestination for DestBackend {
-    fn execute<'a>(
-        &'a self,
-        pair_id: &'a str,
-        sender: &'a erpx_platform_composition::pair_command_transport::PairSenderIdentity,
-        envelope: &'a CommandEnvelope,
-        now: i64,
-    ) -> erpx_platform_composition::pair_command_transport::PairDestinationFuture<
-        'a,
-        erpx_identity_access_server::public::field_sharing::CommandReceipt,
-    > {
-        Box::pin(async move {
-            let mut last = None;
-            for _ in 0..4 {
-                match self.inner.execute(pair_id, sender, envelope, now).await {
-                    Ok(receipt) => return Ok(receipt),
-                    Err(error) if error.code == "PAIR_DESTINATION_UNAVAILABLE" => {
-                        last = Some(error);
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Err(last.expect("retry loop runs at least once"))
-        })
-    }
-
-    fn lookup<'a>(
-        &'a self,
-        pair_id: &'a str,
-        command_id: &'a str,
-        sender: &'a erpx_platform_composition::pair_command_transport::PairSenderIdentity,
-        now: i64,
-    ) -> erpx_platform_composition::pair_command_transport::PairDestinationFuture<
-        'a,
-        Option<erpx_identity_access_server::public::field_sharing::CommandReceipt>,
-    > {
-        self.inner.lookup(pair_id, command_id, sender, now)
-    }
-}
-
 #[tokio::test]
 async fn pos_pair_cross_server_charge_to_room_two_installations() {
     fixture::with_database(6, |pos| async move {
@@ -541,10 +486,7 @@ async fn pos_pair_cross_server_charge_to_room_two_installations() {
                 Some(local_identity()),
                 BTreeMap::new(),
             );
-            let backend = Arc::new(backend);
-            let destination: Arc<dyn PairCommandDestination> = Arc::new(DestBackend {
-                inner: backend,
-            });
+            let destination: Arc<dyn PairCommandDestination> = Arc::new(backend);
             let addr = serve(pair_command_router(destination)).await;
             let port = addr.port();
             let mut transport = http_transport(port, source_identity());

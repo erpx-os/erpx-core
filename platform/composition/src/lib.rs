@@ -389,6 +389,8 @@ pub mod agent_ai_transport;
 pub mod pair_command_transport;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod pair_field_masking;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod pair_pms_owner;
 pub mod commercial_wave2;
 pub mod manage_erpx_wave2;
 pub mod platform_administration_wave2;
