@@ -7,7 +7,8 @@ use crate::port::{
     BillDetail, BillPage, CaptureReceiptRef, CountStockOption, LandedAccount, LandedCost,
     LandedCostDetail, LandedCreateInput, LandedOptions, LandedTransitionInput, Movement,
     PostingAccount, PostingSetupInput, PostingSetupView, PromiseDetail, PromiseLine,
-    PromiseReceipt, PromiseRecordInput, PromiseRecordLine, PurchaseOrder, PurchaseOrderDetail,
+    PromiseReceipt, PromiseRecordInput, PromiseRecordLine, Product, ProductPage,
+    ProductSaveInput, PurchaseOrder, PurchaseOrderDetail,
     PurchaseOrderPage, PurchaseOrderTransitionInput, ReorderActionInput, ReorderPolicy,
     ReorderSaveInput,
     QualityCancelInput, QualityDetail, QualityHoldCreateInput, QualityHoldRow,
@@ -2849,6 +2850,153 @@ pub fn filter_suppliers(items: &[Supplier], query: &str) -> Vec<Supplier> {
         .collect()
 }
 
+pub fn product_row(product: &Product, currency: &str) -> Row {
+    Row {
+        id: product.id.clone(),
+        title: if product.name.trim().is_empty() {
+            product.id.clone()
+        } else {
+            product.name.clone()
+        },
+        sub: join_bits(&[&product.sku, &product.status]),
+        tag: money(product.price_minor, currency),
+    }
+}
+
+pub fn product_rows(page: &ProductPage) -> Vec<Row> {
+    page.items
+        .iter()
+        .map(|product| product_row(product, &page.currency))
+        .collect()
+}
+
+pub fn filter_products(items: &[Product], query: &str) -> Vec<Product> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return items.to_vec();
+    }
+    items
+        .iter()
+        .filter(|item| {
+            item.sku.to_lowercase().contains(&needle)
+                || item.name.to_lowercase().contains(&needle)
+                || item.status.to_lowercase().contains(&needle)
+                || item.id.to_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn product_by_id<'a>(items: &'a [Product], id: &str) -> Option<&'a Product> {
+    items.iter().find(|item| item.id == id)
+}
+
+pub fn product_save_ready(product: &Product) -> bool {
+    product.version >= 1
+}
+
+pub fn product_save_problems(
+    item_type: &str,
+    sku: &str,
+    name: &str,
+    unit: &str,
+    tracking: &str,
+    price: &str,
+    tax: &str,
+    status: &str,
+    expected: Option<i64>,
+    revising: bool,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !matches!(item_type.trim(), "stock" | "service") {
+        problems.push("Choose a product type.".to_owned());
+    }
+    if !matches!(tracking.trim(), "none" | "lot" | "serial") {
+        problems.push("Choose a tracking mode.".to_owned());
+    }
+    if item_type.trim() == "service" && matches!(tracking.trim(), "lot" | "serial") {
+        problems.push("Services cannot use lot or serial tracking.".to_owned());
+    }
+    let sku_now = sku.trim();
+    if !(2..=40).contains(&sku_now.chars().count()) || sku_now.chars().any(char::is_control) {
+        problems.push("SKU needs between 2 and 40 characters.".to_owned());
+    }
+    let name_now = name.trim();
+    if !(2..=160).contains(&name_now.chars().count()) || name_now.chars().any(char::is_control) {
+        problems.push("Name needs between 2 and 160 characters.".to_owned());
+    }
+    let unit_now = unit.trim();
+    if !unit_now.is_empty()
+        && (!(1..=30).contains(&unit_now.chars().count())
+            || unit_now.chars().any(char::is_control))
+    {
+        problems.push("Unit needs between 1 and 30 characters.".to_owned());
+    }
+    if !money_ok(price.trim()) {
+        problems.push("Enter a price with up to two decimal places.".to_owned());
+    }
+    let tax_now = tax.trim();
+    if !tax_now.is_empty()
+        && !tax_now
+            .parse::<i64>()
+            .is_ok_and(|value| (0..=10000).contains(&value))
+    {
+        problems.push("Tax rate must be between 0 and 10000 basis points.".to_owned());
+    }
+    if !matches!(status.trim(), "active" | "archived") {
+        problems.push("Choose a product status.".to_owned());
+    }
+    if revising && expected.is_none_or(|version| version < 1) {
+        problems.push("Refresh the product before saving.".to_owned());
+    }
+    problems
+}
+
+pub fn product_save_input(
+    item_type: &str,
+    sku: &str,
+    name: &str,
+    unit: &str,
+    tracking: &str,
+    price: &str,
+    tax: &str,
+    status: &str,
+    expected: Option<i64>,
+) -> ProductSaveInput {
+    let unit_now = unit.trim();
+    ProductSaveInput {
+        item_type: item_type.trim().to_owned(),
+        sku: sku.trim().to_owned(),
+        name: name.trim().to_owned(),
+        unit: if unit_now.is_empty() {
+            "each".to_owned()
+        } else {
+            unit_now.to_owned()
+        },
+        tracking_mode: tracking.trim().to_owned(),
+        price: price.trim().to_owned(),
+        tax_bps: tax.trim().parse().unwrap_or(0),
+        status: status.trim().to_owned(),
+        expected_version: expected,
+    }
+}
+
+pub fn product_replay_held(
+    held_id: Option<&str>,
+    product_id: &str,
+    error: Option<&SupplyError>,
+) -> bool {
+    held_id == Some(product_id) && error.is_some_and(retryable)
+}
+
+fn mint_product_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-product-{nonce}-{attempt}"))
+}
+
 fn mint_landed_key(attempt: u64) -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -3467,6 +3615,7 @@ pub fn SupplyHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
             {SupplierPromiseJourney(port.clone())}
             {PurchaseOrderListJourney(port.clone())}
             {SupplierListJourney(port.clone())}
+            {ProductJourney(port.clone())}
             {QualityJourney(port.clone())}
             {LandedJourney(port.clone())}
             {ReorderJourney(port.clone())}
@@ -9263,6 +9412,700 @@ pub fn SupplierList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element 
 }
 
 #[allow(non_snake_case)]
+pub fn ProductSaveJourney(port: Arc<dyn SupplyPort>, on_saved: Callback<String>) -> Element {
+    let mut draft = use_signal(|| None::<(ProductSaveInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p.save_product(None, &input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut item_type = use_signal(|| "stock".to_owned());
+    let mut sku = use_signal(String::new);
+    let mut name = use_signal(String::new);
+    let mut unit = use_signal(String::new);
+    let mut tracking = use_signal(|| "none".to_owned());
+    let mut price = use_signal(String::new);
+    let mut tax = use_signal(String::new);
+    let mut status = use_signal(|| "active".to_owned());
+    let got_made = made.read();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if receipt.version == 1 => Some(receipt.clone()),
+        _ => None,
+    };
+    let create_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
+    let replay_held = draft.read().is_some() && create_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_saved.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let input = product_save_input(
+            &item_type.read().clone(),
+            &sku.read().clone(),
+            &name.read().clone(),
+            &unit.read().clone(),
+            &tracking.read().clone(),
+            &price.read().clone(),
+            &tax.read().clone(),
+            &status.read().clone(),
+            None,
+        );
+        let found = product_save_problems(
+            &input.item_type,
+            &input.sku,
+            &input.name,
+            &unit.read().clone(),
+            &input.tracking_mode,
+            &input.price,
+            &tax.read().clone(),
+            &input.status,
+            None,
+            false,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_product_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| draft.set(None));
+    let type_now = item_type.read().clone();
+    let sku_now = sku.read().clone();
+    let name_now = name.read().clone();
+    let unit_now = unit.read().clone();
+    let tracking_now = tracking.read().clone();
+    let price_now = price.read().clone();
+    let tax_now = tax.read().clone();
+    let status_now = status.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "New product",
+            h2 { class: "sup-h2", "New product" }
+            p { class: "sup-muted", "Create a product master. Stock would need a warehouse with stock movement; a service cannot use lot or serial tracking." }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-type", "Type" }
+                select {
+                    id: "sup-product-type",
+                    class: "sup-search-input",
+                    value: "{type_now}",
+                    disabled: saving,
+                    onchange: move |evt| item_type.set(evt.value()),
+                    option { value: "stock", "Stock item" }
+                    option { value: "service", "Service" }
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-sku", "SKU" }
+                input {
+                    id: "sup-product-sku",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{sku_now}",
+                    disabled: saving,
+                    placeholder: "SKU",
+                    oninput: move |evt| sku.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-name", "Name" }
+                input {
+                    id: "sup-product-name",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{name_now}",
+                    disabled: saving,
+                    placeholder: "Product name",
+                    oninput: move |evt| name.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-unit", "Unit" }
+                input {
+                    id: "sup-product-unit",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{unit_now}",
+                    disabled: saving,
+                    placeholder: "each",
+                    oninput: move |evt| unit.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-tracking", "Tracking" }
+                select {
+                    id: "sup-product-tracking",
+                    class: "sup-search-input",
+                    value: "{tracking_now}",
+                    disabled: saving,
+                    onchange: move |evt| tracking.set(evt.value()),
+                    option { value: "none", "No tracking" }
+                    option { value: "lot", "Lot" }
+                    option { value: "serial", "Serial" }
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-price", "Price" }
+                input {
+                    id: "sup-product-price",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    inputmode: "decimal",
+                    value: "{price_now}",
+                    disabled: saving,
+                    placeholder: "0.00",
+                    oninput: move |evt| price.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-tax", "Tax (basis points)" }
+                input {
+                    id: "sup-product-tax",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    inputmode: "numeric",
+                    value: "{tax_now}",
+                    disabled: saving,
+                    placeholder: "0",
+                    oninput: move |evt| tax.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-status", "Status" }
+                select {
+                    id: "sup-product-status",
+                    class: "sup-search-input",
+                    value: "{status_now}",
+                    disabled: saving,
+                    onchange: move |evt| status.set(evt.value()),
+                    option { value: "active", "Active" }
+                    option { value: "archived", "Archived" }
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn",
+                    disabled: saving,
+                    onclick: move |_| submit.call(()),
+                    if saving { "Creating…" } else { "Create product" }
+                }
+            }
+            if !problems_now.is_empty() {
+                div { class: "sup-problems", role: "alert",
+                    for problem in problems_now.clone() {
+                        p { class: "sup-error", "{problem}" }
+                    }
+                }
+            }
+            if saving {
+                p { class: "sup-muted", "Creating your product…" }
+            }
+            if let Some(error) = &create_error {
+                {fail_block(error, retry_made)}
+            }
+            if let Some(receipt) = &created {
+                div { class: "sup-created", role: "status",
+                    p { "Product created — {receipt.id} (version {receipt.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        onclick: move |_| dismiss.call(()),
+                        "Dismiss"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn product_detail_view(product: &Product, currency: &str) -> Element {
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "SKU" } dd { "{product.sku}" } }
+            div { class: "sup-field", dt { "Name" } dd { "{product.name}" } }
+            div { class: "sup-field", dt { "Unit" } dd { "{product.unit}" } }
+            div { class: "sup-field", dt { "Type" } dd { "{product.item_type}" } }
+            div { class: "sup-field", dt { "Tracking" } dd { "{product.tracking_mode}" } }
+            div { class: "sup-field", dt { "Price" } dd { "{money(product.price_minor, currency)}" } }
+            div { class: "sup-field", dt { "Tax bps" } dd { "{product.tax_bps}" } }
+            div { class: "sup-field", dt { "Status" } dd { "{product.status}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{product.version}" } }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ProductReviseJourney(
+    port: Arc<dyn SupplyPort>,
+    product: Product,
+    on_saved: Callback<String>,
+) -> Element {
+    let ready_now = product_save_ready(&product);
+    let product_id = product.id.clone();
+    let product_version = product.version;
+    let mut draft = use_signal(|| None::<(ProductSaveInput, String)>);
+    let second = port.clone();
+    let held_id = product_id.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        let want = held_id.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => {
+                    p.save_product(Some(&want), &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut item_type = use_signal(|| product.item_type.clone());
+    let mut sku = use_signal(|| product.sku.clone());
+    let mut name = use_signal(|| product.name.clone());
+    let mut unit = use_signal(|| product.unit.clone());
+    let mut tracking = use_signal(|| product.tracking_mode.clone());
+    let mut price = use_signal(|| plain_minor(product.price_minor));
+    let mut tax = use_signal(|| product.tax_bps.to_string());
+    let mut status = use_signal(|| product.status.clone());
+    let got_made = made.read();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if receipt.version == product_version + 1 => {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let create_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
+    let held_now = if draft.read().is_some() {
+        Some(product_id.clone())
+    } else {
+        None
+    };
+    let replay_held =
+        product_replay_held(held_now.as_deref(), &product_id, create_error.as_ref());
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_saved.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving || !ready_now {
+            return;
+        }
+        let input = product_save_input(
+            &item_type.read().clone(),
+            &sku.read().clone(),
+            &name.read().clone(),
+            &unit.read().clone(),
+            &tracking.read().clone(),
+            &price.read().clone(),
+            &tax.read().clone(),
+            &status.read().clone(),
+            Some(product_version),
+        );
+        let found = product_save_problems(
+            &input.item_type,
+            &input.sku,
+            &input.name,
+            &unit.read().clone(),
+            &input.tracking_mode,
+            &input.price,
+            &tax.read().clone(),
+            &input.status,
+            input.expected_version,
+            true,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_product_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| draft.set(None));
+    let type_now = item_type.read().clone();
+    let sku_now = sku.read().clone();
+    let name_now = name.read().clone();
+    let unit_now = unit.read().clone();
+    let tracking_now = tracking.read().clone();
+    let price_now = price.read().clone();
+    let tax_now = tax.read().clone();
+    let status_now = status.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "Revise product",
+            h2 { class: "sup-h2", "Revise product" }
+            if !ready_now {
+                p { class: "sup-muted", "Refresh the product before saving." }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-revise-type", "Type" }
+                select {
+                    id: "sup-product-revise-type",
+                    class: "sup-search-input",
+                    value: "{type_now}",
+                    disabled: saving || !ready_now,
+                    onchange: move |evt| item_type.set(evt.value()),
+                    option { value: "stock", "Stock item" }
+                    option { value: "service", "Service" }
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-revise-sku", "SKU" }
+                input {
+                    id: "sup-product-revise-sku",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{sku_now}",
+                    disabled: saving || !ready_now,
+                    placeholder: "SKU",
+                    oninput: move |evt| sku.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-revise-name", "Name" }
+                input {
+                    id: "sup-product-revise-name",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{name_now}",
+                    disabled: saving || !ready_now,
+                    placeholder: "Product name",
+                    oninput: move |evt| name.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-revise-unit", "Unit" }
+                input {
+                    id: "sup-product-revise-unit",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{unit_now}",
+                    disabled: saving || !ready_now,
+                    placeholder: "each",
+                    oninput: move |evt| unit.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-revise-tracking", "Tracking" }
+                select {
+                    id: "sup-product-revise-tracking",
+                    class: "sup-search-input",
+                    value: "{tracking_now}",
+                    disabled: saving || !ready_now,
+                    onchange: move |evt| tracking.set(evt.value()),
+                    option { value: "none", "No tracking" }
+                    option { value: "lot", "Lot" }
+                    option { value: "serial", "Serial" }
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-revise-price", "Price" }
+                input {
+                    id: "sup-product-revise-price",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    inputmode: "decimal",
+                    value: "{price_now}",
+                    disabled: saving || !ready_now,
+                    placeholder: "0.00",
+                    oninput: move |evt| price.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-revise-tax", "Tax (basis points)" }
+                input {
+                    id: "sup-product-revise-tax",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    inputmode: "numeric",
+                    value: "{tax_now}",
+                    disabled: saving || !ready_now,
+                    placeholder: "0",
+                    oninput: move |evt| tax.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-product-revise-status", "Status" }
+                select {
+                    id: "sup-product-revise-status",
+                    class: "sup-search-input",
+                    value: "{status_now}",
+                    disabled: saving || !ready_now,
+                    onchange: move |evt| status.set(evt.value()),
+                    option { value: "active", "Active" }
+                    option { value: "archived", "Archived" }
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn",
+                    disabled: saving || !ready_now,
+                    onclick: move |_| submit.call(()),
+                    if saving { "Saving…" } else { "Save product" }
+                }
+            }
+            if !problems_now.is_empty() {
+                div { class: "sup-problems", role: "alert",
+                    for problem in problems_now.clone() {
+                        p { class: "sup-error", "{problem}" }
+                    }
+                }
+            }
+            if saving {
+                p { class: "sup-muted", "Saving your product…" }
+            }
+            if let Some(error) = &create_error {
+                {fail_block(error, retry_made)}
+            }
+            if let Some(receipt) = &created {
+                div { class: "sup-created", role: "status",
+                    p { "Product saved — {receipt.id} (version {receipt.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        onclick: move |_| dismiss.call(()),
+                        "Dismiss"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ProductJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_products().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut query = use_signal(String::new);
+    let got = list.read();
+    let (items, currency, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), page.currency.clone(), None),
+        View::Fail(error) => (Vec::new(), String::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), String::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let search_text = query.read().clone();
+    let want = picked.read().clone();
+    let visible = filter_products(&items, &search_text);
+    let rows = visible
+        .iter()
+        .map(|product| product_row(product, &currency))
+        .collect::<Vec<Row>>();
+    let record_product = want
+        .as_ref()
+        .and_then(|id| product_by_id(&items, id))
+        .cloned();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let on_created = Callback::new(move |id: String| {
+        picked.set(Some(id));
+        let mut l = list;
+        l.restart();
+    });
+    let on_saved = Callback::new(move |_: String| {
+        let mut l = list;
+        l.restart();
+    });
+    rsx! {
+        {ProductSaveJourney(port.clone(), on_created)}
+        section { class: "sup-card", aria_label: "Products",
+            h2 { class: "sup-h2", "Products" }
+            div { class: "sup-search",
+                label { class: "sup-search-label", "Search products" }
+                input {
+                    id: "sup-product-search",
+                    class: "sup-search-input",
+                    aria_label: "Search products",
+                    r#type: "search",
+                    value: "{search_text}",
+                    placeholder: "SKU or name",
+                    oninput: move |evt| query.set(evt.value()),
+                }
+            }
+            if waiting {
+                p { class: "sup-muted", "Loading…" }
+            }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry_list)}
+            }
+            if !waiting && list_error.is_none() && items.is_empty() {
+                div { class: "sup-empty",
+                    p { class: "sup-empty-title", "No products yet" }
+                    p { class: "sup-muted", "Products will appear here as soon as they are created." }
+                }
+            }
+            if !waiting && list_error.is_none() && !items.is_empty() && visible.is_empty() {
+                p { class: "sup-muted", "No products match your search." }
+            }
+            div { class: "sup-rows",
+                for row in rows.clone() {
+                    button {
+                        key: "{row.id}",
+                        class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                        aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                        onclick: move |_| picked.set(Some(row.id.clone())),
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+        if let Some(id) = &want {
+            section { class: "sup-card", aria_label: "Product record",
+                h2 { class: "sup-h2", "Product {id}" }
+                if let Some(product) = &record_product {
+                    {product_detail_view(product, &currency)}
+                    {ProductReviseJourney(port.clone(), product.clone(), on_saved.clone())}
+                } else if !waiting && list_error.is_none() {
+                    {not_found("Product not found")}
+                } else {
+                    p { class: "sup-muted", "Loading…" }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ProductList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Products", &holding_slug)}
+            {ProductJourney(port)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ProductRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_products().await }
+    });
+    let got = list.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let on_saved = Callback::new(move |_: String| {
+        let mut l = list;
+        l.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Product", &holding_slug)}
+            section { class: "sup-card", aria_label: "Product record",
+                h2 { class: "sup-h2", "Product {id}" }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_list),
+                    View::Ready(page) => {
+                        match product_by_id(&page.items, &want) {
+                            Some(product) => rsx! {
+                                {product_detail_view(product, &page.currency)}
+                                {ProductReviseJourney(port.clone(), product.clone(), on_saved)}
+                            },
+                            None => not_found("Product not found"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn QualityHoldCreateJourney(
     port: Arc<dyn SupplyPort>,
     workspace: QualityWorkspace,
@@ -12209,6 +13052,102 @@ mod tests {
                 code: None,
                 message: "changed".to_owned(),
             })
+        ));
+    }
+
+    fn product_fixture() -> Product {
+        Product {
+            id: "prod-1".to_owned(),
+            sku: "AB-1".to_owned(),
+            name: "Widget".to_owned(),
+            unit: "each".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            item_type: "stock".to_owned(),
+            price_minor: 990,
+            tax_bps: 700,
+            status: "active".to_owned(),
+            version: 2,
+        }
+    }
+
+    #[test]
+    fn product_save_problems_mirror_server_rules() {
+        let ok = product_save_problems(
+            "stock", "AB-1", "Widget", "", "lot", "9.90", "", "active", None, false,
+        );
+        assert!(ok.is_empty(), "{ok:?}");
+        let service_lot = product_save_problems(
+            "service", "SV-1", "Service", "each", "lot", "9.90", "700", "active", None, false,
+        );
+        assert!(service_lot.iter().any(|p| p.contains("lot or serial")));
+        let short_sku = product_save_problems(
+            "stock", "A", "Widget", "each", "none", "9.90", "700", "active", None, false,
+        );
+        assert!(short_sku.iter().any(|p| p.contains("SKU")));
+        let bad_price = product_save_problems(
+            "stock", "AB-1", "Widget", "each", "none", "12.", "700", "active", None, false,
+        );
+        assert!(bad_price.iter().any(|p| p.contains("price")));
+        for tax in ["10001", "-1", "abc", "1.5"] {
+            let bad_tax = product_save_problems(
+                "stock", "AB-1", "Widget", "each", "none", "9.90", tax, "active", None, false,
+            );
+            assert!(bad_tax.iter().any(|p| p.contains("Tax")), "{tax}");
+        }
+        let unversioned = product_save_problems(
+            "stock", "AB-1", "Widget", "each", "none", "9.90", "700", "active", None, true,
+        );
+        assert!(unversioned.iter().any(|p| p.contains("Refresh")));
+        let versioned = product_save_problems(
+            "stock", "AB-1", "Widget", "each", "none", "9.90", "700", "active", Some(2), true,
+        );
+        assert!(versioned.is_empty(), "{versioned:?}");
+    }
+
+    #[test]
+    fn product_input_filter_and_row_helpers() {
+        let input = product_save_input(
+            " stock ",
+            " AB-1 ",
+            " Widget ",
+            " ",
+            " lot ",
+            " 9.90 ",
+            " ",
+            " active ",
+            Some(2),
+        );
+        assert_eq!(input.sku, "AB-1");
+        assert_eq!(input.unit, "each");
+        assert_eq!(input.tax_bps, 0);
+        assert_eq!(input.expected_version, Some(2));
+        let product = product_fixture();
+        assert!(product_save_ready(&product));
+        let row = product_row(&product, "THB");
+        assert_eq!(row.title, "Widget");
+        assert_eq!(row.tag, "9.90 THB");
+        let items = vec![product.clone()];
+        assert!(product_by_id(&items, "prod-1").is_some());
+        assert!(product_by_id(&items, "prod-9").is_none());
+        assert_eq!(filter_products(&items, "ab-1").len(), 1);
+        assert!(filter_products(&items, "missing").is_empty());
+        assert!(product_replay_held(
+            Some("prod-1"),
+            "prod-1",
+            Some(&SupplyError::Unavailable("down".to_owned()))
+        ));
+        assert!(!product_replay_held(
+            Some("prod-1"),
+            "prod-1",
+            Some(&SupplyError::Conflict {
+                code: None,
+                message: "changed".to_owned(),
+            })
+        ));
+        assert!(!product_replay_held(
+            Some("prod-2"),
+            "prod-1",
+            Some(&SupplyError::Unavailable("down".to_owned()))
         ));
     }
 }

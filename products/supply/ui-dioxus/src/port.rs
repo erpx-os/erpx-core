@@ -883,6 +883,45 @@ pub struct SupplierPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Product {
+    pub id: String,
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub item_type: String,
+    pub price_minor: i64,
+    pub tax_bps: i64,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProductPage {
+    pub items: Vec<Product>,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProductSaveInput {
+    pub item_type: String,
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub price: String,
+    pub tax_bps: i64,
+    pub status: String,
+    pub expected_version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProductSaveReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromiseReceipt {
     pub id: String,
     pub promise_id: String,
@@ -1508,6 +1547,25 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "suppliers are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_products<'a>(&'a self) -> Fut<'a, ProductPage> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "products are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn save_product<'a>(
+        &'a self,
+        _id: Option<&'a str>,
+        _input: &'a ProductSaveInput,
+        _key: &'a str,
+    ) -> Fut<'a, ProductSaveReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "saving products is not supported by this port".to_owned(),
             ))
         })
     }
@@ -4752,12 +4810,132 @@ fn supplier_of(row: &Value) -> Option<Supplier> {
     Some(item)
 }
 
-fn commerce_overview(data: &Value) -> Result<(Vec<Value>, Vec<Value>, String), SupplyError> {
+fn product_text_ok(value: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&value.chars().count()) && !value.chars().any(char::is_control)
+}
+
+fn product_of(row: &Value) -> Option<Product> {
+    let id = req_text(row, "id")?;
+    if !valid_stock_id(&id) {
+        return None;
+    }
+    let item = Product {
+        id,
+        sku: req_text(row, "sku")?,
+        name: req_text(row, "name")?,
+        unit: req_text(row, "unit")?,
+        tracking_mode: req_text(row, "tracking_mode")?,
+        item_type: req_text(row, "item_type")?,
+        price_minor: req_minor(row, "price_minor")?,
+        tax_bps: req_minor(row, "tax_bps")?,
+        status: req_text(row, "status")?,
+        version: req_minor(row, "version")?,
+    };
+    if !product_text_ok(&item.sku, 2, 40)
+        || !product_text_ok(&item.name, 2, 160)
+        || !product_text_ok(&item.unit, 1, 30)
+        || !matches!(item.tracking_mode.as_str(), "none" | "lot" | "serial")
+        || !matches!(item.item_type.as_str(), "stock" | "service")
+        || (item.item_type == "service" && item.tracking_mode != "none")
+        || !bounded_at_least_zero(item.price_minor)
+        || !(0..=10000).contains(&item.tax_bps)
+        || !matches!(item.status.as_str(), "active" | "archived")
+        || !(1..=MAX_SAFE).contains(&item.version)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn product_save_body(input: &ProductSaveInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !matches!(input.item_type.as_str(), "stock" | "service") {
+        return Err(invalid("Choose a product type."));
+    }
+    let sku = input.sku.trim();
+    if !product_text_ok(sku, 2, 40) {
+        return Err(invalid("SKU needs between 2 and 40 characters."));
+    }
+    let name = input.name.trim();
+    if !product_text_ok(name, 2, 160) {
+        return Err(invalid("Name needs between 2 and 160 characters."));
+    }
+    let unit = input.unit.trim();
+    if !product_text_ok(unit, 1, 30) {
+        return Err(invalid("Unit needs between 1 and 30 characters."));
+    }
+    if !matches!(input.tracking_mode.as_str(), "none" | "lot" | "serial") {
+        return Err(invalid("Choose a tracking mode."));
+    }
+    if input.item_type == "service" && input.tracking_mode != "none" {
+        return Err(invalid("Services cannot use lot or serial tracking."));
+    }
+    let price = input.price.trim();
+    if !valid_price_shape(price) {
+        return Err(invalid("Enter a price with up to two decimal places."));
+    }
+    if !(0..=10000).contains(&input.tax_bps) {
+        return Err(invalid(
+            "Tax rate must be between 0 and 10000 basis points.",
+        ));
+    }
+    if !matches!(input.status.as_str(), "active" | "archived") {
+        return Err(invalid("Choose a product status."));
+    }
+    if let Some(expected) = input.expected_version {
+        if !(1..=MAX_SAFE).contains(&expected) {
+            return Err(invalid("Refresh the product before saving."));
+        }
+    }
+    let mut body = serde_json::json!({
+        "itemType": input.item_type,
+        "sku": sku,
+        "name": name,
+        "unit": unit,
+        "trackingMode": input.tracking_mode,
+        "price": price,
+        "taxBps": input.tax_bps,
+        "status": input.status,
+    });
+    if let Some(expected) = input.expected_version {
+        body["expectedVersion"] = serde_json::json!(expected);
+    }
+    Ok(body.to_string())
+}
+
+fn product_save_receipt_of(
+    data: &Value,
+    want_id: &str,
+    want_version: i64,
+) -> Result<ProductSaveReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed product receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    if rid != want_id
+        || !valid_stock_id(&rid)
+        || version != want_version
+        || !(1..=MAX_SAFE).contains(&version)
+    {
+        return Err(bad());
+    }
+    Ok(ProductSaveReceipt {
+        id: rid,
+        version,
+    })
+}
+
+fn commerce_overview(
+    data: &Value,
+) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>, String), SupplyError> {
     let bad = || SupplyError::Unavailable("malformed commerce overview".into());
     let currency = req_text(data, "currency").ok_or_else(bad)?;
     let orders = data.get("orders").and_then(Value::as_array).cloned().ok_or_else(bad)?;
     let parties = data.get("parties").and_then(Value::as_array).cloned().ok_or_else(bad)?;
-    Ok((orders, parties, currency))
+    let products = data.get("products").and_then(Value::as_array).cloned().ok_or_else(bad)?;
+    Ok((orders, parties, products, currency))
 }
 
 fn quality_decision_of(row: &Value) -> Option<QualityDecision> {
@@ -6379,7 +6557,7 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
         Box::pin(async move {
             let reply = self.get("/commerce")?;
             let data = data_of(&reply.body)?;
-            let (orders, _, currency) = commerce_overview(&data)?;
+            let (orders, _, _, currency) = commerce_overview(&data)?;
             let mut items = Vec::new();
             for row in &orders {
                 if let Some(item) = purchase_order_of(row) {
@@ -6434,7 +6612,7 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
         Box::pin(async move {
             let reply = self.get("/commerce")?;
             let data = data_of(&reply.body)?;
-            let (_, parties, _) = commerce_overview(&data)?;
+            let (_, parties, _, _) = commerce_overview(&data)?;
             let mut items = Vec::new();
             for row in &parties {
                 if let Some(item) = supplier_of(row) {
@@ -6445,6 +6623,64 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
                 }
             }
             Ok(SupplierPage { items })
+        })
+    }
+    fn list_products<'a>(&'a self) -> Fut<'a, ProductPage> {
+        Box::pin(async move {
+            let reply = self.get("/commerce")?;
+            let data = data_of(&reply.body)?;
+            let (_, _, products, currency) = commerce_overview(&data)?;
+            let mut items = Vec::new();
+            for row in &products {
+                if let Some(item) = product_of(row) {
+                    if items.iter().any(|seen: &Product| seen.id == item.id) {
+                        return Err(SupplyError::Unavailable("duplicate product".into()));
+                    }
+                    items.push(item);
+                }
+            }
+            Ok(ProductPage { items, currency })
+        })
+    }
+    fn save_product<'a>(
+        &'a self,
+        id: Option<&'a str>,
+        input: &'a ProductSaveInput,
+        key: &'a str,
+    ) -> Fut<'a, ProductSaveReceipt> {
+        let id = id.map(str::to_owned);
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if let Some(value) = &id {
+                if !valid_stock_id(value) || input.expected_version.is_none() {
+                    return Err(SupplyError::Invalid(
+                        "Refresh the product before saving.".to_owned(),
+                    ));
+                }
+            } else if input.expected_version.is_some() {
+                return Err(SupplyError::Invalid(
+                    "Refresh the product before saving.".to_owned(),
+                ));
+            }
+            let body = product_save_body(&input, &key)?;
+            let want_version = match input.expected_version {
+                Some(version) => version.checked_add(1).ok_or_else(|| {
+                    SupplyError::Invalid("Refresh the product before saving.".to_owned())
+                })?,
+                None => 1,
+            };
+            let want_id = match &id {
+                Some(value) => value.clone(),
+                None => format!("products-{key}"),
+            };
+            let suffix = match &id {
+                Some(value) => format!("/commerce/products/{}", escape(value)),
+                None => "/commerce/products".to_owned(),
+            };
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            product_save_receipt_of(&data, &want_id, want_version)
         })
     }
     fn get_quality_workspace<'a>(&'a self) -> Fut<'a, QualityWorkspace> {
@@ -7044,5 +7280,106 @@ mod tests {
         assert!(po_transition_receipt_of(&with_sales, "order-1", &approve).is_err());
         let stale = serde_json::json!({ "id": "order-1", "state": "confirmed", "version": 2, "salesId": null });
         assert!(po_transition_receipt_of(&stale, "order-1", &approve).is_err());
+    }
+
+    fn product_save_input() -> ProductSaveInput {
+        ProductSaveInput {
+            item_type: "stock".to_owned(),
+            sku: "AB-1".to_owned(),
+            name: "Widget".to_owned(),
+            unit: "each".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            price: "9.90".to_owned(),
+            tax_bps: 700,
+            status: "active".to_owned(),
+            expected_version: None,
+        }
+    }
+
+    #[test]
+    fn product_of_parses_strict_rows_only() {
+        let good = serde_json::json!({
+            "id": "prod-1", "sku": "AB-1", "name": "Widget", "unit": "each",
+            "tracking_mode": "lot", "item_type": "stock", "price_minor": 990,
+            "tax_bps": 700, "status": "active", "version": 2
+        });
+        let item = product_of(&good).expect("good product row");
+        assert_eq!(item.sku, "AB-1");
+        assert_eq!(item.price_minor, 990);
+        assert_eq!(item.version, 2);
+        let service_lot = serde_json::json!({
+            "id": "prod-2", "sku": "SV-1", "name": "Service", "unit": "each",
+            "tracking_mode": "lot", "item_type": "service", "price_minor": 100,
+            "tax_bps": 0, "status": "active", "version": 1
+        });
+        assert!(product_of(&service_lot).is_none());
+        let mut over_tax = good.clone();
+        over_tax["tax_bps"] = serde_json::json!(10001);
+        assert!(product_of(&over_tax).is_none());
+        let mut negative = good.clone();
+        negative["price_minor"] = serde_json::json!(-1);
+        assert!(product_of(&negative).is_none());
+        let mut stale = good.clone();
+        stale["version"] = serde_json::json!(0);
+        assert!(product_of(&stale).is_none());
+        let mut blocked = good.clone();
+        blocked["status"] = serde_json::json!("blocked");
+        assert!(product_of(&blocked).is_none());
+        let mut short_sku = good.clone();
+        short_sku["sku"] = serde_json::json!("A");
+        assert!(product_of(&short_sku).is_none());
+    }
+
+    #[test]
+    fn product_save_body_and_receipt_match() {
+        let key = "supply-product-0123456789abcdef0123456789abcdef-1";
+        let input = product_save_input();
+        let body = product_save_body(&input, key).expect("create body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["itemType"], "stock");
+        assert_eq!(value["sku"], "AB-1");
+        assert_eq!(value["trackingMode"], "lot");
+        assert_eq!(value["price"], "9.90");
+        assert_eq!(value["taxBps"], 700);
+        assert!(value.get("expectedVersion").is_none());
+        assert_eq!(value.as_object().map(|object| object.len()), Some(8));
+        let mut revise = input.clone();
+        revise.expected_version = Some(2);
+        let body = product_save_body(&revise, key).expect("revise body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["expectedVersion"], 2);
+        assert_eq!(value.as_object().map(|object| object.len()), Some(9));
+        let good =
+            serde_json::json!({ "id": format!("products-{key}"), "version": 1 });
+        let receipt =
+            product_save_receipt_of(&good, &format!("products-{key}"), 1).expect("receipt");
+        assert_eq!(receipt.version, 1);
+        let wrong_id = serde_json::json!({ "id": "prod-9", "version": 1 });
+        assert!(product_save_receipt_of(&wrong_id, &format!("products-{key}"), 1).is_err());
+        let mut stale = revise.clone();
+        stale.expected_version = Some(0);
+        assert!(product_save_body(&stale, key).is_err());
+        let mut short_sku = input.clone();
+        short_sku.sku = "A".to_owned();
+        assert!(matches!(
+            product_save_body(&short_sku, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad_price = input.clone();
+        bad_price.price = "1.005".to_owned();
+        assert!(product_save_body(&bad_price, key).is_err());
+        let mut dotted = input.clone();
+        dotted.price = "12.".to_owned();
+        assert!(product_save_body(&dotted, key).is_err());
+        let mut over_tax = input.clone();
+        over_tax.tax_bps = 10001;
+        assert!(product_save_body(&over_tax, key).is_err());
+        let mut service_lot = input.clone();
+        service_lot.item_type = "service".to_owned();
+        assert!(product_save_body(&service_lot, key).is_err());
+        let mut blocked = input.clone();
+        blocked.status = "blocked".to_owned();
+        assert!(product_save_body(&blocked, key).is_err());
+        assert!(product_save_body(&input, "x").is_err());
     }
 }
