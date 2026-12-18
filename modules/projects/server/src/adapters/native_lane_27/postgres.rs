@@ -3,7 +3,7 @@
 //! fixed join fragments); only the projection is made explicit and the money
 //! calculation is moved into the Rust domain.
 
-use super::application::{ActualsFuture, ProjectActualsRead, ProjectPlanExecuteRequest};
+use super::application::{ActualsFuture, ProjectActualsRead};
 use super::domain::{
     ActualsScope, CostAllocationRow, HandoffProject, HandoffRow, HandoffScope, HandoffWorkRow,
     ProjectRow, RoutineProjectOption, WorkLogRow, check_cost_allocation, check_handoff_work,
@@ -419,24 +419,6 @@ impl ProjectActualsRead for PgProjectActualsRead {
         scope: &'a ActualsScope,
     ) -> ActualsFuture<'a, Option<ProjectRow>> {
         Box::pin(fetch_visible_project(self.pool.raw(), scope))
-    }
-
-    fn plan_execute<'a>(
-        &'a self,
-        request: &'a ProjectPlanExecuteRequest,
-    ) -> ActualsFuture<'a, serde_json::Value> {
-        Box::pin(async move {
-            let reply =
-                crate::adapters::project_plan_execute::PgProjectsPlanExecutor::new(
-                    self.pool.clone(),
-                )
-                .execute(request.kind, request.values, request.guard, request.write)
-                .await?;
-            Ok(reply
-                .get("rows")
-                .cloned()
-                .unwrap_or(reply))
-        })
     }
 
     fn wbs_history_allowed<'a>(

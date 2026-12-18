@@ -479,7 +479,7 @@ mod tests {
         assert!(!lock.guard && !lock.write);
         let write = resolve_plan(
             WRITE_ATTACHMENT_VERSION_STEP,
-            &[json!("now"), json!("project-1"), json!(1)],
+            &[json!("now"), json!("project-1"), json!(1), json!("company-1")],
             false,
             true,
         )
@@ -566,7 +566,7 @@ mod tests {
         assert!(returns_rows(&read.sql));
         let write = resolve_plan(
             WRITE_ATTACHMENT_VERSION_STEP,
-            &[json!("n"), json!("p"), json!(1)],
+            &[json!("n"), json!("p"), json!(1), json!("c")],
             false,
             true,
         )
