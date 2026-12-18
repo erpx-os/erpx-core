@@ -43,15 +43,21 @@ fn receipt_value(
     {
         return Err(idempotency_conflict());
     }
+    let Some(authority_json) = receipt.authority_json.as_deref() else {
+        return Ok(None);
+    };
     let authority: Value =
-        serde_json::from_str(&receipt.authority_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(authority_json).map_err(|_| readback_invalid())?;
     if authority["companyId"].as_str() != Some(actor.company_id.as_str())
         || authority["assignmentId"].as_str() != Some(actor.assignment_id.as_str())
     {
         return Err(idempotency_conflict());
     }
+    let Some(result_json) = receipt.result_json.as_deref() else {
+        return Ok(None);
+    };
     let parsed: CandidateReceipt =
-        serde_json::from_str(&receipt.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(result_json).map_err(|_| readback_invalid())?;
     if parsed.id != id
         || parsed.version < 1
         || !matches!(parsed.status.as_str(), "active" | "withdrawn" | "erased")
@@ -243,8 +249,11 @@ async fn change_candidate_privacy_with_receipt<R: TalentCandidateCommandReposito
         && let Some(identity) = legacy_privacy_identity(actor, session, id, &input)?
     {
         let expected = repository.digest(&identity).await?;
-        if expected == receipt.request_hash {
-            let authority = serde_json::from_str(&receipt.authority_json).map_err(|_| readback_invalid())?;
+        if expected == receipt.request_hash
+            && let Some(authority_json) = receipt.authority_json.as_deref()
+        {
+            let authority =
+                serde_json::from_str(authority_json).map_err(|_| readback_invalid())?;
             if legacy_privacy_authority_matches(actor, session, &authority) {
                 legacy_hash = Some(expected);
             }
