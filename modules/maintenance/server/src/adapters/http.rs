@@ -1770,8 +1770,14 @@ mod tests {
     }
 
     fn plan_access(module: bool) -> MaintenancePlanAccess {
+        use erpx_platform_shared_server::public::{AssignmentId, RecordId, UserId};
         MaintenancePlanAccess {
             company_id: erpx_platform_shared_server::public::CompanyId::new("company-1").unwrap(),
+            branch_id: Some(RecordId::new("branch-1").unwrap()),
+            department_id: Some(RecordId::new("dept-1").unwrap()),
+            user_id: UserId::new("user-1").unwrap(),
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            role: "maintainer".to_owned(),
             maintenance_module: module,
             can_read: true,
             can_write: true,

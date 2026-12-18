@@ -3,7 +3,9 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use erpx_platform_shared_server::public::{
+    AssignmentId, BusinessError, CompanyId, FailureKind, RecordId, UserId,
+};
 use serde_json::Value;
 use sqlx::postgres::{PgArguments, PgConnection};
 use sqlx::{Arguments, Column, Connection, Row, TypeInfo};
@@ -192,14 +194,23 @@ fn cell(
 
 pub fn effective_sql(statement: &PlanStatement) -> String {
     let converted = pg_sql(statement.sql);
-    if statement.class == PlanClass::Guard {
+    let base = if statement.class == PlanClass::Guard {
         format!("SELECT ({converted}) AS allowed")
     } else {
         converted
+    };
+    if matches!(statement.class, PlanClass::Read | PlanClass::Guard)
+        && !binds_of(statement, BindKind::Limit).is_empty()
+    {
+        base
+    } else if matches!(statement.class, PlanClass::Read | PlanClass::Guard) {
+        format!("{} LIMIT {MAX_ROWS}", base.trim_end())
+    } else {
+        base
     }
 }
 
-pub async fn execute_plan_statement(
+pub(crate) async fn execute_plan_statement(
     connection: &mut PgConnection,
     statement: &PlanStatement,
     values: &[Value],
@@ -214,9 +225,6 @@ pub async fn execute_plan_statement(
             .fetch_all(&mut *connection)
             .await
             .map_err(|_| unavailable())?;
-        if rows.len() > MAX_ROWS {
-            return Err(unavailable());
-        }
         let rows = rows
             .iter()
             .map(row_to_json)
@@ -231,18 +239,14 @@ pub async fn execute_plan_statement(
     }
 }
 
-pub async fn execute_plan(
-    connection: &mut PgConnection,
-    kind: &str,
-    values: &[Value],
-) -> Result<Value, BusinessError> {
-    let statement = resolve_plan(kind, values)?;
-    execute_plan_statement(connection, statement, values).await
-}
-
 #[derive(Clone, Debug)]
 pub struct MaintenancePlanAccess {
     pub company_id: CompanyId,
+    pub branch_id: Option<RecordId>,
+    pub department_id: Option<RecordId>,
+    pub user_id: UserId,
+    pub assignment_id: AssignmentId,
+    pub role: String,
     pub maintenance_module: bool,
     pub can_read: bool,
     pub can_write: bool,
@@ -250,8 +254,16 @@ pub struct MaintenancePlanAccess {
 
 impl MaintenancePlanAccess {
     pub fn from_context(current: &AuthorizedWorkContext) -> Self {
+        let selection = current.selection();
+        let workspace = selection.workspace();
+        let assignment = selection.assignment();
         Self {
-            company_id: current.selection().workspace().company_id.clone(),
+            company_id: workspace.company_id.clone(),
+            branch_id: workspace.branch_id.clone(),
+            department_id: workspace.department_id.clone(),
+            user_id: current.user_id().clone(),
+            assignment_id: assignment.id.clone(),
+            role: assignment.role.clone(),
             maintenance_module: current.modules().iter().any(|module| module == "maintenance"),
             can_read: current.has_permission("records.read"),
             can_write: current.has_permission("records.write"),
@@ -284,8 +296,19 @@ pub fn require_plan_access(
     Ok(())
 }
 
-pub fn company_binds(statement: &PlanStatement) -> Vec<usize> {
-    let sql = statement.sql;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BindKind {
+    Company,
+    Branch,
+    Department,
+    User,
+    Assignment,
+    Role,
+    Limit,
+    Other,
+}
+
+fn placeholder_positions(sql: &str) -> Vec<usize> {
     let mut placeholders: Vec<usize> = Vec::new();
     let mut quoted: Option<u8> = None;
     let bytes = sql.as_bytes();
@@ -314,9 +337,13 @@ pub fn company_binds(statement: &PlanStatement) -> Vec<usize> {
         index += 1;
     }
     placeholders
+}
+
+fn classify_binds(statement: &PlanStatement) -> Vec<BindKind> {
+    let sql = statement.sql;
+    placeholder_positions(sql)
         .into_iter()
-        .enumerate()
-        .filter_map(|(bind, position)| {
+        .map(|position| {
             let before = sql[..position].trim_end();
             let after = sql[position + 1..].trim_start();
             let company_equals = before.ends_with('=')
@@ -327,13 +354,68 @@ pub fn company_binds(statement: &PlanStatement) -> Vec<usize> {
                 && after["::text".len()..]
                     .trim_start()
                     .starts_with("company_id");
-            if company_equals || company_alias {
-                Some(bind)
+            if before.ends_with("LIMIT") {
+                BindKind::Limit
+            } else if company_equals || company_alias {
+                BindKind::Company
+            } else if before.ends_with("branch_id=") {
+                BindKind::Branch
+            } else if before.ends_with("department_id=") {
+                BindKind::Department
+            } else if before.ends_with("g.id=") {
+                BindKind::Assignment
+            } else if before.ends_with("g.role=") {
+                BindKind::Role
+            } else if before.ends_with("user_id=") {
+                BindKind::User
+            } else if after.starts_with("::text IS NULL OR") {
+                let rest = after
+                    .trim_start_matches("::text IS NULL OR")
+                    .trim_start();
+                let head = rest.split(')').next().unwrap_or(rest);
+                if head.contains("branch_id=") {
+                    BindKind::Branch
+                } else if head.contains("department_id=") {
+                    BindKind::Department
+                } else {
+                    BindKind::Other
+                }
             } else {
-                None
+                BindKind::Other
             }
         })
         .collect()
+}
+
+fn binds_of(statement: &PlanStatement, kind: BindKind) -> Vec<usize> {
+    classify_binds(statement)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(bind, found)| (found == kind).then_some(bind))
+        .collect()
+}
+
+pub fn company_binds(statement: &PlanStatement) -> Vec<usize> {
+    binds_of(statement, BindKind::Company)
+}
+
+fn scoped_value(access: &MaintenancePlanAccess, kind: BindKind) -> Option<Value> {
+    match kind {
+        BindKind::Company => Some(Value::String(access.company_id.as_str().to_owned())),
+        BindKind::Branch => Some(match &access.branch_id {
+            Some(value) => Value::String(value.as_str().to_owned()),
+            None => Value::Null,
+        }),
+        BindKind::Department => Some(match &access.department_id {
+            Some(value) => Value::String(value.as_str().to_owned()),
+            None => Value::Null,
+        }),
+        BindKind::User => Some(Value::String(access.user_id.as_str().to_owned())),
+        BindKind::Assignment => Some(Value::String(access.assignment_id.as_str().to_owned())),
+        BindKind::Role => Some(Value::String(access.role.clone())),
+        BindKind::Limit => Some(Value::from(MAX_ROWS as i64)),
+        BindKind::Other => None,
+    }
 }
 
 pub fn scope_plan_values(
@@ -344,13 +426,15 @@ pub fn scope_plan_values(
     if values.len() != statement.bind_count {
         return Err(invalid());
     }
-    let binds = company_binds(statement);
-    if binds.is_empty() {
+    let binds = classify_binds(statement);
+    if !binds.contains(&BindKind::Company) {
         return Err(invalid());
     }
     let mut scoped = values.to_vec();
-    for bind in binds {
-        scoped[bind] = Value::String(access.company_id.as_str().to_owned());
+    for (bind, kind) in binds.into_iter().enumerate() {
+        if let Some(value) = scoped_value(access, kind) {
+            scoped[bind] = value;
+        }
     }
     Ok(scoped)
 }
@@ -373,22 +457,6 @@ pub struct PgMaintenancePlanExecutor {
 impl PgMaintenancePlanExecutor {
     pub fn new(pool: DatabasePool) -> Self {
         Self { pool }
-    }
-
-    pub async fn execute(&self, kind: &str, values: &[Value]) -> Result<Value, BusinessError> {
-        let statement = resolve_plan(kind, values)?;
-        let values = values.to_vec();
-        let unit = PgUnitOfWork::new(self.pool.clone());
-        unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-            let values = values.clone();
-            Box::pin(async move {
-                execute_plan_statement(connection, statement, &values)
-                    .await
-                    .map_err(PgTransactionError::Business)
-            })
-        })
-        .await
-        .map_err(persistence)
     }
 
     pub async fn execute_scoped(
@@ -529,10 +597,19 @@ mod tests {
     fn access() -> MaintenancePlanAccess {
         MaintenancePlanAccess {
             company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: Some(RecordId::new("branch-1").unwrap()),
+            department_id: Some(RecordId::new("dept-1").unwrap()),
+            user_id: UserId::new("user-1").unwrap(),
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            role: "maintainer".to_owned(),
             maintenance_module: true,
             can_read: true,
             can_write: true,
         }
+    }
+
+    fn foreign(count: usize) -> Vec<Value> {
+        (0..count).map(|index| json!(format!("foreign-{index}"))).collect()
     }
 
     #[test]
@@ -602,6 +679,111 @@ mod tests {
     }
 
     #[test]
+    fn scope_overwrites_branch_department_reviewer_and_limit_binds() {
+        let items = plan_statement("maintenance_rd_work_items").unwrap();
+        let scoped = scope_plan_values(items, &access(), &foreign(6)).unwrap();
+        assert_eq!(
+            scoped,
+            vec![
+                json!("user-1"),
+                json!("company-1"),
+                json!("branch-1"),
+                json!("branch-1"),
+                json!("dept-1"),
+                json!("dept-1"),
+            ]
+        );
+        let mut unscoped = access();
+        unscoped.branch_id = None;
+        unscoped.department_id = None;
+        let assets = plan_statement("maintenance_rd_work_assets").unwrap();
+        let scoped = scope_plan_values(assets, &unscoped, &foreign(5)).unwrap();
+        assert_eq!(
+            scoped,
+            vec![json!("company-1"), Value::Null, Value::Null, Value::Null, Value::Null]
+        );
+        let downtime = plan_statement("maintenance_rd_work_downtime").unwrap();
+        let scoped = scope_plan_values(downtime, &access(), &foreign(12)).unwrap();
+        assert_eq!(scoped[0], json!("company-1"));
+        assert_eq!(scoped[1], json!("branch-1"));
+        assert_eq!(scoped[2], json!("branch-1"));
+        assert_eq!(scoped[3], json!("dept-1"));
+        assert_eq!(scoped[4], json!("dept-1"));
+        assert_eq!(scoped[5], json!("foreign-5"));
+        assert_eq!(scoped[11], json!(MAX_ROWS as i64));
+    }
+
+    #[test]
+    fn scope_overwrites_assignment_triples_and_calendar_limit() {
+        let calendar = plan_statement("maintenance_rd_calendar_facts_true").unwrap();
+        let scoped = scope_plan_values(calendar, &access(), &foreign(16)).unwrap();
+        assert_eq!(scoped[0], json!("company-1"));
+        assert_eq!(scoped[1], json!("branch-1"));
+        assert_eq!(scoped[2], json!("branch-1"));
+        assert_eq!(scoped[3], json!("dept-1"));
+        assert_eq!(scoped[4], json!("dept-1"));
+        assert_eq!(scoped[5], json!("foreign-5"));
+        assert_eq!(scoped[8], json!("foreign-8"));
+        assert_eq!(scoped[10], json!("foreign-10"));
+        assert_eq!(scoped[11], json!("foreign-11"));
+        assert_eq!(scoped[15], json!(MAX_ROWS as i64));
+        let shadow = plan_statement("maintenance_rd_calendar_facts_shadow").unwrap();
+        let scoped = scope_plan_values(shadow, &access(), &foreign(32)).unwrap();
+        for index in [20, 28] {
+            assert_eq!(scoped[index], json!("assignment-1"));
+        }
+        for index in [21, 29] {
+            assert_eq!(scoped[index], json!("user-1"));
+        }
+        for index in [22, 30] {
+            assert_eq!(scoped[index], json!("maintainer"));
+        }
+        assert_eq!(scoped[15], json!("company-1"));
+        assert_eq!(scoped[23], json!("company-1"));
+        assert_eq!(scoped[16], json!("branch-1"));
+        assert_eq!(scoped[31], json!(MAX_ROWS as i64));
+        let enforced =
+            plan_statement("maintenance_rd_exec_metric_open_work_orders_enforced_branch").unwrap();
+        let scoped = scope_plan_values(enforced, &access(), &foreign(8)).unwrap();
+        assert_eq!(
+            scoped,
+            vec![
+                json!("assignment-1"),
+                json!("user-1"),
+                json!("maintainer"),
+                json!("company-1"),
+                json!("branch-1"),
+                json!("branch-1"),
+                json!("dept-1"),
+                json!("dept-1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn effective_sql_caps_reads_without_limit_bind_and_keeps_limit_binds() {
+        let items = plan_statement("maintenance_rd_work_items").unwrap();
+        assert!(effective_sql(items).ends_with(&format!("LIMIT {MAX_ROWS}")));
+        let downtime = plan_statement("maintenance_rd_work_downtime").unwrap();
+        let sql = effective_sql(downtime);
+        assert!(sql.ends_with("LIMIT $12"));
+        assert_eq!(sql.matches(&format!("LIMIT {MAX_ROWS}")).count(), 0);
+        for statement in STATEMENTS {
+            let sql = effective_sql(statement);
+            match statement.class {
+                PlanClass::Read | PlanClass::Guard => {
+                    assert!(
+                        sql.contains(&format!("LIMIT {MAX_ROWS}")) || sql.contains("LIMIT ?") || sql.contains("LIMIT $"),
+                        "{}",
+                        statement.kind
+                    );
+                }
+                PlanClass::Write | PlanClass::Lock => assert!(!sql.contains(&format!("LIMIT {MAX_ROWS}"))),
+            }
+        }
+    }
+
+    #[test]
     fn access_requires_module_and_class_permission() {
         let read = plan_statement("maintenance_rd_work_items").unwrap();
         let write = PlanStatement {
@@ -659,7 +841,7 @@ mod tests {
         let guard = plan_statement("maintenance_gd_attachment_work").unwrap();
         assert_eq!(
             effective_sql(guard),
-            "SELECT (EXISTS(SELECT 1 FROM maintenance_work_orders WHERE id=$1 AND company_id=$2 AND version=$3)) AS allowed"
+            "SELECT (EXISTS(SELECT 1 FROM maintenance_work_orders WHERE id=$1 AND company_id=$2 AND version=$3)) AS allowed LIMIT 5000"
         );
     }
 
