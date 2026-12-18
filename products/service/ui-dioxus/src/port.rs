@@ -95,6 +95,39 @@ pub struct JobDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartRow {
+    pub sku: String,
+    pub quantity_milli: i64,
+    pub consumed_milli: i64,
+    pub released_milli: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Consumption {
+    pub product_name: String,
+    pub quantity_milli: i64,
+    pub currency: String,
+    pub value_minor: i64,
+    pub journal_status: String,
+    pub journal_href: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Billing {
+    pub currency: String,
+    pub amount_minor: i64,
+    pub status: String,
+    pub invoice_href: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub version: i64,
+    pub action: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DispatchRoster {
     pub people: Vec<Person>,
     pub can_write: bool,
@@ -799,6 +832,76 @@ pub enum ExecutiveReport {
         sources: Vec<ExecutiveSource>,
     },
     Evidence(Vec<ExecutiveEvidenceRow>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveEvidenceQuery {
+    pub from: String,
+    pub to: String,
+    pub currency: String,
+    pub search: String,
+    pub cursor: Option<String>,
+    pub limit: usize,
+}
+
+impl ExecutiveEvidenceQuery {
+    pub fn validate(&self) -> Result<(), ServiceError> {
+        let invalid = || {
+            ServiceError::Invalid("Review the Field evidence request.".into())
+        };
+        let from = evidence_day_number(&self.from).ok_or_else(invalid)?;
+        let to = evidence_day_number(&self.to).ok_or_else(invalid)?;
+        let currency_ok = self.currency.len() == 3
+            && self
+                .currency
+                .bytes()
+                .all(|b| b.is_ascii_uppercase());
+        let search_ok = self.search.trim().encode_utf16().count() <= 100;
+        let cursor_ok = self.cursor.as_ref().is_none_or(|cursor| {
+            !cursor.trim().is_empty()
+                && cursor.chars().count() <= 2000
+                && !cursor.chars().any(char::is_control)
+        });
+        let limit_ok = (1..=50).contains(&self.limit);
+        if to < from || to - from > 366 || !currency_ok || !search_ok || !cursor_ok || !limit_ok {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveEvidenceItem {
+    pub id: String,
+    pub label: String,
+    pub summary: String,
+    pub status: String,
+    pub version: i64,
+    pub href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveEvidenceSearch {
+    pub items: Vec<ExecutiveEvidenceItem>,
+    pub has_more: bool,
+    pub next_cursor: Option<String>,
+    pub query_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveEvidenceRecord {
+    pub id: String,
+    pub status: String,
+    pub scheduled_at: i64,
+    pub visit_completed_at: Option<i64>,
+    pub version: i64,
+    pub href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveEvidenceOpen {
+    pub record: ExecutiveEvidenceRecord,
+    pub query_hash: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2015,6 +2118,27 @@ pub trait ServicePort: Send + Sync {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn update_initial_count<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _warehouse_id: &'a str,
+        _product_id: &'a str,
+        _count_date: &'a str,
+        _reason: &'a str,
+        _counted_quantity: &'a str,
+        _unit_cost: Option<&'a str>,
+        _allocations: &'a [InitialCountAllocation],
+        _key: &'a str,
+    ) -> Fut<'a, InitialCountReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Initial physical stock count is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
     fn create_stock_warehouse<'a>(
         &'a self,
         _code: &'a str,
@@ -2145,6 +2269,31 @@ pub trait ServicePort: Send + Sync {
         Box::pin(async move {
             Err(ServiceError::Unavailable(
                 "Field reports are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn executive_evidence_search<'a>(
+        &'a self,
+        _query: &'a ExecutiveEvidenceQuery,
+        _key: &'a str,
+    ) -> Fut<'a, ExecutiveEvidenceSearch> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Field evidence is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn executive_evidence_open<'a>(
+        &'a self,
+        _query: &'a ExecutiveEvidenceQuery,
+        _record_id: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, ExecutiveEvidenceOpen> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Field evidence is not available from this client.".to_owned(),
             ))
         })
     }
@@ -2759,7 +2908,7 @@ impl<T: Transport> HttpServicePort<T> {
             return Ok(None);
         };
         let data = data_of(&reply.body)?;
-        Ok(Some(job_detail_of(&data, id)?))
+        Ok(Some(job_detail_of(&data, id, finance_read_of(&reply.body))?))
     }
 
     fn reservation_now(
@@ -2956,6 +3105,31 @@ impl<T: Transport> HttpServicePort<T> {
         let root: Value = serde_json::from_str(&reply.body)
             .map_err(|error| ServiceError::Unavailable(error.to_string()))?;
         executive_report_of(&root, query)
+    }
+
+    fn executive_evidence_search_now(
+        &self,
+        query: &ExecutiveEvidenceQuery,
+        key: &str,
+    ) -> Result<ExecutiveEvidenceSearch, ServiceError> {
+        let key = evidence_key(key)?;
+        let body = executive_evidence_body(query, None)?;
+        let reply = self.post("/executive-evidence/search", &body, key)?;
+        let data = data_of(&reply.body)?;
+        executive_evidence_search_of(&data, query.limit)
+    }
+
+    fn executive_evidence_open_now(
+        &self,
+        query: &ExecutiveEvidenceQuery,
+        record_id: &str,
+        key: &str,
+    ) -> Result<ExecutiveEvidenceOpen, ServiceError> {
+        let key = evidence_key(key)?;
+        let body = executive_evidence_body(query, Some(record_id))?;
+        let reply = self.post("/executive-evidence/open", &body, key)?;
+        let data = data_of(&reply.body)?;
+        executive_evidence_open_of(&data, record_id.trim())
     }
 
     fn inbox_now(&self) -> Result<InboxPage, ServiceError> {
@@ -5694,49 +5868,9 @@ fn count_decimal(value: &str, scale: usize, message: &str) -> Result<String, Ser
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn initial_count_create_body(
-    expected_version: i64,
-    context_key: &str,
-    warehouse_id: &str,
-    product_id: &str,
-    count_date: &str,
-    reason: &str,
-    counted_quantity: &str,
-    unit_cost: Option<&str>,
+fn initial_count_allocation_rows(
     allocations: &[InitialCountAllocation],
-) -> Result<(String, String, String, String, String), ServiceError> {
-    if expected_version != 0 {
-        return Err(ServiceError::Invalid(
-            "Refresh the initial count sources before continuing.".into(),
-        ));
-    }
-    let context_key = parts_context_key(context_key)?;
-    let warehouse_id = count_text(warehouse_id, 1, 400, "Choose an actual warehouse.")?;
-    let product_id = count_text(product_id, 1, 400, "Choose an actual stock item.")?;
-    let count_date = count_date.trim();
-    if !count_date_ok(count_date) {
-        return Err(ServiceError::Invalid("Choose a valid count date.".into()));
-    }
-    let reason = count_text(
-        reason,
-        5,
-        2000,
-        "Enter count evidence and a reason of 5 to 2000 characters.",
-    )?;
-    let counted_quantity = count_decimal(
-        counted_quantity,
-        3,
-        "Enter the actual counted quantity.",
-    )?;
-    let unit_cost = match unit_cost {
-        Some(value) => Some(count_decimal(
-            value,
-            2,
-            "Enter the verified unit cost.",
-        )?),
-        None => None,
-    };
+) -> Result<Vec<Value>, ServiceError> {
     if allocations.len() > 500 {
         return Err(ServiceError::Invalid("Too many counted lots.".into()));
     }
@@ -5797,6 +5931,53 @@ fn initial_count_create_body(
         }
         encoded.push(row);
     }
+    Ok(encoded)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn initial_count_create_body(
+    expected_version: i64,
+    context_key: &str,
+    warehouse_id: &str,
+    product_id: &str,
+    count_date: &str,
+    reason: &str,
+    counted_quantity: &str,
+    unit_cost: Option<&str>,
+    allocations: &[InitialCountAllocation],
+) -> Result<(String, String, String, String, String), ServiceError> {
+    if expected_version != 0 {
+        return Err(ServiceError::Invalid(
+            "Refresh the initial count sources before continuing.".into(),
+        ));
+    }
+    let context_key = parts_context_key(context_key)?;
+    let warehouse_id = count_text(warehouse_id, 1, 400, "Choose an actual warehouse.")?;
+    let product_id = count_text(product_id, 1, 400, "Choose an actual stock item.")?;
+    let count_date = count_date.trim();
+    if !count_date_ok(count_date) {
+        return Err(ServiceError::Invalid("Choose a valid count date.".into()));
+    }
+    let reason = count_text(
+        reason,
+        5,
+        2000,
+        "Enter count evidence and a reason of 5 to 2000 characters.",
+    )?;
+    let counted_quantity = count_decimal(
+        counted_quantity,
+        3,
+        "Enter the actual counted quantity.",
+    )?;
+    let unit_cost = match unit_cost {
+        Some(value) => Some(count_decimal(
+            value,
+            2,
+            "Enter the verified unit cost.",
+        )?),
+        None => None,
+    };
+    let encoded = initial_count_allocation_rows(allocations)?;
     let mut line = serde_json::json!({
         "productId": product_id,
         "countedQuantity": counted_quantity,
@@ -6016,6 +6197,97 @@ fn initial_count_assign_receipt(
     Ok(InitialCountAssignReceipt {
         id: id.to_owned(),
         version: want_version,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn initial_count_update_body(
+    expected_version: i64,
+    warehouse_id: &str,
+    product_id: &str,
+    count_date: &str,
+    reason: &str,
+    counted_quantity: &str,
+    unit_cost: Option<&str>,
+    allocations: &[InitialCountAllocation],
+) -> Result<(String, String, String, String, String), ServiceError> {
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the initial count before continuing.".into(),
+        ));
+    }
+    let warehouse_id = count_text(warehouse_id, 1, 400, "Choose an actual warehouse.")?;
+    let product_id = count_text(product_id, 1, 400, "Choose an actual stock item.")?;
+    let count_date = count_date.trim();
+    if !count_date_ok(count_date) {
+        return Err(ServiceError::Invalid("Choose a valid count date.".into()));
+    }
+    let reason = count_text(
+        reason,
+        5,
+        2000,
+        "Enter count evidence and a reason of 5 to 2000 characters.",
+    )?;
+    let counted_quantity = count_decimal(
+        counted_quantity,
+        3,
+        "Enter the actual counted quantity.",
+    )?;
+    let unit_cost = match unit_cost {
+        Some(value) => Some(count_decimal(
+            value,
+            2,
+            "Enter the verified unit cost.",
+        )?),
+        None => None,
+    };
+    let encoded = initial_count_allocation_rows(allocations)?;
+    let mut line = serde_json::json!({
+        "productId": product_id,
+        "countedQuantity": counted_quantity,
+        "allocations": encoded,
+    });
+    if let Some(cost) = &unit_cost {
+        line["unitCost"] = Value::String(cost.clone());
+    }
+    let body = serde_json::json!({
+        "warehouseId": warehouse_id,
+        "countDate": count_date,
+        "reason": reason,
+        "expectedVersion": expected_version,
+        "lines": [line],
+    })
+    .to_string();
+    Ok((body, warehouse_id, product_id, count_date.to_owned(), reason))
+}
+
+fn initial_count_update_receipt(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+) -> Result<InitialCountReceipt, ServiceError> {
+    let err = count_receipt_err;
+    let Some(object) = data.as_object() else {
+        return Err(err());
+    };
+    if object.len() != 3
+        || !object.contains_key("id")
+        || !object.contains_key("status")
+        || !object.contains_key("version")
+    {
+        return Err(err());
+    }
+    if req_text(data, "id").as_deref() != Some(id)
+        || req_text(data, "status").as_deref() != Some("draft")
+        || req_int(data, "version") != Some(expected_version + 1)
+    {
+        return Err(err());
+    }
+    Ok(InitialCountReceipt {
+        id: id.to_owned(),
+        status: "draft".to_owned(),
+        version: expected_version + 1,
+        journal_id: None,
     })
 }
 
@@ -7760,7 +8032,118 @@ fn visit_bind_manifest_ok(
     Ok(())
 }
 
-fn job_detail_of(data: &Value, id: &str) -> Result<JobDetail, ServiceError> {
+fn amount_ok(value: i64) -> bool {
+    (0..=9_007_199_254_740_991).contains(&value)
+}
+
+fn link_href(row: &Value, key: &str, prefix: &str) -> Option<Option<String>> {
+    match visit_nullable_text(row, key)? {
+        None => Some(None),
+        Some(id) if visit_id_ok(&id) => Some(Some(format!("{prefix}{}", href_part(&id)))),
+        Some(_) => None,
+    }
+}
+
+pub fn part_row_of(row: &Value) -> Option<PartRow> {
+    let sku = req_text(row, "sku")?;
+    let quantity_milli = req_int(row, "quantity_milli")?;
+    let consumed_milli = req_int(row, "consumed_milli")?;
+    let released_milli = req_int(row, "released_milli")?;
+    if sku.is_empty()
+        || sku.len() > 256
+        || quantity_milli < 1
+        || !amount_ok(quantity_milli)
+        || !amount_ok(consumed_milli)
+        || !amount_ok(released_milli)
+        || consumed_milli.checked_add(released_milli)? > quantity_milli
+    {
+        return None;
+    }
+    Some(PartRow {
+        sku,
+        quantity_milli,
+        consumed_milli,
+        released_milli,
+    })
+}
+
+pub fn consumption_of(row: &Value) -> Option<Consumption> {
+    let product_name = req_text(row, "product_name")?;
+    let quantity_milli = req_int(row, "quantity_milli")?;
+    let currency = req_text(row, "currency")?;
+    let value_minor = req_int(row, "value_minor")?;
+    let journal_status = req_text(row, "journal_status")?;
+    if product_name.is_empty()
+        || product_name.len() > 2000
+        || quantity_milli < 1
+        || !amount_ok(quantity_milli)
+        || currency.is_empty()
+        || currency.len() > 16
+        || !amount_ok(value_minor)
+        || journal_status.is_empty()
+        || journal_status.len() > 200
+    {
+        return None;
+    }
+    Some(Consumption {
+        product_name,
+        quantity_milli,
+        currency,
+        value_minor,
+        journal_status,
+        journal_href: link_href(row, "journal_id", "/finance/journals/")?,
+    })
+}
+
+pub fn billing_of(row: &Value) -> Option<Billing> {
+    let currency = req_text(row, "currency")?;
+    let amount_minor = req_int(row, "amount_minor")?;
+    let status = req_text(row, "status")?;
+    if currency.is_empty()
+        || currency.len() > 16
+        || !amount_ok(amount_minor)
+        || status.is_empty()
+        || status.len() > 200
+    {
+        return None;
+    }
+    Some(Billing {
+        currency,
+        amount_minor,
+        status,
+        invoice_href: link_href(row, "invoice_id", "/finance/invoices/")?,
+    })
+}
+
+pub fn history_entry_of(row: &Value) -> Option<HistoryEntry> {
+    let version = req_int(row, "version")?;
+    let action = req_text(row, "action")?;
+    let reason = req_text(row, "reason")?;
+    if version < 1 || !amount_ok(version) || action.is_empty() || action.len() > 200 {
+        return None;
+    }
+    Some(HistoryEntry {
+        version,
+        action,
+        reason,
+    })
+}
+
+fn finance_read_of(body: &str) -> bool {
+    let Ok(root) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    root.get("context")
+        .and_then(|context| context.get("permissions"))
+        .and_then(Value::as_array)
+        .is_some_and(|permissions| {
+            permissions
+                .iter()
+                .any(|permission| permission.as_str() == Some("finance.read"))
+        })
+}
+
+fn job_detail_of(data: &Value, id: &str, can_read_finance: bool) -> Result<JobDetail, ServiceError> {
     let raw = data
         .get("order")
         .filter(|value| value.is_object())
@@ -7794,12 +8177,24 @@ fn job_detail_of(data: &Value, id: &str) -> Result<JobDetail, ServiceError> {
     if stock.iter().any(|row| stock_of(row).is_none()) {
         return Err(ServiceError::Unavailable("malformed stock row".into()));
     }
+    let mut consumptions = rows_of(data, "consumptions")?;
+    let mut billing = billing;
+    if !can_read_finance {
+        for row in &mut consumptions {
+            if let Some(object) = row.as_object_mut() {
+                object.remove("journal_id");
+            }
+        }
+        if let Some(object) = billing.as_mut().and_then(Value::as_object_mut) {
+            object.remove("invoice_id");
+        }
+    }
     Ok(JobDetail {
         job,
         can_use_parts,
         can_edit_visit_files,
         parts: rows_of(data, "parts")?,
-        consumptions: rows_of(data, "consumptions")?,
+        consumptions,
         history: rows_of(data, "history")?,
         stock,
         lots: rows_of(spares, "lots")?,
@@ -7996,6 +8391,241 @@ fn executive_report_of(root: &Value, query: &ExecutiveQuery) -> Result<Executive
     Ok(ExecutiveReport::Aggregate {
         rows: metric_rows,
         sources: metric_sources,
+    })
+}
+
+fn evidence_day_number(value: &str) -> Option<i64> {
+    if !count_date_ok(value) {
+        return None;
+    }
+    let year = value[..4].parse::<i64>().ok()?;
+    let month = value[5..7].parse::<i64>().ok()?;
+    let day = value[8..].parse::<i64>().ok()?;
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+fn evidence_key(key: &str) -> Result<&str, ServiceError> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err(ServiceError::Invalid(
+            "Idempotency key is required.".into(),
+        ));
+    }
+    Ok(key)
+}
+
+fn executive_evidence_body(
+    query: &ExecutiveEvidenceQuery,
+    record_id: Option<&str>,
+) -> Result<String, ServiceError> {
+    query.validate()?;
+    let cleaned = record_id.map(str::trim);
+    if record_id.is_some() && cleaned.is_none_or(|id| id.is_empty()) {
+        return Err(ServiceError::Invalid(
+            "Review the Field evidence request.".into(),
+        ));
+    }
+    let mut body = serde_json::json!({
+        "metric": "field-visit-completion",
+        "filters": {
+            "from": query.from,
+            "to": query.to,
+            "currency": query.currency,
+        },
+        "query": query.search.trim(),
+        "limit": query.limit,
+        "recordId": cleaned,
+    });
+    if let Some(cursor) = &query.cursor {
+        body["cursor"] = Value::String(cursor.clone());
+    }
+    Ok(body.to_string())
+}
+
+fn evidence_href(id: &str) -> String {
+    let encoded: String = id
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b'!'
+            | b'\''
+            | b'('
+            | b')'
+            | b'*' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("/field-service/{encoded}")
+}
+
+fn evidence_malformed() -> ServiceError {
+    ServiceError::Unavailable("malformed Field evidence response".into())
+}
+
+fn evidence_hash(data: &Value) -> Option<String> {
+    let hash = req_text(data, "queryHash")?;
+    if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hash)
+    } else {
+        None
+    }
+}
+
+fn evidence_head_ok(data: &Value, keys: &[&str]) -> bool {
+    let Some(object) = data.as_object() else {
+        return false;
+    };
+    object.len() == keys.len()
+        && keys.iter().all(|key| object.contains_key(*key))
+        && req_text(data, "provider").as_deref() == Some("field-service-orders")
+        && req_text(data, "metric").as_deref() == Some("field-visit-completion")
+        && data["fields"]
+            == serde_json::json!(["scheduled_at", "visit_completed_at", "status", "version"])
+}
+
+fn evidence_version_ok(version: i64) -> bool {
+    (1..=9_007_199_254_740_991).contains(&version)
+}
+
+fn executive_evidence_item_of(row: &Value) -> Option<ExecutiveEvidenceItem> {
+    let object = row.as_object()?;
+    let known = ["id", "label", "summary", "status", "version", "href"];
+    if object.len() != known.len() || object.keys().any(|key| !known.contains(&key.as_str())) {
+        return None;
+    }
+    let id = req_text(row, "id")?;
+    let label = req_text(row, "label")?;
+    let summary = req_text(row, "summary")?;
+    let status = req_text(row, "status")?;
+    let href = req_text(row, "href")?;
+    let version = req_int(row, "version")?;
+    if id.is_empty()
+        || label.is_empty()
+        || summary.is_empty()
+        || status.is_empty()
+        || !evidence_version_ok(version)
+        || href != evidence_href(&id)
+    {
+        return None;
+    }
+    Some(ExecutiveEvidenceItem {
+        id,
+        label,
+        summary,
+        status,
+        version,
+        href,
+    })
+}
+
+fn executive_evidence_search_of(
+    data: &Value,
+    limit: usize,
+) -> Result<ExecutiveEvidenceSearch, ServiceError> {
+    let malformed = evidence_malformed;
+    if !evidence_head_ok(
+        data,
+        &[
+            "provider",
+            "metric",
+            "fields",
+            "items",
+            "hasMore",
+            "nextCursor",
+            "queryHash",
+        ],
+    ) {
+        return Err(malformed());
+    }
+    let rows = data
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let has_more = data
+        .get("hasMore")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    let next_cursor = match data.get("nextCursor") {
+        Some(Value::Null) if !has_more => None,
+        Some(Value::String(cursor))
+            if has_more && !cursor.is_empty() && cursor.chars().count() <= 2000 =>
+        {
+            Some(cursor.clone())
+        }
+        _ => return Err(malformed()),
+    };
+    if rows.len() > limit || (has_more && rows.len() != limit) {
+        return Err(malformed());
+    }
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(executive_evidence_item_of(row).ok_or_else(malformed)?);
+    }
+    Ok(ExecutiveEvidenceSearch {
+        items,
+        has_more,
+        next_cursor,
+        query_hash: evidence_hash(data).ok_or_else(malformed)?,
+    })
+}
+
+fn executive_evidence_open_of(
+    data: &Value,
+    record_id: &str,
+) -> Result<ExecutiveEvidenceOpen, ServiceError> {
+    let malformed = evidence_malformed;
+    if !evidence_head_ok(
+        data,
+        &["provider", "metric", "fields", "record", "queryHash"],
+    ) {
+        return Err(malformed());
+    }
+    let row = &data["record"];
+    let object = row.as_object().ok_or_else(malformed)?;
+    let known = [
+        "id",
+        "scheduled_at",
+        "visit_completed_at",
+        "status",
+        "version",
+        "href",
+    ];
+    if object.len() != known.len() || object.keys().any(|key| !known.contains(&key.as_str())) {
+        return Err(malformed());
+    }
+    let id = req_text(row, "id").ok_or_else(malformed)?;
+    let status = req_text(row, "status").ok_or_else(malformed)?;
+    let href = req_text(row, "href").ok_or_else(malformed)?;
+    let version = req_int(row, "version").ok_or_else(malformed)?;
+    if id != record_id
+        || status.is_empty()
+        || !evidence_version_ok(version)
+        || href != evidence_href(&id)
+    {
+        return Err(malformed());
+    }
+    Ok(ExecutiveEvidenceOpen {
+        record: ExecutiveEvidenceRecord {
+            id,
+            status,
+            scheduled_at: req_int(row, "scheduled_at").ok_or_else(malformed)?,
+            visit_completed_at: opt_int(row, "visit_completed_at").ok_or_else(malformed)?,
+            version,
+            href,
+        },
+        query_hash: evidence_hash(data).ok_or_else(malformed)?,
     })
 }
 
@@ -9242,6 +9872,57 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn update_initial_count<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        warehouse_id: &'a str,
+        product_id: &'a str,
+        count_date: &'a str,
+        reason: &'a str,
+        counted_quantity: &'a str,
+        unit_cost: Option<&'a str>,
+        allocations: &'a [InitialCountAllocation],
+        key: &'a str,
+    ) -> Fut<'a, InitialCountReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "initial count id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let (body, warehouse, product, date, reason) = initial_count_update_body(
+                expected_version,
+                warehouse_id,
+                product_id,
+                count_date,
+                reason,
+                counted_quantity,
+                unit_cost,
+                allocations,
+            )?;
+            let suffix = format!("/initial-physical-stock/{}/update", escape(id));
+            let reply = self.post(&suffix, &body, key.trim())?;
+            let data = data_of(&reply.body)?;
+            let receipt = initial_count_update_receipt(&data, id, expected_version)?;
+            let saved = self.initial_count_record_now(id)?;
+            match saved.record {
+                Some(record)
+                    if record.id == receipt.id
+                        && record.status == "draft"
+                        && record.version == receipt.version
+                        && record.warehouse_id == warehouse
+                        && record.product_id == product
+                        && record.count_date == date
+                        && record.reason == reason =>
+                {
+                    Ok(receipt)
+                }
+                _ => Err(count_receipt_err()),
+            }
+        })
+    }
+
     fn create_stock_warehouse<'a>(
         &'a self,
         code: &'a str,
@@ -9486,6 +10167,23 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
 
     fn executive_report<'a>(&'a self, query: &'a ExecutiveQuery) -> Fut<'a, ExecutiveReport> {
         Box::pin(async move { self.executive_report_now(query) })
+    }
+
+    fn executive_evidence_search<'a>(
+        &'a self,
+        query: &'a ExecutiveEvidenceQuery,
+        key: &'a str,
+    ) -> Fut<'a, ExecutiveEvidenceSearch> {
+        Box::pin(async move { self.executive_evidence_search_now(query, key) })
+    }
+
+    fn executive_evidence_open<'a>(
+        &'a self,
+        query: &'a ExecutiveEvidenceQuery,
+        record_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ExecutiveEvidenceOpen> {
+        Box::pin(async move { self.executive_evidence_open_now(query, record_id, key) })
     }
 
     fn list_visit_files<'a>(
@@ -10868,7 +11566,7 @@ mod tests {
             "parts": [], "consumptions": [], "history": [],
             "canEditVisitFiles": false, "billing": null
         });
-        let err = job_detail_of(&partial, "job1").expect_err("partial stock must fail");
+        let err = job_detail_of(&partial, "job1", false).expect_err("partial stock must fail");
         assert_eq!(
             err,
             ServiceError::Unavailable("malformed stock row".to_owned())
@@ -10879,8 +11577,93 @@ mod tests {
             "parts": [], "consumptions": [], "history": [],
             "canEditVisitFiles": false, "billing": null
         });
-        let detail = job_detail_of(&full, "job1").expect("full stock row");
+        let detail = job_detail_of(&full, "job1", false).expect("full stock row");
         assert_eq!(detail.stock.len(), 1);
+    }
+
+    #[test]
+    fn finance_read_comes_from_context_permissions_only() {
+        assert!(finance_read_of(
+            r#"{"data":{},"context":{"permissions":["records.read","finance.read"]}}"#
+        ));
+        assert!(!finance_read_of(
+            r#"{"data":{},"context":{"permissions":["records.read"]}}"#
+        ));
+        assert!(!finance_read_of(r#"{"data":{},"context":{}}"#));
+        assert!(!finance_read_of(r#"{"data":{}}"#));
+        assert!(!finance_read_of("not json"));
+    }
+
+    #[test]
+    fn job_detail_strips_finance_links_without_finance_read() {
+        let data = serde_json::json!({
+            "order": {"id": "job1", "version": 4, "status": "in_visit", "technician_id": "tech1", "issue": "Compressor fault", "site": "Plant 2", "scheduled_at": 1700003600000i64, "exception_reason": null},
+            "spares": {"stock": [], "lots": []},
+            "parts": [],
+            "consumptions": [{"id": "cons1", "journal_id": "jrnl-1"}],
+            "history": [],
+            "canEditVisitFiles": false, "billing": {"id": "bill1", "invoice_id": "inv-1"}
+        });
+        let denied = job_detail_of(&data, "job1", false).expect("denied detail");
+        assert!(denied.consumptions[0].get("journal_id").is_none());
+        let denied_billing = denied.billing.expect("denied billing");
+        assert!(denied_billing.get("invoice_id").is_none());
+        let allowed = job_detail_of(&data, "job1", true).expect("allowed detail");
+        assert_eq!(allowed.consumptions[0]["journal_id"], "jrnl-1");
+        let allowed_billing = allowed.billing.expect("allowed billing");
+        assert_eq!(allowed_billing["invoice_id"], "inv-1");
+    }
+
+    #[test]
+    fn detail_row_parsers_are_strict_and_build_finance_hrefs() {
+        let part = part_row_of(&serde_json::json!({
+            "sku": "VLV-1", "quantity_milli": 2000, "consumed_milli": 500, "released_milli": 250
+        }))
+        .expect("part row");
+        assert_eq!(part.sku, "VLV-1");
+        assert!(part_row_of(&serde_json::json!({
+            "sku": "VLV-1", "quantity_milli": 1000, "consumed_milli": 900, "released_milli": 200
+        }))
+        .is_none());
+        assert!(part_row_of(&serde_json::json!({
+            "sku": "", "quantity_milli": 1000, "consumed_milli": 0, "released_milli": 0
+        }))
+        .is_none());
+        let cost = consumption_of(&serde_json::json!({
+            "product_name": "Gasket", "quantity_milli": 2000, "currency": "THB",
+            "value_minor": 1250, "journal_status": "posted", "journal_id": "jrnl 1"
+        }))
+        .expect("consumption row");
+        assert_eq!(cost.journal_href.as_deref(), Some("/finance/journals/jrnl%201"));
+        let blind = consumption_of(&serde_json::json!({
+            "product_name": "Gasket", "quantity_milli": 2000, "currency": "THB",
+            "value_minor": 1250, "journal_status": "posted", "journal_id": null
+        }))
+        .expect("consumption without journal link");
+        assert_eq!(blind.journal_href, None);
+        assert!(consumption_of(&serde_json::json!({
+            "product_name": "Gasket", "quantity_milli": 2000, "currency": "THB",
+            "value_minor": 1250, "journal_status": "posted", "journal_id": "../jrnl"
+        }))
+        .is_none());
+        let billing = billing_of(&serde_json::json!({
+            "currency": "THB", "amount_minor": 1500, "status": "released", "invoice_id": "inv-1"
+        }))
+        .expect("billing row");
+        assert_eq!(billing.invoice_href.as_deref(), Some("/finance/invoices/inv-1"));
+        assert!(billing_of(&serde_json::json!({
+            "currency": "THB", "amount_minor": -1, "status": "released", "invoice_id": "inv-1"
+        }))
+        .is_none());
+        let entry = history_entry_of(&serde_json::json!({
+            "version": 3, "action": "schedule", "reason": "Booked"
+        }))
+        .expect("history entry");
+        assert_eq!(entry.action, "schedule");
+        assert!(history_entry_of(&serde_json::json!({
+            "version": 0, "action": "schedule", "reason": "Booked"
+        }))
+        .is_none());
     }
 
     #[test]
@@ -10903,6 +11686,261 @@ mod tests {
             &["set-1".to_owned(), "set-2".to_owned()],
         )
         .is_ok());
+    }
+
+    fn count_update_workspace_text(
+        status: &str,
+        version: i64,
+        quantity: &str,
+        reason: &str,
+    ) -> String {
+        let raw = r#"{"data":{"companyId":"co1","available":true,"currency":null,"documentCurrency":"THB","contextKey":null,"unavailableReason":null,"canPrepare":false,"canCreateWarehouse":false,"canCreateProduct":false,"selection":{"warehouseId":null,"productId":null,"countDate":null},"readiness":{"schemaAvailable":true,"postingConfigured":true,"varianceAccountAvailable":true,"postingPeriodAvailable":true},"branches":[],"warehouses":[],"products":[],"record":{"sourceKind":"service-initial-physical-stock-count","id":"count-1","number":"CNT-1","status":"__STATUS__","version":__VERSION__,"countDate":"2026-01-15","reason":"__REASON__","warehouseId":"wh1","warehouseName":"Main","productId":"p1","sku":"VLV-1","productName":"Valve","unit":"pcs","trackingMode":"none","countedQuantity":"__QTY__","countedValue":"35.00","unitCost":"10.00","lots":[],"journalId":null,"canSubmit":true,"canApprove":false,"canPost":false,"canReject":false,"canCancel":true,"decisions":[]}},"context":{}}"#;
+        raw.replace("__STATUS__", status)
+            .replace("__VERSION__", &version.to_string())
+            .replace("__REASON__", reason)
+            .replace("__QTY__", quantity)
+    }
+
+    #[test]
+    fn initial_count_update_body_shapes_and_gaps() {
+        let (body, warehouse, product, date, reason) = initial_count_update_body(
+            2,
+            " wh1 ",
+            " p1 ",
+            "2026-01-15",
+            "  Corrected count evidence  ",
+            "3.5",
+            Some("10.00"),
+            &[],
+        )
+        .expect("update body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "warehouseId": "wh1",
+                "countDate": "2026-01-15",
+                "reason": "Corrected count evidence",
+                "expectedVersion": 2,
+                "lines": [{"productId": "p1", "countedQuantity": "3.5", "allocations": [], "unitCost": "10.00"}]
+            })
+        );
+        assert_eq!(
+            (warehouse.as_str(), product.as_str(), date.as_str(), reason.as_str()),
+            ("wh1", "p1", "2026-01-15", "Corrected count evidence")
+        );
+        let allocation = InitialCountAllocation {
+            lot_id: None,
+            lot_code: Some(" Lot A ".to_owned()),
+            serial_number: None,
+            manufactured_date: Some("2026-01-01".to_owned()),
+            expiry_date: None,
+            counted_quantity: "3.500".to_owned(),
+            unit_cost: Some("10.00".to_owned()),
+        };
+        let mut with_lot_id = allocation.clone();
+        with_lot_id.lot_id = Some("lot-1".to_owned());
+        with_lot_id.counted_quantity = "1".to_owned();
+        let (body, ..) = initial_count_update_body(
+            1,
+            "wh1",
+            "p1",
+            "2026-01-15",
+            "Corrected count evidence",
+            "3.500",
+            None,
+            &[allocation],
+        )
+        .expect("lot update body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["lines"][0]["allocations"][0]["lotCode"], "Lot A");
+        assert_eq!(value["lines"][0]["allocations"][0]["manufacturedDate"], "2026-01-01");
+        assert!(value["lines"][0].get("unitCost").is_none());
+        for (version, warehouse, product, date, reason, quantity, cost, rows) in [
+            (0, "wh1", "p1", "2026-01-15", "Corrected count evidence", "1", Some("1.00"), vec![]),
+            (1, "  ", "p1", "2026-01-15", "Corrected count evidence", "1", Some("1.00"), vec![]),
+            (1, "wh1", "", "2026-01-15", "Corrected count evidence", "1", Some("1.00"), vec![]),
+            (1, "wh1", "p1", "2026-02-30", "Corrected count evidence", "1", Some("1.00"), vec![]),
+            (1, "wh1", "p1", "2026-01-15", "four", "1", Some("1.00"), vec![]),
+            (1, "wh1", "p1", "2026-01-15", "Corrected count evidence", "1.2345", Some("1.00"), vec![]),
+            (1, "wh1", "p1", "2026-01-15", "Corrected count evidence", "1", Some("1.234"), vec![]),
+            (1, "wh1", "p1", "2026-01-15", "Corrected count evidence", "1", None, vec![with_lot_id.clone()]),
+        ] {
+            let err = initial_count_update_body(
+                version,
+                warehouse,
+                product,
+                date,
+                reason,
+                quantity,
+                cost,
+                &rows,
+            )
+            .expect_err("update gap");
+            assert!(matches!(err, ServiceError::Invalid(_)), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn initial_count_update_posts_verifies_and_reads_back() {
+        let saved = count_update_workspace_text(
+            "draft",
+            3,
+            "3.500",
+            "Corrected count evidence",
+        );
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"count-1","status":"draft","version":3},"context":{}}"#,
+            ),
+            (200, saved.as_str()),
+        ]);
+        let receipt = run(seq_port(stub.clone()).update_initial_count(
+            "count-1",
+            2,
+            "wh1",
+            "p1",
+            "2026-01-15",
+            "Corrected count evidence",
+            "3.5",
+            Some("10.00"),
+            &[],
+            "k1",
+        ))
+        .expect("count updated");
+        assert_eq!(receipt.id, "count-1");
+        assert_eq!(receipt.status, "draft");
+        assert_eq!(receipt.version, 3);
+        assert_eq!(receipt.journal_id, None);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0]
+            .1
+            .ends_with("/field-service/initial-physical-stock/count-1/update"));
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "k1"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["warehouseId"], "wh1");
+        assert_eq!(sent["expectedVersion"], 2);
+        assert_eq!(sent["lines"][0]["productId"], "p1");
+        assert_eq!(calls[1].0, "GET");
+        assert!(calls[1]
+            .1
+            .ends_with("/field-service/initial-physical-stock/count-1"));
+    }
+
+    #[test]
+    fn initial_count_update_rejects_mismatch_conflict_and_local_gaps() {
+        let wrong = StubSeq::new(&[(
+            200,
+            r#"{"data":{"id":"count-1","status":"draft","version":9},"context":{}}"#,
+        )]);
+        let err = run(seq_port(wrong.clone()).update_initial_count(
+            "count-1",
+            2,
+            "wh1",
+            "p1",
+            "2026-01-15",
+            "Corrected count evidence",
+            "3.5",
+            Some("10.00"),
+            &[],
+            "k1",
+        ))
+        .expect_err("receipt mismatch");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(wrong.calls().len(), 1);
+
+        let stale = count_update_workspace_text("draft", 2, "3.500", "First count evidence");
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"count-1","status":"draft","version":3},"context":{}}"#,
+            ),
+            (200, stale.as_str()),
+        ]);
+        let err = run(seq_port(stub.clone()).update_initial_count(
+            "count-1",
+            2,
+            "wh1",
+            "p1",
+            "2026-01-15",
+            "Corrected count evidence",
+            "3.5",
+            Some("10.00"),
+            &[],
+            "k1",
+        ))
+        .expect_err("readback mismatch");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(stub.calls().len(), 2);
+
+        let conflict = Stub::new(
+            409,
+            r#"{"error":{"code":"CONFLICT","message":"The count changed. Refresh and review again."}}"#,
+        );
+        let err = run(port(conflict.clone()).update_initial_count(
+            "count-1",
+            2,
+            "wh1",
+            "p1",
+            "2026-01-15",
+            "Corrected count evidence",
+            "3.5",
+            Some("10.00"),
+            &[],
+            "k1",
+        ))
+        .expect_err("conflict");
+        assert!(matches!(err, ServiceError::Conflict(..)));
+        assert_eq!(conflict.calls().len(), 1);
+
+        let denied = Stub::new(
+            403,
+            r#"{"error":{"code":"COUNT_LOCKED","message":"Only the preparer can edit a draft or returned count."}}"#,
+        );
+        let err = run(port(denied.clone()).update_initial_count(
+            "count-1",
+            2,
+            "wh1",
+            "p1",
+            "2026-01-15",
+            "Corrected count evidence",
+            "3.5",
+            Some("10.00"),
+            &[],
+            "k1",
+        ))
+        .expect_err("denied");
+        assert!(matches!(err, ServiceError::Forbidden));
+        assert_eq!(denied.calls().len(), 1);
+
+        let quiet = Stub::new(200, "{}");
+        for (id, version, key) in [
+            ("count-1", 0, "k1"),
+            ("count-1", 2, "  "),
+            ("", 2, "k1"),
+        ] {
+            let err = run(port(quiet.clone()).update_initial_count(
+                id,
+                version,
+                "wh1",
+                "p1",
+                "2026-01-15",
+                "Corrected count evidence",
+                "3.5",
+                Some("10.00"),
+                &[],
+                key,
+            ))
+            .expect_err("local validation");
+            assert!(matches!(err, ServiceError::Invalid(_)), "{err:?}");
+        }
+        assert_eq!(quiet.calls().len(), 0);
     }
 
     #[derive(Clone)]
@@ -13119,6 +14157,343 @@ mod tests {
         let err = run(port(stub.clone()).executive_report(&bad)).expect_err("local gap");
         assert!(matches!(err, ServiceError::Invalid(_)));
         assert!(stub.calls().is_empty());
+    }
+
+    const EVIDENCE_KEY: &str = "evidence-key-1";
+
+    fn evidence_query() -> ExecutiveEvidenceQuery {
+        ExecutiveEvidenceQuery {
+            from: "2026-01-01".to_owned(),
+            to: "2026-01-31".to_owned(),
+            currency: "THB".to_owned(),
+            search: " scheduled ".to_owned(),
+            cursor: None,
+            limit: 25,
+        }
+    }
+
+    fn evidence_hash_text() -> String {
+        "a".repeat(64)
+    }
+
+    fn evidence_search_text(has_more: bool, next_cursor: &str, items: &str) -> String {
+        format!(
+            r#"{{"context":{{}},"data":{{"provider":"field-service-orders","metric":"field-visit-completion","fields":["scheduled_at","visit_completed_at","status","version"],"items":{items},"hasMore":{has_more},"nextCursor":{next_cursor},"queryHash":"{}"}}}}"#,
+            evidence_hash_text()
+        )
+    }
+
+    fn evidence_item_text() -> &'static str {
+        r#"{"id":"job1","label":"job1","summary":"scheduled · 2026-01-01T00:00:00.000 UTC","status":"scheduled","version":2,"href":"/field-service/job1"}"#
+    }
+
+    #[test]
+    fn executive_evidence_body_shapes_and_gaps() {
+        let body = executive_evidence_body(&evidence_query(), None).expect("search body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["metric"], "field-visit-completion");
+        assert_eq!(value["filters"]["from"], "2026-01-01");
+        assert_eq!(value["filters"]["to"], "2026-01-31");
+        assert_eq!(value["filters"]["currency"], "THB");
+        assert_eq!(value["query"], "scheduled");
+        assert_eq!(value["limit"], 25);
+        assert!(value["recordId"].is_null());
+        assert!(value.get("cursor").is_none());
+        let mut paged = evidence_query();
+        paged.cursor = Some("opaque-cursor".to_owned());
+        let paged_body = executive_evidence_body(&paged, None).expect("paged body");
+        let paged_value: Value = serde_json::from_str(&paged_body).expect("json");
+        assert_eq!(paged_value["cursor"], "opaque-cursor");
+        let open_body =
+            executive_evidence_body(&evidence_query(), Some("  job1  ")).expect("open body");
+        let open_value: Value = serde_json::from_str(&open_body).expect("json");
+        assert_eq!(open_value["recordId"], "job1");
+        let mut bad = evidence_query();
+        bad.currency = "thb".to_owned();
+        assert!(matches!(
+            executive_evidence_body(&bad, None),
+            Err(ServiceError::Invalid(_))
+        ));
+        bad = evidence_query();
+        bad.currency = "THBX".to_owned();
+        assert!(matches!(
+            executive_evidence_body(&bad, None),
+            Err(ServiceError::Invalid(_))
+        ));
+        bad = evidence_query();
+        bad.from = "2026-02-29".to_owned();
+        assert!(matches!(
+            executive_evidence_body(&bad, None),
+            Err(ServiceError::Invalid(_))
+        ));
+        bad = evidence_query();
+        bad.to = "2027-02-01".to_owned();
+        assert!(matches!(
+            executive_evidence_body(&bad, None),
+            Err(ServiceError::Invalid(_))
+        ));
+        bad = evidence_query();
+        bad.to = "2025-12-31".to_owned();
+        assert!(matches!(
+            executive_evidence_body(&bad, None),
+            Err(ServiceError::Invalid(_))
+        ));
+        bad = evidence_query();
+        bad.search = "é".repeat(101);
+        assert!(matches!(
+            executive_evidence_body(&bad, None),
+            Err(ServiceError::Invalid(_))
+        ));
+        bad = evidence_query();
+        bad.limit = 0;
+        assert!(matches!(
+            executive_evidence_body(&bad, None),
+            Err(ServiceError::Invalid(_))
+        ));
+        bad = evidence_query();
+        bad.limit = 51;
+        assert!(matches!(
+            executive_evidence_body(&bad, None),
+            Err(ServiceError::Invalid(_))
+        ));
+        bad = evidence_query();
+        bad.cursor = Some("x".repeat(2001));
+        assert!(matches!(
+            executive_evidence_body(&bad, None),
+            Err(ServiceError::Invalid(_))
+        ));
+        bad = evidence_query();
+        bad.cursor = Some("   ".to_owned());
+        assert!(matches!(
+            executive_evidence_body(&bad, None),
+            Err(ServiceError::Invalid(_))
+        ));
+        bad = evidence_query();
+        bad.cursor = Some("abc\tdef".to_owned());
+        assert!(matches!(
+            executive_evidence_body(&bad, None),
+            Err(ServiceError::Invalid(_))
+        ));
+        bad = evidence_query();
+        bad.cursor = Some(String::new());
+        assert!(matches!(
+            executive_evidence_body(&bad, None),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            executive_evidence_body(&evidence_query(), Some("  ")),
+            Err(ServiceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn executive_evidence_search_posts_and_parses() {
+        let items = format!("[{}]", evidence_item_text());
+        let stub = Stub::new(200, &evidence_search_text(false, "null", &items));
+        let found = run(port(stub.clone()).executive_evidence_search(&evidence_query(), EVIDENCE_KEY))
+            .expect("search");
+        assert_eq!(
+            found,
+            ExecutiveEvidenceSearch {
+                items: vec![ExecutiveEvidenceItem {
+                    id: "job1".to_owned(),
+                    label: "job1".to_owned(),
+                    summary: "scheduled · 2026-01-01T00:00:00.000 UTC".to_owned(),
+                    status: "scheduled".to_owned(),
+                    version: 2,
+                    href: "/field-service/job1".to_owned(),
+                }],
+                has_more: false,
+                next_cursor: None,
+                query_hash: evidence_hash_text(),
+            }
+        );
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0]
+            .1
+            .ends_with("/field-service/executive-evidence/search"));
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == EVIDENCE_KEY));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["metric"], "field-visit-completion");
+        assert_eq!(sent["query"], "scheduled");
+    }
+
+    #[test]
+    fn executive_evidence_search_malformed_fails_closed() {
+        let items = format!("[{}]", evidence_item_text());
+        let cases = [
+            evidence_search_text(false, "\"cursor\"", &items),
+            evidence_search_text(true, "null", &items),
+            evidence_search_text(false, "null", "[]").replace(
+                "field-service-orders",
+                "other-provider",
+            ),
+            evidence_search_text(false, "null", "[]").replace(
+                "\"scheduled_at\",\"visit_completed_at\"",
+                "\"scheduled_at\"",
+            ),
+            evidence_search_text(false, "null", "[]").replace(&evidence_hash_text(), "short"),
+            evidence_search_text(
+                false,
+                "null",
+                r#"[{"id":"job1","label":"job1","summary":"s","status":"scheduled","version":2,"href":"/field-service/other"}]"#,
+            ),
+            evidence_search_text(
+                false,
+                "null",
+                r#"[{"id":"job1","label":"job1","summary":"s","status":"scheduled","version":2,"href":"/field-service/job1","extra":1}]"#,
+            ),
+            evidence_search_text(
+                false,
+                "null",
+                r#"[{"id":"job1","label":"job1","summary":"s","status":"scheduled","version":0,"href":"/field-service/job1"}]"#,
+            ),
+        ];
+        for body in cases {
+            let err = run(
+                port(Stub::new(200, &body)).executive_evidence_search(&evidence_query(), EVIDENCE_KEY),
+            )
+            .expect_err("malformed evidence");
+            assert!(matches!(err, ServiceError::Unavailable(_)), "{body}");
+        }
+        let mut tight = evidence_query();
+        tight.limit = 1;
+        let two = format!("[{},{}]", evidence_item_text(), evidence_item_text());
+        let err = run(
+            port(Stub::new(
+                200,
+                &evidence_search_text(false, "null", &two),
+            ))
+            .executive_evidence_search(&tight, EVIDENCE_KEY),
+        )
+        .expect_err("over limit");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn executive_evidence_open_posts_and_parses() {
+        let body = format!(
+            r#"{{"context":{{}},"data":{{"provider":"field-service-orders","metric":"field-visit-completion","fields":["scheduled_at","visit_completed_at","status","version"],"record":{{"id":"job1","scheduled_at":1767225600000,"visit_completed_at":null,"status":"scheduled","version":2,"href":"/field-service/job1"}},"queryHash":"{}"}}}}"#,
+            evidence_hash_text()
+        );
+        let stub = Stub::new(200, &body);
+        let opened = run(
+            port(stub.clone()).executive_evidence_open(&evidence_query(), "job1", EVIDENCE_KEY),
+        )
+        .expect("open");
+        assert_eq!(
+            opened,
+            ExecutiveEvidenceOpen {
+                record: ExecutiveEvidenceRecord {
+                    id: "job1".to_owned(),
+                    status: "scheduled".to_owned(),
+                    scheduled_at: 1_767_225_600_000,
+                    visit_completed_at: None,
+                    version: 2,
+                    href: "/field-service/job1".to_owned(),
+                },
+                query_hash: evidence_hash_text(),
+            }
+        );
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0]
+            .1
+            .ends_with("/field-service/executive-evidence/open"));
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == EVIDENCE_KEY));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["recordId"], "job1");
+        let err = run(
+            port(Stub::new(200, &body)).executive_evidence_open(&evidence_query(), "job2", EVIDENCE_KEY),
+        )
+        .expect_err("id mismatch");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn executive_evidence_denial_maps_and_local_validation_skips_network() {
+        let forbidden = run(
+            port(Stub::new(
+                403,
+                "{\"error\":{\"code\":\"EVIDENCE_FORBIDDEN\",\"message\":\"Not in this role.\"}}",
+            ))
+            .executive_evidence_search(&evidence_query(), EVIDENCE_KEY),
+        )
+        .expect_err("forbidden");
+        assert!(matches!(forbidden, ServiceError::Forbidden));
+        let missing = run(
+            port(Stub::new(
+                404,
+                "{\"error\":{\"code\":\"EVIDENCE_NOT_FOUND\",\"message\":\"Not available.\"}}",
+            ))
+            .executive_evidence_open(&evidence_query(), "job9", EVIDENCE_KEY),
+        )
+        .expect_err("missing record");
+        assert!(matches!(missing, ServiceError::NotFound));
+        let stub = Stub::new(200, "{}");
+        let mut bad = evidence_query();
+        bad.currency = "usd".to_owned();
+        let err = run(port(stub.clone()).executive_evidence_search(&bad, EVIDENCE_KEY)).expect_err("local gap");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        let err = run(
+            port(stub.clone()).executive_evidence_open(&evidence_query(), "  ", EVIDENCE_KEY),
+        )
+        .expect_err("empty record");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        let err = run(port(stub.clone()).executive_evidence_search(&evidence_query(), "  "))
+            .expect_err("blank key");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        let err = run(
+            port(stub.clone()).executive_evidence_open(&evidence_query(), "job1", ""),
+        )
+        .expect_err("empty key");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+    }
+
+    #[test]
+    fn executive_evidence_open_extra_record_key_fails_closed() {
+        let body = format!(
+            r#"{{"context":{{}},"data":{{"provider":"field-service-orders","metric":"field-visit-completion","fields":["scheduled_at","visit_completed_at","status","version"],"record":{{"id":"job1","scheduled_at":1767225600000,"visit_completed_at":null,"status":"scheduled","version":2,"href":"/field-service/job1","extra":1}},"queryHash":"{}"}}}}"#,
+            evidence_hash_text()
+        );
+        let err = run(
+            port(Stub::new(200, &body)).executive_evidence_open(&evidence_query(), "job1", EVIDENCE_KEY),
+        )
+        .expect_err("extra record key");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        let body = format!(
+            r#"{{"context":{{}},"data":{{"provider":"field-service-orders","metric":"field-visit-completion","fields":["scheduled_at","visit_completed_at","status","version"],"record":{{"id":"job1","scheduled_at":1767225600000,"visit_completed_at":null,"status":"scheduled","version":9007199254740992,"href":"/field-service/job1"}},"queryHash":"{}"}}}}"#,
+            evidence_hash_text()
+        );
+        let err = run(
+            port(Stub::new(200, &body)).executive_evidence_open(&evidence_query(), "job1", EVIDENCE_KEY),
+        )
+        .expect_err("oversized record version");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn executive_evidence_search_oversized_item_version_fails_closed() {
+        let items = r#"[{"id":"job1","label":"job1","summary":"s","status":"scheduled","version":9007199254740992,"href":"/field-service/job1"}]"#;
+        let err = run(
+            port(Stub::new(
+                200,
+                &evidence_search_text(false, "null", items),
+            ))
+            .executive_evidence_search(&evidence_query(), EVIDENCE_KEY),
+        )
+        .expect_err("oversized item version");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
     }
 
     const PREREQ_KEY: &str =

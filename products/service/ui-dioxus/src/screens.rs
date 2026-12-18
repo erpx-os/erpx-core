@@ -8,8 +8,9 @@ use crate::port::{
     Agreement, AgreementAsset, AgreementReceipt, AgreementReviewAction, AgreementWorkspace, Card,
     CardAct, CollabReceipt, CustomerConfirmation, CustomerPreparation, DispatchAction,
     DispatchRoster, Exception, ExceptionAction, ExceptionDetail, ExceptionPage,
-    ExecutiveBreakdown, ExecutiveEvidenceRow, ExecutiveMetric, ExecutiveQuery, ExecutiveReport,
-    ExecutiveRow, ExecutiveSource, InboxAct,
+    ExecutiveBreakdown, ExecutiveEvidenceItem, ExecutiveEvidenceQuery, ExecutiveEvidenceRecord,
+    ExecutiveEvidenceRow, ExecutiveMetric, ExecutiveQuery, ExecutiveReport, ExecutiveRow,
+    ExecutiveSource, InboxAct,
     InboxItem, InboxPage, InboxReceipt, InitialCountAction, InitialCountAllocation,
     InitialCountFlow, InitialCountRecord, InitialCountReceipt, InitialCountWorkspace, IssueAllocation,
     Job,
@@ -18,7 +19,8 @@ use crate::port::{
     PrereqChartReceipt, PrereqPeriod, PrereqPeriodReceipt, PrereqRate, PrereqRateReceipt,
     Relation, RequestReceipt, Reservation, SalesIdentity, ServiceError, ServicePort,
     StockMasterReceipt, Support, SupportDetail, TicketReference, UploadFile, VisitFilesPage,
-    VisitLink, VisitPurpose, VisitSet, visit_file_ok, visit_media_type,
+    VisitLink, VisitPurpose, VisitSet, billing_of, consumption_of, history_entry_of, part_row_of,
+    visit_file_ok, visit_media_type,
 };
 
 const CSS: &str = include_str!("service.css");
@@ -204,6 +206,14 @@ pub fn draft_ok(action: DispatchAction, technician: &str, at_text: &str, reason:
     }
 }
 
+pub fn visit_replay_held(
+    held: Option<&VisitDraft>,
+    job_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == job_id) && error.is_some_and(retryable)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompleteDraft {
     pub id: String,
@@ -239,6 +249,14 @@ pub fn completion_open(job: &Job) -> bool {
     job.status == "in_visit"
 }
 
+pub fn complete_replay_held(
+    held: Option<&CompleteDraft>,
+    job_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == job_id) && error.is_some_and(retryable)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResumeDraft {
     pub id: String,
@@ -253,6 +271,14 @@ pub fn resume_draft_ok(reason: &str) -> bool {
 
 pub fn resume_open(job: &Job) -> bool {
     job.status == "exception"
+}
+
+pub fn resume_replay_held(
+    held: Option<&ResumeDraft>,
+    job_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == job_id) && error.is_some_and(retryable)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,6 +297,14 @@ pub fn visit_exception_open(job: &Job) -> bool {
     matches!(job.status.as_str(), "dispatched" | "in_visit")
 }
 
+pub fn visit_exception_replay_held(
+    held: Option<&VisitExceptionDraft>,
+    job_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == job_id) && error.is_some_and(retryable)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BillingReleaseDraft {
     pub id: String,
@@ -285,6 +319,14 @@ pub fn billing_release_draft_ok(reason: &str) -> bool {
 
 pub fn billing_release_open(job: &Job) -> bool {
     job.status == "completed"
+}
+
+pub fn billing_release_replay_held(
+    held: Option<&BillingReleaseDraft>,
+    job_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == job_id) && error.is_some_and(retryable)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1380,6 +1422,69 @@ pub fn initial_assign_ok(
         })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialUpdateDraft {
+    pub id: String,
+    pub expected_version: i64,
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub count_date: String,
+    pub reason: String,
+    pub counted_quantity: String,
+    pub unit_cost: Option<String>,
+    pub allocations: Vec<InitialCountAllocation>,
+    pub key: String,
+}
+
+pub fn initial_update_open(record: &InitialCountRecord) -> bool {
+    matches!(record.status.as_str(), "draft" | "rejected") && record.can_submit
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn initial_update_ok(
+    record: &InitialCountRecord,
+    count_date: &str,
+    reason: &str,
+    counted_quantity: &str,
+    unit_cost: &str,
+    allocations: &[InitialCountAllocation],
+) -> bool {
+    if !initial_update_open(record)
+        || !crate::port::count_date_ok(count_date.trim())
+        || !(5..=2000).contains(&reason.trim().chars().count())
+    {
+        return false;
+    }
+    match record.tracking_mode.as_str() {
+        "none" => {
+            allocations.is_empty()
+                && decimal_milli(counted_quantity).is_some()
+                && crate::port::count_decimal_ok(unit_cost, 2)
+        }
+        "lot" | "serial" => {
+            !allocations.is_empty()
+                && allocations.len() <= 500
+                && allocations
+                    .iter()
+                    .all(|row| initial_allocation_ok(row, &record.tracking_mode))
+                && decimal_milli(counted_quantity)
+                    == allocations.iter().try_fold(0i64, |sum, row| {
+                        decimal_milli(&row.counted_quantity)
+                            .and_then(|value| sum.checked_add(value))
+                    })
+        }
+        _ => false,
+    }
+}
+
+pub fn initial_update_replay_held(
+    held: Option<&InitialUpdateDraft>,
+    record_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == record_id) && error.is_some_and(retryable)
+}
+
 pub fn stock_warehouse_open(workspace: &InitialCountWorkspace) -> bool {
     workspace.available
         && workspace.can_create_warehouse
@@ -1562,6 +1667,14 @@ pub fn reserve_draft_ok(
 
 pub fn reserve_open(job: &Job, can_use_parts: bool) -> bool {
     can_use_parts && job.can_work && matches!(job.status.as_str(), "open" | "scheduled")
+}
+
+pub fn reserve_replay_held(
+    held: Option<&ReserveDraft>,
+    job_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == job_id) && error.is_some_and(retryable)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2357,6 +2470,47 @@ pub fn card_draft_ok(
     true
 }
 
+pub fn part_line_of(row: &Value) -> Option<String> {
+    let part = part_row_of(row)?;
+    Some(format!(
+        "{} · reserved {} · issued {} · released {}",
+        part.sku,
+        milli_label(part.quantity_milli),
+        milli_label(part.consumed_milli),
+        milli_label(part.released_milli)
+    ))
+}
+
+pub fn consumption_line_of(row: &Value) -> Option<String> {
+    let cost = consumption_of(row)?;
+    Some(format!(
+        "{} · {} · {} {} · {}",
+        cost.product_name,
+        milli_label(cost.quantity_milli),
+        cost.currency,
+        minor_label(cost.value_minor),
+        cost.journal_status
+    ))
+}
+
+pub fn history_line_of(row: &Value) -> Option<String> {
+    let entry = history_entry_of(row)?;
+    Some(format!(
+        "Version {} · {} · {}",
+        entry.version, entry.action, entry.reason
+    ))
+}
+
+pub fn billing_line_of(row: &Value) -> Option<String> {
+    let billing = billing_of(row)?;
+    Some(format!(
+        "{} {} · {}",
+        billing.currency,
+        minor_label(billing.amount_minor),
+        billing.status
+    ))
+}
+
 pub fn line_of(row: &Value) -> String {
     let Some(map) = row.as_object() else {
         return "—".to_owned();
@@ -2589,9 +2743,98 @@ fn section(title: &str, rows: &[Value], empty: &str) -> Element {
     }
 }
 
+fn parts_section(rows: &[Value]) -> Element {
+    rsx! {
+        div { class: "svc-section",
+            h3 { class: "svc-h3", "Parts ({rows.len()})" }
+            if rows.is_empty() {
+                p { class: "svc-muted", "No parts recorded yet." }
+            }
+            if !rows.is_empty() {
+                ul { class: "svc-lines",
+                    for (index, row) in rows.iter().enumerate() {
+                        li { key: "{index}", "{part_line_of(row).unwrap_or_else(|| line_of(row))}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn consumptions_section(rows: &[Value]) -> Element {
+    rsx! {
+        div { class: "svc-section",
+            h3 { class: "svc-h3", "Consumptions ({rows.len()})" }
+            if rows.is_empty() {
+                p { class: "svc-muted", "No consumptions recorded yet." }
+            }
+            if !rows.is_empty() {
+                ul { class: "svc-lines",
+                    for (index, row) in rows.iter().enumerate() {
+                        li { key: "{index}",
+                            "{consumption_line_of(row).unwrap_or_else(|| line_of(row))}"
+                            if let Some(cost) = consumption_of(row) {
+                                if let Some(href) = cost.journal_href {
+                                    " · "
+                                    a { href: "{href}", "Review accounting" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn history_section(rows: &[Value]) -> Element {
+    rsx! {
+        div { class: "svc-section",
+            h3 { class: "svc-h3", "History ({rows.len()})" }
+            if rows.is_empty() {
+                p { class: "svc-muted", "No history recorded yet." }
+            }
+            if !rows.is_empty() {
+                ul { class: "svc-lines",
+                    for (index, row) in rows.iter().enumerate() {
+                        li { key: "{index}", "{history_line_of(row).unwrap_or_else(|| line_of(row))}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn billing_section(billing: &Option<Value>) -> Element {
+    let typed = billing.as_ref().and_then(billing_of);
+    let rows: Vec<Value> = billing.iter().cloned().collect();
+    rsx! {
+        div { class: "svc-section",
+            h3 { class: "svc-h3", "Billing ({rows.len()})" }
+            if rows.is_empty() {
+                p { class: "svc-muted", "No billing record yet." }
+            }
+            if !rows.is_empty() {
+                ul { class: "svc-lines",
+                    for row in &rows {
+                        li {
+                            "{billing_line_of(row).unwrap_or_else(|| line_of(row))}"
+                            if let Some(done) = &typed {
+                                if let Some(href) = &done.invoice_href {
+                                    " · "
+                                    a { href: "{href}", "Review the source invoice" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn job_detail(detail: &JobDetail) -> Element {
     let job = &detail.job;
-    let billing_rows: Vec<Value> = detail.billing.iter().cloned().collect();
     rsx! {
         div {
             dl { class: "svc-fields",
@@ -2604,12 +2847,12 @@ fn job_detail(detail: &JobDetail) -> Element {
                 div { class: "svc-field", dt { "Exception" } dd { "{job.exception_reason}" } }
                 div { class: "svc-field", dt { "Visit files" } dd { if detail.can_edit_visit_files { "Editable" } else { "Not editable" } } }
             }
-            {section("Parts", &detail.parts, "No parts recorded yet.")}
-            {section("Consumptions", &detail.consumptions, "No consumptions recorded yet.")}
-            {section("History", &detail.history, "No history recorded yet.")}
+            {parts_section(&detail.parts)}
+            {consumptions_section(&detail.consumptions)}
+            {history_section(&detail.history)}
             {section("Spare stock", &detail.stock, "No spare stock listed.")}
             {section("Lots and serials", &detail.lots, "No lots listed.")}
-            {section("Billing", &billing_rows, "No billing record yet.")}
+            {billing_section(&detail.billing)}
         }
     }
 }
@@ -2635,6 +2878,7 @@ fn dispatch_view(
     reason: &str,
     action: DispatchAction,
     saving: bool,
+    locked: bool,
     saved: Option<&Job>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
@@ -2691,7 +2935,7 @@ fn dispatch_view(
                                         key: "{act.wire()}",
                                         class: if act == action { "svc-chip svc-chip-on" } else { "svc-chip" },
                                         aria_pressed: if act == action { "true" } else { "false" },
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         onclick: move |_| h.pick.call(act),
                                         "{act.label()}"
                                     }
@@ -2705,7 +2949,7 @@ fn dispatch_view(
                                             id: "svc-technician",
                                             class: "svc-input",
                                             value: "{tech}",
-                                            disabled: saving,
+                                            disabled: saving || locked,
                                             onchange: move |event| h.tech.call(event.value()),
                                             option { value: "", "Choose technician" }
                                             if !job.technician.is_empty() && !roster.people.iter().any(|p| p.id == job.technician) {
@@ -2723,7 +2967,7 @@ fn dispatch_view(
                                             class: "svc-input",
                                             r#type: "datetime-local",
                                             value: "{at}",
-                                            disabled: saving,
+                                            disabled: saving || locked,
                                             oninput: move |event| h.at.call(event.value()),
                                         }
                                     }
@@ -2744,7 +2988,7 @@ fn dispatch_view(
                                         r#type: "text",
                                         placeholder: "Why is this change being made?",
                                         value: "{reason}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.reason.call(event.value()),
                                     }
                                 }
@@ -2752,9 +2996,9 @@ fn dispatch_view(
                             div { class: "svc-actions",
                                 button {
                                     class: "svc-btn",
-                                    disabled: saving || !ready_ok,
+                                    disabled: saving || locked || !ready_ok,
                                     onclick: move |_| h.submit.call(()),
-                                    if saving { "Saving…" } else { "{action.label()}" }
+                                    if saving { "Saving…" } else if locked { "Try again" } else { "{action.label()}" }
                                 }
                                 if saving {
                                     span { class: "svc-muted", role: "status", "Saving…" }
@@ -2799,6 +3043,7 @@ fn completion_view(
     confirmation: &str,
     reason: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&Job>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
@@ -2857,7 +3102,7 @@ fn completion_view(
                                         inputmode: "numeric",
                                         placeholder: "0",
                                         value: "{labor}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.labor.call(event.value()),
                                     }
                                 }
@@ -2869,7 +3114,7 @@ fn completion_view(
                                         r#type: "text",
                                         placeholder: "What evidence was captured?",
                                         value: "{evidence}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.evidence.call(event.value()),
                                     }
                                 }
@@ -2881,7 +3126,7 @@ fn completion_view(
                                         r#type: "text",
                                         placeholder: "Who confirmed, and how?",
                                         value: "{confirmation}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.confirmation.call(event.value()),
                                     }
                                 }
@@ -2895,7 +3140,7 @@ fn completion_view(
                                         r#type: "text",
                                         placeholder: "Why is this visit being completed?",
                                         value: "{reason}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.reason.call(event.value()),
                                     }
                                 }
@@ -2903,9 +3148,9 @@ fn completion_view(
                             div { class: "svc-actions",
                                 button {
                                     class: "svc-btn",
-                                    disabled: saving || !ready_ok,
+                                    disabled: saving || locked || !ready_ok,
                                     onclick: move |_| h.submit.call(()),
-                                    if saving { "Saving…" } else { "Complete visit" }
+                                    if saving { "Saving…" } else if locked { "Try again" } else { "Complete visit" }
                                 }
                                 if saving {
                                     span { class: "svc-muted", role: "status", "Saving…" }
@@ -2944,6 +3189,7 @@ fn resume_view(
     roster: View<DispatchRoster>,
     reason: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&Job>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
@@ -3003,7 +3249,7 @@ fn resume_view(
                                         r#type: "text",
                                         placeholder: "Why is this visit being resumed?",
                                         value: "{reason}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.reason.call(event.value()),
                                     }
                                 }
@@ -3011,9 +3257,9 @@ fn resume_view(
                             div { class: "svc-actions",
                                 button {
                                     class: "svc-btn",
-                                    disabled: saving || !ready_ok,
+                                    disabled: saving || locked || !ready_ok,
                                     onclick: move |_| h.submit.call(()),
-                                    if saving { "Saving…" } else { "Resume visit" }
+                                    if saving { "Saving…" } else if locked { "Try again" } else { "Resume visit" }
                                 }
                                 if saving {
                                     span { class: "svc-muted", role: "status", "Saving…" }
@@ -3052,6 +3298,7 @@ fn visit_exception_view(
     roster: View<DispatchRoster>,
     reason: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&Job>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
@@ -3107,7 +3354,7 @@ fn visit_exception_view(
                                         r#type: "text",
                                         placeholder: "What prevents this visit from being completed?",
                                         value: "{reason}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.reason.call(event.value()),
                                     }
                                 }
@@ -3115,9 +3362,9 @@ fn visit_exception_view(
                             div { class: "svc-actions",
                                 button {
                                     class: "svc-btn",
-                                    disabled: saving || !ready_ok,
+                                    disabled: saving || locked || !ready_ok,
                                     onclick: move |_| h.submit.call(()),
-                                    if saving { "Saving…" } else { "Report exception" }
+                                    if saving { "Saving…" } else if locked { "Try again" } else { "Report exception" }
                                 }
                                 if saving {
                                     span { class: "svc-muted", role: "status", "Saving…" }
@@ -3156,6 +3403,7 @@ fn billing_release_view(
     roster: View<DispatchRoster>,
     reason: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&Job>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
@@ -3211,7 +3459,7 @@ fn billing_release_view(
                                         r#type: "text",
                                         placeholder: "Why is billing being released?",
                                         value: "{reason}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.reason.call(event.value()),
                                     }
                                 }
@@ -3219,9 +3467,9 @@ fn billing_release_view(
                             div { class: "svc-actions",
                                 button {
                                     class: "svc-btn",
-                                    disabled: saving || !ready_ok,
+                                    disabled: saving || locked || !ready_ok,
                                     onclick: move |_| h.submit.call(()),
-                                    if saving { "Saving…" } else { "Release billing" }
+                                    if saving { "Saving…" } else if locked { "Try again" } else { "Release billing" }
                                 }
                                 if saving {
                                     span { class: "svc-muted", role: "status", "Saving…" }
@@ -3373,6 +3621,7 @@ fn reserve_view(
     reason: &str,
     roster: View<DispatchRoster>,
     saving: bool,
+    locked: bool,
     saved: Option<&Reservation>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
@@ -3436,7 +3685,7 @@ fn reserve_view(
                                         id: "svc-spare",
                                         class: "svc-input",
                                         value: "{spare_pick}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         onchange: move |event| h.spare.call(event.value()),
                                         option { value: "", "Choose spare" }
                                         for choice in choices.iter() {
@@ -3457,7 +3706,7 @@ fn reserve_view(
                                         inputmode: "decimal",
                                         placeholder: if let Some(choice) = picked { "Up to {milli_label(choice.available_milli)} {choice.unit}" } else { "Quantity" },
                                         value: "{quantity}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.quantity.call(event.value()),
                                     }
                                 }
@@ -3468,7 +3717,7 @@ fn reserve_view(
                                         class: "svc-input",
                                         r#type: "datetime-local",
                                         value: "{expires}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.expires.call(event.value()),
                                     }
                                 }
@@ -3480,7 +3729,7 @@ fn reserve_view(
                                         r#type: "text",
                                         placeholder: "Why is this part being reserved?",
                                         value: "{reason}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.reason.call(event.value()),
                                     }
                                 }
@@ -3488,9 +3737,9 @@ fn reserve_view(
                             div { class: "svc-actions",
                                 button {
                                     class: "svc-btn",
-                                    disabled: saving || !ready_ok,
+                                    disabled: saving || locked || !ready_ok,
                                     onclick: move |_| h.submit.call(()),
-                                    if saving { "Saving…" } else { "Reserve parts" }
+                                    if saving { "Saving…" } else if locked { "Try again" } else { "Reserve parts" }
                                 }
                                 if saving {
                                     span { class: "svc-muted", role: "status", "Saving…" }
@@ -5855,6 +6104,54 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             .unwrap_or_default();
         cancel_replay_held(held.as_ref(), &job_id, cancel_error.as_ref())
     };
+    let visit_replay_held_now = {
+        let held = draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        visit_replay_held(held.as_ref(), &job_id, visit_error.as_ref())
+    };
+    let complete_replay_held_now = {
+        let held = complete_draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        complete_replay_held(held.as_ref(), &job_id, complete_error.as_ref())
+    };
+    let resume_replay_held_now = {
+        let held = resume_draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        resume_replay_held(held.as_ref(), &job_id, resume_error.as_ref())
+    };
+    let visit_exception_replay_held_now = {
+        let held = visit_exception_draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        visit_exception_replay_held(held.as_ref(), &job_id, visit_exception_error.as_ref())
+    };
+    let billing_release_replay_held_now = {
+        let held = billing_draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        billing_release_replay_held(held.as_ref(), &job_id, billing_error.as_ref())
+    };
+    let reserve_replay_held_now = {
+        let held = reserve_draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        reserve_replay_held(held.as_ref(), &job_id, reserve_error.as_ref())
+    };
     let show_issue = shown_job
         .as_ref()
         .is_some_and(|job| issue_open(job, can_use_parts_now));
@@ -5961,6 +6258,7 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             let job_for_submit = shown_job.clone();
             let tech_for_submit = tech_now.clone();
             let at_for_submit = at_now.clone();
+            let replay_for_submit = visit_replay_held_now;
             let roster_can_write = match view((*got_roster).as_ref()) {
                 View::Ready(roster) => roster.can_write,
                 _ => false,
@@ -5972,6 +6270,7 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                 if !roster_can_write
                     || !job.can_work
                     || !actions_for(&job).contains(&action_now)
+                    || replay_for_submit
                 {
                     return;
                 }
@@ -6028,11 +6327,12 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                 View::Ready(roster) => roster.can_write,
                 _ => false,
             };
+            let replay_for_submit = complete_replay_held_now;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if !roster_can_write || !job.can_work || !completion_open(&job) {
+                if !roster_can_write || !job.can_work || !completion_open(&job) || replay_for_submit {
                     return;
                 }
                 let labor = labor_text.read().clone();
@@ -6079,11 +6379,16 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         reason: Callback::new(move |value: String| resume_reason.set(value)),
         submit: {
             let job_for_submit = shown_job.clone();
+            let roster_can_write = match view((*got_roster).as_ref()) {
+                View::Ready(roster) => roster.can_write,
+                _ => false,
+            };
+            let replay_for_submit = resume_replay_held_now;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if !resume_open(&job) {
+                if !roster_can_write || !job.can_work || !resume_open(&job) || replay_for_submit {
                     return;
                 }
                 let text = resume_reason.read().clone();
@@ -6121,11 +6426,16 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         reason: Callback::new(move |value: String| visit_exception_reason.set(value)),
         submit: {
             let job_for_submit = shown_job.clone();
+            let roster_can_write = match view((*got_roster).as_ref()) {
+                View::Ready(roster) => roster.can_write,
+                _ => false,
+            };
+            let replay_for_submit = visit_exception_replay_held_now;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if !visit_exception_open(&job) {
+                if !roster_can_write || !job.can_work || !visit_exception_open(&job) || replay_for_submit {
                     return;
                 }
                 let text = visit_exception_reason.read().clone();
@@ -6163,11 +6473,16 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         reason: Callback::new(move |value: String| billing_reason.set(value)),
         submit: {
             let job_for_submit = shown_job.clone();
+            let roster_can_write = match view((*got_roster).as_ref()) {
+                View::Ready(roster) => roster.can_write,
+                _ => false,
+            };
+            let replay_for_submit = billing_release_replay_held_now;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if !billing_release_open(&job) || !job.can_release_billing {
+                if !roster_can_write || !billing_release_open(&job) || !job.can_release_billing || replay_for_submit {
                     return;
                 }
                 let text = billing_reason.read().clone();
@@ -6253,11 +6568,16 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             let job_for_submit = shown_job.clone();
             let choices_for_submit = spare_choices_now.clone();
             let spare_for_submit = spare_now.clone();
+            let roster_can_write = match view((*got_roster).as_ref()) {
+                View::Ready(roster) => roster.can_write,
+                _ => false,
+            };
+            let replay_for_submit = reserve_replay_held_now;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if !reserve_open(&job, can_use_parts_now) {
+                if !roster_can_write || !reserve_open(&job, can_use_parts_now) || replay_for_submit {
                     return;
                 }
                 let quantity = quantity_text.read().clone();
@@ -6426,26 +6746,26 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                             div {
                                 {job_detail(detail)}
                                 if let Some(shown) = &shown_job {
-                                    {dispatch_view(shown, view((*got_roster).as_ref()), &tech_now, &at_now, &reason.read().clone(), action_now, saving, saved_job.as_ref(), visit_error.as_ref(), visit_key_error_now.as_deref(), handlers)}
+                                    {dispatch_view(shown, view((*got_roster).as_ref()), &tech_now, &at_now, &reason.read().clone(), action_now, saving, visit_replay_held_now, saved_job.as_ref(), visit_error.as_ref(), visit_key_error_now.as_deref(), handlers)}
                                 }
                                 if show_completion {
                                     if let Some(shown) = &shown_job {
-                                        {completion_view(shown, view((*got_roster).as_ref()), &labor_now, &evidence_now, &confirmation_now, &complete_reason_now, saving_complete, saved_complete.as_ref(), complete_error.as_ref(), complete_key_error_now.as_deref(), completion_handlers)}
+                                        {completion_view(shown, view((*got_roster).as_ref()), &labor_now, &evidence_now, &confirmation_now, &complete_reason_now, saving_complete, complete_replay_held_now, saved_complete.as_ref(), complete_error.as_ref(), complete_key_error_now.as_deref(), completion_handlers)}
                                     }
                                 }
                                 if show_visit_exception {
                                     if let Some(shown) = &shown_job {
-                                        {visit_exception_view(shown, view((*got_roster).as_ref()), &visit_exception_reason_now, saving_visit_exception, saved_visit_exception.as_ref(), visit_exception_error.as_ref(), visit_exception_key_error_now.as_deref(), visit_exception_handlers)}
+                                        {visit_exception_view(shown, view((*got_roster).as_ref()), &visit_exception_reason_now, saving_visit_exception, visit_exception_replay_held_now, saved_visit_exception.as_ref(), visit_exception_error.as_ref(), visit_exception_key_error_now.as_deref(), visit_exception_handlers)}
                                     }
                                 }
                                 if show_resume {
                                     if let Some(shown) = &shown_job {
-                                        {resume_view(shown, view((*got_roster).as_ref()), &resume_reason_now, saving_resume, saved_resume.as_ref(), resume_error.as_ref(), resume_key_error_now.as_deref(), resume_handlers)}
+                                        {resume_view(shown, view((*got_roster).as_ref()), &resume_reason_now, saving_resume, resume_replay_held_now, saved_resume.as_ref(), resume_error.as_ref(), resume_key_error_now.as_deref(), resume_handlers)}
                                     }
                                 }
                                 if show_billing_release {
                                     if let Some(shown) = &shown_job {
-                                        {billing_release_view(shown, view((*got_roster).as_ref()), &billing_reason_now, saving_billing, saved_billing.as_ref(), billing_error.as_ref(), billing_key_error_now.as_deref(), billing_handlers)}
+                                        {billing_release_view(shown, view((*got_roster).as_ref()), &billing_reason_now, saving_billing, billing_release_replay_held_now, saved_billing.as_ref(), billing_error.as_ref(), billing_key_error_now.as_deref(), billing_handlers)}
                                     }
                                 }
                                 if show_cancel {
@@ -6455,7 +6775,7 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                                 }
                                 if show_reserve {
                                     if let Some(shown) = &shown_job {
-                                        {reserve_view(shown, can_use_parts_now, &spare_choices_now, &spare_now, &quantity_now, &expires_now, &reserve_reason_now, view((*got_roster).as_ref()), saving_reserve, saved_reserve.as_ref(), reserve_error.as_ref(), reserve_key_error_now.as_deref(), reserve_handlers)}
+                                        {reserve_view(shown, can_use_parts_now, &spare_choices_now, &spare_now, &quantity_now, &expires_now, &reserve_reason_now, view((*got_roster).as_ref()), saving_reserve, reserve_replay_held_now, saved_reserve.as_ref(), reserve_error.as_ref(), reserve_key_error_now.as_deref(), reserve_handlers)}
                                     }
                                 }
                                 if show_issue {
@@ -6857,6 +7177,54 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             .unwrap_or_default();
         cancel_replay_held(held.as_ref(), &job_id, cancel_error.as_ref())
     };
+    let visit_replay_held_now = {
+        let held = draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        visit_replay_held(held.as_ref(), &job_id, visit_error.as_ref())
+    };
+    let complete_replay_held_now = {
+        let held = complete_draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        complete_replay_held(held.as_ref(), &job_id, complete_error.as_ref())
+    };
+    let resume_replay_held_now = {
+        let held = resume_draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        resume_replay_held(held.as_ref(), &job_id, resume_error.as_ref())
+    };
+    let visit_exception_replay_held_now = {
+        let held = visit_exception_draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        visit_exception_replay_held(held.as_ref(), &job_id, visit_exception_error.as_ref())
+    };
+    let billing_release_replay_held_now = {
+        let held = billing_draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        billing_release_replay_held(held.as_ref(), &job_id, billing_error.as_ref())
+    };
+    let reserve_replay_held_now = {
+        let held = reserve_draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        reserve_replay_held(held.as_ref(), &job_id, reserve_error.as_ref())
+    };
     let show_issue = shown_job
         .as_ref()
         .is_some_and(|job| issue_open(job, can_use_parts_now));
@@ -6959,6 +7327,7 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             let job_for_submit = shown_job.clone();
             let tech_for_submit = tech_now.clone();
             let at_for_submit = at_now.clone();
+            let replay_for_submit = visit_replay_held_now;
             let roster_can_write = match view((*got_roster).as_ref()) {
                 View::Ready(roster) => roster.can_write,
                 _ => false,
@@ -6970,6 +7339,7 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                 if !roster_can_write
                     || !job.can_work
                     || !actions_for(&job).contains(&action_now)
+                    || replay_for_submit
                 {
                     return;
                 }
@@ -7026,11 +7396,12 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                 View::Ready(roster) => roster.can_write,
                 _ => false,
             };
+            let replay_for_submit = complete_replay_held_now;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if !roster_can_write || !job.can_work || !completion_open(&job) {
+                if !roster_can_write || !job.can_work || !completion_open(&job) || replay_for_submit {
                     return;
                 }
                 let labor = labor_text.read().clone();
@@ -7077,11 +7448,16 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         reason: Callback::new(move |value: String| resume_reason.set(value)),
         submit: {
             let job_for_submit = shown_job.clone();
+            let roster_can_write = match view((*got_roster).as_ref()) {
+                View::Ready(roster) => roster.can_write,
+                _ => false,
+            };
+            let replay_for_submit = resume_replay_held_now;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if !resume_open(&job) {
+                if !roster_can_write || !job.can_work || !resume_open(&job) || replay_for_submit {
                     return;
                 }
                 let text = resume_reason.read().clone();
@@ -7119,11 +7495,16 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         reason: Callback::new(move |value: String| visit_exception_reason.set(value)),
         submit: {
             let job_for_submit = shown_job.clone();
+            let roster_can_write = match view((*got_roster).as_ref()) {
+                View::Ready(roster) => roster.can_write,
+                _ => false,
+            };
+            let replay_for_submit = visit_exception_replay_held_now;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if !visit_exception_open(&job) {
+                if !roster_can_write || !job.can_work || !visit_exception_open(&job) || replay_for_submit {
                     return;
                 }
                 let text = visit_exception_reason.read().clone();
@@ -7161,11 +7542,16 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         reason: Callback::new(move |value: String| billing_reason.set(value)),
         submit: {
             let job_for_submit = shown_job.clone();
+            let roster_can_write = match view((*got_roster).as_ref()) {
+                View::Ready(roster) => roster.can_write,
+                _ => false,
+            };
+            let replay_for_submit = billing_release_replay_held_now;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if !billing_release_open(&job) || !job.can_release_billing {
+                if !roster_can_write || !billing_release_open(&job) || !job.can_release_billing || replay_for_submit {
                     return;
                 }
                 let text = billing_reason.read().clone();
@@ -7251,11 +7637,16 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             let job_for_submit = shown_job.clone();
             let choices_for_submit = spare_choices_now.clone();
             let spare_for_submit = spare_now.clone();
+            let roster_can_write = match view((*got_roster).as_ref()) {
+                View::Ready(roster) => roster.can_write,
+                _ => false,
+            };
+            let replay_for_submit = reserve_replay_held_now;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if !reserve_open(&job, can_use_parts_now) {
+                if !roster_can_write || !reserve_open(&job, can_use_parts_now) || replay_for_submit {
                     return;
                 }
                 let quantity = quantity_text.read().clone();
@@ -7389,26 +7780,26 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                                 {VisitFilesPanel(port.clone(), shown.clone(), detail.can_edit_visit_files, refresh)}
                             }
                             if let Some(shown) = &shown_job {
-                                {dispatch_view(shown, view((*got_roster).as_ref()), &tech_now, &at_now, &reason.read().clone(), action_now, saving, saved_job.as_ref(), visit_error.as_ref(), visit_key_error_now.as_deref(), handlers)}
+                                {dispatch_view(shown, view((*got_roster).as_ref()), &tech_now, &at_now, &reason.read().clone(), action_now, saving, visit_replay_held_now, saved_job.as_ref(), visit_error.as_ref(), visit_key_error_now.as_deref(), handlers)}
                             }
                             if show_completion {
                                 if let Some(shown) = &shown_job {
-                                    {completion_view(shown, view((*got_roster).as_ref()), &labor_now, &evidence_now, &confirmation_now, &complete_reason_now, saving_complete, saved_complete.as_ref(), complete_error.as_ref(), complete_key_error_now.as_deref(), completion_handlers)}
+                                    {completion_view(shown, view((*got_roster).as_ref()), &labor_now, &evidence_now, &confirmation_now, &complete_reason_now, saving_complete, complete_replay_held_now, saved_complete.as_ref(), complete_error.as_ref(), complete_key_error_now.as_deref(), completion_handlers)}
                                 }
                             }
                             if show_visit_exception {
                                 if let Some(shown) = &shown_job {
-                                    {visit_exception_view(shown, view((*got_roster).as_ref()), &visit_exception_reason_now, saving_visit_exception, saved_visit_exception.as_ref(), visit_exception_error.as_ref(), visit_exception_key_error_now.as_deref(), visit_exception_handlers)}
+                                    {visit_exception_view(shown, view((*got_roster).as_ref()), &visit_exception_reason_now, saving_visit_exception, visit_exception_replay_held_now, saved_visit_exception.as_ref(), visit_exception_error.as_ref(), visit_exception_key_error_now.as_deref(), visit_exception_handlers)}
                                 }
                             }
                             if show_resume {
                                 if let Some(shown) = &shown_job {
-                                    {resume_view(shown, view((*got_roster).as_ref()), &resume_reason_now, saving_resume, saved_resume.as_ref(), resume_error.as_ref(), resume_key_error_now.as_deref(), resume_handlers)}
+                                    {resume_view(shown, view((*got_roster).as_ref()), &resume_reason_now, saving_resume, resume_replay_held_now, saved_resume.as_ref(), resume_error.as_ref(), resume_key_error_now.as_deref(), resume_handlers)}
                                 }
                             }
                             if show_billing_release {
                                 if let Some(shown) = &shown_job {
-                                    {billing_release_view(shown, view((*got_roster).as_ref()), &billing_reason_now, saving_billing, saved_billing.as_ref(), billing_error.as_ref(), billing_key_error_now.as_deref(), billing_handlers)}
+                                    {billing_release_view(shown, view((*got_roster).as_ref()), &billing_reason_now, saving_billing, billing_release_replay_held_now, saved_billing.as_ref(), billing_error.as_ref(), billing_key_error_now.as_deref(), billing_handlers)}
                                 }
                             }
                             if show_cancel {
@@ -7418,7 +7809,7 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                             }
                             if show_reserve {
                                 if let Some(shown) = &shown_job {
-                                    {reserve_view(shown, can_use_parts_now, &spare_choices_now, &spare_now, &quantity_now, &expires_now, &reserve_reason_now, view((*got_roster).as_ref()), saving_reserve, saved_reserve.as_ref(), reserve_error.as_ref(), reserve_key_error_now.as_deref(), reserve_handlers)}
+                                    {reserve_view(shown, can_use_parts_now, &spare_choices_now, &spare_now, &quantity_now, &expires_now, &reserve_reason_now, view((*got_roster).as_ref()), saving_reserve, reserve_replay_held_now, saved_reserve.as_ref(), reserve_error.as_ref(), reserve_key_error_now.as_deref(), reserve_handlers)}
                                 }
                             }
                             if show_issue {
@@ -12543,6 +12934,44 @@ pub fn InitialCountRecordScreen(
             }
         }
     });
+    let mut update_date = use_signal(String::new);
+    let mut update_reason = use_signal(String::new);
+    let mut update_quantity = use_signal(String::new);
+    let mut update_unit_cost = use_signal(String::new);
+    let mut update_lot_code = use_signal(String::new);
+    let mut update_serial = use_signal(String::new);
+    let mut update_lot_quantity = use_signal(String::new);
+    let mut update_lot_cost = use_signal(String::new);
+    let mut update_manufactured = use_signal(String::new);
+    let mut update_expiry = use_signal(String::new);
+    let mut update_draft = use_signal(|| None::<InitialUpdateDraft>);
+    let mut update_key_error = use_signal(|| None::<String>);
+    let fifth = port.clone();
+    let updated = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            let current = update_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.update_initial_count(
+                        &want.id,
+                        want.expected_version,
+                        &want.warehouse_id,
+                        &want.product_id,
+                        &want.count_date,
+                        &want.reason,
+                        &want.counted_quantity,
+                        want.unit_cost.as_deref(),
+                        &want.allocations,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
     let got_ws = record_ws.read();
     let ws_view = view((*got_ws).as_ref());
     let ready_record = match &ws_view {
@@ -12637,6 +13066,10 @@ pub fn InitialCountRecordScreen(
         let mut r = assigned;
         r.restart();
     });
+    let retry_updated = Callback::new(move |_: ()| {
+        let mut r = updated;
+        r.restart();
+    });
     let refresh = Callback::new(move |_: ()| {
         let mut r = record_ws;
         r.restart();
@@ -12651,6 +13084,18 @@ pub fn InitialCountRecordScreen(
         step_pick.set(String::new());
         user_pick.set(String::new());
         assign_reason.set(String::new());
+        update_draft.set(None);
+        update_key_error.set(None);
+        update_date.set(String::new());
+        update_reason.set(String::new());
+        update_quantity.set(String::new());
+        update_unit_cost.set(String::new());
+        update_lot_code.set(String::new());
+        update_serial.set(String::new());
+        update_lot_quantity.set(String::new());
+        update_lot_cost.set(String::new());
+        update_manufactured.set(String::new());
+        update_expiry.set(String::new());
     });
     let submit_decision = {
         let current_record = ready_record.clone();
@@ -12731,6 +13176,102 @@ pub fn InitialCountRecordScreen(
         Some(Err(error)) => (false, None, Some(error.clone())),
         None => (assign_draft.read().is_some(), None, None),
     };
+    let got_updated = updated.read();
+    let (update_saving, update_saved, update_error) = match (*got_updated).as_ref() {
+        Some(Ok(Some(done))) => (false, Some(done.clone()), None),
+        Some(Ok(None)) => (update_draft.read().is_some(), None, None),
+        Some(Err(error)) => (false, None, Some(error.clone())),
+        None => (update_draft.read().is_some(), None, None),
+    };
+    let update_replay_held_now = initial_update_replay_held(
+        update_draft.read().as_ref(),
+        &id,
+        update_error.as_ref(),
+    );
+    let submit_update = {
+        let current_record = ready_record.clone();
+        let replay_for_submit = update_replay_held_now;
+        Callback::new(move |_: ()| {
+            if replay_for_submit {
+                update_key_error.set(None);
+                let mut r = updated;
+                r.restart();
+                return;
+            }
+            let Some(record) = current_record.clone() else {
+                return;
+            };
+            let tracking = record.tracking_mode.clone();
+            let allocations = if tracking == "lot" || tracking == "serial" {
+                vec![InitialCountAllocation {
+                    lot_id: None,
+                    lot_code: if tracking == "lot" {
+                        Some(update_lot_code.read().trim().to_owned())
+                    } else {
+                        None
+                    },
+                    serial_number: if tracking == "serial" {
+                        Some(update_serial.read().trim().to_owned())
+                    } else {
+                        None
+                    },
+                    manufactured_date: {
+                        let value = update_manufactured.read().trim().to_owned();
+                        if value.is_empty() { None } else { Some(value) }
+                    },
+                    expiry_date: {
+                        let value = update_expiry.read().trim().to_owned();
+                        if value.is_empty() { None } else { Some(value) }
+                    },
+                    counted_quantity: update_lot_quantity.read().trim().to_owned(),
+                    unit_cost: {
+                        let value = update_lot_cost.read().trim().to_owned();
+                        if value.is_empty() { None } else { Some(value) }
+                    },
+                }]
+            } else {
+                Vec::new()
+            };
+            let counted = if tracking == "lot" || tracking == "serial" {
+                initial_lot_total(&allocations).unwrap_or_default()
+            } else {
+                update_quantity.read().trim().to_owned()
+            };
+            if !initial_update_ok(
+                &record,
+                &update_date.read().clone(),
+                &update_reason.read().clone(),
+                &counted,
+                &update_unit_cost.read().clone(),
+                &allocations,
+            ) {
+                return;
+            }
+            let Some(key) = intent_key() else {
+                update_key_error.set(Some(
+                    "A secure submission key could not be created. Try again.".to_owned(),
+                ));
+                return;
+            };
+            update_key_error.set(None);
+            update_draft.set(Some(InitialUpdateDraft {
+                id: record.id.clone(),
+                expected_version: record.version,
+                warehouse_id: record.warehouse_id.clone(),
+                product_id: record.product_id.clone(),
+                count_date: update_date.read().trim().to_owned(),
+                reason: update_reason.read().trim().to_owned(),
+                counted_quantity: counted,
+                unit_cost: if tracking == "none" {
+                    Some(update_unit_cost.read().trim().to_owned())
+                } else {
+                    None
+                },
+                allocations,
+                key,
+            }));
+        })
+    };
     let record_block = match &ready_record {
         Some(record) => initial_record_block(record, ready_currency.as_deref()),
         None => rsx! {},
@@ -12744,6 +13285,59 @@ pub fn InitialCountRecordScreen(
     let decision_ids = initial_attachment_ids(&attachments_text.read().clone());
     let decision_reason_now = decision_reason.read().clone();
     let assign_reason_now = assign_reason.read().clone();
+    let update_date_now = update_date.read().clone();
+    let update_reason_now = update_reason.read().clone();
+    let update_quantity_now = update_quantity.read().clone();
+    let update_unit_cost_now = update_unit_cost.read().clone();
+    let update_lot_code_now = update_lot_code.read().clone();
+    let update_serial_now = update_serial.read().clone();
+    let update_lot_quantity_now = update_lot_quantity.read().clone();
+    let update_lot_cost_now = update_lot_cost.read().clone();
+    let update_manufactured_now = update_manufactured.read().clone();
+    let update_expiry_now = update_expiry.read().clone();
+    let update_tracking_now = ready_record
+        .as_ref()
+        .map(|record| record.tracking_mode.clone())
+        .unwrap_or_default();
+    let update_allocations_now = if update_tracking_now == "lot"
+        || update_tracking_now == "serial"
+    {
+        vec![InitialCountAllocation {
+            lot_id: None,
+            lot_code: if update_tracking_now == "lot" {
+                Some(update_lot_code_now.trim().to_owned())
+            } else {
+                None
+            },
+            serial_number: if update_tracking_now == "serial" {
+                Some(update_serial_now.trim().to_owned())
+            } else {
+                None
+            },
+            manufactured_date: {
+                let value = update_manufactured_now.trim().to_owned();
+                if value.is_empty() { None } else { Some(value) }
+            },
+            expiry_date: {
+                let value = update_expiry_now.trim().to_owned();
+                if value.is_empty() { None } else { Some(value) }
+            },
+            counted_quantity: update_lot_quantity_now.trim().to_owned(),
+            unit_cost: {
+                let value = update_lot_cost_now.trim().to_owned();
+                if value.is_empty() { None } else { Some(value) }
+            },
+        }]
+    } else {
+        Vec::new()
+    };
+    let update_counted_now = if update_tracking_now == "lot"
+        || update_tracking_now == "serial"
+    {
+        initial_lot_total(&update_allocations_now).unwrap_or_default()
+    } else {
+        update_quantity_now.trim().to_owned()
+    };
     rsx! {
         div { class: "svc-root",
             style { "{CSS}" }
@@ -12772,10 +13366,23 @@ pub fn InitialCountRecordScreen(
                         }
                     }
                 }
+                if let Some(done) = &update_saved {
+                    div { class: "svc-notice", role: "status",
+                        p { class: "svc-notice-title", "Saved" }
+                        p { class: "svc-muted", "{done.status} · {done.id} · version {done.version}" }
+                        div { class: "svc-actions",
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh initial count" }
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| { update_draft.set(None); update_key_error.set(None); }, "Dismiss" }
+                        }
+                    }
+                }
                 if let Some(key_error) = decision_key_error.read().as_deref() {
                     p { class: "svc-error", role: "alert", "{key_error}" }
                 }
                 if let Some(key_error) = assign_key_error.read().as_deref() {
+                    p { class: "svc-error", role: "alert", "{key_error}" }
+                }
+                if let Some(key_error) = update_key_error.read().as_deref() {
                     p { class: "svc-error", role: "alert", "{key_error}" }
                 }
                 match ws_view {
@@ -12792,6 +13399,145 @@ pub fn InitialCountRecordScreen(
                         } else if let Some(record) = &ready_record {
                             rsx! {
                                 {record_block}
+                                if initial_update_open(record) && update_saved.is_none() {
+                                    div { class: "svc-form",
+                                        p { class: "svc-muted", "Correct this count before review. The warehouse and stock item stay the same, and the count returns to draft at the next version." }
+                                        div { class: "svc-filter",
+                                            label { class: "svc-label", r#for: "svc-count-edit-date", "Count date" }
+                                            input {
+                                                id: "svc-count-edit-date",
+                                                class: "svc-input",
+                                                r#type: "date",
+                                                value: "{update_date_now}",
+                                                disabled: update_saving,
+                                                onchange: move |event| update_date.set(event.value()),
+                                            }
+                                        }
+                                        div { class: "svc-filter",
+                                            label { class: "svc-label", r#for: "svc-count-edit-reason", "Physical-count evidence and reason" }
+                                            input {
+                                                id: "svc-count-edit-reason",
+                                                class: "svc-input",
+                                                r#type: "text",
+                                                placeholder: "Physical-count evidence and reason",
+                                                value: "{update_reason_now}",
+                                                disabled: update_saving,
+                                                oninput: move |event| update_reason.set(event.value()),
+                                            }
+                                        }
+                                        if record.tracking_mode == "serial" {
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-count-edit-serial", "Serial" }
+                                                input {
+                                                    id: "svc-count-edit-serial",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "Serial",
+                                                    value: "{update_serial_now}",
+                                                    disabled: update_saving,
+                                                    oninput: move |event| update_serial.set(event.value()),
+                                                }
+                                            }
+                                        } else if record.tracking_mode == "lot" {
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-count-edit-lot", "Actual lot code" }
+                                                input {
+                                                    id: "svc-count-edit-lot",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "Actual lot code",
+                                                    value: "{update_lot_code_now}",
+                                                    disabled: update_saving,
+                                                    oninput: move |event| update_lot_code.set(event.value()),
+                                                }
+                                            }
+                                        }
+                                        if record.tracking_mode == "lot" || record.tracking_mode == "serial" {
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-count-edit-lot-qty", "Physical quantity" }
+                                                input {
+                                                    id: "svc-count-edit-lot-qty",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "0",
+                                                    value: "{update_lot_quantity_now}",
+                                                    disabled: update_saving,
+                                                    oninput: move |event| update_lot_quantity.set(event.value()),
+                                                }
+                                            }
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-count-edit-lot-cost", "Verified unit cost" }
+                                                input {
+                                                    id: "svc-count-edit-lot-cost",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "0",
+                                                    value: "{update_lot_cost_now}",
+                                                    disabled: update_saving,
+                                                    oninput: move |event| update_lot_cost.set(event.value()),
+                                                }
+                                            }
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-count-edit-manufactured", "Manufactured date" }
+                                                input {
+                                                    id: "svc-count-edit-manufactured",
+                                                    class: "svc-input",
+                                                    r#type: "date",
+                                                    value: "{update_manufactured_now}",
+                                                    disabled: update_saving,
+                                                    onchange: move |event| update_manufactured.set(event.value()),
+                                                }
+                                            }
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-count-edit-expiry", "Expiry date" }
+                                                input {
+                                                    id: "svc-count-edit-expiry",
+                                                    class: "svc-input",
+                                                    r#type: "date",
+                                                    value: "{update_expiry_now}",
+                                                    disabled: update_saving,
+                                                    onchange: move |event| update_expiry.set(event.value()),
+                                                }
+                                            }
+                                        } else {
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-count-edit-qty", "Actual counted quantity" }
+                                                input {
+                                                    id: "svc-count-edit-qty",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "0",
+                                                    value: "{update_quantity_now}",
+                                                    disabled: update_saving,
+                                                    oninput: move |event| update_quantity.set(event.value()),
+                                                }
+                                            }
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-count-edit-cost", "Verified unit cost" }
+                                                input {
+                                                    id: "svc-count-edit-cost",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "0",
+                                                    value: "{update_unit_cost_now}",
+                                                    disabled: update_saving,
+                                                    oninput: move |event| update_unit_cost.set(event.value()),
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "svc-actions",
+                                        button {
+                                            class: "svc-btn",
+                                            disabled: update_saving || !initial_update_ok(record, &update_date_now, &update_reason_now, &update_counted_now, &update_unit_cost_now, &update_allocations_now),
+                                            onclick: move |_| submit_update.call(()),
+                                            if update_saving { "Saving…" } else if update_replay_held_now { "Retry save" } else { "Save corrected count" }
+                                        }
+                                        if update_saving {
+                                            span { class: "svc-muted", role: "status", "Saving…" }
+                                        }
+                                    }
+                                }
                                 if allowed_actions.is_empty() {
                                     p { class: "svc-muted", "No further step is available for this count in your role." }
                                 } else if decision_saved.is_none() {
@@ -12918,7 +13664,7 @@ pub fn InitialCountRecordScreen(
                                     }
                                 }
                                 div { class: "svc-actions",
-                                    button { class: "svc-btn svc-btn-ghost", disabled: decision_saving || assign_saving, onclick: move |_| refresh.call(()), "Reload current count" }
+                                    button { class: "svc-btn svc-btn-ghost", disabled: decision_saving || assign_saving || update_saving, onclick: move |_| refresh.call(()), "Reload current count" }
                                 }
                             }
                         } else {
@@ -12944,6 +13690,16 @@ pub fn InitialCountRecordScreen(
                         }
                     } else {
                         {fail_block(error, retry_acted)}
+                    }
+                }
+                if let Some(error) = &update_error {
+                    if matches!(error, ServiceError::Conflict(..)) {
+                        div { class: "svc-load-error",
+                            p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh initial count" }
+                        }
+                    } else {
+                        {fail_block(error, retry_updated)}
                     }
                 }
             }
@@ -13788,6 +14544,112 @@ pub fn executive_next_cursor(
     last.scheduled_at.map(|at| (at, last.id.clone()))
 }
 
+pub fn executive_evidence_query_of(
+    from_text: &str,
+    to_text: &str,
+    currency: &str,
+    search: &str,
+) -> Option<ExecutiveEvidenceQuery> {
+    let query = ExecutiveEvidenceQuery {
+        from: from_text.trim().to_owned(),
+        to: to_text.trim().to_owned(),
+        currency: currency.trim().to_owned(),
+        search: search.trim().to_owned(),
+        cursor: None,
+        limit: 25,
+    };
+    query.validate().ok().map(|()| query)
+}
+
+pub fn executive_evidence_open_ok(record_id: &str) -> bool {
+    let id = record_id.trim();
+    !id.is_empty() && id.chars().count() <= 200 && !id.chars().any(char::is_control)
+}
+
+pub fn executive_evidence_open_want(
+    submitted: &ExecutiveEvidenceQuery,
+    record_id: &str,
+) -> Option<(ExecutiveEvidenceQuery, String)> {
+    let id = record_id.trim();
+    if !executive_evidence_open_ok(id) {
+        return None;
+    }
+    let mut query = submitted.clone();
+    query.cursor = None;
+    Some((query, id.to_owned()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveEvidenceSearchDraft {
+    pub query: ExecutiveEvidenceQuery,
+    pub key: String,
+}
+
+pub fn executive_evidence_search_draft(
+    query: ExecutiveEvidenceQuery,
+    held: Option<&ExecutiveEvidenceSearchDraft>,
+    minted: Option<String>,
+) -> Option<ExecutiveEvidenceSearchDraft> {
+    if let Some(held) = held {
+        if held.query == query {
+            return Some(held.clone());
+        }
+    }
+    let key = minted?;
+    if key.trim().is_empty() {
+        return None;
+    }
+    Some(ExecutiveEvidenceSearchDraft { query, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveEvidenceOpenDraft {
+    pub query: ExecutiveEvidenceQuery,
+    pub id: String,
+    pub key: String,
+}
+
+pub fn executive_evidence_open_draft(
+    submitted: &ExecutiveEvidenceQuery,
+    record_id: &str,
+    held: Option<&ExecutiveEvidenceOpenDraft>,
+    minted: Option<String>,
+) -> Option<ExecutiveEvidenceOpenDraft> {
+    let (query, id) = executive_evidence_open_want(submitted, record_id)?;
+    if let Some(held) = held {
+        if held.query == query && held.id == id {
+            return Some(held.clone());
+        }
+    }
+    let key = minted?;
+    if key.trim().is_empty() {
+        return None;
+    }
+    Some(ExecutiveEvidenceOpenDraft { query, id, key })
+}
+
+pub fn executive_evidence_item_row(item: &ExecutiveEvidenceItem) -> Row {
+    Row {
+        id: item.id.clone(),
+        title: item.label.clone(),
+        sub: join_bits(&[&item.status, &item.summary]),
+        tag: item.version.to_string(),
+    }
+}
+
+pub fn executive_evidence_record_row(record: &ExecutiveEvidenceRecord) -> Row {
+    Row {
+        id: record.id.clone(),
+        title: record.id.clone(),
+        sub: join_bits(&[
+            &record.status,
+            &stamp_at(&Some(record.scheduled_at)),
+            &stamp_at(&record.visit_completed_at),
+        ]),
+        tag: record.version.to_string(),
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn ExecutiveScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let mut metric_pick = use_signal(|| ExecutiveMetric::Open);
@@ -14084,6 +14946,340 @@ pub fn ExecutiveScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elem
     }
 }
 
+#[allow(non_snake_case)]
+pub fn ExecutiveEvidenceScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let mut from_text = use_signal(String::new);
+    let mut to_text = use_signal(String::new);
+    let mut currency_text = use_signal(|| "THB".to_owned());
+    let mut search_text = use_signal(String::new);
+    let mut submitted = use_signal(|| None::<ExecutiveEvidenceSearchDraft>);
+    let mut pages = use_signal(|| 0_usize);
+    let mut record_text = use_signal(String::new);
+    let mut open_draft = use_signal(|| None::<ExecutiveEvidenceOpenDraft>);
+    let mut search_key_error = use_signal(|| None::<String>);
+    let mut open_key_error = use_signal(|| None::<String>);
+    let first = port.clone();
+    let found = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let base = submitted.read().clone();
+            let page_count = *pages.read();
+            let Some(base) = base else {
+                return Ok(None);
+            };
+            if page_count == 0 {
+                return Ok(None);
+            }
+            let mut cursor: Option<String> = None;
+            let mut items: Vec<ExecutiveEvidenceItem> = Vec::new();
+            let mut more = false;
+            for _ in 0..page_count {
+                let mut query = base.query.clone();
+                query.cursor = cursor.take();
+                let page = p
+                    .executive_evidence_search(&query, &base.key)
+                    .await?;
+                cursor = page.next_cursor.clone();
+                more = page.has_more;
+                items.extend(page.items);
+                if !more {
+                    break;
+                }
+            }
+            Ok(Some((items, more)))
+        }
+    });
+    let second = port.clone();
+    let opened = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = open_draft.read().clone();
+            match want {
+                Some(draft) => p
+                    .executive_evidence_open(&draft.query, &draft.id, &draft.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let retry_found = Callback::new(move |_: ()| {
+        let mut r = found;
+        r.restart();
+    });
+    let retry_opened = Callback::new(move |_: ()| {
+        let mut r = opened;
+        r.restart();
+    });
+    let from_now = from_text.read().clone();
+    let to_now = to_text.read().clone();
+    let currency_now = currency_text.read().clone();
+    let search_now = search_text.read().clone();
+    let draft =
+        executive_evidence_query_of(&from_now, &to_now, &currency_now, &search_now);
+    let submitted_now = submitted.read().clone();
+    let pages_now = *pages.read();
+    let record_now = record_text.read().clone();
+    let open_draft_now = open_draft.read().clone();
+    let open_want_now = open_draft_now
+        .as_ref()
+        .map(|draft| (draft.query.clone(), draft.id.clone()));
+    let search_key_error_now = search_key_error.read().clone();
+    let open_key_error_now = open_key_error.read().clone();
+    let got_found = found.read();
+    let got_opened = opened.read();
+    let evidence_rows: Vec<(Row, Option<(ExecutiveEvidenceQuery, String)>)> =
+        match view((*got_found).as_ref()) {
+            View::Ready(Some((items, _))) => items
+                .iter()
+                .map(|item| {
+                    (
+                        executive_evidence_item_row(item),
+                        submitted_now.as_ref().and_then(|draft| {
+                            executive_evidence_open_want(&draft.query, &item.id)
+                        }),
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+    let found_more = match view((*got_found).as_ref()) {
+        View::Ready(Some((_, more))) => *more,
+        _ => false,
+    };
+    let found_loading = matches!(view((*got_found).as_ref()), View::Wait);
+    let open_ok = executive_evidence_open_ok(&record_now);
+    rsx! {
+        div { class: "svc-root",
+            style { "{CSS}" }
+            {head("Field visit evidence", &holding_slug)}
+            section { class: "svc-card", aria_label: "Evidence filters",
+                p { class: "svc-muted", "Audited evidence orders behind the Field visit completion report. Opening a record is recorded for this workspace." }
+                div { class: "svc-filter",
+                    label { class: "svc-label", r#for: "svc-evidence-from", "From date" }
+                    input {
+                        id: "svc-evidence-from",
+                        class: "svc-input",
+                        r#type: "date",
+                        value: "{from_now}",
+                        oninput: move |event| from_text.set(event.value()),
+                    }
+                }
+                div { class: "svc-filter",
+                    label { class: "svc-label", r#for: "svc-evidence-to", "To date" }
+                    input {
+                        id: "svc-evidence-to",
+                        class: "svc-input",
+                        r#type: "date",
+                        value: "{to_now}",
+                        oninput: move |event| to_text.set(event.value()),
+                    }
+                }
+                div { class: "svc-filter",
+                    label { class: "svc-label", r#for: "svc-evidence-currency", "Currency" }
+                    input {
+                        id: "svc-evidence-currency",
+                        class: "svc-input",
+                        r#type: "text",
+                        maxlength: "3",
+                        placeholder: "THB",
+                        value: "{currency_now}",
+                        oninput: move |event| currency_text.set(event.value()),
+                    }
+                }
+                div { class: "svc-filter",
+                    label { class: "svc-label", r#for: "svc-evidence-search", "Search orders" }
+                    input {
+                        id: "svc-evidence-search",
+                        class: "svc-input",
+                        r#type: "text",
+                        placeholder: "Order id or status (optional)",
+                        value: "{search_now}",
+                        oninput: move |event| search_text.set(event.value()),
+                    }
+                }
+                div { class: "svc-actions",
+                    button {
+                        class: "svc-btn",
+                        disabled: draft.is_none(),
+                        onclick: move |_| {
+                            let Some(query) = draft.clone() else {
+                                return;
+                            };
+                            let held = submitted.read().clone();
+                            match executive_evidence_search_draft(
+                                query,
+                                held.as_ref(),
+                                intent_key(),
+                            ) {
+                                Some(next) => {
+                                    search_key_error.set(None);
+                                    submitted.set(Some(next));
+                                    pages.set(1);
+                                    open_draft.set(None);
+                                    open_key_error.set(None);
+                                }
+                                None => {
+                                    search_key_error.set(Some(
+                                        "A secure submission key could not be created. Try again.".to_owned(),
+                                    ));
+                                }
+                            }
+                        },
+                        "Search evidence"
+                    }
+                }
+                if let Some(key_error) = search_key_error_now.as_deref() {
+                    p { class: "svc-error", role: "alert", "{key_error}" }
+                }
+            }
+            section { class: "svc-card", aria_label: "Evidence results",
+                if submitted_now.is_none() {
+                    p { class: "svc-muted", "Choose a date interval and currency, then search the evidence." }
+                } else {
+                    match view((*got_found).as_ref()) {
+                        View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_found),
+                        View::Ready(Some((items, _))) => rsx! {
+                            if items.is_empty() {
+                                div { class: "svc-empty",
+                                    p { class: "svc-empty-title", "No evidence orders" }
+                                    p { class: "svc-muted", "No scheduled visits match these filters." }
+                                }
+                            } else {
+                                div { class: "svc-rows",
+                                    for (row, want) in evidence_rows.clone() {
+                                        button {
+                                            key: "evidence-row-{row.id}",
+                                            class: if open_want_now.is_some() && open_want_now == want { "svc-row svc-row-active" } else { "svc-row" },
+                                            aria_pressed: if open_want_now.is_some() && open_want_now == want { "true" } else { "false" },
+                                            disabled: want.is_none(),
+                                            onclick: move |_| {
+                                                let Some((query, id)) = want.clone() else {
+                                                    return;
+                                                };
+                                                let held = open_draft.read().clone();
+                                                match executive_evidence_open_draft(
+                                                    &query,
+                                                    &id,
+                                                    held.as_ref(),
+                                                    intent_key(),
+                                                ) {
+                                                    Some(next) => {
+                                                        record_text.set(next.id.clone());
+                                                        open_key_error.set(None);
+                                                        open_draft.set(Some(next));
+                                                    }
+                                                    None => {
+                                                        open_key_error.set(Some(
+                                                            "A secure submission key could not be created. Try again.".to_owned(),
+                                                        ));
+                                                    }
+                                                }
+                                            },
+                                            span { class: "svc-row-main",
+                                                span { class: "svc-row-title", "{row.title}" }
+                                                span { class: "svc-row-sub", "{row.sub}" }
+                                            }
+                                            span { class: "svc-row-tag", "{row.tag}" }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        View::Ready(None) => rsx! { p { class: "svc-muted", "Evidence is not loaded yet." } },
+                    }
+                }
+                div { class: "svc-actions",
+                    button {
+                        class: "svc-btn",
+                        disabled: submitted_now.is_none() || found_loading || !found_more,
+                        onclick: move |_| {
+                            let mut count = pages;
+                            count.set(pages_now + 1);
+                        },
+                        "Load more evidence"
+                    }
+                }
+            }
+            section { class: "svc-card", aria_label: "Open evidence record",
+                div { class: "svc-filter",
+                    label { class: "svc-label", r#for: "svc-evidence-record", "Evidence order id" }
+                    input {
+                        id: "svc-evidence-record",
+                        class: "svc-input",
+                        r#type: "text",
+                        placeholder: "Order id from the evidence list",
+                        value: "{record_now}",
+                        oninput: move |event| record_text.set(event.value()),
+                    }
+                }
+                div { class: "svc-actions",
+                    button {
+                        class: "svc-btn",
+                        disabled: submitted_now.is_none() || !open_ok,
+                        onclick: move |_| {
+                            let Some(draft) = submitted_now.clone() else {
+                                return;
+                            };
+                            let held = open_draft.read().clone();
+                            match executive_evidence_open_draft(
+                                &draft.query,
+                                &record_now,
+                                held.as_ref(),
+                                intent_key(),
+                            ) {
+                                Some(next) => {
+                                    record_text.set(next.id.clone());
+                                    open_key_error.set(None);
+                                    open_draft.set(Some(next));
+                                }
+                                None => {
+                                    open_key_error.set(Some(
+                                        "A secure submission key could not be created. Try again.".to_owned(),
+                                    ));
+                                }
+                            }
+                        },
+                        "Open evidence"
+                    }
+                }
+                if let Some(key_error) = open_key_error_now.as_deref() {
+                    p { class: "svc-error", role: "alert", "{key_error}" }
+                }
+                if open_want_now.is_none() {
+                    p { class: "svc-muted", "Open an evidence order to audit and view its record." }
+                } else {
+                    match view((*got_opened).as_ref()) {
+                        View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_opened),
+                        View::Ready(Some(opened_record)) => rsx! {
+                            {
+                                let row = executive_evidence_record_row(&opened_record.record);
+                                rsx! {
+                                    div { class: "svc-rows",
+                                        div { class: "svc-row",
+                                            span { class: "svc-row-main",
+                                                span { class: "svc-row-title", "{row.title}" }
+                                                span { class: "svc-row-sub", "{row.sub}" }
+                                            }
+                                            span { class: "svc-row-tag", "{row.tag}" }
+                                        }
+                                    }
+                                    p { class: "svc-muted",
+                                        a { href: "{opened_record.record.href}", "{opened_record.record.href}" }
+                                    }
+                                }
+                            }
+                        },
+                        View::Ready(None) => rsx! { p { class: "svc-muted", "Evidence is not loaded yet." } },
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -14134,6 +15330,41 @@ mod tests {
             ],
         };
         assert_eq!(queue_counts(&page), (1, 2, 1));
+    }
+
+    #[test]
+    fn detail_lines_format_real_amounts_and_reject_partial_rows() {
+        assert_eq!(
+            part_line_of(&json!({
+                "sku": "VLV-1", "quantity_milli": 2000, "consumed_milli": 500, "released_milli": 250
+            }))
+            .as_deref(),
+            Some("VLV-1 · reserved 2 · issued 0.5 · released 0.25")
+        );
+        assert_eq!(
+            consumption_line_of(&json!({
+                "product_name": "Gasket", "quantity_milli": 2000, "currency": "THB",
+                "value_minor": 1250, "journal_status": "posted", "journal_id": "jrnl-1"
+            }))
+            .as_deref(),
+            Some("Gasket · 2 · THB 12.50 · posted")
+        );
+        assert_eq!(
+            history_line_of(&json!({"version": 3, "action": "schedule", "reason": "Booked"}))
+                .as_deref(),
+            Some("Version 3 · schedule · Booked")
+        );
+        assert_eq!(
+            billing_line_of(&json!({
+                "currency": "THB", "amount_minor": 1500, "status": "released", "invoice_id": "inv-1"
+            }))
+            .as_deref(),
+            Some("THB 15.00 · released")
+        );
+        assert_eq!(part_line_of(&json!({"sku": "VLV-1"})), None);
+        assert_eq!(consumption_line_of(&json!({"id": "cons1", "invoice_id": "inv1"})), None);
+        assert_eq!(history_line_of(&json!({"id": "hist1", "action": "schedule", "version": 2})), None);
+        assert_eq!(billing_line_of(&json!({"id": "bill1", "status": "open"})), None);
     }
 
     #[test]
@@ -14696,6 +15927,169 @@ mod tests {
     }
 
     #[test]
+    fn initial_update_gates_match_server_preparer_rules() {
+        let record = crate::port::InitialCountRecord {
+            id: "count-1".to_owned(),
+            number: "CNT-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 2,
+            count_date: "2026-01-15".to_owned(),
+            reason: "First count evidence".to_owned(),
+            warehouse_id: "wh1".to_owned(),
+            warehouse_name: "Main".to_owned(),
+            product_id: "p1".to_owned(),
+            sku: "VLV-1".to_owned(),
+            product_name: "Valve".to_owned(),
+            unit: "pcs".to_owned(),
+            tracking_mode: "none".to_owned(),
+            counted_quantity: "3.500".to_owned(),
+            counted_value: "35.00".to_owned(),
+            unit_cost: Some("10.00".to_owned()),
+            lots: Vec::new(),
+            journal_id: None,
+            can_submit: true,
+            can_approve: false,
+            can_post: false,
+            can_reject: false,
+            can_cancel: true,
+            decisions: Vec::new(),
+        };
+        assert!(initial_update_open(&record));
+        assert!(initial_update_ok(
+            &record,
+            "2026-01-16",
+            "Corrected count evidence",
+            "4.250",
+            "10.00",
+            &[]
+        ));
+        assert!(!initial_update_ok(
+            &record,
+            "2026-02-30",
+            "Corrected count evidence",
+            "4.25",
+            "10.00",
+            &[]
+        ));
+        assert!(!initial_update_ok(
+            &record,
+            "2026-01-16",
+            "four",
+            "4.25",
+            "10.00",
+            &[]
+        ));
+        assert!(!initial_update_ok(
+            &record,
+            "2026-01-16",
+            "Corrected count evidence",
+            "4.2345",
+            "10.00",
+            &[]
+        ));
+        assert!(!initial_update_ok(
+            &record,
+            "2026-01-16",
+            "Corrected count evidence",
+            "4.25",
+            "",
+            &[]
+        ));
+        let allocation = crate::port::InitialCountAllocation {
+            lot_id: None,
+            lot_code: Some("Lot A".to_owned()),
+            serial_number: None,
+            manufactured_date: None,
+            expiry_date: None,
+            counted_quantity: "4.250".to_owned(),
+            unit_cost: Some("10.00".to_owned()),
+        };
+        assert!(!initial_update_ok(
+            &record,
+            "2026-01-16",
+            "Corrected count evidence",
+            "4.25",
+            "10.00",
+            &[allocation.clone()]
+        ));
+
+        let mut rejected = record.clone();
+        rejected.status = "rejected".to_owned();
+        assert!(initial_update_open(&rejected));
+
+        let mut submitted = record.clone();
+        submitted.status = "submitted".to_owned();
+        assert!(!initial_update_open(&submitted));
+        assert!(!initial_update_ok(
+            &submitted,
+            "2026-01-16",
+            "Corrected count evidence",
+            "4.25",
+            "10.00",
+            &[]
+        ));
+
+        let mut not_preparer = record.clone();
+        not_preparer.can_submit = false;
+        assert!(!initial_update_open(&not_preparer));
+
+        let mut lot_record = record.clone();
+        lot_record.tracking_mode = "lot".to_owned();
+        assert!(initial_update_ok(
+            &lot_record,
+            "2026-01-16",
+            "Corrected count evidence",
+            "4.250",
+            "",
+            &[allocation.clone()]
+        ));
+        assert!(!initial_update_ok(
+            &lot_record,
+            "2026-01-16",
+            "Corrected count evidence",
+            "5.000",
+            "",
+            &[allocation.clone()]
+        ));
+        let mut no_cost = allocation.clone();
+        no_cost.unit_cost = None;
+        assert!(!initial_update_ok(
+            &lot_record,
+            "2026-01-16",
+            "Corrected count evidence",
+            "4.250",
+            "",
+            &[no_cost]
+        ));
+
+        let draft = InitialUpdateDraft {
+            id: "count-1".to_owned(),
+            expected_version: 2,
+            warehouse_id: "wh1".to_owned(),
+            product_id: "p1".to_owned(),
+            count_date: "2026-01-16".to_owned(),
+            reason: "Corrected count evidence".to_owned(),
+            counted_quantity: "4.25".to_owned(),
+            unit_cost: Some("10.00".to_owned()),
+            allocations: Vec::new(),
+            key: "k1".to_owned(),
+        };
+        let err = ServiceError::Unavailable("saved but unconfirmed".to_owned());
+        assert!(initial_update_replay_held(Some(&draft), "count-1", Some(&err)));
+        assert!(!initial_update_replay_held(
+            Some(&draft),
+            "count-2",
+            Some(&err)
+        ));
+        assert!(!initial_update_replay_held(
+            Some(&draft),
+            "count-1",
+            Some(&ServiceError::Forbidden)
+        ));
+        assert!(!initial_update_replay_held(None, "count-1", Some(&err)));
+    }
+
+    #[test]
     fn customer_and_agreement_draft_ok_require_permission_flags() {
         let prep = crate::port::CustomerPreparation {
             company_id: "co1".to_owned(),
@@ -14877,6 +16271,85 @@ mod tests {
             Some(&ServiceError::Conflict("Refresh".into(), None))
         ));
         assert!(!cancel_replay_held(None, "j1", Some(&lost)));
+    }
+
+    #[test]
+    fn visit_lifecycle_replay_held_locks_only_retryable_same_job() {
+        let lost =
+            ServiceError::Unavailable("Saved, but the updated job could not be re-read.".into());
+        let conflict = ServiceError::Conflict("Refresh".into(), None);
+        let visit = VisitDraft {
+            id: "j1".to_owned(),
+            action: DispatchAction::Schedule,
+            expected_version: 3,
+            technician_id: Some("t1".to_owned()),
+            scheduled_at: Some(1_700_000_000_000),
+            reason: "Customer confirmed the visit window".to_owned(),
+            key: "k1".to_owned(),
+        };
+        assert!(visit_replay_held(Some(&visit), "j1", Some(&lost)));
+        assert!(visit_replay_held(
+            Some(&visit),
+            "j1",
+            Some(&ServiceError::Unauthorized)
+        ));
+        assert!(!visit_replay_held(Some(&visit), "j2", Some(&lost)));
+        assert!(!visit_replay_held(Some(&visit), "j1", Some(&conflict)));
+        assert!(!visit_replay_held(Some(&visit), "j1", None));
+        assert!(!visit_replay_held(None, "j1", Some(&lost)));
+        let complete = CompleteDraft {
+            id: "j1".to_owned(),
+            expected_version: 4,
+            labor_minutes: 45,
+            evidence: "Meter reading photo captured".to_owned(),
+            customer_confirmation: "Site manager signed the visit note".to_owned(),
+            reason: "Work finished on site".to_owned(),
+            key: "k2".to_owned(),
+        };
+        assert!(complete_replay_held(Some(&complete), "j1", Some(&lost)));
+        assert!(!complete_replay_held(Some(&complete), "j2", Some(&lost)));
+        assert!(!complete_replay_held(None, "j1", Some(&lost)));
+        let resume = ResumeDraft {
+            id: "j1".to_owned(),
+            expected_version: 5,
+            reason: "Access is available again".to_owned(),
+            key: "k3".to_owned(),
+        };
+        assert!(resume_replay_held(Some(&resume), "j1", Some(&lost)));
+        assert!(!resume_replay_held(Some(&resume), "j1", Some(&conflict)));
+        let exception = VisitExceptionDraft {
+            id: "j1".to_owned(),
+            expected_version: 6,
+            reason: "Site is closed today".to_owned(),
+            key: "k4".to_owned(),
+        };
+        assert!(visit_exception_replay_held(
+            Some(&exception),
+            "j1",
+            Some(&lost)
+        ));
+        assert!(!visit_exception_replay_held(Some(&exception), "j2", Some(&lost)));
+        let billing = BillingReleaseDraft {
+            id: "j1".to_owned(),
+            expected_version: 7,
+            reason: "Reviewed evidence supports release".to_owned(),
+            key: "k5".to_owned(),
+        };
+        assert!(billing_release_replay_held(Some(&billing), "j1", Some(&lost)));
+        assert!(!billing_release_replay_held(Some(&billing), "j1", None));
+        let reserve = ReserveDraft {
+            id: "j1".to_owned(),
+            expected_version: 8,
+            warehouse_id: "w1".to_owned(),
+            product_id: "p1".to_owned(),
+            quantity_milli: 1000,
+            expires_at: 1_700_000_000_000,
+            reason: "Spare needed for the visit".to_owned(),
+            key: "k6".to_owned(),
+        };
+        assert!(reserve_replay_held(Some(&reserve), "j1", Some(&lost)));
+        assert!(!reserve_replay_held(Some(&reserve), "j2", Some(&lost)));
+        assert!(!reserve_replay_held(None, "j1", Some(&lost)));
     }
 
     #[test]
@@ -16181,6 +17654,116 @@ mod tests {
         );
         let unscheduled = vec![row("job1", Some(300)), row("job2", None), row("job3", Some(100))];
         assert_eq!(executive_next_cursor(&unscheduled, 2), None);
+    }
+
+    #[test]
+    fn executive_evidence_query_of_gates_server_bounds() {
+        let query = executive_evidence_query_of("2026-01-01", "2026-01-31", "THB", " scheduled ")
+            .expect("valid evidence query");
+        assert_eq!(query.search, "scheduled");
+        assert_eq!(query.limit, 25);
+        assert_eq!(query.cursor, None);
+        assert!(executive_evidence_query_of("2026-01-01", "2026-01-31", "thb", "").is_none());
+        assert!(executive_evidence_query_of("2026-01-01", "2026-01-31", "THBX", "").is_none());
+        assert!(executive_evidence_query_of("2026-02-29", "2026-03-01", "THB", "").is_none());
+        assert!(executive_evidence_query_of("2026-01-01", "2027-02-01", "THB", "").is_none());
+        assert!(executive_evidence_query_of("2026-01-31", "2026-01-01", "THB", "").is_none());
+        assert!(executive_evidence_query_of("", "2026-01-31", "THB", "").is_none());
+        assert!(executive_evidence_open_ok(" job1 "));
+        assert!(!executive_evidence_open_ok(""));
+        assert!(!executive_evidence_open_ok("   "));
+        assert!(!executive_evidence_open_ok("job\t1"));
+        assert!(!executive_evidence_open_ok(&"x".repeat(201)));
+    }
+
+    #[test]
+    fn executive_evidence_open_want_clears_cursor_and_gates_id() {
+        let mut query = executive_evidence_query_of("2026-01-01", "2026-01-31", "THB", "")
+            .expect("valid evidence query");
+        query.cursor = Some("page-2".to_owned());
+        let (opened, id) = executive_evidence_open_want(&query, " job9 ").expect("open want");
+        assert_eq!(id, "job9");
+        assert_eq!(opened.cursor, None);
+        assert_eq!(opened.from, "2026-01-01");
+        assert_eq!(query.cursor.as_deref(), Some("page-2"));
+        assert!(executive_evidence_open_want(&query, "").is_none());
+        assert!(executive_evidence_open_want(&query, "  ").is_none());
+        assert!(executive_evidence_open_want(&query, "job\t9").is_none());
+        assert!(executive_evidence_open_want(&query, &"x".repeat(201)).is_none());
+    }
+
+    #[test]
+    fn executive_evidence_drafts_hold_key_per_intent() {
+        let query = executive_evidence_query_of("2026-01-01", "2026-01-31", "THB", "")
+            .expect("valid evidence query");
+        let search = executive_evidence_search_draft(
+            query.clone(),
+            None,
+            Some("search-key-1".to_owned()),
+        )
+        .expect("search draft");
+        assert_eq!(search.key, "search-key-1");
+        let replay = executive_evidence_search_draft(query.clone(), Some(&search), None)
+            .expect("search replay reuses held key");
+        assert_eq!(replay, search);
+        let mut changed = query.clone();
+        changed.search = "pump".to_owned();
+        assert!(executive_evidence_search_draft(changed.clone(), Some(&search), None).is_none());
+        let researched = executive_evidence_search_draft(
+            changed,
+            Some(&search),
+            Some("search-key-2".to_owned()),
+        )
+        .expect("changed query mints fresh key");
+        assert_eq!(researched.key, "search-key-2");
+        assert!(executive_evidence_search_draft(query.clone(), None, None).is_none());
+        assert!(
+            executive_evidence_search_draft(query.clone(), None, Some("  ".to_owned())).is_none()
+        );
+        let opened = executive_evidence_open_draft(&query, " job9 ", None, Some("open-key-1".to_owned()))
+            .expect("open draft");
+        assert_eq!(opened.id, "job9");
+        assert_eq!(opened.query.cursor, None);
+        let replay = executive_evidence_open_draft(&query, "job9", Some(&opened), None)
+            .expect("open replay reuses held key");
+        assert_eq!(replay, opened);
+        let other = executive_evidence_open_draft(
+            &query,
+            "job10",
+            Some(&opened),
+            Some("open-key-2".to_owned()),
+        )
+        .expect("changed record mints fresh key");
+        assert_eq!(other.key, "open-key-2");
+        assert!(executive_evidence_open_draft(&query, "job10", Some(&opened), None).is_none());
+        assert!(executive_evidence_open_draft(&query, "  ", None, Some("open-key-3".to_owned())).is_none());
+    }
+
+    #[test]
+    fn executive_evidence_rows_render_evidence_facts() {
+        let item = executive_evidence_item_row(&ExecutiveEvidenceItem {
+            id: "job9".to_owned(),
+            label: "job9".to_owned(),
+            summary: "completed · 2026-01-01T00:00:00.000 UTC".to_owned(),
+            status: "completed".to_owned(),
+            version: 7,
+            href: "/field-service/job9".to_owned(),
+        });
+        assert_eq!(item.title, "job9");
+        assert!(item.sub.contains("completed"));
+        assert_eq!(item.tag, "7");
+        let record = executive_evidence_record_row(&ExecutiveEvidenceRecord {
+            id: "job9".to_owned(),
+            status: "completed".to_owned(),
+            scheduled_at: 1_767_225_600_000,
+            visit_completed_at: Some(1_767_312_000_000),
+            version: 7,
+            href: "/field-service/job9".to_owned(),
+        });
+        assert_eq!(record.title, "job9");
+        assert!(record.sub.contains("completed"));
+        assert!(record.sub.contains("2026-01-01T00:00:00"));
+        assert_eq!(record.tag, "7");
     }
 
     fn prereq_sample() -> PartsPrerequisites {
