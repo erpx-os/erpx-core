@@ -255,7 +255,7 @@ async fn snapshot(
     let memberships = sqlx::query(
         "SELECT g.id,p.id person_id,\
          EXISTS(SELECT 1 FROM um_memberships m WHERE m.company_id=$1 AND m.group_id=g.id AND m.person_id=p.id) direct,\
-         g.definition->>'kind'='automatic' AND um_rule_matches(g.definition->'rule',um_person_facts($1,p.id)) rule,\
+         g.definition->>'kind'='automatic' AND COALESCE(um_rule_matches(g.definition->'rule',um_person_facts($1,p.id)),false) rule,\
          EXISTS(SELECT 1 FROM um_groups child WHERE child.company_id=$1 AND child.definition->>'parentId'=g.id AND um_group_member($1,p.id,child.id)) nested,\
          (EXISTS(SELECT 1 FROM people_lifecycle_cases lc \
            JOIN people_package_revisions pr ON pr.company_id=lc.company_id AND pr.package_id=lc.package_id AND pr.revision=lc.package_revision \
@@ -2083,7 +2083,7 @@ async fn existing_receipt(
     digest: &str,
 ) -> Result<Option<Value>, Error> {
     let existing = sqlx::query(
-        "SELECT company_id,user_id,request_hash,result_json FROM iam_receipts WHERE id=$1",
+        "SELECT company_id,actor_id,request_hash,result FROM iam_receipts WHERE id=$1",
     )
     .bind(key)
     .fetch_optional(&mut *connection)
@@ -2092,12 +2092,12 @@ async fn existing_receipt(
         return Ok(None);
     };
     let company: String = existing.get("company_id");
-    let user: String = existing.get("user_id");
+    let user: String = existing.get("actor_id");
     let hash: String = existing.get("request_hash");
     if company != actor.company_id || user != actor.user_id || hash != digest {
         return Err(idempotency_conflict().into());
     }
-    Ok(Some(existing.get::<Value, _>("result_json")))
+    Ok(Some(existing.get::<Value, _>("result")))
 }
 
 async fn record_receipt(
