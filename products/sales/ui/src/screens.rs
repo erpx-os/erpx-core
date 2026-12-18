@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Action, CnAdapter, CnReceipt, CnReconcileReceipt, CnSettingsReceipt, Detail, Doc, DocInput,
-    DocLineIn, DocPage, DocReceipt, FuAct, FuChange, FuCreate,
+    DocLineIn, DocPage, DocReceipt, EdView, FuAct, FuChange, FuCreate,
     FuDetail, FuEvent, FuItem,
     FuReceipt, FuView, FulfillReceipt, GdConfig, GdDefaultRef, GdIn, GdView, InvoiceReceipt,
     IsAct, IsBranch, IsProduct, IsRecord, IsReceipt, IsSeedIn, IsSeedReceipt,
@@ -1129,6 +1129,9 @@ fn detail_elements(
     cn_failed: Signal<Option<SalesError>>,
     cn_busy: bool,
     retry_cn: Callback<()>,
+    ed_options: Option<&EdView>,
+    ed_options_error: Option<&SalesError>,
+    retry_ed_options: Callback<()>,
 ) -> Element {
     let doc = &detail.doc;
     let actions = next_actions(kind, &doc.state);
@@ -1682,6 +1685,9 @@ fn detail_elements(
                 ed_notice,
                 ed_busy || any_busy,
                 retry_ed,
+                ed_options,
+                ed_options_error,
+                retry_ed_options,
             )}
         }
         if let Some(text) = &got_notice {
@@ -2008,6 +2014,15 @@ fn list_screen(
                 None => Ok(None),
             }
         }
+    });
+    let ninth = port.clone();
+    let ed_opts = use_resource(move || {
+        let p = ninth.clone();
+        async move { p.editor_options().await }
+    });
+    let retry_ed_opts = Callback::new(move |_: ()| {
+        let mut r = ed_opts;
+        r.restart();
     });
     let attempt = use_signal(|| None::<Attempt>);
     let reason = use_signal(String::new);
@@ -2892,6 +2907,12 @@ fn list_screen(
     let c_failed_value = c_failed.read().clone();
     let c_notice_value = c_notice.read().clone();
     let show_create = !waiting && list_error.is_none();
+    let ed_opts_got = (*ed_opts.read()).clone();
+    let (ed_view, ed_options_error): (Option<EdView>, Option<SalesError>) = match &ed_opts_got {
+        Some(Ok(held)) => (Some(held.clone()), None),
+        Some(Err(error)) => (None, Some(error.clone())),
+        None => (None, None),
+    };
     let (new_title, new_label) = if kind == "quote" {
         ("New quotation", "new quotation")
     } else {
@@ -3041,6 +3062,9 @@ fn list_screen(
                         "Your permission is checked again when it is recorded.",
                         "new",
                         new_label,
+                        ed_view.as_ref(),
+                        ed_options_error.as_ref(),
+                        retry_ed_opts,
                     )}
                 }
             }
@@ -3093,6 +3117,9 @@ fn list_screen(
                             cn_failed,
                             cn_busy,
                             retry_cn,
+                            ed_view.as_ref(),
+                            ed_options_error.as_ref(),
+                            retry_ed_opts,
                         ),
                         View::Ready(None) => not_found(&missing),
                     }
@@ -3122,6 +3149,25 @@ fn record_screen(
                 p.get_order_detail(&want).await
             }
         }
+    });
+    let ed_port = port.clone();
+    let ed_opts = use_resource(move || {
+        let p = ed_port.clone();
+        async move {
+            let editable = match (*record.read()).clone() {
+                Some(Ok(Some(detail))) => doc_can_edit(&detail),
+                _ => false,
+            };
+            if editable {
+                Some(p.editor_options().await)
+            } else {
+                None
+            }
+        }
+    });
+    let retry_ed_opts = Callback::new(move |_: ()| {
+        let mut r = ed_opts;
+        r.restart();
     });
     let attempt = use_signal(|| None::<Attempt>);
     let reason = use_signal(String::new);
@@ -3650,6 +3696,13 @@ fn record_screen(
             r.restart();
         }
     });
+    let ed_opts_got = (*ed_opts.read()).clone();
+    let (ed_view, ed_options_error): (Option<EdView>, Option<SalesError>) =
+        match &ed_opts_got {
+            Some(Some(Ok(held))) => (Some(held.clone()), None),
+            Some(Some(Err(error))) => (None, Some(error.clone())),
+            _ => (None, None),
+        };
     let missing = format!("{singular} not found");
     rsx! {
         div { class: "sal-root",
@@ -3702,6 +3755,9 @@ fn record_screen(
                         cn_failed,
                         cn_busy,
                         retry_cn,
+                        ed_view.as_ref(),
+                        ed_options_error.as_ref(),
+                        retry_ed_opts,
                     ),
                     View::Ready(None) => not_found(&missing),
                 }
@@ -3932,6 +3988,127 @@ pub fn doc_update_key(id: &str, version: i64, nonce: &str) -> String {
     bounded_key("sal-doc-", id, format!("v{version}-{nonce}"))
 }
 
+fn ed_with_current(rows: Vec<(String, String)>, current: &str, optional: bool) -> Vec<(String, String)> {
+    let current = current.trim();
+    if current.is_empty() || rows.iter().any(|(held, _)| held == current) {
+        return rows;
+    }
+    let mut rows = rows;
+    let at = if optional && !rows.is_empty() { 1 } else { 0 };
+    rows.insert(at, (current.to_owned(), current.to_owned()));
+    rows
+}
+
+pub fn ed_party_options(view: &EdView, current: &str) -> Vec<(String, String)> {
+    let mut rows = vec![(String::new(), "Select customer".to_owned())];
+    for party in &view.parties {
+        rows.push((party.id.clone(), party.name.clone()));
+    }
+    ed_with_current(rows, current, true)
+}
+
+pub fn ed_warehouse_options(view: &EdView, current: &str) -> Vec<(String, String)> {
+    let mut rows = vec![(String::new(), "None".to_owned())];
+    for warehouse in &view.warehouses {
+        rows.push((warehouse.id.clone(), warehouse.name.clone()));
+    }
+    ed_with_current(rows, current, true)
+}
+
+pub fn ed_price_list_options(
+    view: &EdView,
+    party_id: &str,
+    current: &str,
+) -> Vec<(String, String)> {
+    let mut rows = vec![(
+        String::new(),
+        "Automatic active price list".to_owned(),
+    )];
+    for list in &view.price_lists {
+        let eligible = list
+            .customer_id
+            .as_deref()
+            .is_none_or(|held| held == party_id);
+        if eligible {
+            rows.push((
+                list.id.clone(),
+                format!("{} · {} to {}", list.name, list.valid_from, list.valid_until),
+            ));
+        }
+    }
+    ed_with_current(rows, current, true)
+}
+
+pub fn ed_product_options(view: &EdView, current: &str) -> Vec<(String, String)> {
+    let mut rows = Vec::with_capacity(view.products.len());
+    for product in &view.products {
+        let label = if product.item_type == "service" {
+            format!("{} · {} · Service", product.sku, product.name)
+        } else {
+            format!("{} · {}", product.sku, product.name)
+        };
+        rows.push((product.id.clone(), label));
+    }
+    ed_with_current(rows, current, false)
+}
+
+pub fn ed_price_for(view: &EdView, price_list_id: &str, product_id: &str) -> Option<(String, String)> {
+    if !price_list_id.is_empty() {
+        if let Some(item) = view.price_items.iter().find(|held| {
+            held.price_list_id == price_list_id && held.product_id == product_id
+        }) {
+            return Some((
+                price_text(item.price_minor),
+                item.tax_bps.to_string(),
+            ));
+        }
+    }
+    view.products
+        .iter()
+        .find(|held| held.id == product_id)
+        .map(|held| (price_text(held.price_minor), held.tax_bps.to_string()))
+}
+
+pub fn ed_apply_party(form: &mut DocEditorForm, party_id: &str) {
+    form.party = party_id.to_owned();
+    form.price_list.clear();
+}
+
+pub fn ed_apply_price_list(form: &mut DocEditorForm, view: &EdView, price_list_id: &str) {
+    form.price_list = price_list_id.to_owned();
+    if price_list_id.is_empty() {
+        return;
+    }
+    for line in &mut form.lines {
+        if let Some(item) = view.price_items.iter().find(|held| {
+            held.price_list_id == price_list_id && held.product_id == line.product
+        }) {
+            line.price = price_text(item.price_minor);
+            line.tax = item.tax_bps.to_string();
+        }
+    }
+}
+
+pub fn ed_apply_product(form: &mut DocEditorForm, view: &EdView, line_key: &str, product_id: &str) {
+    let price_list_id = form.price_list.clone();
+    for line in &mut form.lines {
+        if line.key == line_key {
+            line.product = product_id.to_owned();
+            if let Some((price, tax)) = ed_price_for(view, &price_list_id, product_id) {
+                line.price = price;
+                line.tax = tax;
+            }
+        }
+    }
+}
+
+pub fn ed_next_product(view: &EdView, form: &DocEditorForm) -> Option<String> {
+    view.products
+        .iter()
+        .find(|held| !form.lines.iter().any(|line| line.product == held.id))
+        .map(|held| held.id.clone())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DocAttempt {
     id: Option<String>,
@@ -4026,16 +4203,26 @@ fn begin_doc_edit(
     );
 }
 
-fn doc_lines_editor(form_sig: Signal<DocEditorForm>, busy: bool, label: &str) -> Element {
+fn doc_lines_editor(
+    form_sig: Signal<DocEditorForm>,
+    busy: bool,
+    label: &str,
+    options: Option<EdView>,
+) -> Element {
     let form = form_sig.read().clone();
     let row_count = form.lines.len();
+    let add_options = options.clone();
     let add = Callback::new(move |_: ()| {
         let mut f = form_sig;
         let mut next_form = (*f.read()).clone();
         next_form.next += 1;
-        next_form
-            .lines
-            .push(doc_blank_line(&format!("row-{}", next_form.next)));
+        let key = format!("row-{}", next_form.next);
+        next_form.lines.push(doc_blank_line(&key));
+        if let Some(view) = &add_options {
+            if let Some(product_id) = ed_next_product(view, &next_form) {
+                ed_apply_product(&mut next_form, view, &key, &product_id);
+            }
+        }
         f.set(next_form);
     });
     let edited: Vec<(
@@ -4044,6 +4231,7 @@ fn doc_lines_editor(form_sig: Signal<DocEditorForm>, busy: bool, label: &str) ->
         String,
         String,
         String,
+        Vec<(String, String)>,
         Callback<String>,
         Callback<String>,
         Callback<String>,
@@ -4054,11 +4242,19 @@ fn doc_lines_editor(form_sig: Signal<DocEditorForm>, busy: bool, label: &str) ->
         .iter()
         .map(|row| {
             let pkey = row.key.clone();
+            let product_options = options.clone();
             let on_product = Callback::new(move |value: String| {
                 let mut f = form_sig;
                 let mut next_form = (*f.read()).clone();
-                if let Some(held) = next_form.lines.iter_mut().find(|held| held.key == pkey) {
-                    held.product = value;
+                match &product_options {
+                    Some(view) => ed_apply_product(&mut next_form, view, &pkey, &value),
+                    None => {
+                        if let Some(held) =
+                            next_form.lines.iter_mut().find(|held| held.key == pkey)
+                        {
+                            held.product = value;
+                        }
+                    }
                 }
                 f.set(next_form);
             });
@@ -4096,12 +4292,23 @@ fn doc_lines_editor(form_sig: Signal<DocEditorForm>, busy: bool, label: &str) ->
                 next_form.lines.retain(|held| held.key != rkey);
                 f.set(next_form);
             });
+            let product_rows = match &options {
+                Some(view) => ed_product_options(view, &row.product),
+                None => {
+                    if row.product.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![(row.product.clone(), row.product.clone())]
+                    }
+                }
+            };
             (
                 row.key.clone(),
                 row.product.clone(),
                 row.quantity.clone(),
                 row.price.clone(),
                 row.tax.clone(),
+                product_rows,
                 on_product,
                 on_quantity,
                 on_price,
@@ -4112,19 +4319,22 @@ fn doc_lines_editor(form_sig: Signal<DocEditorForm>, busy: bool, label: &str) ->
         .collect();
     rsx! {
         div { class: "sal-rows",
-            for (row_key, product, quantity, price, tax, on_product, on_quantity, on_price, on_tax, on_remove) in edited {
+            for (row_key, product, quantity, price, tax, product_rows, on_product, on_quantity, on_price, on_tax, on_remove) in edited {
                 div {
                     key: "{row_key}",
                     class: "sal-line",
                     div { class: "sal-res-row",
                         label { class: "sal-res-label", r#for: "sal-docp-{label}-{row_key}", "Product" }
-                        input {
+                        select {
                             id: "sal-docp-{label}-{row_key}",
                             class: "sal-input",
                             value: "{product}",
-                            placeholder: "Active product ID",
+                            disabled: busy,
                             aria_label: "Product in {label}",
-                            oninput: move |e| on_product.call(e.value()),
+                            onchange: move |e| on_product.call(e.value()),
+                            for (oid, olabel) in product_rows {
+                                option { key: "{oid}", value: "{oid}", "{olabel}" }
+                            }
                         }
                         label { class: "sal-res-label", r#for: "sal-docq-{label}-{row_key}", "Quantity" }
                         input {
@@ -4189,12 +4399,41 @@ fn doc_editor_section(
     hint: &str,
     prefix: &str,
     label: &str,
+    options: Option<&EdView>,
+    options_error: Option<&SalesError>,
+    retry_options: Callback<()>,
 ) -> Element {
     let held = busy && got_failed.as_ref().is_some_and(held_retry);
+    let pickers_ready = options.is_some() && options_error.is_none();
+    let fields_locked = busy || !pickers_ready;
+    let party_options = match options {
+        Some(view) => ed_party_options(view, &form.party),
+        None => ed_with_current(
+            vec![(String::new(), "Select customer".to_owned())],
+            &form.party,
+            true,
+        ),
+    };
+    let warehouse_options = match options {
+        Some(view) => ed_warehouse_options(view, &form.warehouse),
+        None => ed_with_current(
+            vec![(String::new(), "None".to_owned())],
+            &form.warehouse,
+            true,
+        ),
+    };
+    let price_list_options = match options {
+        Some(view) => ed_price_list_options(view, &form.party, &form.price_list),
+        None => ed_with_current(
+            vec![(String::new(), "Automatic active price list".to_owned())],
+            &form.price_list,
+            true,
+        ),
+    };
     let on_party = Callback::new(move |value: String| {
         let mut f = form_sig;
         let mut next_form = (*f.read()).clone();
-        next_form.party = value;
+        ed_apply_party(&mut next_form, &value);
         f.set(next_form);
     });
     let on_warehouse = Callback::new(move |value: String| {
@@ -4221,10 +4460,14 @@ fn doc_editor_section(
         next_form.note = value;
         f.set(next_form);
     });
+    let price_list_view = options.cloned();
     let on_price_list = Callback::new(move |value: String| {
         let mut f = form_sig;
         let mut next_form = (*f.read()).clone();
-        next_form.price_list = value;
+        match &price_list_view {
+            Some(view) => ed_apply_price_list(&mut next_form, view, &value),
+            None => next_form.price_list = value,
+        }
         f.set(next_form);
     });
     let on_discount = Callback::new(move |value: String| {
@@ -4240,25 +4483,38 @@ fn doc_editor_section(
             if let Some(text) = got_notice {
                 p { class: "sal-notice", role: "status", "{text}" }
             }
+            if let Some(error) = options_error {
+                {fail_block(error, retry_options)}
+            }
+            if options.is_none() && options_error.is_none() {
+                p { class: "sal-muted", role: "status", "Loading choices…" }
+            }
             label { class: "sal-label",
                 "Customer"
-                input {
+                select {
                     id: "sal-doc-{prefix}-party",
                     class: "sal-input",
                     value: "{form.party}",
-                    placeholder: "Active customer ID",
+                    disabled: fields_locked,
                     aria_label: "Customer in {label}",
-                    oninput: move |e| on_party.call(e.value()),
+                    onchange: move |e| on_party.call(e.value()),
+                    for (oid, olabel) in party_options {
+                        option { key: "{oid}", value: "{oid}", "{olabel}" }
+                    }
                 }
             }
             label { class: "sal-label",
                 "Warehouse (optional)"
-                input {
+                select {
                     id: "sal-doc-{prefix}-warehouse",
                     class: "sal-input",
                     value: "{form.warehouse}",
+                    disabled: fields_locked,
                     aria_label: "Warehouse in {label}",
-                    oninput: move |e| on_warehouse.call(e.value()),
+                    onchange: move |e| on_warehouse.call(e.value()),
+                    for (oid, olabel) in warehouse_options {
+                        option { key: "{oid}", value: "{oid}", "{olabel}" }
+                    }
                 }
             }
             label { class: "sal-label",
@@ -4295,12 +4551,16 @@ fn doc_editor_section(
             }
             label { class: "sal-label",
                 "Price list (optional)"
-                input {
+                select {
                     id: "sal-doc-{prefix}-price-list",
                     class: "sal-input",
                     value: "{form.price_list}",
+                    disabled: fields_locked,
                     aria_label: "Price list in {label}",
-                    oninput: move |e| on_price_list.call(e.value()),
+                    onchange: move |e| on_price_list.call(e.value()),
+                    for (oid, olabel) in price_list_options {
+                        option { key: "{oid}", value: "{oid}", "{olabel}" }
+                    }
                 }
             }
             label { class: "sal-label",
@@ -4313,11 +4573,11 @@ fn doc_editor_section(
                     oninput: move |e| on_discount.call(e.value()),
                 }
             }
-            {doc_lines_editor(form_sig, busy, label)}
+            {doc_lines_editor(form_sig, fields_locked, label, options.cloned())}
             div { class: "sal-action-row",
                 button {
                     class: "sal-btn",
-                    disabled: busy,
+                    disabled: fields_locked,
                     aria_label: "{title}",
                     onclick: move |_| on_save.call(()),
                     "Save draft"
@@ -4354,6 +4614,9 @@ fn doc_edit_elements(
     ed_notice: Signal<Option<String>>,
     busy: bool,
     retry_ed: Callback<()>,
+    options: Option<&EdView>,
+    options_error: Option<&SalesError>,
+    retry_options: Callback<()>,
 ) -> Element {
     let form = ed_form.read().clone();
     let got_failed = ed_failed.read().clone();
@@ -4392,6 +4655,9 @@ fn doc_edit_elements(
         &hint,
         "edit",
         label,
+        options,
+        options_error,
+        retry_options,
     )
 }
 
@@ -11693,6 +11959,51 @@ pub fn is_selection_input(
     Ok((warehouse, product, date.to_owned()))
 }
 
+pub fn is_warehouse_options(view: &IsView, current: &str) -> Vec<(String, String)> {
+    let mut rows = vec![(String::new(), "Select warehouse".to_owned())];
+    for warehouse in &view.warehouses {
+        let Some(id) = warehouse.id.as_deref().map(str::trim).filter(|held| !held.is_empty())
+        else {
+            continue;
+        };
+        if rows.iter().any(|(held, _)| held == id) {
+            continue;
+        }
+        let branch = warehouse.branch_id.as_deref().and_then(|branch_id| {
+            view.branches
+                .iter()
+                .find(|held| held.id.as_deref() == Some(branch_id))
+                .and_then(|held| held.name.as_deref())
+        });
+        let label = join_bits(&[
+            warehouse.name.as_deref().unwrap_or(id),
+            branch.unwrap_or_default(),
+        ]);
+        rows.push((id.to_owned(), label));
+    }
+    ed_with_current(rows, current, true)
+}
+
+pub fn is_product_options(view: &IsView, current: &str) -> Vec<(String, String)> {
+    let mut rows = vec![(String::new(), "Select stock item".to_owned())];
+    for product in &view.products {
+        let Some(id) = product.id.as_deref().map(str::trim).filter(|held| !held.is_empty())
+        else {
+            continue;
+        };
+        if rows.iter().any(|(held, _)| held == id) {
+            continue;
+        }
+        let label = join_bits(&[
+            product.sku.as_deref().unwrap_or_default(),
+            product.name.as_deref().unwrap_or(id),
+            product.unit.as_deref().unwrap_or_default(),
+        ]);
+        rows.push((id.to_owned(), label));
+    }
+    ed_with_current(rows, current, true)
+}
+
 pub fn is_form_input(
     ctx: Option<&str>,
     warehouse_id: &str,
@@ -11960,6 +12271,30 @@ pub fn InitialStockSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> E
             }
         }
     });
+    use_effect(move || {
+        let got = viewrun.read();
+        let Some(Ok(held)) = &*got else {
+            return;
+        };
+        if s_wh.read().is_empty() {
+            if let Some(id) = &held.selection.warehouse_id {
+                let mut s = s_wh;
+                s.set(id.clone());
+            }
+        }
+        if s_prod.read().is_empty() {
+            if let Some(id) = &held.selection.product_id {
+                let mut s = s_prod;
+                s.set(id.clone());
+            }
+        }
+        if s_date.read().is_empty() {
+            if let Some(date) = &held.selection.count_date {
+                let mut s = s_date;
+                s.set(date.clone());
+            }
+        }
+    });
     let busy = attempt.read().is_some();
     let retry_view = Callback::new(move |_: ()| {
         let mut v = viewrun;
@@ -12051,6 +12386,14 @@ pub fn InitialStockSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> E
         .unwrap_or_default();
     let wh_text = s_wh.read().clone();
     let prod_text = s_prod.read().clone();
+    let wh_options = ready_view
+        .as_ref()
+        .map(|held| is_warehouse_options(held, &wh_text))
+        .unwrap_or_default();
+    let prod_options = ready_view
+        .as_ref()
+        .map(|held| is_product_options(held, &prod_text))
+        .unwrap_or_default();
     let date_text = s_date.read().clone();
     let reason_text = s_reason.read().clone();
     let qty_text = s_qty.read().clone();
@@ -12121,27 +12464,61 @@ pub fn InitialStockSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> E
                     }
                 }
                 label { class: "sal-label",
-                    "Warehouse ID"
-                    input {
-                        class: "sal-input",
-                        value: "{wh_text}",
-                        aria_label: "Initial stock warehouse ID",
-                        oninput: move |e| {
-                            let mut s = s_wh;
-                            s.set(e.value());
-                        },
+                    "Warehouse"
+                    if wh_options.len() > 1 {
+                        select {
+                            class: "sal-input",
+                            value: "{wh_text}",
+                            disabled: busy,
+                            aria_label: "Initial stock warehouse ID",
+                            onchange: move |e| {
+                                let mut s = s_wh;
+                                s.set(e.value());
+                            },
+                            for (oid, olabel) in wh_options.clone() {
+                                option { key: "{oid}", value: "{oid}", "{olabel}" }
+                            }
+                        }
+                    }
+                    if wh_options.len() <= 1 {
+                        input {
+                            class: "sal-input",
+                            value: "{wh_text}",
+                            aria_label: "Initial stock warehouse ID",
+                            oninput: move |e| {
+                                let mut s = s_wh;
+                                s.set(e.value());
+                            },
+                        }
                     }
                 }
                 label { class: "sal-label",
-                    "Stock item ID"
-                    input {
-                        class: "sal-input",
-                        value: "{prod_text}",
-                        aria_label: "Initial stock item ID",
-                        oninput: move |e| {
-                            let mut s = s_prod;
-                            s.set(e.value());
-                        },
+                    "Stock item"
+                    if prod_options.len() > 1 {
+                        select {
+                            class: "sal-input",
+                            value: "{prod_text}",
+                            disabled: busy,
+                            aria_label: "Initial stock item ID",
+                            onchange: move |e| {
+                                let mut s = s_prod;
+                                s.set(e.value());
+                            },
+                            for (oid, olabel) in prod_options.clone() {
+                                option { key: "{oid}", value: "{oid}", "{olabel}" }
+                            }
+                        }
+                    }
+                    if prod_options.len() <= 1 {
+                        input {
+                            class: "sal-input",
+                            value: "{prod_text}",
+                            aria_label: "Initial stock item ID",
+                            oninput: move |e| {
+                                let mut s = s_prod;
+                                s.set(e.value());
+                            },
+                        }
                     }
                 }
                 label { class: "sal-label",
@@ -13049,6 +13426,278 @@ mod pipeline_tests {
         assert_eq!(
             home_pipeline_tile(&view),
             ("2".to_owned(), "1 opportunities".to_owned())
+        );
+    }
+}
+
+#[cfg(test)]
+mod ed_screen_tests {
+    use super::*;
+    use crate::port::{EdParty, EdPriceItem, EdPriceList, EdProduct, EdWarehouse};
+
+    fn ed_view() -> EdView {
+        EdView {
+            currency: "THB".to_owned(),
+            parties: vec![
+                EdParty {
+                    id: "cust-1".to_owned(),
+                    name: "Customer One".to_owned(),
+                    kind: "customer".to_owned(),
+                    status: "active".to_owned(),
+                    currency: "THB".to_owned(),
+                },
+                EdParty {
+                    id: "cust-2".to_owned(),
+                    name: "Northstar".to_owned(),
+                    kind: "customer".to_owned(),
+                    status: "active".to_owned(),
+                    currency: "THB".to_owned(),
+                },
+            ],
+            products: vec![
+                EdProduct {
+                    id: "prod-1".to_owned(),
+                    sku: "SKU-1".to_owned(),
+                    name: "Widget".to_owned(),
+                    status: "active".to_owned(),
+                    item_type: "stock".to_owned(),
+                    price_minor: 12_000,
+                    tax_bps: 1000,
+                },
+                EdProduct {
+                    id: "prod-2".to_owned(),
+                    sku: "SVC-1".to_owned(),
+                    name: "Install".to_owned(),
+                    status: "active".to_owned(),
+                    item_type: "service".to_owned(),
+                    price_minor: 5_000,
+                    tax_bps: 700,
+                },
+            ],
+            warehouses: vec![EdWarehouse {
+                id: "wh-1".to_owned(),
+                name: "Main warehouse".to_owned(),
+                status: "active".to_owned(),
+            }],
+            price_lists: vec![
+                EdPriceList {
+                    id: "list-1".to_owned(),
+                    name: "Trade".to_owned(),
+                    customer_id: None,
+                    valid_from: "2026-01-01".to_owned(),
+                    valid_until: "2026-12-31".to_owned(),
+                },
+                EdPriceList {
+                    id: "list-2".to_owned(),
+                    name: "Customer special".to_owned(),
+                    customer_id: Some("cust-1".to_owned()),
+                    valid_from: "2026-01-01".to_owned(),
+                    valid_until: "2026-06-30".to_owned(),
+                },
+            ],
+            price_items: vec![EdPriceItem {
+                price_list_id: "list-1".to_owned(),
+                product_id: "prod-1".to_owned(),
+                price_minor: 9_000,
+                tax_bps: 700,
+            }],
+        }
+    }
+
+    #[test]
+    fn ed_option_rows_label_and_merge_current() {
+        let view = ed_view();
+        let parties = ed_party_options(&view, "cust-9");
+        assert_eq!(parties[0].0, "");
+        assert_eq!(parties[1], ("cust-9".to_owned(), "cust-9".to_owned()));
+        assert_eq!(parties[2], ("cust-1".to_owned(), "Customer One".to_owned()));
+        let warehouses = ed_warehouse_options(&view, "");
+        assert_eq!(warehouses[0].0, "");
+        assert_eq!(warehouses[1].1, "Main warehouse");
+        let products = ed_product_options(&view, "prod-9");
+        assert_eq!(products[0], ("prod-9".to_owned(), "prod-9".to_owned()));
+        assert_eq!(products[1].1, "SKU-1 · Widget");
+        assert_eq!(products[2].1, "SVC-1 · Install · Service");
+        let lists = ed_price_list_options(&view, "cust-2", "");
+        assert_eq!(lists.len(), 2);
+        assert_eq!(lists[1].0, "list-1");
+        assert!(lists[1].1.contains("2026-12-31"));
+        let own = ed_price_list_options(&view, "cust-1", "");
+        assert_eq!(own.len(), 3);
+        assert_eq!(own[2].0, "list-2");
+    }
+
+    #[test]
+    fn ed_price_for_prefers_approved_list_item() {
+        let view = ed_view();
+        assert_eq!(
+            ed_price_for(&view, "list-1", "prod-1"),
+            Some(("90.00".to_owned(), "700".to_owned()))
+        );
+        assert_eq!(
+            ed_price_for(&view, "", "prod-1"),
+            Some(("120.00".to_owned(), "1000".to_owned()))
+        );
+        assert_eq!(
+            ed_price_for(&view, "list-1", "prod-2"),
+            Some(("50.00".to_owned(), "700".to_owned()))
+        );
+        assert_eq!(ed_price_for(&view, "", "prod-9"), None);
+    }
+
+    #[test]
+    fn ed_apply_flow_matches_legacy_editor() {
+        let view = ed_view();
+        let mut form = doc_new_form();
+        form.party = "cust-1".to_owned();
+        form.price_list = "list-1".to_owned();
+        form.lines[0].product = "prod-1".to_owned();
+        ed_apply_party(&mut form, "cust-2");
+        assert_eq!(form.party, "cust-2");
+        assert_eq!(form.price_list, "");
+        ed_apply_price_list(&mut form, &view, "list-1");
+        assert_eq!(form.lines[0].price, "90.00");
+        assert_eq!(form.lines[0].tax, "700");
+        ed_apply_price_list(&mut form, &view, "");
+        assert_eq!(form.lines[0].price, "90.00");
+        let line_key = form.lines[0].key.clone();
+        ed_apply_product(&mut form, &view, &line_key, "prod-2");
+        assert_eq!(form.lines[0].product, "prod-2");
+        assert_eq!(form.lines[0].price, "50.00");
+        assert_eq!(form.lines[0].tax, "700");
+        assert_eq!(ed_next_product(&view, &form).as_deref(), Some("prod-1"));
+        let input = doc_form_input("sales", &form).expect("form builds");
+        assert_eq!(input.party_id, "cust-2");
+        assert_eq!(input.lines[0].product_id, "prod-2");
+        assert_eq!(input.lines[0].price_minor, 5_000);
+    }
+}
+
+#[cfg(test)]
+mod is_picker_tests {
+    use super::*;
+    use crate::port::{IsBranch, IsSelection, IsWarehouse};
+
+    fn view() -> IsView {
+        IsView {
+            company_id: "co1".to_owned(),
+            available: true,
+            currency: Some("THB".to_owned()),
+            document_currency: Some("THB".to_owned()),
+            context_key: None,
+            unavailable_reason: Some("selection-required".to_owned()),
+            can_prepare: false,
+            can_create_warehouse: false,
+            can_create_product: false,
+            selection: IsSelection {
+                warehouse_id: Some("wh-1".to_owned()),
+                product_id: Some("prod-1".to_owned()),
+                count_date: Some("2026-01-15".to_owned()),
+            },
+            goods_configured: true,
+            variance_account_available: true,
+            posting_period_available: true,
+            warehouses: vec![
+                IsWarehouse {
+                    id: Some("wh-1".to_owned()),
+                    name: Some("Main warehouse".to_owned()),
+                    branch_id: Some("br-1".to_owned()),
+                },
+                IsWarehouse {
+                    id: None,
+                    name: Some("Nameless branch store".to_owned()),
+                    branch_id: None,
+                },
+                IsWarehouse {
+                    id: Some("wh-2".to_owned()),
+                    name: None,
+                    branch_id: None,
+                },
+            ],
+            branches: vec![IsBranch {
+                id: Some("br-1".to_owned()),
+                name: Some("Bangkok".to_owned()),
+            }],
+            products: vec![
+                IsProduct {
+                    id: Some("prod-1".to_owned()),
+                    sku: Some("SKU-1".to_owned()),
+                    name: Some("Widget".to_owned()),
+                    unit: Some("each".to_owned()),
+                    tracking_mode: Some("none".to_owned()),
+                },
+                IsProduct {
+                    id: Some("  ".to_owned()),
+                    sku: Some("SKU-X".to_owned()),
+                    name: Some("Blank id".to_owned()),
+                    unit: None,
+                    tracking_mode: None,
+                },
+                IsProduct {
+                    id: Some("prod-2".to_owned()),
+                    sku: None,
+                    name: None,
+                    unit: None,
+                    tracking_mode: None,
+                },
+            ],
+            record: None,
+        }
+    }
+
+    #[test]
+    fn is_picker_options_label_choices_and_skip_id_less() {
+        let held = view();
+        let warehouses = is_warehouse_options(&held, "wh-1");
+        assert_eq!(
+            warehouses,
+            vec![
+                (String::new(), "Select warehouse".to_owned()),
+                ("wh-1".to_owned(), "Main warehouse · Bangkok".to_owned()),
+                ("wh-2".to_owned(), "wh-2".to_owned()),
+            ]
+        );
+        let products = is_product_options(&held, "prod-1");
+        assert_eq!(
+            products,
+            vec![
+                (String::new(), "Select stock item".to_owned()),
+                ("prod-1".to_owned(), "SKU-1 · Widget · each".to_owned()),
+                ("prod-2".to_owned(), "prod-2".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn is_picker_options_merge_current_after_placeholder() {
+        let held = view();
+        let warehouses = is_warehouse_options(&held, "wh-9");
+        assert_eq!(warehouses[0].0, "");
+        assert_eq!(warehouses[1], ("wh-9".to_owned(), "wh-9".to_owned()));
+        assert_eq!(warehouses[2].0, "wh-1");
+        let products = is_product_options(&held, "prod-9");
+        assert_eq!(products[1], ("prod-9".to_owned(), "prod-9".to_owned()));
+        assert_eq!(products[2].0, "prod-1");
+        let empty = is_product_options(&held, "");
+        assert_eq!(empty.len(), 3);
+        assert_eq!(empty[0].0, "");
+    }
+
+    #[test]
+    fn is_picker_options_empty_view_keeps_placeholder_only() {
+        let mut held = view();
+        held.warehouses.clear();
+        held.products.clear();
+        assert_eq!(
+            is_warehouse_options(&held, ""),
+            vec![(String::new(), "Select warehouse".to_owned())]
+        );
+        assert_eq!(
+            is_product_options(&held, "prod-1"),
+            vec![
+                (String::new(), "Select stock item".to_owned()),
+                ("prod-1".to_owned(), "prod-1".to_owned()),
+            ]
         );
     }
 }

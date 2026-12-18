@@ -3,7 +3,8 @@ pub mod screens;
 
 pub use port::{
     Action, CnAdapter, CnReceipt, CnReconcileReceipt, CnSettingsReceipt, Detail, Doc, DocInput,
-    DocLineIn, DocPage, DocReceipt, FuAct, FuChange, FuCreate,
+    DocLineIn, DocPage, DocReceipt, EdParty, EdPriceItem, EdPriceList, EdProduct, EdView,
+    EdWarehouse, FuAct, FuChange, FuCreate,
     FuDetail, FuEvent, FuItem,
     FuReceipt, FuRecipient, FuSource, FuView, FulfillReceipt, Fut, GdConfig, GdDefaultRef, GdIn,
     GdView, HttpSalesPort, InvoiceReceipt, IsAct, IsBranch, IsDecision, IsLot, IsProduct,
@@ -20,6 +21,9 @@ pub use port::{
 };
 pub use screens::{
     DocumentNotes, FollowupList, FollowupRecord, InitialStockRecord, InitialStockSettings,
+    ed_apply_party, ed_apply_price_list, ed_apply_product, ed_next_product, ed_party_options,
+    ed_price_for, ed_price_list_options, ed_product_options, ed_warehouse_options,
+    is_product_options, is_warehouse_options,
     NotificationRecord, NotificationSettings, OrderList, OrderRecord, PostingSettings,
     PricingList, PricingRecord, QuoteList, QuoteRecord, SalesHome, SalesPipeline, SalesReports,
     SalesToday,

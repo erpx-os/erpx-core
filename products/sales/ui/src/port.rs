@@ -161,6 +161,60 @@ pub struct DocReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdParty {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub status: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdProduct {
+    pub id: String,
+    pub sku: String,
+    pub name: String,
+    pub status: String,
+    pub item_type: String,
+    pub price_minor: i64,
+    pub tax_bps: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdWarehouse {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdPriceList {
+    pub id: String,
+    pub name: String,
+    pub customer_id: Option<String>,
+    pub valid_from: String,
+    pub valid_until: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdPriceItem {
+    pub price_list_id: String,
+    pub product_id: String,
+    pub price_minor: i64,
+    pub tax_bps: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdView {
+    pub currency: String,
+    pub parties: Vec<EdParty>,
+    pub products: Vec<EdProduct>,
+    pub warehouses: Vec<EdWarehouse>,
+    pub price_lists: Vec<EdPriceList>,
+    pub price_items: Vec<EdPriceItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PriceList {
     pub id: String,
     pub company_id: String,
@@ -1253,6 +1307,13 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "document update is not available from this source".into(),
+            ))
+        })
+    }
+    fn editor_options<'a>(&'a self) -> Fut<'a, EdView> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "sales editor options are not available from this source".into(),
             ))
         })
     }
@@ -2754,6 +2815,236 @@ fn svc_body(input: &SvcInput) -> Result<Value, SalesError> {
         "taxBps": input.tax_bps,
         "status": "active",
     }))
+}
+
+fn ed_party_of(row: &Value, currency: &str) -> Option<EdParty> {
+    if !exact_keys(row, &["id", "name", "kind", "status", "currency"]) {
+        return None;
+    }
+    let id = svc_text(row, "id", 200)?;
+    let name = svc_text(row, "name", 1024)?;
+    let kind = text_req(row, &["kind"])?;
+    let status = text_req(row, &["status"])?;
+    let party_currency = text_req(row, &["currency"])?;
+    if !id_like(&id)
+        || kind != "customer"
+        || status != "active"
+        || party_currency != currency
+    {
+        return None;
+    }
+    Some(EdParty {
+        id,
+        name,
+        kind,
+        status,
+        currency: party_currency,
+    })
+}
+
+fn ed_product_of(row: &Value) -> Option<EdProduct> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "sku",
+            "name",
+            "status",
+            "item_type",
+            "price_minor",
+            "tax_bps",
+        ],
+    ) {
+        return None;
+    }
+    let id = svc_text(row, "id", 200)?;
+    let sku = svc_text(row, "sku", 200)?;
+    let name = svc_text(row, "name", 1024)?;
+    let status = text_req(row, &["status"])?;
+    let item_type = text_req(row, &["item_type"])?;
+    let price_minor = num_req(row, "price_minor")?;
+    let tax_bps = num_req(row, "tax_bps")?;
+    if !id_like(&id)
+        || status != "active"
+        || !matches!(item_type.as_str(), "service" | "stock")
+        || price_minor < 0
+        || !(0..=10_000).contains(&tax_bps)
+    {
+        return None;
+    }
+    Some(EdProduct {
+        id,
+        sku,
+        name,
+        status,
+        item_type,
+        price_minor,
+        tax_bps,
+    })
+}
+
+fn ed_warehouse_of(row: &Value) -> Option<EdWarehouse> {
+    if !exact_keys(row, &["id", "name", "status"]) {
+        return None;
+    }
+    let id = svc_text(row, "id", 200)?;
+    let name = svc_text(row, "name", 1024)?;
+    let status = text_req(row, &["status"])?;
+    if !id_like(&id) || status != "active" {
+        return None;
+    }
+    Some(EdWarehouse { id, name, status })
+}
+
+fn ed_price_list_of(row: &Value) -> Option<EdPriceList> {
+    if !exact_keys(
+        row,
+        &["id", "name", "customer_id", "valid_from", "valid_until"],
+    ) {
+        return None;
+    }
+    let id = svc_text(row, "id", 200)?;
+    let name = svc_text(row, "name", 1024)?;
+    let customer_id = null_text(row, "customer_id")?;
+    let valid_from = text_req(row, &["valid_from"])?;
+    let valid_until = text_req(row, &["valid_until"])?;
+    if !id_like(&id)
+        || customer_id.as_deref().is_some_and(|value| !id_like(value))
+        || !valid_date(&valid_from)
+        || !valid_date(&valid_until)
+        || valid_until < valid_from
+    {
+        return None;
+    }
+    Some(EdPriceList {
+        id,
+        name,
+        customer_id,
+        valid_from,
+        valid_until,
+    })
+}
+
+fn ed_price_item_of(row: &Value) -> Option<EdPriceItem> {
+    if !exact_keys(
+        row,
+        &["price_list_id", "product_id", "price_minor", "tax_bps"],
+    ) {
+        return None;
+    }
+    let price_list_id = svc_text(row, "price_list_id", 200)?;
+    let product_id = svc_text(row, "product_id", 200)?;
+    let price_minor = num_req(row, "price_minor")?;
+    let tax_bps = num_req(row, "tax_bps")?;
+    if !id_like(&price_list_id)
+        || !id_like(&product_id)
+        || price_minor < 0
+        || !(0..=10_000).contains(&tax_bps)
+    {
+        return None;
+    }
+    Some(EdPriceItem {
+        price_list_id,
+        product_id,
+        price_minor,
+        tax_bps,
+    })
+}
+
+fn ed_rows<'a>(data: &'a Value, key: &str, cap: usize) -> Option<&'a Vec<Value>> {
+    data.get(key)
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= cap)
+}
+
+fn ed_view_of(data: &Value) -> Result<EdView, SalesError> {
+    let bad = || SalesError::Unavailable("malformed sales editor options".into());
+    if !exact_keys(
+        data,
+        &[
+            "currency",
+            "parties",
+            "products",
+            "warehouses",
+            "nodes",
+            "priceLists",
+            "priceListItems",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let currency = svc_text(data, "currency", 3).ok_or_else(bad)?;
+    if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(bad());
+    }
+    let nodes = data
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    if !nodes.is_empty() {
+        return Err(bad());
+    }
+    let party_rows = ed_rows(data, "parties", 250).ok_or_else(bad)?;
+    let mut parties = Vec::with_capacity(party_rows.len());
+    let mut party_ids: BTreeSet<String> = BTreeSet::new();
+    for row in party_rows {
+        let party = ed_party_of(row, &currency).ok_or_else(bad)?;
+        if !party_ids.insert(party.id.clone()) {
+            return Err(bad());
+        }
+        parties.push(party);
+    }
+    let product_rows = ed_rows(data, "products", 250).ok_or_else(bad)?;
+    let mut products = Vec::with_capacity(product_rows.len());
+    let mut product_ids: BTreeSet<String> = BTreeSet::new();
+    for row in product_rows {
+        let product = ed_product_of(row).ok_or_else(bad)?;
+        if !product_ids.insert(product.id.clone()) {
+            return Err(bad());
+        }
+        products.push(product);
+    }
+    let warehouse_rows = ed_rows(data, "warehouses", 250).ok_or_else(bad)?;
+    let mut warehouses = Vec::with_capacity(warehouse_rows.len());
+    let mut warehouse_ids: BTreeSet<String> = BTreeSet::new();
+    for row in warehouse_rows {
+        let warehouse = ed_warehouse_of(row).ok_or_else(bad)?;
+        if !warehouse_ids.insert(warehouse.id.clone()) {
+            return Err(bad());
+        }
+        warehouses.push(warehouse);
+    }
+    let list_rows = ed_rows(data, "priceLists", 250).ok_or_else(bad)?;
+    let mut price_lists = Vec::with_capacity(list_rows.len());
+    let mut list_ids: BTreeSet<String> = BTreeSet::new();
+    for row in list_rows {
+        let list = ed_price_list_of(row).ok_or_else(bad)?;
+        if !list_ids.insert(list.id.clone()) {
+            return Err(bad());
+        }
+        price_lists.push(list);
+    }
+    let item_rows = ed_rows(data, "priceListItems", 2000).ok_or_else(bad)?;
+    let mut price_items = Vec::with_capacity(item_rows.len());
+    let mut item_keys: BTreeSet<(String, String)> = BTreeSet::new();
+    for row in item_rows {
+        let item = ed_price_item_of(row).ok_or_else(bad)?;
+        if !list_ids.contains(&item.price_list_id)
+            || !product_ids.contains(&item.product_id)
+            || !item_keys.insert((item.price_list_id.clone(), item.product_id.clone()))
+        {
+            return Err(bad());
+        }
+        price_items.push(item);
+    }
+    Ok(EdView {
+        currency,
+        parties,
+        products,
+        warehouses,
+        price_lists,
+        price_items,
+    })
 }
 
 fn fu_id_ok(value: &str) -> bool {
@@ -6869,6 +7160,13 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         })
     }
 
+    fn editor_options<'a>(&'a self) -> Fut<'a, EdView> {
+        Box::pin(async move {
+            let reply = self.get("/commerce/editor-options")?;
+            ed_view_of(&data_of(&reply.body)?)
+        })
+    }
+
     fn pricing_workspace<'a>(&'a self) -> Fut<'a, PriceWorkspace> {
         Box::pin(async move {
             let reply = self.get("/sales/price-list-workspace")?;
@@ -8570,6 +8868,186 @@ mod pl_tests {
             }
         }
         let err = run(Stub.sales_pipeline(&filters())).expect_err("default must fail closed");
+        assert!(matches!(err, SalesError::Unavailable(_)));
+    }
+}
+
+#[cfg(test)]
+mod ed_tests {
+    use super::*;
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct EdRec {
+        log: Arc<std::sync::Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+        reply: Arc<(u16, String)>,
+    }
+
+    impl EdRec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: Arc::new(std::sync::Mutex::new(Vec::new())),
+                reply: Arc::new((status, body.to_owned())),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for EdRec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("post is not used by editor option reads".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by editor option reads".to_owned())
+        }
+    }
+
+    fn ed_http(rec: EdRec) -> HttpSalesPort<EdRec> {
+        let context = Context::new("co1", "as1", 3, 1, Some("br1".to_owned()), None)
+            .expect("valid context");
+        HttpSalesPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec).with_context(context)
+    }
+
+    const BODY: &str = r#"{"data":{"currency":"THB","parties":[{"id":"cust-1","name":"Customer One","kind":"customer","status":"active","currency":"THB"}],"products":[{"id":"prod-1","sku":"SKU-1","name":"Widget","status":"active","item_type":"stock","price_minor":12000,"tax_bps":1000},{"id":"prod-2","sku":"SVC-1","name":"Install","status":"active","item_type":"service","price_minor":5000,"tax_bps":700}],"warehouses":[{"id":"wh-1","name":"Main warehouse","status":"active"}],"nodes":[],"priceLists":[{"id":"list-1","name":"Trade","customer_id":null,"valid_from":"2026-01-01","valid_until":"2026-12-31"}],"priceListItems":[{"price_list_id":"list-1","product_id":"prod-1","price_minor":9000,"tax_bps":700}]},"context":{"userId":"user-1"}}"#;
+
+    #[test]
+    fn ed_http_reads_options_and_sends_get() {
+        let rec = EdRec::new(200, BODY);
+        let port = ed_http(rec.clone());
+        let view = run(port.editor_options()).expect("editor options read");
+        assert_eq!(view.currency, "THB");
+        assert_eq!(view.parties.len(), 1);
+        assert_eq!(view.parties[0].id, "cust-1");
+        assert_eq!(view.products.len(), 2);
+        assert_eq!(view.products[1].item_type, "service");
+        assert_eq!(view.products[0].price_minor, 12_000);
+        assert_eq!(view.warehouses[0].name, "Main warehouse");
+        assert_eq!(view.price_lists[0].customer_id, None);
+        assert_eq!(view.price_items[0].price_minor, 9_000);
+        assert_eq!(view.price_items[0].tax_bps, 700);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/editor-options"
+        );
+    }
+
+    #[test]
+    fn ed_view_rejects_malformed_bodies() {
+        let data = data_of(BODY).expect("data");
+        let ok = ed_view_of(&data).expect("valid options");
+        assert_eq!(ok.products.len(), 2);
+        let mut extra = data.clone();
+        extra
+            .as_object_mut()
+            .expect("object")
+            .insert("surprise".to_owned(), Value::Null);
+        assert!(ed_view_of(&extra).is_err());
+        let mut wrong_currency = data.clone();
+        wrong_currency["parties"][0]["currency"] = Value::String("USD".to_owned());
+        assert!(ed_view_of(&wrong_currency).is_err());
+        let mut supplier = data.clone();
+        supplier["parties"][0]["kind"] = Value::String("supplier".to_owned());
+        assert!(ed_view_of(&supplier).is_err());
+        let mut bad_type = data.clone();
+        bad_type["products"][0]["item_type"] = Value::String("bundle".to_owned());
+        assert!(ed_view_of(&bad_type).is_err());
+        let mut nodes = data.clone();
+        nodes["nodes"] = serde_json::json!([{"id":"n1"}]);
+        assert!(ed_view_of(&nodes).is_err());
+        let mut duplicate = data.clone();
+        duplicate["products"][1]["id"] = Value::String("prod-1".to_owned());
+        assert!(ed_view_of(&duplicate).is_err());
+        let mut orphan = data.clone();
+        orphan["priceListItems"][0]["product_id"] = Value::String("prod-9".to_owned());
+        assert!(ed_view_of(&orphan).is_err());
+        let mut bad_dates = data.clone();
+        bad_dates["priceLists"][0]["valid_until"] = Value::String("2025-12-31".to_owned());
+        assert!(ed_view_of(&bad_dates).is_err());
+        let mut negative = data.clone();
+        negative["products"][0]["price_minor"] = Value::from(-1);
+        assert!(ed_view_of(&negative).is_err());
+    }
+
+    #[test]
+    fn ed_http_denied_roles_and_setup_map() {
+        let forbidden = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#;
+        let port = ed_http(EdRec::new(403, forbidden));
+        let err = run(port.editor_options()).expect_err("denied role must fail");
+        assert!(matches!(err, SalesError::Forbidden), "{err:?}");
+        let setup = r#"{"error":{"code":"COMMERCE_SETUP_REQUIRED","message":"Prepare and independently approve service Sales posting defaults."}}"#;
+        let port = ed_http(EdRec::new(409, setup));
+        let err = run(port.editor_options()).expect_err("setup required must fail");
+        assert!(matches!(err, SalesError::Conflict(_)), "{err:?}");
+        let port = ed_http(EdRec::new(401, forbidden));
+        let err = run(port.editor_options()).expect_err("signed out must fail");
+        assert!(matches!(err, SalesError::Unauthorized), "{err:?}");
+    }
+
+    #[test]
+    fn ed_default_port_is_unavailable() {
+        struct Stub;
+        impl SalesPort for Stub {
+            fn list_quotes<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, DocPage> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn get_quote<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn list_orders<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, DocPage> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn get_order<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+        }
+        let err = run(Stub.editor_options()).expect_err("default must fail closed");
         assert!(matches!(err, SalesError::Unavailable(_)));
     }
 }
