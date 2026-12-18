@@ -20,7 +20,7 @@ use erpx_collaboration_server::public::notification_statement::{
     NotificationStatementInput, finance_supplier_bill_draft_void_statement,
     supplier_bill_notification_statement,
 };
-use erpx_commerce_server::public::owner_write::{PgOwnerWrite, execute_owner_write};
+use erpx_commerce_server::public::owner_write::{OwnerWriteActor, PgOwnerWrite, execute_owner_write};
 use erpx_operations_server::public::staff_tasks::notify_staff_record;
 use erpx_procurement_server::public::supplier_bill_command::{
     BillHead, CaptureAttributes, CaptureLineFact, CaptureOrderFact, CapturePostingFact,
@@ -1827,6 +1827,7 @@ impl<'c> BillCommandUnit<'c> {
     /// transaction, after the application use case returns.
     async fn settle(&mut self, actor: &SupplierBillCommandActor, now: TimestampMillis) -> Result<(), Error> {
         let company = actor.company_id.clone();
+        let owner_actor = OwnerWriteActor::new("system", company.as_str(), true);
         for intent in std::mem::take(&mut self.intents) {
             match intent {
                 BillStagingIntent::OwnerWrite {
@@ -1838,8 +1839,8 @@ impl<'c> BillCommandUnit<'c> {
                     let raw = serde_json::json!({"kind": kind, "values": values, "recordId": record_id});
                     let key = CommandKey::new(key).map_err(Error::from)?;
                     let mut owner =
-                        PgOwnerWrite::new(self.connection(), company.as_str());
-                    execute_owner_write("system", &raw, Some(&key), &mut owner, now)
+                        PgOwnerWrite::new(self.connection(), &owner_actor)?;
+                    execute_owner_write(&owner_actor, &raw, Some(&key), &mut owner, now)
                         .await
                         .map_err(|error| match error {
                             PgTransactionError::Business(error) => {
@@ -1875,8 +1876,8 @@ impl<'c> BillCommandUnit<'c> {
                     let key = CommandKey::new(format!("supplier:fulfillment-links:{match_id}"))
                         .map_err(Error::from)?;
                     let mut owner =
-                        PgOwnerWrite::new(self.connection(), company.as_str());
-                    execute_owner_write("system", &raw, Some(&key), &mut owner, now)
+                        PgOwnerWrite::new(self.connection(), &owner_actor)?;
+                    execute_owner_write(&owner_actor, &raw, Some(&key), &mut owner, now)
                         .await
                         .map_err(|error| match error {
                             PgTransactionError::Business(error) => {

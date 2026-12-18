@@ -2946,6 +2946,36 @@ impl<C: Clock + Send + Sync + 'static> ProjectAttachmentIntakeBackend<C> {
             },
         ))
     }
+
+    fn selected_context(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        let (proof, mut selection) = self.context(headers)?;
+        if unique_request_header(headers, "x-erpx-context-company")?
+            != Some(selection.company_id.as_str())
+        {
+            return Err(scope());
+        }
+        selection.expected = Some(ExpectedWorkSelection {
+            revision: unique_request_header(headers, "x-erpx-context-revision")?
+                .ok_or_else(scope)?
+                .parse()
+                .map_err(|_| scope())?,
+            assignment_id: AssignmentId::new(
+                unique_request_header(headers, "x-erpx-context-assignment")?
+                    .ok_or_else(scope)?,
+            )?,
+            assignment_version: unique_request_header(
+                headers,
+                "x-erpx-context-assignment-version",
+            )?
+            .ok_or_else(scope)?
+            .parse()
+            .map_err(|_| scope())?,
+        });
+        Ok((proof, selection))
+    }
 }
 
 impl<C: Clock + Send + Sync + 'static> ProjectAttachmentIntakeHttpBackend
@@ -2956,7 +2986,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectAttachmentIntakeHttpBackend
         request: ProjectAttachmentSetCreateHttpRequest<'a>,
     ) -> ProjectAttachmentIntakeHttpFuture<'a, ProjectAttachmentIntakeHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .create_project_attachment_set(
                     request.host,
@@ -2976,7 +3006,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectAttachmentIntakeHttpBackend
         request: ProjectAttachmentReserveHttpRequest<'a>,
     ) -> ProjectAttachmentIntakeHttpFuture<'a, ProjectAttachmentIntakeHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .reserve_project_attachment_file(
                     request.host,
@@ -3007,7 +3037,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectAttachmentIntakeHttpBackend
                     "The Project file source is temporarily unavailable.",
                 )
             })?;
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .complete_project_attachment_upload(
                     request.host,
@@ -3091,7 +3121,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectStructureHttpBackend for ProjectsB
         request: ProjectStructureHttpRequest<'a>,
     ) -> ProjectStructureHttpFuture<'a, ProjectStructureHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .structure_command(
                     request.host,
@@ -3189,7 +3219,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectActualsHttpBackend for ProjectsBac
         request: ProjectWorkLogHttpRequest<'a>,
     ) -> ProjectActualsHttpFuture<'a, ProjectActualsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .save_work_log(
                     request.host,
@@ -3209,7 +3239,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectActualsHttpBackend for ProjectsBac
         request: ProjectWorkLogDecisionHttpRequest<'a>,
     ) -> ProjectActualsHttpFuture<'a, ProjectActualsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .decide_work_log(
                     request.host,
@@ -3232,7 +3262,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectActualsHttpBackend for ProjectsBac
         request: ProjectCostAllocationHttpRequest<'a>,
     ) -> ProjectActualsHttpFuture<'a, ProjectActualsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .create_cost(
                     request.host,
@@ -3321,7 +3351,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectSaveHttpBackend for ProjectsBacken
         request: ProjectSaveHttpRequest<'a>,
     ) -> ProjectSaveHttpFuture<'a, ProjectSaveHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .save_project(
                     request.host,
@@ -3343,7 +3373,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectAttachmentBindHttpBackend for Proj
         request: ProjectAttachmentBindHttpRequest<'a>,
     ) -> ProjectAttachmentHttpFuture<'a, ProjectAttachmentHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .bind_project_attachment(
                     request.host,

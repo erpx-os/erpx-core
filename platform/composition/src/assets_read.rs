@@ -3,7 +3,7 @@ use erpx_assets_server::public::native_read::{
 };
 use erpx_assets_server::public::native_read_http::{
     NativeReadPlanBackend, NativeReadPlanFuture, NativeReadPlanRequest, NativeReadPlanScope,
-    NativeReadPlanTarget, native_assets_read_router, plan,
+    NativeReadPlanTarget, ValidatedActor, native_assets_read_router, plan,
 };
 use erpx_assets_server::public::{ReadScope, bind};
 use erpx_platform_runtime_server::public::http_support::Router;
@@ -21,7 +21,7 @@ pub struct AssetsReadPlanBackend;
 
 impl NativeReadPlanBackend for AssetsReadPlanBackend {
     fn plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
-        let result = plan(request.kind, request.scope);
+        let result = plan(request.kind, request.scope, request.actor);
         Box::pin(async move { result })
     }
 }
@@ -80,28 +80,28 @@ fn renumber_placeholders(sql: &str, bind_count: usize) -> Result<String, Busines
     Ok(out)
 }
 
-fn scope_of(scope: &NativeReadPlanScope) -> ReadScope<'_> {
+fn scope_of<'a>(scope: &'a NativeReadPlanScope, actor: &'a ValidatedActor) -> ReadScope<'a> {
     ReadScope {
         asset_id: scope.asset_id.as_deref(),
-        company_id: scope.company_id.as_deref(),
+        company_id: Some(actor.company_id.as_str()),
         is_base: scope.is_base,
         target_id: scope.target_id.as_deref(),
-        assignment_id: scope.assignment_id.as_deref(),
-        user_id: scope.user_id.as_deref(),
-        role: scope.role.as_deref(),
-        branch_id: scope.branch_id.as_deref(),
-        department_id: scope.department_id.as_deref(),
+        assignment_id: actor.assignment_id.as_deref(),
+        user_id: actor.user_id.as_deref(),
+        role: actor.role.as_deref(),
+        branch_id: actor.branch_id.as_deref(),
+        department_id: actor.department_id.as_deref(),
         finance_asset_id: scope.finance_asset_id.as_deref(),
         witness: scope.witness.as_deref(),
         from_ms: scope.from_ms,
         to_ms: scope.to_ms,
-        assignment_version: scope.assignment_version,
-        role_revision: scope.role_revision,
-        session_id: scope.session_id.as_deref(),
-        identity_version: scope.identity_version,
-        emergency_until: scope.emergency_until,
-        revision: scope.revision,
-        hr_appointment_version: scope.hr_appointment_version,
+        assignment_version: actor.assignment_version,
+        role_revision: actor.role_revision,
+        session_id: actor.session_id.as_deref(),
+        identity_version: actor.identity_version,
+        emergency_until: actor.emergency_until,
+        revision: actor.revision,
+        hr_appointment_version: actor.hr_appointment_version,
     }
 }
 
@@ -220,15 +220,15 @@ impl NativeReadPlanBackend for AssetsReadExecuteBackend {
     fn plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
         Box::pin(async move {
             if !executes(request.kind) {
-                return plan(request.kind, request.scope);
+                return plan(request.kind, request.scope, request.actor);
             }
-            let planned = plan(request.kind, request.scope)?;
+            let planned = plan(request.kind, request.scope, request.actor)?;
             let caller = planned
                 .get("caller")
                 .and_then(Value::as_str)
                 .ok_or_else(invalid)?
                 .to_owned();
-            let bound = bind(request.kind, &scope_of(request.scope))?;
+            let bound = bind(request.kind, &scope_of(request.scope, request.actor))?;
             let entry = registry_plan(request.kind).ok_or_else(invalid)?;
             let fields = entry.binds.to_vec();
             let sql = renumber_placeholders(bound.sql, bound.binds.len())?;
@@ -270,6 +270,7 @@ pub fn assets_read_composed_router(
         holding_slug: holding_slug.into(),
         origin: origin.into(),
         backend: Arc::new(AssetsReadPlanBackend),
+        actor: None,
     }])
 }
 
@@ -284,6 +285,7 @@ pub fn assets_read_all_composed_router(
                 holding_slug,
                 origin,
                 backend: Arc::new(AssetsReadPlanBackend),
+                actor: None,
             })
             .collect(),
     )
@@ -300,6 +302,7 @@ pub fn assets_read_execute_composed_router(
         holding_slug: holding_slug.into(),
         origin: origin.into(),
         backend: Arc::new(AssetsReadExecuteBackend::new(pool)),
+        actor: None,
     }])
 }
 
@@ -314,6 +317,7 @@ pub fn assets_read_execute_all_composed_router(
                 holding_slug,
                 origin,
                 backend: Arc::new(AssetsReadExecuteBackend::new(pool)),
+                actor: None,
             })
             .collect(),
     )

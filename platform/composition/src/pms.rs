@@ -34,14 +34,16 @@ use erpx_platform_shared_server::public::{
 use erpx_pms_server::public::booking::{
     PgPmsBookingMailRepository, PmsBookingCatalog, PmsBookingEmailClaim, PmsBookingEmailRow,
     PmsBookingMailCipher, PmsBookingMailConfig, PmsBookingMailFacts, PmsBookingMailKind,
-    PmsBookingMailRepository, PmsBookingPaymentDrainReport, PmsBookingPurchaseGuard,
-    PmsBookingSettlementOutcome, PmsBookingTokenRef, PmsBookingTokenRow, PmsGuestDocumentResponse,
-    PmsManageBookingResponse, PmsPosConnection, PmsPublicBookingAllocationInsert,
+    PmsBookingMailRepository, PmsBookingPaymentDrainReport, PmsBookingPurchaseFlags,
+    PmsBookingPurchaseGuard, PmsBookingSettlementOutcome, PmsBookingTokenRef, PmsBookingTokenRow,
+    PmsGuestDocumentResponse, PmsGuestDocumentRow, PmsManageBookingResponse, PmsManageDocumentRow,
+    PmsManageRefundRow, PmsPendingChangePayment, PmsPosConnection, PmsPublicBookingAllocationInsert,
     PmsPublicBookingChangeInsert, PmsPublicBookingChangeLookup,
     PmsPublicBookingChangePaymentInsert, PmsPublicBookingChangeRow, PmsPublicBookingCheckoutFacts,
     PmsPublicBookingCheckoutRequest, PmsPublicBookingCheckoutSession,
     PmsPublicBookingPaymentInsert, PmsPublicBookingPaymentIntentFacts, PmsPublicBookingPaymentRow,
     PmsPublicBookingReceipt, PmsPublicBookingRefundSourceRow, PmsPublicBookingRepository,
+    PmsRecoveryMatch,
     PmsPublicBookingSnapshot, PmsPublicBookingStripe, PmsPublicBookingStripeReader,
     PmsPublicOffersHotel, PmsStaffBookingAuthority, PublicBookingPaymentStatus,
     PublicBookingResponse, PublicChangeQuoteResponse, PublicQuoteResponse,
@@ -1695,6 +1697,72 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository
         now: i64,
     ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, (), Self::Error> {
         self.inner.mark_refund_drain_failed(attempt_id, code, now)
+    }
+
+    fn read_manage_refunds<'a>(
+        &'a mut self,
+        reservation_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Vec<PmsManageRefundRow>, Self::Error>
+    {
+        self.inner.read_manage_refunds(reservation_id)
+    }
+
+    fn read_manage_documents<'a>(
+        &'a mut self,
+        property_id: &'a str,
+        reservation_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Vec<PmsManageDocumentRow>, Self::Error>
+    {
+        self.inner.read_manage_documents(property_id, reservation_id)
+    }
+
+    fn read_pending_change_payment<'a>(
+        &'a mut self,
+        reservation_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsPendingChangePayment>, Self::Error>
+    {
+        self.inner.read_pending_change_payment(reservation_id)
+    }
+
+    fn read_manage_rates<'a>(
+        &'a mut self,
+        property_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Vec<PmsRecord>, Self::Error> {
+        self.inner.read_manage_rates(property_id)
+    }
+
+    fn purchase_flags<'a>(
+        &'a mut self,
+        _property_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, PmsBookingPurchaseFlags, Self::Error>
+    {
+        Box::pin(async move {
+            Ok(PmsBookingPurchaseFlags {
+                new_work: true,
+                settle_existing: true,
+                history: true,
+            })
+        })
+    }
+
+    fn read_guest_document<'a>(
+        &'a mut self,
+        document_id: &'a str,
+        property_id: &'a str,
+        reservation_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsGuestDocumentRow>, Self::Error>
+    {
+        self.inner
+            .read_guest_document(document_id, property_id, reservation_id)
+    }
+
+    fn find_reservation_by_number_and_email<'a>(
+        &'a mut self,
+        number: &'a str,
+        email: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsRecoveryMatch>, Self::Error>
+    {
+        self.inner.find_reservation_by_number_and_email(number, email)
     }
 }
 
@@ -3470,7 +3538,10 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             return Err(unavailable());
         };
         let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
-        let mut repository = PgPmsBookingMailRepository::new(&mut unit);
+        let mut repository = CapturingBookingRepository::new(
+            PgPmsBookingMailRepository::new(&mut unit),
+            Arc::clone(&self.clock),
+        );
         let guard = PmsBookingPurchaseGuardImpl;
         let now = self.clock.now().get();
         let managed = manage_booking(&mut repository, &guard, &config, &token, now)
@@ -3544,7 +3615,11 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
             return Err(unavailable());
         };
-        let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
+        let mut unit = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| unavailable())?;
         let mut repository = CapturingBookingRepository::new(
             PgPmsBookingMailRepository::new(&mut unit),
             Arc::clone(&self.clock),
@@ -3588,7 +3663,11 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
             return Err(unavailable());
         };
-        let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
+        let mut unit = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| unavailable())?;
         let mut repository = CapturingBookingRepository::new(
             PgPmsBookingMailRepository::new(&mut unit),
             Arc::clone(&self.clock),
@@ -3626,7 +3705,11 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
             return Err(unavailable());
         };
-        let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
+        let mut unit = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| unavailable())?;
         let mut repository = CapturingBookingRepository::new(
             PgPmsBookingMailRepository::new(&mut unit),
             Arc::clone(&self.clock),
@@ -3671,7 +3754,11 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
             return Err(unavailable());
         };
-        let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
+        let mut unit = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| unavailable())?;
         let mut repository = CapturingBookingRepository::new(
             PgPmsBookingMailRepository::new(&mut unit),
             Arc::clone(&self.clock),
@@ -3753,7 +3840,11 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
             return Err(unavailable());
         };
-        let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
+        let mut unit = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| unavailable())?;
         let mut repository = CapturingBookingRepository::new(
             PgPmsBookingMailRepository::new(&mut unit),
             Arc::clone(&self.clock),
@@ -3800,7 +3891,11 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
             return Err(unavailable());
         };
-        let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
+        let mut unit = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| unavailable())?;
         let mut repository = CapturingBookingRepository::new(
             PgPmsBookingMailRepository::new(&mut unit),
             Arc::clone(&self.clock),

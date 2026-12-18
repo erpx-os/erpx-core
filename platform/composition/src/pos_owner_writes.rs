@@ -258,14 +258,15 @@ impl PosActorContextPort for SessionPosActorContextPort {
                             if current.holding_id() != &holding
                                 || workspace.company_id.as_str() != claimed_company.as_str()
                             {
-                                return Err(scope_mismatch());
+                                return Err(PgTransactionError::Business(scope_mismatch()));
                             }
                             let (enforced, history, settle_existing) = pos_package_decision(
                                 connection,
                                 &holding,
                                 &workspace.company_id,
                             )
-                            .await?;
+                            .await
+                            .map_err(PgTransactionError::Business)?;
                             let assignment = current.selection().assignment();
                             let branch = workspace
                                 .branch_id
