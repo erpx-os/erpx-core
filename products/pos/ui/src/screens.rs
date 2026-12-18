@@ -776,6 +776,10 @@ pub fn same_create_intent(
     held.0 == shift && held.1 == guests && held.2 == mode && held.3 == *currency
 }
 
+pub fn create_locked(held: bool, error: Option<&PosError>, created: bool) -> bool {
+    (held && error.is_some_and(uncertain)) || created
+}
+
 fn valid_option_label(text: &str) -> bool {
     !text.is_empty()
         && text.chars().count() <= 200
@@ -2457,10 +2461,11 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
+    let create_held = create_act.read().is_some();
     let create_uncertain_now =
-        create_act.read().is_some() && create_error.as_ref().is_some_and(uncertain);
-    let create_busy = create_act.read().is_some() && (*got_created).is_none();
-    let create_locked = create_uncertain_now || created_now;
+        create_held && create_error.as_ref().is_some_and(uncertain);
+    let create_busy = create_held && (*got_created).is_none();
+    let create_locked = create_locked(create_held, create_error.as_ref(), created_now);
     let want = picked.read().clone().or(lookup_found).or(created_id);
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;

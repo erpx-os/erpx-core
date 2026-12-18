@@ -10,7 +10,8 @@ use erpx_pos_product_ui::port::{
 };
 use erpx_pos_product_ui::screens::{
     add_landed, add_line_ready, add_product_ok, blockers, cash_amount_ok, cash_count_ok,
-    create_sale_ready, due_minor, error_line, guests_from_text, history_rows, history_sale_id,
+    create_locked, create_sale_ready, due_minor, error_line, guests_from_text, history_rows,
+    history_sale_id,
     kitchen_action, kitchen_adv_landed, kitchen_can_act, kitchen_can_cancel, kitchen_cancel_landed,
     kitchen_done_text, kitchen_items, kitchen_reason_ok, kitchen_state_label, kitchen_stations,
     line_editable, lookup_ready, lookup_sale_id, minor_from_text, money, movement_approved,
@@ -2352,11 +2353,14 @@ fn mock_default_create_and_add_fail_closed() {
 
 #[test]
 fn http_create_sale_sends_nonce_key_and_parses_receipt() {
-    let rec = CmdRec::new(200, r#"{"data":{"id":"s-new"},"context":{}}"#);
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000"},"context":{}}"#,
+    );
     let port = cmd_http(rec.clone());
     let id = run(port.create_sale("sh1", 2, "dine_in", Some("THB"), "nonce-abc-123"))
         .expect("create");
-    assert_eq!(id, "s-new");
+    assert_eq!(id, "123e4567-e89b-42d3-a456-426614174000");
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -2372,7 +2376,10 @@ fn http_create_sale_sends_nonce_key_and_parses_receipt() {
         header(&calls[0].2, "idempotency-key"),
         Some("nonce-abc-123")
     );
-    let retry_rec = CmdRec::new(200, r#"{"data":{"id":"s-new"},"context":{}}"#);
+    let retry_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000"},"context":{}}"#,
+    );
     let retry_port = cmd_http(retry_rec.clone());
     run(retry_port
         .create_sale("sh1", 2, "dine_in", Some("THB"), "nonce-abc-123"))
@@ -2381,12 +2388,23 @@ fn http_create_sale_sends_nonce_key_and_parses_receipt() {
         header(&retry_rec.calls()[0].2, "idempotency-key"),
         Some("nonce-abc-123")
     );
-    let plain_rec = CmdRec::new(200, r#"{"data":{"id":"s-plain"},"context":{}}"#);
+    let plain_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"223e4567-e89b-42d3-a456-426614174001"},"context":{}}"#,
+    );
     let plain_port = cmd_http(plain_rec.clone());
     let plain = run(plain_port.create_sale("sh1", 1, "retail", None, "nonce-plain-1"))
         .expect("create without currency");
-    assert_eq!(plain, "s-plain");
+    assert_eq!(plain, "223e4567-e89b-42d3-a456-426614174001");
     assert!(!plain_rec.calls()[0].0.contains("currency"));
+    let echoed_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"323e4567-e89b-42d3-a456-426614174002","version":1,"state":"open","shiftId":"sh1","guests":2,"serviceMode":"dine_in","currency":"THB","nonce":"nonce-abc-123","saleId":"323e4567-e89b-42d3-a456-426614174002"},"context":{}}"#,
+    );
+    let echoed_port = cmd_http(echoed_rec.clone());
+    let echoed = run(echoed_port.create_sale("sh1", 2, "dine_in", Some("THB"), "nonce-abc-123"))
+        .expect("create with matching receipt echo");
+    assert_eq!(echoed, "323e4567-e89b-42d3-a456-426614174002");
 }
 
 #[test]
@@ -2431,6 +2449,18 @@ fn http_create_sale_validation_and_receipt_fail_closed() {
     for body in [
         r#"{"data":{},"context":{}}"#,
         r#"{"data":{"id":""},"context":{}}"#,
+        r#"{"data":{"id":"s-other"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","shiftId":"sh2"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","shift_id":"sh2"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","guests":2},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","guests":"1"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","serviceMode":"dine_in"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","currency":"usd"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","nonce":"nonce-other"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","idempotencyKey":"nonce-other"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","saleId":"223e4567-e89b-42d3-a456-426614174001"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","version":2},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","state":"completed"},"context":{}}"#,
     ] {
         let bad = cmd_http(CmdRec::new(200, body));
         assert_eq!(
@@ -2439,6 +2469,15 @@ fn http_create_sale_validation_and_receipt_fail_closed() {
             PosError::Unavailable("sale creation receipt mismatch".to_owned())
         );
     }
+    let wrong_currency = cmd_http(CmdRec::new(
+        200,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","currency":"USD"},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(wrong_currency.create_sale("sh1", 1, "retail", Some("THB"), "nonce-abc-123"))
+            .expect_err("currency mismatched create receipt must fail"),
+        PosError::Unavailable("sale creation receipt mismatch".to_owned())
+    );
     let envelope = cmd_http(CmdRec::new(200, r#"{"context":{}}"#));
     assert_eq!(
         run(envelope.create_sale("sh1", 1, "retail", None, "nonce-abc-123"))
@@ -2607,6 +2646,22 @@ fn create_helpers_match_server_bounds() {
         "retail",
         &Some("THB".to_owned())
     ));
+}
+
+#[test]
+fn create_lock_gates_on_uncertain_or_created() {
+    let lost = PosError::Unavailable("connection lost".to_owned());
+    let denied = PosError::Forbidden;
+    let invalid = PosError::Invalid("Choose between 1 and 100 guests.".to_owned());
+    assert!(!create_locked(false, None, false));
+    assert!(!create_locked(false, Some(&lost), false));
+    assert!(create_locked(true, Some(&lost), false));
+    assert!(!create_locked(true, Some(&denied), false));
+    assert!(!create_locked(true, Some(&invalid), false));
+    assert!(!create_locked(true, None, false));
+    assert!(create_locked(false, None, true));
+    assert!(create_locked(true, Some(&denied), true));
+    assert!(create_locked(false, Some(&lost), true));
 }
 
 #[test]

@@ -876,13 +876,92 @@ fn sale_receipt(body: &str, sale: &str, version: i64) -> Result<(), PosError> {
     Err(PosError::Unavailable("sale receipt mismatch".to_owned()))
 }
 
-fn create_receipt(body: &str) -> Result<String, PosError> {
+fn valid_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if value.chars().count() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(index, byte)| {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            *byte == b'-'
+        } else {
+            byte.is_ascii_hexdigit()
+        }
+    })
+}
+
+fn create_receipt(
+    body: &str,
+    shift: &str,
+    guests: i64,
+    service_mode: &str,
+    currency: Option<&str>,
+    nonce: &str,
+) -> Result<String, PosError> {
     let data = data_of(body)?;
+    let mismatch = || PosError::Unavailable("sale creation receipt mismatch".to_owned());
+    if !data.is_object() {
+        return Err(mismatch());
+    }
     let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
-    if id.is_empty() {
-        return Err(PosError::Unavailable(
-            "sale creation receipt mismatch".to_owned(),
-        ));
+    if !valid_uuid(id) {
+        return Err(mismatch());
+    }
+    if data.get("version").is_some_and(|found| found.as_i64() != Some(1)) {
+        return Err(mismatch());
+    }
+    for key in ["state", "status"] {
+        if let Some(found) = data.get(key) {
+            if found.as_str() != Some("open") {
+                return Err(mismatch());
+            }
+        }
+    }
+    for key in ["shiftId", "shift_id"] {
+        if let Some(found) = data.get(key) {
+            if found.as_str() != Some(shift) {
+                return Err(mismatch());
+            }
+        }
+    }
+    if let Some(found) = data.get("guests") {
+        if found.as_i64() != Some(guests) {
+            return Err(mismatch());
+        }
+    }
+    for key in ["serviceMode", "service_mode"] {
+        if let Some(found) = data.get(key) {
+            if found.as_str() != Some(service_mode) {
+                return Err(mismatch());
+            }
+        }
+    }
+    if let Some(found) = data.get("currency") {
+        let echoed = found.as_str().unwrap_or_default();
+        let accepted = match currency {
+            Some(code) => echoed == code,
+            None => {
+                echoed.chars().count() == 3
+                    && echoed.bytes().all(|byte| byte.is_ascii_uppercase())
+            }
+        };
+        if !accepted {
+            return Err(mismatch());
+        }
+    }
+    for key in ["nonce", "idempotencyKey", "idempotency_key", "idempotency-key"] {
+        if let Some(found) = data.get(key) {
+            if found.as_str() != Some(nonce) {
+                return Err(mismatch());
+            }
+        }
+    }
+    for key in ["saleId", "sale_id"] {
+        if let Some(found) = data.get(key) {
+            if found.as_str() != Some(id) {
+                return Err(mismatch());
+            }
+        }
     }
     Ok(id.to_owned())
 }
@@ -1212,7 +1291,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 body["currency"] = Value::String(code.to_owned());
             }
             let reply = self.post_cmd("sale.create", &body, nonce)?;
-            create_receipt(&reply.body)
+            create_receipt(&reply.body, shift, guests, service_mode, currency, nonce)
         })
     }
 

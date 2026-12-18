@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_pos_product_ui::{
-    HistoryList, HttpPosPort, KitchenList, PosHome, PosPort, SaleList, SaleRecord, ShiftList,
+    CashTicket, HistoryList, HttpPosPort, KitchenList, PosHome, PosPort, SaleList, SaleRecord,
+    ShiftList, ShiftRecord,
 };
 
 #[derive(Clone)]
@@ -19,20 +20,24 @@ enum Screen {
     Home,
     Sales,
     Ticket,
+    SaleRecord,
     Kitchen,
     History,
     Shifts,
+    ShiftRecord,
 }
 
 impl Screen {
-    fn all() -> [Screen; 6] {
+    fn all() -> [Screen; 8] {
         [
             Screen::Home,
             Screen::Sales,
             Screen::Ticket,
+            Screen::SaleRecord,
             Screen::Kitchen,
             Screen::History,
             Screen::Shifts,
+            Screen::ShiftRecord,
         ]
     }
 
@@ -41,9 +46,11 @@ impl Screen {
             Screen::Home => "pos-home",
             Screen::Sales => "pos-sales",
             Screen::Ticket => "pos-ticket",
+            Screen::SaleRecord => "pos-sale-record",
             Screen::Kitchen => "pos-kitchen",
             Screen::History => "pos-history",
             Screen::Shifts => "pos-shifts",
+            Screen::ShiftRecord => "pos-shift-record",
         }
     }
 
@@ -52,9 +59,57 @@ impl Screen {
             Screen::Home => "Home",
             Screen::Sales => "Sales",
             Screen::Ticket => "Ticket",
+            Screen::SaleRecord => "Sale record",
             Screen::Kitchen => "Kitchen",
             Screen::History => "History",
             Screen::Shifts => "Shifts",
+            Screen::ShiftRecord => "Shift record",
+        }
+    }
+}
+
+fn lookup(
+    title: &'static str,
+    open: &'static str,
+    mut text: Signal<String>,
+    mut picked: Signal<Option<String>>,
+) -> Element {
+    let value = text.read().clone();
+    rsx! {
+        div { class: "pos-root",
+            section { class: "pos-card", aria_label: "{title}",
+                h2 { class: "pos-h2", "{title}" }
+                div { class: "pos-lookup",
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{value}",
+                        placeholder: "{title} number or ID",
+                        aria_label: "{title} number or ID",
+                        oninput: move |evt| text.set(evt.value()),
+                        onkeydown: move |event| {
+                            if event.key() == Key::Named(NamedKey::Enter) {
+                                let query = text.read().trim().to_owned();
+                                if erpx_pos_product_ui::screens::lookup_ready(&query) {
+                                    picked.set(Some(query));
+                                }
+                            }
+                        },
+                    }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: !erpx_pos_product_ui::screens::lookup_ready(&value),
+                        onclick: move |_| {
+                            let query = text.read().trim().to_owned();
+                            if erpx_pos_product_ui::screens::lookup_ready(&query) {
+                                picked.set(Some(query));
+                            }
+                        },
+                        "{open}"
+                    }
+                }
+            }
         }
     }
 }
@@ -70,7 +125,12 @@ fn SalesView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn TicketView(port: Port, slug: String, id: String) -> Element {
+fn TicketView(port: Port, id: String) -> Element {
+    CashTicket(port.0, id)
+}
+
+#[component]
+fn SaleRecordView(port: Port, slug: String, id: String) -> Element {
     SaleRecord(port.0, slug, id)
 }
 
@@ -87,6 +147,11 @@ fn HistoryView(port: Port, slug: String) -> Element {
 #[component]
 fn ShiftsView(port: Port, slug: String) -> Element {
     ShiftList(port.0, slug)
+}
+
+#[component]
+fn ShiftRecordView(port: Port, slug: String, id: String) -> Element {
+    ShiftRecord(port.0, slug, id)
 }
 
 #[component]
@@ -111,11 +176,16 @@ pub fn PosStandalone() -> Element {
     let port: Arc<dyn PosPort> = Arc::new(http);
     let slug = stand.slug;
     let mut screen = use_signal(|| Screen::Home);
-    let mut ticket_text = use_signal(String::new);
-    let mut ticket_id = use_signal(|| None::<String>);
+    let ticket_text = use_signal(String::new);
+    let ticket_id = use_signal(|| None::<String>);
+    let sale_text = use_signal(String::new);
+    let sale_id = use_signal(|| None::<String>);
+    let shift_text = use_signal(String::new);
+    let shift_id = use_signal(|| None::<String>);
     let active = *screen.read();
-    let ticket_value = ticket_text.read().clone();
     let open_ticket = ticket_id.read().clone();
+    let open_sale = sale_id.read().clone();
+    let open_shift = shift_id.read().clone();
     let view = Port(port.clone());
     let body = match active {
         Screen::Home => rsx! {
@@ -129,44 +199,18 @@ pub fn PosStandalone() -> Element {
             }
         },
         Screen::Ticket => rsx! {
-            div { class: "pos-root",
-                section { class: "pos-card", aria_label: "Cashier ticket",
-                    h2 { class: "pos-h2", "Cashier ticket" }
-                    div { class: "pos-lookup",
-                        input {
-                            class: "pos-input",
-                            type: "text",
-                            value: "{ticket_value}",
-                            placeholder: "Sale or receipt number",
-                            aria_label: "Sale or receipt number",
-                            oninput: move |evt| ticket_text.set(evt.value()),
-                            onkeydown: move |event| {
-                                if event.key() == Key::Named(NamedKey::Enter) {
-                                    let query = ticket_text.read().trim().to_owned();
-                                    if erpx_pos_product_ui::screens::lookup_ready(&query) {
-                                        ticket_id.set(Some(query));
-                                    }
-                                }
-                            },
-                        }
-                        button {
-                            class: "pos-btn pos-btn-ghost",
-                            type: "button",
-                            disabled: !erpx_pos_product_ui::screens::lookup_ready(&ticket_value),
-                            onclick: move |_| {
-                                let query = ticket_text.read().trim().to_owned();
-                                if erpx_pos_product_ui::screens::lookup_ready(&query) {
-                                    ticket_id.set(Some(query));
-                                }
-                            },
-                            "Open ticket"
-                        }
-                    }
-                }
-            }
+            { lookup("Cashier ticket", "Open ticket", ticket_text, ticket_id) }
             if let Some(id) = &open_ticket {
                 div { key: "pos-ticket-{id}",
-                    TicketView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    TicketView { port: view.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::SaleRecord => rsx! {
+            { lookup("Sale record", "Open sale record", sale_text, sale_id) }
+            if let Some(id) = &open_sale {
+                div { key: "pos-sale-record-{id}",
+                    SaleRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
                 }
             }
         },
@@ -183,6 +227,14 @@ pub fn PosStandalone() -> Element {
         Screen::Shifts => rsx! {
             div { key: "{slug}-pos-shifts",
                 ShiftsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::ShiftRecord => rsx! {
+            { lookup("Shift record", "Open shift record", shift_text, shift_id) }
+            if let Some(id) = &open_shift {
+                div { key: "pos-shift-record-{id}",
+                    ShiftRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
             }
         },
     };
@@ -218,11 +270,20 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 6);
+        assert_eq!(all.len(), 8);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
             assert!(!all[..index].iter().any(|seen| seen.label() == tab.label()));
         }
+    }
+
+    #[test]
+    fn lookup_gate_rejects_blank_and_long_text() {
+        assert!(erpx_pos_product_ui::screens::lookup_ready("S-1"));
+        assert!(erpx_pos_product_ui::screens::lookup_ready("  S-1  "));
+        assert!(!erpx_pos_product_ui::screens::lookup_ready(""));
+        assert!(!erpx_pos_product_ui::screens::lookup_ready("   "));
+        assert!(!erpx_pos_product_ui::screens::lookup_ready(&"x".repeat(101)));
     }
 }
