@@ -8,7 +8,8 @@ use erpx_legal_portal_product_ui::port::{
     PreferenceInput, Share, ShareDetail, Snapshot, UploadFile,
 };
 use erpx_legal_portal_product_ui::{
-    Continue, LegalEnroll, PortalHome, PortalHomePreselected, ShareRecord,
+    Continue, LegalEnroll, LegalPortalEntry, LegalPortalLaunch, PortalHome, PortalHomePreselected,
+    ShareRecord,
 };
 
 #[derive(Clone)]
@@ -112,6 +113,38 @@ fn enroll(p: E) -> Element {
     LegalEnroll(p.port, p.token, p.central)
 }
 
+#[derive(Clone)]
+struct EntryHost {
+    host_key: Option<String>,
+}
+
+#[derive(Clone)]
+struct Launch {
+    host_key: Option<String>,
+    next: Option<String>,
+}
+
+fn entry_host(host_key: Option<&str>) -> EntryHost {
+    EntryHost {
+        host_key: host_key.map(str::to_owned),
+    }
+}
+
+fn launch(host_key: Option<&str>, next: Option<&str>) -> Launch {
+    Launch {
+        host_key: host_key.map(str::to_owned),
+        next: next.map(str::to_owned),
+    }
+}
+
+fn entry(p: EntryHost) -> Element {
+    LegalPortalEntry(p.host_key)
+}
+
+fn launch_screen(p: Launch) -> Element {
+    LegalPortalLaunch(p.host_key, p.next)
+}
+
 fn text(m: &Mutations) -> String {
     let mut s = String::new();
     for e in &m.edits {
@@ -136,10 +169,15 @@ fn text(m: &Mutations) -> String {
 }
 
 fn settle(dom: &mut VirtualDom) -> String {
-    dom.rebuild_in_place();
-    let mut s = String::new();
-    for _ in 0..16 {
-        s.push_str(&text(&dom.render_immediate_to_vec()));
+    let mut s = text(&dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        s.push_str(&text(&mutations));
+        if done {
+            break;
+        }
     }
     s
 }
@@ -645,4 +683,68 @@ fn enroll_central_without_token_renders_disabled_hint() {
     has(&text, "Continue on ERPX Account");
     has(&text, "Open the complete invitation link from your email.");
     lacks(&text, "Your name");
+}
+
+#[test]
+fn entry_renders_guidance_for_legal_portal_host_only() {
+    let mut dom = VirtualDom::new_with_props(entry, entry_host(Some("legal-portal")));
+    let text = settle(&mut dom);
+    has(&text, "Legal Portal");
+    has(&text, "Use your verified document invitation.");
+    lacks(&text, "NDA draft");
+    lacks(&text, "Not found");
+}
+
+#[test]
+fn entry_renders_not_found_without_private_data_for_unknown_hosts() {
+    for host in [None, Some("portal"), Some("forms")] {
+        let mut dom = VirtualDom::new_with_props(entry, entry_host(host));
+        let text = settle(&mut dom);
+        has(&text, "Not found");
+        has(&text, "This page is not available.");
+        lacks(&text, "Use your verified document invitation.");
+        lacks(&text, "NDA draft");
+    }
+}
+
+#[test]
+fn launch_renders_validated_target_without_credentials() {
+    let mut dom = VirtualDom::new_with_props(
+        launch_screen,
+        launch(
+            Some("legal-portal"),
+            Some("/legal-portal/acme?share=s1&token=secret"),
+        ),
+    );
+    let text = settle(&mut dom);
+    has(&text, "Legal Portal");
+    has(&text, "Open Legal Portal");
+    has(&text, "/legal-portal/acme?share=s1");
+    lacks(&text, "secret");
+    lacks(&text, "Not found");
+}
+
+#[test]
+fn launch_renders_not_found_and_leaks_no_target_for_foreign_next() {
+    for next in [
+        Some("/legal-portal/enroll"),
+        Some("//evil.test/legal-portal/acme"),
+        Some("/customer-portal/acme"),
+    ] {
+        let mut dom = VirtualDom::new_with_props(
+            launch_screen,
+            launch(Some("legal-portal"), next),
+        );
+        let text = settle(&mut dom);
+        has(&text, "Not found");
+        lacks(&text, "Open Legal Portal");
+        lacks(&text, "evil.test");
+    }
+    let mut dom = VirtualDom::new_with_props(
+        launch_screen,
+        launch(Some("portal"), Some("/legal-portal/acme")),
+    );
+    let text = settle(&mut dom);
+    has(&text, "Not found");
+    lacks(&text, "/legal-portal/acme");
 }

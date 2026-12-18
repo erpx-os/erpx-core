@@ -306,6 +306,107 @@ pub fn central_enroll_href(base: &str, token: &str) -> Option<String> {
     Some(format!("{base}#token={}", escape(token)))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryView {
+    Guidance,
+    NotFound,
+}
+
+pub fn entry_view(host_key: Option<&str>) -> EntryView {
+    match host_key {
+        Some("legal-portal") => EntryView::Guidance,
+        _ => EntryView::NotFound,
+    }
+}
+
+pub fn entry_text(view: EntryView) -> Option<(&'static str, &'static str)> {
+    match view {
+        EntryView::Guidance => Some(("Legal Portal", "Use your verified document invitation.")),
+        EntryView::NotFound => None,
+    }
+}
+
+fn percent_decode_strict(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = value.get(index + 1..index + 3)?;
+            if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+pub fn launch_target(host_key: Option<&str>, next: Option<&str>) -> Option<String> {
+    if entry_view(host_key) != EntryView::Guidance {
+        return None;
+    }
+    let value = next?;
+    if value.is_empty()
+        || value.encode_utf16().count() > 2000
+        || !value.starts_with('/')
+        || value.starts_with("//")
+        || value
+            .chars()
+            .any(|ch| ch == '\\' || ch.is_whitespace() || ch.is_control())
+    {
+        return None;
+    }
+    let decoded = percent_decode_strict(value)?;
+    if decoded.starts_with("//") || decoded.chars().any(|ch| ch == '\\' || ch.is_control()) {
+        return None;
+    }
+    let (before_hash, fragment) = match value.split_once('#') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (value, None),
+    };
+    let (path, query) = match before_hash.split_once('?') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (before_hash, None),
+    };
+    let slug = path.strip_prefix("/legal-portal/")?;
+    if slug.is_empty()
+        || slug == "enroll"
+        || slug == "continue"
+        || !slug
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        return None;
+    }
+    let kept: Vec<&str> = query
+        .unwrap_or("")
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let name = pair.split('=').next().unwrap_or("");
+            !matches!(
+                form_decode(name).as_str(),
+                "code" | "state" | "token" | "session_token" | "_rsc"
+            )
+        })
+        .collect();
+    let mut target = path.to_owned();
+    if !kept.is_empty() {
+        target.push('?');
+        target.push_str(&kept.join("&"));
+    }
+    if let Some(fragment) = fragment.filter(|text| !text.is_empty()) {
+        target.push('#');
+        target.push_str(fragment);
+    }
+    Some(target)
+}
+
 #[derive(Clone, PartialEq)]
 enum Intent {
     Command {
@@ -1016,6 +1117,51 @@ fn DetailActions(
     }
 }
 
+fn entry_not_found() -> Element {
+    rsx! {
+        div { class: "lp-root",
+            style { "{CSS}" }
+            main { class: "lp-card", aria_label: "Legal Portal", role: "alert",
+                h1 { class: "lp-title", "Not found" }
+                p { class: "lp-muted", "This page is not available." }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LegalPortalEntry(host_key: Option<String>) -> Element {
+    match entry_text(entry_view(host_key.as_deref())) {
+        Some((title, message)) => rsx! {
+            div { class: "lp-root",
+                style { "{CSS}" }
+                main { class: "lp-card", aria_label: "Legal Portal",
+                    h1 { class: "lp-title", "{title}" }
+                    p { class: "lp-muted", "{message}" }
+                }
+            }
+        },
+        None => entry_not_found(),
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LegalPortalLaunch(host_key: Option<String>, next: Option<String>) -> Element {
+    match launch_target(host_key.as_deref(), next.as_deref()) {
+        Some(target) => rsx! {
+            div { class: "lp-root",
+                style { "{CSS}" }
+                main { class: "lp-card", aria_label: "Legal Portal",
+                    h1 { class: "lp-title", "Legal Portal" }
+                    p { class: "lp-muted", "Use your verified document invitation." }
+                    a { href: "{target}", class: "lp-btn lp-btn-ghost", "Open Legal Portal" }
+                }
+            }
+        },
+        None => entry_not_found(),
+    }
+}
+
 fn not_found() -> Element {
     rsx! {
         div { class: "lp-empty", role: "status",
@@ -1163,7 +1309,9 @@ pub fn LegalEnroll(
                 intent.set(None);
             }
             Some(Ok(None)) => {
-                intent.set(None);
+                if intent.read().is_some() {
+                    intent.set(None);
+                }
             }
             Some(Err(error)) => {
                 problem.set(error_line(error));

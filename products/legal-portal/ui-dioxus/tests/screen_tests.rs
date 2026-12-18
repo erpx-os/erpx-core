@@ -12,10 +12,10 @@ use erpx_legal_portal_product_ui::port::{
     valid_uuid,
 };
 use erpx_legal_portal_product_ui::screens::{
-    billing_ready, can_bill, can_decline, can_recover, can_sign, can_submit, can_view,
+    EntryView, billing_ready, can_bill, can_decline, can_recover, can_sign, can_submit, can_view,
     central_enroll_href, continue_ready, detail_matches, enroll_ready, enroll_token_from_hash,
-    error_line, expiry_text, home_href, pin_id, pinned_first, quick_items, retryable, share_rows,
-    toggle_pin,
+    entry_text, entry_view, error_line, expiry_text, home_href, launch_target, pin_id,
+    pinned_first, quick_items, retryable, share_rows, toggle_pin,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -2103,4 +2103,84 @@ fn enroll_gates_and_hash_token_are_deterministic() {
         None
     );
     assert_eq!(central_enroll_href("", "tok"), None);
+}
+
+#[test]
+fn entry_view_allows_only_the_legal_portal_host() {
+    assert_eq!(entry_view(Some("legal-portal")), EntryView::Guidance);
+    assert_eq!(
+        entry_text(EntryView::Guidance),
+        Some(("Legal Portal", "Use your verified document invitation."))
+    );
+    for host in [None, Some(""), Some("portal"), Some("forms"), Some("Legal-Portal")] {
+        assert_eq!(entry_view(host), EntryView::NotFound, "{host:?}");
+        assert_eq!(entry_text(entry_view(host)), None, "{host:?}");
+    }
+}
+
+#[test]
+fn launch_target_keeps_holding_path_and_strips_credentials() {
+    let host = Some("legal-portal");
+    assert_eq!(
+        launch_target(host, Some("/legal-portal/acme")),
+        Some("/legal-portal/acme".to_owned())
+    );
+    assert_eq!(
+        launch_target(host, Some("/legal-portal/acme?share=s1&holding=acme")),
+        Some("/legal-portal/acme?share=s1&holding=acme".to_owned())
+    );
+    assert_eq!(
+        launch_target(
+            host,
+            Some("/legal-portal/acme?code=c&share=s1&state=x&token=t&session_token=s&_rsc=r&share=s2")
+        ),
+        Some("/legal-portal/acme?share=s1&share=s2".to_owned())
+    );
+    assert_eq!(
+        launch_target(host, Some("/legal-portal/acme?token=t")),
+        Some("/legal-portal/acme".to_owned())
+    );
+    assert_eq!(
+        launch_target(host, Some("/legal-portal/acme?share=s1#frag")),
+        Some("/legal-portal/acme?share=s1#frag".to_owned())
+    );
+    assert_eq!(
+        launch_target(host, Some("/legal-portal/acme#")),
+        Some("/legal-portal/acme".to_owned())
+    );
+}
+
+#[test]
+fn launch_target_denies_foreign_and_malformed_destinations() {
+    let host = Some("legal-portal");
+    for next in [
+        None,
+        Some(""),
+        Some("legal-portal/acme"),
+        Some("//evil.test/legal-portal/acme"),
+        Some("/legal-portal/acme\\share"),
+        Some("/legal-portal/acme share"),
+        Some("/legal-portal/acme\tshare"),
+        Some("/legal-portal/%2facme"),
+        Some("/legal-portal/acme%5cshare"),
+        Some("/legal-portal/acme%00share"),
+        Some("/legal-portal/ac%zzme"),
+        Some("/legal-portal/acme%"),
+        Some("/legal-portal/acme%ff"),
+        Some("/legal-portal/enroll"),
+        Some("/legal-portal/continue?holding=acme&share=s1"),
+        Some("/legal-portal/"),
+        Some("/legal-portal"),
+        Some("/legal-portal/acme/extra"),
+        Some("/legal-portal/acme/"),
+        Some("/customer-portal/acme"),
+        Some("/forms/acme/f1"),
+        Some("https://evil.test/legal-portal/acme"),
+    ] {
+        assert_eq!(launch_target(host, next), None, "{next:?}");
+    }
+    assert_eq!(launch_target(Some("portal"), Some("/legal-portal/acme")), None);
+    assert_eq!(launch_target(None, Some("/legal-portal/acme")), None);
+    let long = format!("/legal-portal/{}", "a".repeat(2000));
+    assert_eq!(launch_target(host, Some(&long)), None);
 }
