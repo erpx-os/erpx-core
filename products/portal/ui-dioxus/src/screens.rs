@@ -7,7 +7,7 @@ use erpx_client::wire::{command_key, escape};
 use crate::port::{
     BindingScope, EvidenceReservation, EvidenceSet, LinkStatus, PortalError, PortalPage,
     PortalPort, PortalRecord, RecordReceipt, Thread, TicketItem, TicketProjection, UPLOAD_MAX_BYTES,
-    UploadFile, upload_media_type,
+    UploadFile, enrollment_accept_key, enrollment_signup_key, upload_media_type,
 };
 
 const CSS: &str = include_str!("portal.css");
@@ -253,7 +253,7 @@ pub fn evidence_refresh_key(binding_id: &str, version: i64, ids: &[String]) -> S
 
 pub fn name_ok(name: &str) -> bool {
     let name = name.trim();
-    !name.is_empty() && name.chars().count() <= 100
+    !name.is_empty() && name.chars().count() <= 100 && !name.chars().any(char::is_control)
 }
 
 pub fn password_ok(password: &str) -> bool {
@@ -263,8 +263,17 @@ pub fn password_ok(password: &str) -> bool {
 pub fn signup_ok(token: &str, name: &str, password: &str) -> bool {
     !token.is_empty()
         && token.chars().count() <= 2048
+        && !token.chars().any(char::is_control)
         && name_ok(name)
         && password_ok(password)
+}
+
+pub fn signup_key(token: &str, name: &str, password: &str) -> String {
+    enrollment_signup_key(token, name, password)
+}
+
+pub fn accept_key(token: &str) -> String {
+    enrollment_accept_key(token)
 }
 
 pub fn record_open(record: &PortalRecord) -> bool {
@@ -2145,6 +2154,7 @@ pub struct SignupIntent {
     token: String,
     name: String,
     password: String,
+    key: String,
 }
 
 impl std::fmt::Debug for SignupIntent {
@@ -2153,6 +2163,22 @@ impl std::fmt::Debug for SignupIntent {
             .field("token", &"<redacted>")
             .field("name", &self.name)
             .field("password", &"<redacted>")
+            .field("key", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Clone)]
+pub struct AcceptIntent {
+    token: String,
+    key: String,
+}
+
+impl std::fmt::Debug for AcceptIntent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcceptIntent")
+            .field("token", &"<redacted>")
+            .field("key", &"<redacted>")
             .finish()
     }
 }
@@ -2188,13 +2214,13 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
     let mut name = use_signal(String::new);
     let mut password = use_signal(String::new);
     let intent = use_signal(|| None::<SignupIntent>);
-    let accept_token = use_signal(|| None::<String>);
+    let accept_intent = use_signal(|| None::<AcceptIntent>);
     let first = port.clone();
     let signup_run = use_resource(move || {
         let p = first.clone();
         async move {
             match intent.read().clone() {
-                Some(current) => Some(p.enroll_signup(&current.token, &current.name, &current.password).await),
+                Some(current) => Some(p.enroll_signup_with_key(&current.token, &current.name, &current.password, &current.key).await),
                 None => None,
             }
         }
@@ -2203,8 +2229,8 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
     let accept_run = use_resource(move || {
         let p = second.clone();
         async move {
-            match accept_token.read().clone() {
-                Some(current) => Some(p.enroll_accept(&current).await),
+            match accept_intent.read().clone() {
+                Some(current) => Some(p.enroll_accept_with_key(&current.token, &current.key).await),
                 None => None,
             }
         }
@@ -2214,12 +2240,12 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
     use_effect(move || {
         if let Some(Some(Err(error))) = (*accept_run.read()).clone() {
             if !retryable(&error) {
-                let mut t = accept_token;
+                let mut t = accept_intent;
                 t.set(None);
             }
         }
     });
-    let view = enroll_view(&intent.read(), &signup_value, &accept_value, accept_token.read().is_some());
+    let view = enroll_view(&intent.read(), &signup_value, &accept_value, accept_intent.read().is_some());
     let name_now = name.read().clone();
     let password_now = password.read().clone();
     let name_error = if name_now.trim().is_empty() || name_ok(&name_now) { None } else { Some("Enter your name (up to 100 characters).") };
@@ -2231,6 +2257,7 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
             token: token_submit.clone(),
             name: name.read().trim().to_owned(),
             password: password.read().clone(),
+            key: signup_key(token_submit.as_str(), name.read().trim(), &password.read()),
         };
         if signup_ok(&candidate.token, &candidate.name, &candidate.password) {
             let mut it = intent;
@@ -2241,9 +2268,15 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
     });
     let token_accept = token.clone();
     let on_accept = Callback::new(move |_: ()| {
-        if !token_accept.is_empty() && token_accept.chars().count() <= 2048 {
-            let mut t = accept_token;
-            t.set(Some(token_accept.clone()));
+        if !token_accept.is_empty()
+            && token_accept.chars().count() <= 2048
+            && !token_accept.chars().any(char::is_control)
+        {
+            let mut t = accept_intent;
+            t.set(Some(AcceptIntent {
+                key: accept_key(&token_accept),
+                token: token_accept.clone(),
+            }));
         }
     });
     let retry = Callback::new(move |_: ()| {
@@ -2340,7 +2373,7 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
                                 button {
                                     class: "ptl-btn ptl-btn-ghost",
                                     type: "button",
-                                    disabled: accept_token.read().is_some() || token.chars().count() > 2048,
+                                    disabled: accept_intent.read().is_some() || token.chars().count() > 2048,
                                     onclick: move |_| on_accept.call(()),
                                     "Accept while signed in"
                                 }

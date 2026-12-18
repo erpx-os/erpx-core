@@ -3,7 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
+use erpx_client::wire::{command_key, error_code, error_message, escape, valid_command_key};
 use erpx_client::{Transport, TransportResponse};
 use serde_json::Value;
 
@@ -272,6 +272,19 @@ pub trait BytesTransport: Send + Sync {
 
 pub const UPLOAD_MAX_BYTES: i64 = 10 * 1024 * 1024;
 
+pub const MAX_RESPONSE_BYTES: usize = 1_000_000;
+
+pub fn enrollment_signup_key(token: &str, name: &str, password: &str) -> String {
+    command_key(
+        "customer-portal-enroll-signup",
+        &[token, name.trim(), password],
+    )
+}
+
+pub fn enrollment_accept_key(token: &str) -> String {
+    command_key("customer-portal-enroll-accept", &[token])
+}
+
 pub fn upload_media_type(name: &str, content_type: Option<&str>) -> Option<String> {
     const MEDIA: [&str; 11] = [
         "application/pdf",
@@ -423,9 +436,23 @@ pub trait PortalPort: Send + Sync {
 
     fn enroll_signup<'a>(
         &'a self,
+        token: &'a str,
+        name: &'a str,
+        password: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            let key = enrollment_signup_key(token, name, password);
+            self.enroll_signup_with_key(token, name, password, &key)
+                .await
+        })
+    }
+
+    fn enroll_signup_with_key<'a>(
+        &'a self,
         _token: &'a str,
         _name: &'a str,
         _password: &'a str,
+        _key: &'a str,
     ) -> Fut<'a, ()> {
         Box::pin(async move {
             Err(PortalError::Unavailable(
@@ -434,7 +461,14 @@ pub trait PortalPort: Send + Sync {
         })
     }
 
-    fn enroll_accept<'a>(&'a self, _token: &'a str) -> Fut<'a, String> {
+    fn enroll_accept<'a>(&'a self, token: &'a str) -> Fut<'a, String> {
+        Box::pin(async move {
+            let key = enrollment_accept_key(token);
+            self.enroll_accept_with_key(token, &key).await
+        })
+    }
+
+    fn enroll_accept_with_key<'a>(&'a self, _token: &'a str, _key: &'a str) -> Fut<'a, String> {
         Box::pin(async move {
             Err(PortalError::Unavailable(
                 "Portal enrollment is not available in this workspace.".into(),
@@ -565,10 +599,11 @@ impl<T: Transport> HttpPortalPort<T> {
         if self.slug.is_empty() {
             return Err(FetchError::Invalid("holding slug is required".into()));
         }
-        let reply = self
-            .transport
-            .get(url, &self.send_headers())
-            .map_err(FetchError::Transport)?;
+        let reply = bounded_reply(
+            self.transport
+                .get(url, &self.send_headers())
+                .map_err(FetchError::Transport),
+        )?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
@@ -608,11 +643,12 @@ impl<T: Transport> HttpPortalPort<T> {
     ) -> Result<TransportResponse, PortalError> {
         let mut headers = self.send_headers();
         headers.extend(extra.iter().cloned());
-        let reply = self
-            .transport
-            .post(url, &headers, body)
-            .map_err(FetchError::Transport)
-            .map_err(FetchError::into_error)?;
+        let reply = bounded_reply(
+            self.transport
+                .post(url, &headers, body)
+                .map_err(FetchError::Transport),
+        )
+        .map_err(FetchError::into_error)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
@@ -639,10 +675,12 @@ impl<T: Transport> HttpPortalPort<T> {
         let mut headers = self.send_headers();
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
         headers.push(("content-type".to_owned(), media_type.to_owned()));
-        let reply = transport
-            .put_bytes(url, &headers, body)
-            .map_err(FetchError::Transport)
-            .map_err(FetchError::into_error)?;
+        let reply = bounded_reply(
+            transport
+                .put_bytes(url, &headers, body)
+                .map_err(FetchError::Transport),
+        )
+        .map_err(FetchError::into_error)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
@@ -738,6 +776,16 @@ impl<T: Transport> HttpPortalPort<T> {
     }
 }
 
+fn bounded_reply(
+    reply: Result<TransportResponse, FetchError>,
+) -> Result<TransportResponse, FetchError> {
+    let reply = reply?;
+    if reply.body.len() > MAX_RESPONSE_BYTES {
+        return Err(FetchError::Transport("response body too large".into()));
+    }
+    Ok(reply)
+}
+
 enum FetchError {
     Transport(String),
     Http {
@@ -824,7 +872,7 @@ fn fulfillment_of(row: &Value) -> Option<Fulfillment> {
     }
     Some(Fulfillment {
         number,
-        created_at: req_int(row, "createdAt").filter(|value| *value >= 0)?,
+        created_at: req_int(row, "createdAt").filter(|value| (0..=MAX_SAFE).contains(value))?,
         recorded: req_bool(row, "recorded")?,
     })
 }
@@ -836,7 +884,7 @@ fn action_of(row: &Value) -> Option<RecordAction> {
     }
     Some(RecordAction {
         action,
-        created_at: req_int(row, "createdAt").filter(|value| *value >= 0)?,
+        created_at: req_int(row, "createdAt").filter(|value| (0..=MAX_SAFE).contains(value))?,
     })
 }
 
@@ -886,10 +934,22 @@ fn purchase_of(row: &Value) -> Option<Option<PurchaseControls>> {
     }
 }
 
-fn opaque_of(row: &Value, key: &str) -> Option<Option<Value>> {
-    match row.get(key) {
+fn body_text(row: &Value, key: &str, max: usize) -> Option<String> {
+    let value = req_text(row, key)?;
+    let controls = value
+        .chars()
+        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'));
+    (!controls && value.chars().count() <= max).then_some(value)
+}
+
+fn support_threads_of(row: &Value) -> Option<Option<Value>> {
+    match row.get("supportThreads") {
         None | Some(Value::Null) => Some(None),
-        Some(value) => Some(Some(value.clone())),
+        Some(value @ Value::Array(rows)) if rows.len() <= 100 => rows
+            .iter()
+            .all(|thread| thread_of(thread).is_some())
+            .then(|| Some(value.clone())),
+        _ => None,
     }
 }
 
@@ -926,7 +986,8 @@ fn record_of(row: &Value) -> Option<PortalRecord> {
     };
     Some(PortalRecord {
         binding_id,
-        binding_version: req_int(row, "binding_version").filter(|value| *value >= 1)?,
+        binding_version: req_int(row, "binding_version")
+            .filter(|value| (1..=MAX_SAFE).contains(value))?,
         order_id,
         number,
         kind,
@@ -938,7 +999,7 @@ fn record_of(row: &Value) -> Option<PortalRecord> {
         actions,
         shared_files: shared_files_of(row, "sharedFiles")?,
         purchase: purchase_of(row)?,
-        support_threads: opaque_of(row, "supportThreads")?,
+        support_threads: support_threads_of(row)?,
     })
 }
 
@@ -978,7 +1039,11 @@ fn quick_access_of(data: &Value) -> Result<QuickAccess, PortalError> {
             let mut ids = Vec::with_capacity(rows.len());
             for row in rows {
                 let id = row.as_str().ok_or_else(malformed)?;
-                if id.is_empty() || id.encode_utf16().count() > 200 || !seen.insert(id.to_owned()) {
+                if id.is_empty()
+                    || id.encode_utf16().count() > 200
+                    || id.chars().any(char::is_control)
+                    || !seen.insert(id.to_owned())
+                {
                     return Err(malformed());
                 }
                 ids.push(id.to_owned());
@@ -1004,26 +1069,27 @@ fn scope_of(row: &Value) -> Option<BindingScope> {
         company_id,
         branch_id: opt_text(row, "branch_id")?,
         department_id: opt_text(row, "department_id")?,
-        version: req_int(row, "version").filter(|value| *value >= 0)?,
+        version: req_int(row, "version").filter(|value| (0..=MAX_SAFE).contains(value))?,
     })
 }
 
 fn thread_response_of(row: &Value) -> Option<ThreadResponse> {
     let id = req_text(row, "id")?;
-    if id.is_empty() {
+    if !valid_id(&id) {
         return None;
     }
     Some(ThreadResponse {
         id,
-        version: req_int(row, "version").filter(|value| *value >= 0)?,
-        message: req_text(row, "message")?,
-        published_at: req_int(row, "publishedAt").filter(|value| *value >= 0)?,
+        version: req_int(row, "version").filter(|value| (0..=MAX_SAFE).contains(value))?,
+        message: body_text(row, "message", 4000)?,
+        published_at: req_int(row, "publishedAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))?,
     })
 }
 
 fn thread_of(row: &Value) -> Option<Thread> {
     let request_id = req_text(row, "requestId")?;
-    if request_id.is_empty() {
+    if !valid_id(&request_id) {
         return None;
     }
     let response = match row.get("response") {
@@ -1033,18 +1099,19 @@ fn thread_of(row: &Value) -> Option<Thread> {
     };
     let acknowledged_at = match opt_int(row, "acknowledgedAt")? {
         None => None,
-        Some(value) if value >= 0 => Some(value),
+        Some(value) if (0..=MAX_SAFE).contains(&value) => Some(value),
         _ => return None,
     };
     let closed_at = match opt_int(row, "closedAt")? {
         None => None,
-        Some(value) if value >= 0 => Some(value),
+        Some(value) if (0..=MAX_SAFE).contains(&value) => Some(value),
         _ => return None,
     };
     Some(Thread {
         request_id,
-        requested_at: req_int(row, "requestedAt").filter(|value| *value >= 0)?,
-        note: req_text(row, "note")?,
+        requested_at: req_int(row, "requestedAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))?,
+        note: body_text(row, "note", 4000)?,
         response,
         acknowledged_at,
         closed_at,
@@ -1053,14 +1120,15 @@ fn thread_of(row: &Value) -> Option<Thread> {
 
 fn ticket_response_of(row: &Value) -> Option<TicketResponse> {
     let id = req_text(row, "id")?;
-    if id.is_empty() {
+    if !valid_id(&id) {
         return None;
     }
     Some(TicketResponse {
         id,
-        version: req_int(row, "version").filter(|value| *value >= 0)?,
-        message: req_text(row, "message")?,
-        published_at: req_int(row, "publishedAt").filter(|value| *value >= 0)?,
+        version: req_int(row, "version").filter(|value| (0..=MAX_SAFE).contains(value))?,
+        message: body_text(row, "message", 4000)?,
+        published_at: req_int(row, "publishedAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))?,
     })
 }
 
@@ -1068,9 +1136,13 @@ fn ticket_of(row: &Value) -> Option<TicketItem> {
     let id = req_text(row, "id")?;
     let ticket_id = req_text(row, "ticketId")?;
     let subject = req_text(row, "subject")?;
-    let summary = req_text(row, "summary")?;
+    let summary = body_text(row, "summary", 4000)?;
     let customer_name = req_text(row, "customerName")?;
-    if !valid_id(&id) || !valid_id(&ticket_id) || subject.is_empty() || customer_name.is_empty() {
+    if !valid_id(&id)
+        || !valid_id(&ticket_id)
+        || !bounded(&subject, 300)
+        || !bounded(&customer_name, 300)
+    {
         return None;
     }
     let response = match row.get("response") {
@@ -1080,7 +1152,7 @@ fn ticket_of(row: &Value) -> Option<TicketItem> {
     };
     let acknowledged_at = match opt_int(row, "acknowledgedAt")? {
         None => None,
-        Some(value) if value >= 0 => Some(value),
+        Some(value) if (0..=MAX_SAFE).contains(&value) => Some(value),
         _ => return None,
     };
     Some(TicketItem {
@@ -1089,8 +1161,9 @@ fn ticket_of(row: &Value) -> Option<TicketItem> {
         subject,
         summary,
         customer_name,
-        version: req_int(row, "version").filter(|value| *value >= 1)?,
-        expires_at: req_int(row, "expiresAt").filter(|value| *value >= 0)?,
+        version: req_int(row, "version").filter(|value| (1..=MAX_SAFE).contains(value))?,
+        expires_at: req_int(row, "expiresAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))?,
         response,
         acknowledged_at,
         shared_files: shared_files_of(row, "sharedFiles")?,
@@ -1100,12 +1173,13 @@ fn ticket_of(row: &Value) -> Option<TicketItem> {
 fn ticket_projection_of(data: &Value) -> Result<TicketProjection, PortalError> {
     let malformed = || PortalError::Unavailable("malformed ticket projection row".into());
     let context_key = req_text(data, "contextKey")
-        .filter(|value| !value.is_empty())
+        .filter(|value| bounded(value, 200))
         .ok_or_else(malformed)?;
     let schema_available = req_bool(data, "schemaAvailable").ok_or_else(malformed)?;
     let rows = data
         .get("items")
         .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 100)
         .ok_or_else(malformed)?;
     let mut seen = std::collections::BTreeSet::new();
     let mut items = Vec::with_capacity(rows.len());
@@ -1408,12 +1482,109 @@ fn support_ack_of(
 }
 
 fn enroll_token(token: &str) -> Result<(), PortalError> {
-    if token.is_empty() || token.chars().count() > 2048 {
+    if token.is_empty()
+        || token.chars().count() > 2048
+        || token.chars().any(char::is_control)
+    {
         return Err(PortalError::Invalid(
             "Open the complete invitation link from your email.".into(),
         ));
     }
     Ok(())
+}
+
+fn signup_reply(body: &str) -> Result<(), PortalError> {
+    let malformed = || PortalError::Unavailable("malformed enrollment reply".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    if root.get("token") != Some(&Value::Null) {
+        return Err(malformed());
+    }
+    let user = root.get("user").and_then(Value::as_object).ok_or_else(malformed)?;
+    let id = user
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(malformed)?;
+    if !valid_id(id) {
+        return Err(malformed());
+    }
+    if let Some(name) = user.get("name") {
+        let name = name.as_str().ok_or_else(malformed)?;
+        if !bounded(name, 100) {
+            return Err(malformed());
+        }
+    }
+    if let Some(email) = user.get("email") {
+        let email = email.as_str().ok_or_else(malformed)?;
+        let parts: Vec<&str> = email.split('@').collect();
+        if email.chars().count() > 254
+            || parts.len() != 2
+            || parts.iter().any(|part| part.is_empty())
+            || email.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        {
+            return Err(malformed());
+        }
+    }
+    if let Some(verified) = user.get("emailVerified") {
+        if verified.as_bool().is_none() {
+            return Err(malformed());
+        }
+    }
+    if let Some(image) = user.get("image") {
+        match image {
+            Value::Null => {}
+            Value::String(text)
+                if !text.is_empty()
+                    && text.chars().count() <= 1024
+                    && !text.chars().any(char::is_control) => {}
+            _ => return Err(malformed()),
+        }
+    }
+    for key in ["createdAt", "updatedAt"] {
+        if let Some(stamp) = user.get(key) {
+            let stamp = stamp.as_str().ok_or_else(malformed)?;
+            if !bounded(stamp, 64) {
+                return Err(malformed());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn accept_reply(data: &Value) -> Result<String, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed enrollment reply".into());
+    let binding_id = req_text(data, "bindingId").ok_or_else(malformed)?;
+    let slug = req_text(data, "holdingSlug").ok_or_else(malformed)?;
+    if !valid_id(&binding_id)
+        || !bounded(&slug, 100)
+        || slug.contains(['/', '\\'])
+        || data.get("accepted").and_then(Value::as_bool) != Some(true)
+    {
+        return Err(malformed());
+    }
+    let url = req_text(data, "portalUrl").ok_or_else(malformed)?;
+    if url.is_empty()
+        || url.chars().count() > 1024
+        || url.contains('\\')
+        || url.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(malformed());
+    }
+    let path = format!("/customer-portal/{}", escape(&slug));
+    if url == path {
+        return Ok(url);
+    }
+    let valid_absolute = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(authority, tail)| {
+            !authority.is_empty()
+                && !authority.contains('@')
+                && format!("/{tail}") == path
+        });
+    if valid_absolute {
+        return Ok(url);
+    }
+    Err(malformed())
 }
 
 impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
@@ -1456,11 +1627,18 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
             let rows = data
                 .as_array()
                 .ok_or_else(|| PortalError::Unavailable("malformed support thread row".into()))?;
+            let mut seen = std::collections::BTreeSet::new();
             let mut threads = Vec::with_capacity(rows.len());
             for row in rows {
-                threads.push(thread_of(row).ok_or_else(|| {
+                let thread = thread_of(row).ok_or_else(|| {
                     PortalError::Unavailable("malformed support thread row".into())
-                })?);
+                })?;
+                if !seen.insert(thread.request_id.clone()) {
+                    return Err(PortalError::Unavailable(
+                        "malformed support thread row".into(),
+                    ));
+                }
+                threads.push(thread);
             }
             Ok(Some(threads))
         })
@@ -1640,7 +1818,11 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
                 }
                 let mut seen = std::collections::BTreeSet::new();
                 for id in ids {
-                    if id.is_empty() || id.encode_utf16().count() > 200 || !seen.insert(id.clone()) {
+                    if id.is_empty()
+                        || id.encode_utf16().count() > 200
+                        || id.chars().any(char::is_control)
+                        || !seen.insert(id.clone())
+                    {
                         return Err(PortalError::Invalid("Choose up to six shortcuts.".into()));
                     }
                 }
@@ -1658,16 +1840,21 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
         })
     }
 
-    fn enroll_signup<'a>(
+    fn enroll_signup_with_key<'a>(
         &'a self,
         token: &'a str,
         name: &'a str,
         password: &'a str,
+        key: &'a str,
     ) -> Fut<'a, ()> {
         Box::pin(async move {
             enroll_token(token)?;
+            key_ok(key)?;
             let name = name.trim();
-            if name.is_empty() || name.chars().count() > 100 {
+            if name.is_empty()
+                || name.chars().count() > 100
+                || name.chars().any(char::is_control)
+            {
                 return Err(PortalError::Invalid("Enter your name (up to 100 characters).".into()));
             }
             if !(12..=200).contains(&password.chars().count()) {
@@ -1681,36 +1868,18 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
                 "name": name,
                 "password": password,
             });
-            let reply = self.post(
-                &self.enroll_url(),
-                &body.to_string(),
-                &[("content-type".to_owned(), "application/json".to_owned())],
-            )?;
-            let root: Value = serde_json::from_str(&reply.body)
-                .map_err(|error| PortalError::Unavailable(error.to_string()))?;
-            if root.get("user").is_some_and(Value::is_object) {
-                Ok(())
-            } else {
-                Err(PortalError::Unavailable("malformed enrollment reply".into()))
-            }
+            let reply = self.post(&self.enroll_url(), &body.to_string(), &command_headers(key))?;
+            signup_reply(&reply.body)
         })
     }
 
-    fn enroll_accept<'a>(&'a self, token: &'a str) -> Fut<'a, String> {
+    fn enroll_accept_with_key<'a>(&'a self, token: &'a str, key: &'a str) -> Fut<'a, String> {
         Box::pin(async move {
             enroll_token(token)?;
+            key_ok(key)?;
             let body = serde_json::json!({"action": "accept", "token": token});
-            let reply = self.post(
-                &self.enroll_url(),
-                &body.to_string(),
-                &[("content-type".to_owned(), "application/json".to_owned())],
-            )?;
-            let data = data_of(&reply.body)?;
-            let url = req_text(&data, "portalUrl")
-                .filter(|value| !value.is_empty() && value.chars().count() <= 2048)
-                .filter(|value| value.starts_with('/') || value.starts_with("https://"))
-                .ok_or_else(|| PortalError::Unavailable("malformed enrollment reply".into()))?;
-            Ok(url)
+            let reply = self.post(&self.enroll_url(), &body.to_string(), &command_headers(key))?;
+            accept_reply(&data_of(&reply.body)?)
         })
     }
 
