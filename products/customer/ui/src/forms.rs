@@ -346,7 +346,7 @@ fn parse_presentation(body: &str, want_id: &str) -> Result<PublicPresentation, P
     let version = data
         .get("version")
         .and_then(Value::as_i64)
-        .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))
+        .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
         .ok_or_else(bad)?;
     if data.get("consentRequired").and_then(Value::as_bool) != Some(true) {
         return Err(PublicFormError::NotFound("Form not found.".into()));
@@ -433,23 +433,20 @@ impl<T: Transport + Send + Sync> PublicFormPort for HttpPublicFormPort<T> {
                 "Use a valid Idempotency-Key for this action.".into(),
             ));
         }
-        if !(0..=MAX_SAFE_VERSION).contains(&form_version) {
+        if !(1..=MAX_SAFE_VERSION).contains(&form_version) {
             return Err(PublicFormError::Invalid(
                 "Reload the approved form before submitting your request.".into(),
             ));
         }
         let submission = submission.normalized()?;
         let mut body = json!({
-            "versioned": form_version >= 1,
+            "formVersion": form_version,
             "contactName": submission.contact_name,
             "contactDetail": submission.contact_detail,
             "brief": submission.brief,
             "consentAccepted": true,
             "source": submission.source,
         });
-        if form_version >= 1 {
-            body["formVersion"] = json!(form_version);
-        }
         if let Some(campaign_id) = &submission.campaign_id {
             body["campaignId"] = json!(campaign_id);
         }
@@ -1035,8 +1032,8 @@ mod tests {
         assert!(calls[0].1.ends_with("/api/public/marketing/acme/form-1"));
         let body: Value = serde_json::from_str(&calls[0].3).unwrap();
         let object = body.as_object().unwrap();
-        assert_eq!(object.len(), 8);
-        assert_eq!(body["versioned"], true);
+        assert_eq!(object.len(), 7);
+        assert!(body.get("versioned").is_none());
         assert_eq!(body["formVersion"], 2);
         assert_eq!(body["contactName"], "Ada Lovelace");
         assert_eq!(body["consentAccepted"], true);
@@ -1058,24 +1055,22 @@ mod tests {
     }
 
     #[test]
-    fn submit_version_zero_omits_form_version() {
+    fn submit_version_zero_is_rejected_without_call() {
         let script = Script::default();
         script.push(201, r#"{"data":{"id":"cand-2","status":"pending"}}"#);
         let port = HttpPublicFormPort::new(script);
         let mut draft = submission();
         draft.campaign_id = None;
-        port.submit(
-            &config(),
-            0,
-            &draft,
-            "pubform-0123456789abcdef0123456789abcdef",
-        )
-        .unwrap();
-        let calls = port.transport.calls();
-        let body: Value = serde_json::from_str(&calls[0].3).unwrap();
-        assert_eq!(body["versioned"], false);
-        assert!(body.get("formVersion").is_none());
-        assert!(body.get("campaignId").is_none());
+        assert!(matches!(
+            port.submit(
+                &config(),
+                0,
+                &draft,
+                "pubform-0123456789abcdef0123456789abcdef",
+            ),
+            Err(PublicFormError::Invalid(_))
+        ));
+        assert!(port.transport.calls().is_empty());
     }
 
     #[test]

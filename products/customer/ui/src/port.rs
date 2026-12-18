@@ -7,6 +7,12 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_client::wire::{cursor_suffix, error_message, escape, valid_command_key};
 use serde_json::Value;
 
+use crate::access::{
+    AccessChangeInput, AccessDetail, AccessReceipt, AccessRequestInput, AccessWorkspace,
+    InvitationReceipt, InviteInput, access_action_status, access_change_body, access_detail_of,
+    access_receipt_of, access_request_body, access_workspace_of, bad_access_receipt,
+    invitation_receipt_of, invite_body,
+};
 use crate::attachments::{AttachmentPort, BytesTransport, HttpAttachmentPort};
 use crate::booking::{BookingPort, HttpBookingPort};
 use crate::duplicates::{
@@ -15,6 +21,11 @@ use crate::duplicates::{
     dup_workspace_of,
 };
 use crate::forms::{HttpPublicFormPort, PublicFormPort};
+use crate::identity::{
+    IdChangeInput, IdDetail, IdReceipt, IdRequestInput, IdWorkspace, bad_receipt_id,
+    id_action_status, id_change_body, id_detail_of, id_receipt_of, id_request_body,
+    id_workspace_of,
+};
 use crate::legal_portal::{HttpLegalPortalPort, LegalPortalPort};
 use crate::notes::{
     NoteChangeInput, NoteCreateInput, NoteResult, NotesView, change_note_body, create_note_body,
@@ -22,6 +33,9 @@ use crate::notes::{
 };
 use crate::portal_enroll::{HttpPortalEnrollPort, PortalEnrollPort};
 use crate::quick_access::{QuickAccess, bad_quick, quick_access_of, save_body};
+use crate::support_threads::{
+    SupportThread, ThreadAckInput, ThreadAckOutcome, ack_thread_body, thread_ack_of, threads_of,
+};
 use crate::tickets::{HttpTicketPort, TicketPort};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,6 +229,26 @@ pub trait CustomerPort: Send + Sync {
             }
         })
     }
+    fn list_support_threads<'a>(&'a self, doc: &'a Doc) -> Fut<'a, Vec<SupportThread>> {
+        let _ = doc;
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Support threads are not available for this document.".into(),
+            ))
+        })
+    }
+    fn acknowledge_support_thread<'a>(
+        &'a self,
+        input: &'a ThreadAckInput,
+        key: &'a str,
+    ) -> Fut<'a, ThreadAckOutcome> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Support threads are not available for this document.".into(),
+            ))
+        })
+    }
     fn list_organizations<'a>(&'a self) -> Fut<'a, OrgList> {
         Box::pin(async move {
             Err(CustomerError::Invalid(
@@ -322,6 +356,96 @@ pub trait CustomerPort: Send + Sync {
         Box::pin(async move {
             Err(CustomerError::Invalid(
                 "Customer duplicate reviews are not available for this account.".into(),
+            ))
+        })
+    }
+    fn list_identity<'a>(&'a self) -> Fut<'a, IdWorkspace> {
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer identity reviews are not available for this account.".into(),
+            ))
+        })
+    }
+    fn get_identity<'a>(&'a self, change_id: &'a str) -> Fut<'a, Option<IdDetail>> {
+        let _ = change_id;
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer identity reviews are not available for this account.".into(),
+            ))
+        })
+    }
+    fn request_identity<'a>(
+        &'a self,
+        input: &'a IdRequestInput,
+        key: &'a str,
+    ) -> Fut<'a, IdReceipt> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer identity reviews are not available for this account.".into(),
+            ))
+        })
+    }
+    fn change_identity<'a>(
+        &'a self,
+        input: &'a IdChangeInput,
+        key: &'a str,
+    ) -> Fut<'a, IdReceipt> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer identity reviews are not available for this account.".into(),
+            ))
+        })
+    }
+    fn list_access<'a>(&'a self) -> Fut<'a, AccessWorkspace> {
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer access reviews are not available for this account.".into(),
+            ))
+        })
+    }
+    fn get_access<'a>(&'a self, binding_id: &'a str) -> Fut<'a, Option<AccessDetail>> {
+        let _ = binding_id;
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer access reviews are not available for this account.".into(),
+            ))
+        })
+    }
+    fn request_access<'a>(
+        &'a self,
+        input: &'a AccessRequestInput,
+        key: &'a str,
+    ) -> Fut<'a, AccessReceipt> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer access reviews are not available for this account.".into(),
+            ))
+        })
+    }
+    fn change_access<'a>(
+        &'a self,
+        input: &'a AccessChangeInput,
+        key: &'a str,
+    ) -> Fut<'a, AccessReceipt> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer access reviews are not available for this account.".into(),
+            ))
+        })
+    }
+    fn issue_invitation<'a>(
+        &'a self,
+        input: &'a InviteInput,
+        key: &'a str,
+    ) -> Fut<'a, InvitationReceipt> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer access reviews are not available for this account.".into(),
             ))
         })
     }
@@ -549,6 +673,15 @@ impl<T: Transport> HttpCustomerPort<T> {
         )
     }
 
+    fn portals_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/portals/{}{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
     fn booking_origin(&self) -> Option<String> {
         let mut origins: Vec<String> = Vec::new();
         for (name, value) in &self.headers {
@@ -614,6 +747,11 @@ impl<T: Transport> HttpCustomerPort<T> {
 
     fn get_portal(&self, suffix: &str) -> Result<TransportResponse, CustomerError> {
         let url = self.portal_url(suffix);
+        self.get_url(&url, true)
+    }
+
+    fn get_portals(&self, suffix: &str) -> Result<TransportResponse, CustomerError> {
+        let url = self.portals_url(suffix);
         self.get_url(&url, true)
     }
 
@@ -685,7 +823,7 @@ impl<T: Transport> HttpCustomerPort<T> {
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
-        Err(map_command_status(reply.status, &reply.body))
+        Err(map_status(reply.status, &reply.body))
     }
 
     fn post_portal_command(
@@ -705,7 +843,27 @@ impl<T: Transport> HttpCustomerPort<T> {
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
-        Err(map_command_status(reply.status, &reply.body))
+        Err(map_status(reply.status, &reply.body))
+    }
+
+    fn post_portals_command(
+        &self,
+        suffix: &str,
+        key: &str,
+        body: &str,
+    ) -> Result<TransportResponse, CustomerError> {
+        if self.slug.is_empty() {
+            return Err(CustomerError::Invalid("holding slug is required".into()));
+        }
+        let headers = command_headers(self.send_headers(), key);
+        let reply = self
+            .transport
+            .post(&self.portals_url(suffix), &headers, body)
+            .map_err(CustomerError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
     }
 
     fn request_support_with(
@@ -778,17 +936,7 @@ pub fn stale_org_error() -> CustomerError {
     )
 }
 
-fn map_status(status: u16, body: &str) -> CustomerError {
-    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
-    match status {
-        401 | 403 => CustomerError::Unauthorized,
-        404 => CustomerError::NotFound,
-        400 | 422 => CustomerError::Invalid(message),
-        _ => CustomerError::Unavailable(message),
-    }
-}
-
-pub(crate) fn map_command_status(status: u16, body: &str) -> CustomerError {
+pub(crate) fn map_status(status: u16, body: &str) -> CustomerError {
     let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
     match status {
         401 | 403 => CustomerError::Unauthorized,
@@ -1023,48 +1171,88 @@ fn text_of(row: &Value, keys: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn num_of(row: &Value, keys: &[&str]) -> i64 {
+const MAX_SAFE: i64 = 9_007_199_254_740_991;
+const MAX_PAGE_ROWS: usize = 1000;
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= 200
+        && !value.chars().any(char::is_control)
+}
+
+fn bounded_text(value: &str, min: usize, max: usize) -> bool {
+    let count = value.chars().count();
+    (min..=max).contains(&count) && !value.chars().any(char::is_control)
+}
+
+fn req_text(row: &Value, keys: &[&str]) -> Option<String> {
     keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_i64))
-        .unwrap_or(0)
+        .find_map(|key| row.get(*key))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn req_int(row: &Value, keys: &[&str]) -> Option<i64> {
+    keys.iter()
+        .find_map(|key| row.get(*key))
+        .and_then(Value::as_i64)
 }
 
 fn customer_of(row: &Value) -> Option<Customer> {
-    let id = row.get("id")?.as_str()?.to_owned();
-    Some(Customer {
-        id,
-        name: text_of(row, &["name"]),
-        code: text_of(row, &["code"]),
-    })
+    let customer = Customer {
+        id: req_text(row, &["id"])?,
+        name: req_text(row, &["name"])?,
+        code: req_text(row, &["code"])?,
+    };
+    (valid_id(&customer.id)
+        && bounded_text(&customer.name, 1, 300)
+        && bounded_text(&customer.code, 0, 200))
+        .then_some(customer)
 }
 
 fn item_of(row: &Value) -> Option<TimelineItem> {
-    let id = row.get("id")?.as_str()?.to_owned();
-    Some(TimelineItem {
-        id,
-        source_id: text_of(row, &["source_id", "sourceId"]),
-        source_type: text_of(row, &["source_type", "sourceType"]),
-        title: text_of(row, &["title"]),
-        status: text_of(row, &["status"]),
-        version: num_of(row, &["version"]),
-        at: num_of(row, &["at"]),
-        href: text_of(row, &["href"]),
-    })
+    let item = TimelineItem {
+        id: req_text(row, &["id"])?,
+        source_id: req_text(row, &["source_id", "sourceId"])?,
+        source_type: req_text(row, &["source_type", "sourceType"])?,
+        title: req_text(row, &["title"])?,
+        status: req_text(row, &["status"])?,
+        version: req_int(row, &["version"])?,
+        at: req_int(row, &["at"])?,
+        href: req_text(row, &["href"])?,
+    };
+    (valid_id(&item.id)
+        && bounded_text(&item.source_id, 1, 200)
+        && bounded_text(&item.source_type, 1, 64)
+        && bounded_text(&item.title, 1, 500)
+        && bounded_text(&item.status, 1, 64)
+        && (1..=MAX_SAFE).contains(&item.version)
+        && (0..=MAX_SAFE).contains(&item.at)
+        && bounded_text(&item.href, 0, 1024)
+        && !item.href.chars().any(char::is_whitespace))
+        .then_some(item)
 }
 
 fn actions_of(row: &Value) -> Option<Vec<String>> {
     match row.get("actions") {
         None | Some(Value::Null) => Some(Vec::new()),
         Some(Value::Array(entries)) => {
+            if entries.len() > 100 {
+                return None;
+            }
             let mut actions = Vec::new();
             for entry in entries {
-                if let Some(action) = entry.as_str() {
-                    actions.push(action.to_owned());
+                let action = if let Some(action) = entry.as_str() {
+                    action.to_owned()
                 } else if let Some(action) = entry.get("action").and_then(Value::as_str) {
-                    actions.push(action.to_owned());
+                    action.to_owned()
                 } else {
                     return None;
+                };
+                if !bounded_text(&action, 1, 200) || actions.contains(&action) {
+                    return None;
                 }
+                actions.push(action);
             }
             Some(actions)
         }
@@ -1073,67 +1261,104 @@ fn actions_of(row: &Value) -> Option<Vec<String>> {
 }
 
 fn doc_of(row: &Value) -> Option<Doc> {
-    let id = text_of(row, &["binding_id", "bindingId", "id"]);
-    if id.is_empty() {
+    let id = req_text(row, &["binding_id", "bindingId", "id"])?;
+    if !valid_id(&id) {
         return None;
     }
-    let shared_files = row
-        .get("shared_files")
-        .or_else(|| row.get("sharedFiles"))
-        .and_then(Value::as_array)
-        .map(Vec::len)
-        .unwrap_or(0);
-    Some(Doc {
+    let shared_files = match row.get("shared_files").or_else(|| row.get("sharedFiles")) {
+        None | Some(Value::Null) => 0,
+        Some(Value::Array(files)) => {
+            if files.len() > 1000 {
+                return None;
+            }
+            files.len()
+        }
+        Some(_) => return None,
+    };
+    let order_id = match row.get("order_id").or_else(|| row.get("orderId")) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(_) => return None,
+    };
+    let doc = Doc {
         id,
-        number: text_of(row, &["number"]),
-        kind: text_of(row, &["kind"]),
-        state: text_of(row, &["state", "status"]),
-        due_date: text_of(row, &["due_date", "dueDate"]),
-        currency: text_of(row, &["currency"]),
+        number: req_text(row, &["number"])?,
+        kind: req_text(row, &["kind"])?,
+        state: req_text(row, &["state", "status"])?,
+        due_date: req_text(row, &["due_date", "dueDate"])?,
+        currency: req_text(row, &["currency"])?,
         shared_files,
-        binding_version: num_of(row, &["binding_version", "bindingVersion"]),
-        order_id: text_of(row, &["order_id", "orderId"]),
+        binding_version: req_int(row, &["binding_version", "bindingVersion"])?,
+        order_id,
         actions: actions_of(row)?,
-    })
+    };
+    (bounded_text(&doc.number, 1, 200)
+        && bounded_text(&doc.kind, 1, 100)
+        && bounded_text(&doc.state, 1, 100)
+        && bounded_text(&doc.due_date, 0, 32)
+        && bounded_text(&doc.currency, 1, 16)
+        && (1..=MAX_SAFE).contains(&doc.binding_version)
+        && bounded_text(&doc.order_id, 0, 200))
+        .then_some(doc)
 }
 
 fn rows_of<'a>(data: &'a Value, message: &str) -> Result<Vec<&'a Value>, CustomerError> {
     data.get("items")
         .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= MAX_PAGE_ROWS)
         .map(|rows| rows.iter().collect())
         .ok_or_else(|| CustomerError::Unavailable(message.into()))
 }
 
-fn timeline_detail_of(data: &Value) -> Result<TimelineDetail, CustomerError> {
-    let bad = || CustomerError::Unavailable("invalid customer timeline".into());
-    let customer = data.get("customer").and_then(customer_of).ok_or_else(bad)?;
-    let mut items = Vec::new();
-    for row in rows_of(data, "invalid customer timeline")? {
-        items.push(item_of(row).ok_or_else(bad)?);
-    }
+fn page_cursor_of(data: &Value, bad: &dyn Fn() -> CustomerError) -> Result<(bool, Option<String>), CustomerError> {
     let has_more = data
         .get("hasMore")
         .and_then(Value::as_bool)
         .ok_or_else(bad)?;
     let next_cursor = match data.get("nextCursor") {
-        Some(Value::String(cursor)) => Some(cursor.clone()),
+        Some(Value::String(cursor)) if bounded_text(cursor, 1, 1024) => Some(cursor.clone()),
         Some(Value::Null) => None,
         _ => return Err(bad()),
     };
-    if has_more && next_cursor.is_none() {
+    if has_more != next_cursor.is_some() {
         return Err(bad());
     }
-    let mut coverage = Vec::new();
-    for entry in data
+    Ok((has_more, next_cursor))
+}
+
+fn timeline_detail_of(data: &Value, customer_id: &str) -> Result<TimelineDetail, CustomerError> {
+    let bad = || CustomerError::Unavailable("invalid customer timeline".into());
+    let customer = data
+        .get("customer")
+        .and_then(customer_of)
+        .filter(|parsed| parsed.id == customer_id)
+        .ok_or_else(bad)?;
+    let mut items = Vec::new();
+    for row in rows_of(data, "invalid customer timeline")? {
+        let item = item_of(row).ok_or_else(bad)?;
+        if items.iter().any(|seen: &TimelineItem| seen.id == item.id) {
+            return Err(bad());
+        }
+        items.push(item);
+    }
+    let (has_more, next_cursor) = page_cursor_of(data, &bad)?;
+    let coverage_rows = data
         .get("coverage")
         .and_then(Value::as_array)
-        .ok_or_else(bad)?
-    {
-        coverage.push(entry.as_str().ok_or_else(bad)?.to_owned());
+        .filter(|rows| rows.len() <= 100)
+        .ok_or_else(bad)?;
+    let mut coverage = Vec::new();
+    for entry in coverage_rows {
+        let text = entry.as_str().ok_or_else(bad)?;
+        if !bounded_text(text, 1, 200) || coverage.iter().any(|seen: &String| seen == text) {
+            return Err(bad());
+        }
+        coverage.push(text.to_owned());
     }
     let limitations = data
         .get("limitations")
         .and_then(Value::as_str)
+        .filter(|text| bounded_text(text, 0, 2000))
         .ok_or_else(bad)?
         .to_owned();
     Ok(TimelineDetail {
@@ -1178,15 +1403,14 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             let bad = || CustomerError::Unavailable("invalid customer directory".into());
             let mut items = Vec::new();
             for row in rows_of(&data, "invalid customer directory")? {
-                items.push(customer_of(row).ok_or_else(bad)?);
+                let customer = customer_of(row).ok_or_else(bad)?;
+                if items.iter().any(|seen: &Customer| seen.id == customer.id) {
+                    return Err(bad());
+                }
+                items.push(customer);
             }
-            Ok(CustomerPage {
-                items,
-                next_cursor: data
-                    .get("nextCursor")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            })
+            let (_, next_cursor) = page_cursor_of(&data, &bad)?;
+            Ok(CustomerPage { items, next_cursor })
         })
     }
 
@@ -1222,7 +1446,7 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(Some(timeline_detail_of(&data)?))
+            Ok(Some(timeline_detail_of(&data, id)?))
         })
     }
 
@@ -1525,7 +1749,13 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             let reply = self.post_command("/customer-notes", key, &body)?;
             self.check_generation(generation)?;
             let data = data_of(&reply.body)?;
-            note_result_of(&data)
+            let result = note_result_of(&data)?;
+            if result.version != 1 {
+                return Err(CustomerError::Unavailable(
+                    "invalid contact note result".into(),
+                ));
+            }
+            Ok(result)
         })
     }
 
@@ -1546,7 +1776,7 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             self.check_generation(generation)?;
             let data = data_of(&reply.body)?;
             let result = note_result_of(&data)?;
-            if result.id != input.id {
+            if result.id != input.id || result.version != input.expected_version + 1 {
                 return Err(CustomerError::Unavailable(
                     "invalid contact note result".into(),
                 ));
@@ -1640,6 +1870,200 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
         })
     }
 
+    fn list_identity<'a>(&'a self) -> Fut<'a, IdWorkspace> {
+        Box::pin(async move {
+            let generation = self.generation();
+            let reply = self.get("/customer-identity")?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            id_workspace_of(&data)
+        })
+    }
+
+    fn get_identity<'a>(&'a self, change_id: &'a str) -> Fut<'a, Option<IdDetail>> {
+        Box::pin(async move {
+            self.check(change_id, "identity review id is required")?;
+            let generation = self.generation();
+            let suffix = format!("/customer-identity?id={}", escape(change_id));
+            let reply = self.get_opt(&suffix)?;
+            self.check_generation(generation)?;
+            match reply {
+                None => Ok(None),
+                Some(reply) => {
+                    let data = data_of(&reply.body)?;
+                    Ok(Some(id_detail_of(&data, change_id)?))
+                }
+            }
+        })
+    }
+
+    fn request_identity<'a>(
+        &'a self,
+        input: &'a IdRequestInput,
+        key: &'a str,
+    ) -> Fut<'a, IdReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(CustomerError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = id_request_body(input)?;
+            let generation = self.generation();
+            let reply = self.post_command("/customer-identity", key, &body)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            let receipt = id_receipt_of(&data)?;
+            if receipt.status != "pending"
+                || receipt.version != 1
+                || receipt.id != format!("customer-identity-{key}")
+            {
+                return Err(bad_receipt_id());
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn change_identity<'a>(
+        &'a self,
+        input: &'a IdChangeInput,
+        key: &'a str,
+    ) -> Fut<'a, IdReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(CustomerError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = id_change_body(input)?;
+            let generation = self.generation();
+            let reply = self.post_command("/customer-identity", key, &body)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            let receipt = id_receipt_of(&data)?;
+            let status_ok = id_action_status(&input.action) == Some(receipt.status.as_str());
+            if receipt.id != input.id
+                || !status_ok
+                || receipt.version != input.expected_version + 1
+            {
+                return Err(bad_receipt_id());
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn list_access<'a>(&'a self) -> Fut<'a, AccessWorkspace> {
+        Box::pin(async move {
+            let generation = self.generation();
+            let reply = self.get("/customer-access")?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            access_workspace_of(&data)
+        })
+    }
+
+    fn get_access<'a>(&'a self, binding_id: &'a str) -> Fut<'a, Option<AccessDetail>> {
+        Box::pin(async move {
+            self.check(binding_id, "access review id is required")?;
+            let generation = self.generation();
+            let suffix = format!("/customer-access/{}/detail-history", escape(binding_id));
+            let reply = self.get_opt(&suffix)?;
+            self.check_generation(generation)?;
+            match reply {
+                None => Ok(None),
+                Some(reply) => {
+                    let data = data_of(&reply.body)?;
+                    Ok(Some(access_detail_of(&data, binding_id)?))
+                }
+            }
+        })
+    }
+
+    fn request_access<'a>(
+        &'a self,
+        input: &'a AccessRequestInput,
+        key: &'a str,
+    ) -> Fut<'a, AccessReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(CustomerError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = access_request_body(input)?;
+            let generation = self.generation();
+            let reply = self.post_command("/customer-access", key, &body)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            let receipt = access_receipt_of(&data)?;
+            if receipt.status != "pending"
+                || receipt.version != 1
+                || receipt.id != format!("customer-access-{key}")
+            {
+                return Err(bad_access_receipt());
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn change_access<'a>(
+        &'a self,
+        input: &'a AccessChangeInput,
+        key: &'a str,
+    ) -> Fut<'a, AccessReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(CustomerError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = access_change_body(input)?;
+            let generation = self.generation();
+            let suffix = format!("/customer-access/{}", escape(&input.binding_id));
+            let reply = self.post_command(&suffix, key, &body)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            let receipt = access_receipt_of(&data)?;
+            let status_ok = access_action_status(&input.action) == Some(receipt.status.as_str());
+            if receipt.id != input.binding_id
+                || !status_ok
+                || receipt.version != input.expected_version + 1
+            {
+                return Err(bad_access_receipt());
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn issue_invitation<'a>(
+        &'a self,
+        input: &'a InviteInput,
+        key: &'a str,
+    ) -> Fut<'a, InvitationReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(CustomerError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = invite_body(input)?;
+            let generation = self.generation();
+            let suffix = format!("/customer-access/{}/invitations", escape(&input.binding_id));
+            let reply = self.post_command(&suffix, key, &body)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            let receipt = invitation_receipt_of(&data)?;
+            if receipt.id != input.binding_id
+                || receipt.binding_id != input.binding_id
+                || receipt.state != "queued"
+                || receipt.version != input.expected_version
+            {
+                return Err(bad_access_receipt());
+            }
+            Ok(receipt)
+        })
+    }
+
     fn list_quick_access<'a>(&'a self) -> Fut<'a, QuickAccess> {
         Box::pin(async move {
             if self.slug.is_empty() {
@@ -1680,10 +2104,46 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             self.check_generation(generation)?;
             let data = data_of(&reply.body)?;
             let saved = quick_access_of(&data)?;
-            if saved.pinned_ids.as_slice() != pins {
+            if saved.pinned_ids.as_slice() != pins || saved.version <= expected_version {
                 return Err(bad_quick());
             }
             Ok(saved)
+        })
+    }
+
+    fn list_support_threads<'a>(&'a self, doc: &'a Doc) -> Fut<'a, Vec<SupportThread>> {
+        Box::pin(async move {
+            self.check(&doc.id, "portal document id is required")?;
+            let generation = self.generation();
+            let suffix = format!("/customer-access/support/threads/{}", escape(&doc.id));
+            let reply = self.get_portals(&suffix)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            threads_of(&data)
+        })
+    }
+
+    fn acknowledge_support_thread<'a>(
+        &'a self,
+        input: &'a ThreadAckInput,
+        key: &'a str,
+    ) -> Fut<'a, ThreadAckOutcome> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(CustomerError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = ack_thread_body(input)?;
+            let generation = self.generation();
+            let suffix = format!(
+                "/customer-access/support/{}/acknowledge",
+                escape(&input.request_id)
+            );
+            let reply = self.post_portals_command(&suffix, key, &body)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            thread_ack_of(&data, input)
         })
     }
 }

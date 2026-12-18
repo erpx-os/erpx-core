@@ -8,7 +8,7 @@ use erpx_client::{Context, Transport};
 use serde_json::Value;
 
 use crate::port::{
-    CustomerError, command_headers, data_of, map_command_status, scoped_headers, stale_org_error,
+    CustomerError, command_headers, data_of, map_status, scoped_headers, stale_org_error,
 };
 use crate::screens::{error_line, retryable};
 
@@ -212,7 +212,7 @@ impl<T: Transport + Send + Sync> TicketPort for HttpTicketPort<T> {
                 self.check_generation(generation)?;
                 return parse_projection(&reply.body);
             }
-            Err(map_command_status(reply.status, &reply.body))
+            Err(map_status(reply.status, &reply.body))
         })
     }
 
@@ -242,7 +242,7 @@ impl<T: Transport + Send + Sync> TicketPort for HttpTicketPort<T> {
                 self.check_generation(generation)?;
                 return parse_ack(&reply.body, ticket, key);
             }
-            Err(map_command_status(reply.status, &reply.body))
+            Err(map_status(reply.status, &reply.body))
         })
     }
 }

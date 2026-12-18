@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_client::Transport;
-use erpx_client::wire::{error_message, escape, valid_command_key};
+use erpx_client::wire::{escape, valid_command_key};
 use serde_json::Value;
 
 use crate::legal_portal::{enroll_host_of, enroll_origin_of};
-use crate::port::{CustomerError, Fut, command_headers, scoped_headers};
+use crate::port::{CustomerError, Fut, command_headers, map_status, scoped_headers};
 use crate::screens::{entropy_error, error_line, mint_key, retryable};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,7 +171,8 @@ impl<T: Transport> HttpPortalEnrollPort<T> {
         })
         .to_string();
         let reply = self.post_sync(&body, key, true)?;
-        accept_of(&reply)
+        let expected_origin = enroll_origin_of(&self.base).ok_or_else(bad_reply)?;
+        accept_of(&reply, &expected_origin)
     }
 }
 
@@ -239,18 +240,6 @@ pub fn accept_key() -> Option<String> {
 
 fn bad_reply() -> CustomerError {
     CustomerError::Unavailable("invalid enrollment reply".into())
-}
-
-fn map_status(status: u16, body: &str) -> CustomerError {
-    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
-    match status {
-        401 | 403 => CustomerError::Unauthorized,
-        404 => CustomerError::NotFound,
-        409 => CustomerError::Conflict(message),
-        429 => CustomerError::Conflict(message),
-        400 | 422 => CustomerError::Invalid(message),
-        _ => CustomerError::Unavailable(message),
-    }
 }
 
 fn exact_keys(row: &Value, want: &[&str]) -> bool {
@@ -349,10 +338,14 @@ fn signup_of(body: &str) -> Result<PortalSignup, CustomerError> {
     })
 }
 
-fn portal_url_of(value: &Value, slug: &str) -> Result<Option<String>, CustomerError> {
+fn portal_url_of(
+    value: &Value,
+    slug: &str,
+    expected_origin: &str,
+) -> Result<Option<String>, CustomerError> {
     match value {
         Value::String(url) => {
-            if portal_url_ok(url, slug) {
+            if portal_url_ok(url, slug, expected_origin) {
                 Ok(Some(url.clone()))
             } else {
                 Err(bad_reply())
@@ -362,7 +355,7 @@ fn portal_url_of(value: &Value, slug: &str) -> Result<Option<String>, CustomerEr
     }
 }
 
-fn portal_url_ok(url: &str, slug: &str) -> bool {
+fn portal_url_ok(url: &str, slug: &str, expected_origin: &str) -> bool {
     if url.is_empty()
         || url.chars().count() > 1024
         || url.contains('\\')
@@ -371,21 +364,10 @@ fn portal_url_ok(url: &str, slug: &str) -> bool {
         return false;
     }
     let path = format!("/customer-portal/{}", escape(slug));
-    if let Some(rest) = url.strip_prefix('/') {
-        return format!("/{rest}") == path;
-    }
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
-    let Some((authority, tail)) = rest.split_once('/') else {
-        return false;
-    };
-    !authority.is_empty()
-        && !authority.contains('@')
-        && format!("/{tail}") == path
+    url == path || url == format!("{expected_origin}{path}")
 }
 
-fn accept_of(body: &str) -> Result<PortalAccept, CustomerError> {
+fn accept_of(body: &str, expected_origin: &str) -> Result<PortalAccept, CustomerError> {
     let root = root_of(body)?;
     if !exact_keys(&root, &["data"]) {
         return Err(bad_reply());
@@ -401,7 +383,7 @@ fn accept_of(body: &str) -> Result<PortalAccept, CustomerError> {
         return Err(bad_reply());
     }
     let portal_url = if with_url {
-        portal_url_of(&data["portalUrl"], &holding_slug)?
+        portal_url_of(&data["portalUrl"], &holding_slug, expected_origin)?
     } else {
         None
     };

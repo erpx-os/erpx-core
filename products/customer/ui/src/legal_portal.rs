@@ -2,11 +2,11 @@ use std::sync::{Arc, Mutex};
 
 use dioxus::prelude::*;
 use erpx_client::Transport;
-use erpx_client::wire::{error_message, escape};
+use erpx_client::wire::{escape, valid_command_key};
 use serde_json::Value;
 
-use crate::port::{CustomerError, Fut, scoped_headers, stale_org_error};
-use crate::screens::{error_line, retryable};
+use crate::port::{CustomerError, Fut, command_headers, map_status, scoped_headers, stale_org_error};
+use crate::screens::{entropy_error, error_line, mint_key, retryable};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LegalShare {
@@ -72,6 +72,7 @@ pub trait LegalPortalPort: Send + Sync {
         token: &'a str,
         name: &'a str,
         password: &'a str,
+        key: &'a str,
     ) -> Fut<'a, EnrollOutcome>;
 }
 
@@ -270,8 +271,14 @@ impl<T: Transport> HttpLegalPortalPort<T> {
         token: &str,
         name: &str,
         password: &str,
+        key: &str,
     ) -> Result<EnrollOutcome, CustomerError> {
         self.check_base()?;
+        if !valid_command_key(key) {
+            return Err(CustomerError::Invalid(
+                "Use a valid Idempotency-Key for this action.".into(),
+            ));
+        }
         let name = name.trim();
         if !valid_enroll_inputs(token, name, password) {
             return Err(CustomerError::Invalid(
@@ -296,6 +303,9 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             if header_name.eq_ignore_ascii_case("content-type") {
                 continue;
             }
+            if header_name.eq_ignore_ascii_case("idempotency-key") {
+                continue;
+            }
             if header_name.eq_ignore_ascii_case("origin") {
                 if seen_origin {
                     continue;
@@ -304,7 +314,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             }
             headers.push((header_name, value));
         }
-        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let headers = command_headers(headers, key);
         let reply = self
             .transport
             .post(&self.enroll_url(), &headers, &body)
@@ -313,7 +323,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             let data = data_of(&reply.body)?;
             return enroll_outcome_of(&data);
         }
-        Err(map_command_status(reply.status, &reply.body))
+        Err(map_status(reply.status, &reply.body))
     }
 }
 
@@ -335,8 +345,9 @@ impl<T: Transport + Send + Sync> LegalPortalPort for HttpLegalPortalPort<T> {
         token: &'a str,
         name: &'a str,
         password: &'a str,
+        key: &'a str,
     ) -> Fut<'a, EnrollOutcome> {
-        Box::pin(async move { self.enroll_sync(token, name, password) })
+        Box::pin(async move { self.enroll_sync(token, name, password, key) })
     }
 }
 
@@ -493,28 +504,6 @@ fn bad_shares() -> CustomerError {
 
 fn bad_detail() -> CustomerError {
     CustomerError::Unavailable("invalid legal portal detail".into())
-}
-
-fn map_status(status: u16, body: &str) -> CustomerError {
-    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
-    match status {
-        401 | 403 => CustomerError::Unauthorized,
-        404 => CustomerError::NotFound,
-        400 | 422 => CustomerError::Invalid(message),
-        _ => CustomerError::Unavailable(message),
-    }
-}
-
-fn map_command_status(status: u16, body: &str) -> CustomerError {
-    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
-    match status {
-        401 | 403 => CustomerError::Unauthorized,
-        404 => CustomerError::NotFound,
-        409 => CustomerError::Conflict(message),
-        400 | 422 => CustomerError::Invalid(message),
-        429 => CustomerError::Conflict(message),
-        _ => CustomerError::Unavailable(message),
-    }
 }
 
 fn data_of(body: &str) -> Result<Value, CustomerError> {
@@ -953,6 +942,7 @@ pub struct EnrollIntent {
     pub token: String,
     pub name: String,
     pub password: String,
+    pub key: String,
 }
 
 impl std::fmt::Debug for EnrollIntent {
@@ -961,8 +951,13 @@ impl std::fmt::Debug for EnrollIntent {
             .field("token", &"***")
             .field("name", &self.name)
             .field("password", &"***")
+            .field("key", &"***")
             .finish()
     }
+}
+
+pub fn enroll_key() -> Option<String> {
+    mint_key("lenroll")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1001,6 +996,7 @@ pub fn LegalEnrollForm(port: Arc<dyn LegalPortalPort>, token: String) -> Element
     let mut name = use_signal(String::new);
     let mut password = use_signal(String::new);
     let mut intent = use_signal(|| None::<EnrollIntent>);
+    let mut local = use_signal(|| None::<CustomerError>);
     let first = port.clone();
     let submit = use_resource(move || {
         let p = first.clone();
@@ -1010,7 +1006,7 @@ pub fn LegalEnrollForm(port: Arc<dyn LegalPortalPort>, token: String) -> Element
                 None => Ok(None),
                 Some(current) => {
                     let outcome = p
-                        .enroll(&current.token, &current.name, &current.password)
+                        .enroll(&current.token, &current.name, &current.password, &current.key)
                         .await?;
                     Ok(Some(outcome))
                 }
@@ -1018,20 +1014,37 @@ pub fn LegalEnrollForm(port: Arc<dyn LegalPortalPort>, token: String) -> Element
         }
     });
     let got = submit.read();
-    let view = enroll_view_for(intent.read().as_ref(), got.as_ref());
+    let view = if intent.read().is_none() {
+        match local.read().as_ref() {
+            Some(error) => EnrollView::Failed(error.clone()),
+            None => enroll_view_for(intent.read().as_ref(), got.as_ref()),
+        }
+    } else {
+        enroll_view_for(intent.read().as_ref(), got.as_ref())
+    };
     let name_error = enroll_name_error(&name.read());
     let password_error = enroll_password_error(&password.read());
     let armed = !token.is_empty() && valid_enroll_inputs(&token, &name.read(), &password.read());
     let token_for_submit = token.clone();
     let submit_now = move |_: ()| {
-        let candidate = EnrollIntent {
-            token: token_for_submit.clone(),
-            name: name.read().trim().to_owned(),
-            password: password.read().clone(),
-        };
-        if valid_enroll_inputs(&candidate.token, &candidate.name, &candidate.password) {
-            intent.set(Some(candidate));
-            password.set(String::new());
+        let candidate_token = token_for_submit.clone();
+        let candidate_name = name.read().trim().to_owned();
+        let candidate_password = password.read().clone();
+        if !valid_enroll_inputs(&candidate_token, &candidate_name, &candidate_password) {
+            return;
+        }
+        match enroll_key() {
+            Some(key) => {
+                local.set(None);
+                intent.set(Some(EnrollIntent {
+                    token: candidate_token,
+                    name: candidate_name,
+                    password: candidate_password,
+                    key,
+                }));
+                password.set(String::new());
+            }
+            None => local.set(Some(entropy_error())),
         }
     };
     let on_submit = Callback::new(submit_now);
@@ -1152,10 +1165,12 @@ mod tests {
             token: "enroll-secret".into(),
             name: "Ada".into(),
             password: "password-secret".into(),
+            key: "key-secret".into(),
         };
         let rendered = format!("{intent:?}");
         assert!(!rendered.contains("enroll-secret"), "{rendered}");
         assert!(!rendered.contains("password-secret"), "{rendered}");
+        assert!(!rendered.contains("key-secret"), "{rendered}");
         assert_eq!(intent.token, "enroll-secret");
         assert_eq!(intent.password, "password-secret");
     }
@@ -1226,6 +1241,7 @@ mod tests {
             _token: &'a str,
             _name: &'a str,
             _password: &'a str,
+            _key: &'a str,
         ) -> Fut<'a, EnrollOutcome> {
             Box::pin(async move { Err(CustomerError::Unavailable("unused".to_owned())) })
         }
@@ -1411,7 +1427,7 @@ mod tests {
         )
         .unwrap();
         let outcome = port
-            .enroll_sync("invite-secret", "Ada", "password-password")
+            .enroll_sync("invite-secret", "Ada", "password-password", "lenroll-test-key-0001")
             .unwrap();
         assert!(outcome.enrolled);
         let calls = fake.calls.lock().unwrap().clone();
@@ -1443,6 +1459,12 @@ mod tests {
             .map(|(_, value)| value.as_str())
             .collect();
         assert_eq!(hosts, vec!["account-dev-erpx.jesadakorn.com"]);
+        let keys: Vec<&str> = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(keys, vec!["lenroll-test-key-0001"]);
     }
 
     #[test]
@@ -1458,7 +1480,7 @@ mod tests {
             ],
             fake.clone(),
         );
-        port.enroll_sync("invite-secret", "Ada", "password-password")
+        port.enroll_sync("invite-secret", "Ada", "password-password", "lenroll-test-key-0001")
             .unwrap();
         let headers = sent_headers(&fake);
         assert!(

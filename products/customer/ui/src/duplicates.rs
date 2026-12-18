@@ -126,17 +126,21 @@ impl DupRow {
 
 pub fn dup_allowed_actions(row: &DupRow) -> Vec<&'static str> {
     let mut out = Vec::new();
-    if row.can_review && row.status == "pending" {
+    if row.actor_eligible && row.can_review && row.status == "pending" {
         out.push("distinct");
         out.push("duplicate");
     }
-    if row.can_merge && row.status == "duplicate" && row.merge_target().is_some() {
+    if row.actor_eligible && row.can_merge && row.status == "duplicate" && row.merge_target().is_some() {
         out.push("merge");
     }
-    if row.can_reopen {
+    if row.actor_eligible && row.can_reopen {
         out.push("reopen");
     }
     out
+}
+
+pub fn dup_shows_tax_registration(row: &DupRow) -> bool {
+    row.can_review || row.can_reopen || row.can_merge || row.actor_eligible
 }
 
 pub fn dup_action_status(action: &str) -> Option<&'static str> {
@@ -378,6 +382,9 @@ fn row_of(row: &Value) -> Option<DupRow> {
         || (parsed.can_review && parsed.status != "pending")
         || (parsed.can_merge && parsed.status != "duplicate")
         || (parsed.can_reopen && (parsed.status == "pending" || parsed.status == "merged"))
+        || (parsed.can_review && !parsed.actor_eligible)
+        || (parsed.can_merge && !parsed.actor_eligible)
+        || (parsed.can_reopen && !parsed.actor_eligible)
     {
         return None;
     }
@@ -1125,12 +1132,16 @@ pub fn DupReview(
             rsx! {
                 div { class: "cus-ack",
                     p { class: "cus-note-meta", "{row.left_name} · {row.left_code} · {row.left_status}" }
-                    if let Some(tax) = &row.left_tax_registration {
-                        p { class: "cus-note-meta", "Tax registration {tax}" }
+                    if dup_shows_tax_registration(&row) {
+                        if let Some(tax) = &row.left_tax_registration {
+                            p { class: "cus-note-meta", "Tax registration {tax}" }
+                        }
                     }
                     p { class: "cus-note-meta", "{row.right_name} · {row.right_code} · {row.right_status}" }
-                    if let Some(tax) = &row.right_tax_registration {
-                        p { class: "cus-note-meta", "Tax registration {tax}" }
+                    if dup_shows_tax_registration(&row) {
+                        if let Some(tax) = &row.right_tax_registration {
+                            p { class: "cus-note-meta", "Tax registration {tax}" }
+                        }
                     }
                     p { class: "cus-note-body", "{row.evidence}" }
                     p { class: "cus-muted", "Status {row.status} · version {row.version} · requested by {row.created_by}" }

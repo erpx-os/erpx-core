@@ -2,9 +2,11 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
+use crate::access::CustomerAccessFor;
 use crate::attachments::EvidenceUploadForm;
 use crate::booking::{BookingPanel, BookingPort};
 use crate::forms::{PublicCustomerForm, PublicFormConfig, PublicFormPort};
+use crate::identity::CustomerIdentityFor;
 use crate::legal_portal::{
     LegalEnrollForm, LegalPortalHome, LegalPortalHomePreselected, LegalPortalPort,
 };
@@ -20,6 +22,7 @@ use crate::port::{
     OrgList, OrgSwitch, SupportEvidenceSet, TimelineDetail, TimelineItem, TimelinePage,
     stale_org_error,
 };
+use crate::support_threads::{SupportThreads, thread_visible};
 use crate::tickets::{TicketList, TicketPort};
 
 const CSS: &str = include_str!("customer.css");
@@ -203,7 +206,7 @@ pub fn safe_href(href: &str) -> Option<&str> {
 
 pub const ACK_ACTION: &str = "acknowledge_delivery";
 
-const ACK_STATES: [&str; 4] = ["confirmed", "converted", "partially_fulfilled", "fulfilled"];
+pub(crate) const ACK_STATES: [&str; 4] = ["confirmed", "converted", "partially_fulfilled", "fulfilled"];
 
 pub fn acknowledgeable(doc: &Doc) -> bool {
     !doc.id.is_empty()
@@ -1110,6 +1113,9 @@ fn doc_detail(
         }
         {ack_section(doc, ack, on_ack, on_retry, on_refresh)}
         {support_section(doc, support, support_note, on_support_note, on_support, on_retry_support, on_refresh, evidence, selected_sets, on_load_evidence, on_toggle_set)}
+        if thread_visible(doc) {
+            { SupportThreads(port.clone(), doc.clone()) }
+        }
         if supportable(doc) {
             { EvidenceUploadForm(port, doc.clone(), on_evidence_added) }
         }
@@ -2066,6 +2072,18 @@ pub fn CustomerRecord(
                 h2 { class: "cus-h2", "Contact notes" }
                 div { key: "notes-{id}-{stamp}",
                     { CustomerNotes(port.clone(), id.clone()) }
+                }
+            }
+            section { class: "cus-card", aria_label: "Identity changes",
+                h2 { class: "cus-h2", "Identity changes" }
+                div { key: "identity-{id}-{stamp}",
+                    { CustomerIdentityFor(port.clone(), id.clone()) }
+                }
+            }
+            section { class: "cus-card", aria_label: "Portal access",
+                h2 { class: "cus-h2", "Portal access" }
+                div { key: "access-{id}-{stamp}",
+                    { CustomerAccessFor(port.clone(), id.clone()) }
                 }
             }
         }

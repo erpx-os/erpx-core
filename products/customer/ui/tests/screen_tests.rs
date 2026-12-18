@@ -518,7 +518,7 @@ fn http_get_doc_picked_returns_row() {
 fn http_get_doc_missing_id_is_none() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"items":[{"binding_id":"b1","number":"INV-9","kind":"invoice","state":"shared","due_date":"2026-01-15","currency":"THB","sharedFiles":[]}]}}"#,
+        r#"{"data":{"items":[{"binding_id":"b1","binding_version":1,"order_id":"o1","number":"INV-9","kind":"invoice","state":"shared","due_date":"2026-01-15","currency":"THB","sharedFiles":[]}]}}"#,
     );
     let port = http(rec);
     assert_eq!(run(port.get_doc("gone")).expect("missing read"), None);
@@ -2209,8 +2209,13 @@ fn http_legal_enroll_posts_to_account_origin_without_credentials() {
         rec.clone(),
     )
     .expect("enroll port");
-    let outcome = run(port.enroll("invite-secret", "  Ada  ", "password-password"))
-        .expect("enrolled");
+    let outcome = run(port.enroll(
+        "invite-secret",
+        "  Ada  ",
+        "password-password",
+        "lenroll-test-key-0001",
+    ))
+    .expect("enrolled");
     assert!(outcome.enrolled);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
@@ -2231,7 +2236,10 @@ fn http_legal_enroll_posts_to_account_origin_without_credentials() {
     assert_eq!(header(&calls[0].2, "cookie"), None);
     assert_eq!(header(&calls[0].2, "authorization"), None);
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
-    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("lenroll-test-key-0001")
+    );
     assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
     assert_eq!(header_count(&calls[0].2, "origin"), 1);
     assert_eq!(
@@ -2254,25 +2262,45 @@ fn http_legal_enroll_local_validation_makes_no_call() {
         rec.clone(),
     );
     assert_eq!(
-        run(port.enroll("", "Ada", "password-password")),
+        run(port.enroll("", "Ada", "password-password", "lenroll-test-key-0001")),
         Err(invalid.clone())
     );
     assert_eq!(
-        run(port.enroll("invite-secret", "   ", "password-password")),
+        run(port.enroll(
+            "invite-secret",
+            "   ",
+            "password-password",
+            "lenroll-test-key-0001"
+        )),
         Err(invalid.clone())
     );
     assert_eq!(
-        run(port.enroll("invite-secret", "Ada", "short")),
+        run(port.enroll(
+            "invite-secret",
+            "Ada",
+            "short",
+            "lenroll-test-key-0001"
+        )),
         Err(invalid.clone())
     );
     assert_eq!(
-        run(port.enroll("invite-secret", &"a".repeat(101), "password-password")),
+        run(port.enroll(
+            "invite-secret",
+            &"a".repeat(101),
+            "password-password",
+            "lenroll-test-key-0001"
+        )),
         Err(invalid)
     );
     assert!(rec.calls().is_empty());
     let bare = HttpLegalPortalPort::new("", "acme", Vec::new(), rec.clone());
     assert_eq!(
-        run(bare.enroll("invite-secret", "Ada", "password-password")),
+        run(bare.enroll(
+            "invite-secret",
+            "Ada",
+            "password-password",
+            "lenroll-test-key-0001"
+        )),
         Err(CustomerError::Invalid("portal address is required".to_owned()))
     );
     assert!(rec.calls().is_empty());
@@ -2283,7 +2311,12 @@ fn http_legal_enroll_error_mapping_and_malformed_reply() {
     let enroll = |rec: Rec| {
         run(
             HttpLegalPortalPort::new("https://account.example.test", "acme", Vec::new(), rec)
-                .enroll("invite-secret", "Ada", "password-password"),
+                .enroll(
+                    "invite-secret",
+                    "Ada",
+                    "password-password",
+                    "lenroll-test-key-0001",
+                ),
         )
     };
     assert_eq!(
@@ -2298,7 +2331,7 @@ fn http_legal_enroll_error_mapping_and_malformed_reply() {
     );
     assert_eq!(
         enroll(Rec::new(429, &err_body("too many attempts"))),
-        Err(CustomerError::Conflict("too many attempts".to_owned()))
+        Err(CustomerError::Unavailable("too many attempts".to_owned()))
     );
     assert_eq!(
         enroll(Rec::new(401, &err_body("Sign in"))),
@@ -2662,7 +2695,6 @@ fn http_public_form_submit_sends_versioned_body_and_public_headers() {
     assert_eq!(
         sent(&calls[0]),
         serde_json::json!({
-            "versioned": true,
             "formVersion": 2,
             "contactName": "Ada Lovelace",
             "contactDetail": "ada@example.test",
@@ -2686,19 +2718,18 @@ fn http_public_form_submit_sends_versioned_body_and_public_headers() {
 }
 
 #[test]
-fn http_public_form_submit_version_zero_omits_version_fields() {
+fn http_public_form_submit_version_zero_is_rejected_without_call() {
     let rec = Rec::new(201, r#"{"data":{"id":"cand-2","status":"pending"}}"#);
     let port = HttpPublicFormPort::new(rec.clone());
     let mut draft = form_submission();
     draft.campaign_id = None;
-    let receipt = port
-        .submit(&form_config(), 0, &draft, FORM_KEY)
-        .expect("form receipt");
-    assert_eq!(receipt.id, "cand-2");
-    let body = sent(&rec.calls()[0]);
-    assert_eq!(body["versioned"], false);
-    assert_eq!(body.get("formVersion"), None);
-    assert_eq!(body.get("campaignId"), None);
+    assert_eq!(
+        port.submit(&form_config(), 0, &draft, FORM_KEY),
+        Err(PublicFormError::Invalid(
+            "Reload the approved form before submitting your request.".to_owned()
+        ))
+    );
+    assert!(rec.calls().is_empty());
 }
 
 #[test]
@@ -3023,7 +3054,7 @@ fn org_and_quick_views_follow_intent_results() {
 
 const ENROLL_KEY: &str = "penroll0123456789abcdef0123456789abcdef";
 const PORTAL_SIGNUP_REPLY: &str = r#"{"token":null,"user":{"id":"u1","name":"Ada","email":"ada@example.test","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}}"#;
-const PORTAL_ACCEPT_REPLY: &str = r#"{"data":{"bindingId":"bind-1","holdingSlug":"acme","accepted":true,"portalUrl":"https://portal.example.test/customer-portal/acme"}}"#;
+const PORTAL_ACCEPT_REPLY: &str = r#"{"data":{"bindingId":"bind-1","holdingSlug":"acme","accepted":true,"portalUrl":"https://account.example.test/customer-portal/acme"}}"#;
 
 fn portal_enroll(rec: Rec) -> HttpPortalEnrollPort<Rec> {
     HttpPortalEnrollPort::for_enroll(
@@ -3099,7 +3130,7 @@ fn http_portal_enroll_accept_keeps_cookie_and_parses_receipt() {
         PortalAccept {
             binding_id: "bind-1".to_owned(),
             holding_slug: "acme".to_owned(),
-            portal_url: Some("https://portal.example.test/customer-portal/acme".to_owned()),
+            portal_url: Some("https://account.example.test/customer-portal/acme".to_owned()),
         }
     );
     let calls = rec.calls();
@@ -3235,7 +3266,9 @@ fn http_portal_enroll_forbidden_and_error_mapping() {
     };
     assert_eq!(
         signup(Rec::new(429, &err_body("Too many attempts."))),
-        Err(CustomerError::Conflict("Too many attempts.".to_owned()))
+        Err(CustomerError::Unavailable(
+            "Too many attempts.".to_owned()
+        ))
     );
     assert_eq!(
         signup(Rec::new(

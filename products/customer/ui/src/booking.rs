@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use erpx_client::wire::{error_fields, escape, valid_command_key};
+use erpx_client::wire::{escape, valid_command_key};
 use erpx_client::{Transport, TransportResponse};
 use serde_json::Value;
 
-use crate::port::{CTX_HEADERS, CustomerError, Fut};
+use crate::port::{CTX_HEADERS, CustomerError, Fut, map_status};
 
 const CSS: &str = include_str!("customer.css");
 
@@ -214,8 +214,35 @@ pub fn checkout_url_ok(value: &str) -> bool {
     authority == "checkout.stripe.com"
 }
 
+const MAX_SAFE: i64 = 9_007_199_254_740_991;
+const MAX_GROUPS: usize = 200;
+const MAX_OFFERS: usize = 200;
+const MAX_LINES: usize = 200;
+const MAX_NIGHTS: usize = 365;
+const MAX_ROOMS: usize = 200;
+const MAX_CHILD_AGES: usize = 20;
+
 fn text_of<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field).and_then(Value::as_str)
+}
+
+fn present_text(value: &Value, field: &str, max: usize) -> Option<String> {
+    let text = text_of(value, field)?;
+    if text.is_empty() || text.len() > max || text.chars().any(char::is_control) {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+fn present_body(value: &Value, field: &str, max: usize) -> Option<String> {
+    let text = text_of(value, field)?;
+    let invalid = text
+        .chars()
+        .any(|ch| ch.is_control() && ch != '\n' && ch != '\t');
+    if text.len() > max || invalid {
+        return None;
+    }
+    Some(text.to_owned())
 }
 
 fn amount_value(raw: &Value) -> Option<i64> {
@@ -223,7 +250,7 @@ fn amount_value(raw: &Value) -> Option<i64> {
     if raw.as_f64().is_some_and(|number| number.fract() != 0.0) {
         return None;
     }
-    (amount >= 0).then_some(amount)
+    ((0..=MAX_SAFE).contains(&amount)).then_some(amount)
 }
 
 fn amount_of(value: &Value, field: &str) -> Option<i64> {
@@ -351,58 +378,87 @@ pub fn validate_guest(guest: &GuestInput) -> Result<GuestInput, CustomerError> {
 }
 
 pub fn hotel_of(value: &Value) -> Option<Hotel> {
-    let id = text_of(value, "id")?;
-    if id.is_empty() {
+    let id = present_text(value, "id", 200)?;
+    let room_rows = value.get("roomContent")?.as_array()?;
+    if room_rows.len() > MAX_ROOMS {
         return None;
     }
     let mut rooms = Vec::new();
-    for room in value.get("roomContent")?.as_array()? {
-        rooms.push(RoomContent {
-            type_id: text_of(room, "typeId")?.to_owned(),
-            description: text_of(room, "description")?.to_owned(),
-        });
+    for room in room_rows {
+        let room = RoomContent {
+            type_id: present_text(room, "typeId", 128)?,
+            description: present_body(room, "description", 10_000)?,
+        };
+        if rooms.iter().any(|seen: &RoomContent| seen.type_id == room.type_id) {
+            return None;
+        }
+        rooms.push(room);
     }
     Some(Hotel {
-        id: id.to_owned(),
-        name: text_of(value, "name")?.to_owned(),
-        description: text_of(value, "description")?.to_owned(),
-        address: text_of(value, "address")?.to_owned(),
-        contact_email: text_of(value, "contactEmail")?.to_owned(),
-        contact_phone: text_of(value, "contactPhone")?.to_owned(),
-        currency: text_of(value, "currency")?.to_owned(),
-        check_in: text_of(value, "checkIn")?.to_owned(),
-        check_out: text_of(value, "checkOut")?.to_owned(),
-        timezone: text_of(value, "timezone")?.to_owned(),
+        id,
+        name: present_text(value, "name", 500)?,
+        description: present_body(value, "description", 10_000)?,
+        address: present_text(value, "address", 1000)?,
+        contact_email: present_text(value, "contactEmail", 254)?,
+        contact_phone: present_text(value, "contactPhone", 80)?,
+        currency: present_text(value, "currency", 8)?,
+        check_in: present_text(value, "checkIn", 32)?,
+        check_out: present_text(value, "checkOut", 32)?,
+        timezone: present_text(value, "timezone", 100)?,
         rooms,
     })
 }
 
 fn quote_line_of(value: &Value) -> Option<QuoteLine> {
+    let night_rows = value.get("nights")?.as_array()?;
+    if night_rows.is_empty() || night_rows.len() > MAX_NIGHTS {
+        return None;
+    }
     let mut nights = Vec::new();
-    for night in value.get("nights")?.as_array()? {
-        nights.push(Night {
-            date: text_of(night, "date")?.to_owned(),
+    for night in night_rows {
+        let night = Night {
+            date: present_text(night, "date", 32)?,
             net: amount_of(night, "net")?,
             service: amount_of(night, "service")?,
             tax: amount_of(night, "tax")?,
             total: amount_of(night, "total")?,
-        });
+        };
+        if nights.iter().any(|seen: &Night| seen.date == night.date) {
+            return None;
+        }
+        nights.push(night);
+    }
+    let age_rows = value.get("childAges")?.as_array()?;
+    if age_rows.len() > MAX_CHILD_AGES {
+        return None;
     }
     let mut child_ages = Vec::new();
-    for age in value.get("childAges")?.as_array()? {
-        child_ages.push(amount_value(age)?);
+    for age in age_rows {
+        let age = amount_value(age)?;
+        if !(0..=17).contains(&age) {
+            return None;
+        }
+        child_ages.push(age);
+    }
+    let adults = amount_of(value, "adults")?;
+    if !(1..=50).contains(&adults) {
+        return None;
+    }
+    let quantity = amount_of(value, "quantity")?;
+    if !(1..=20).contains(&quantity) {
+        return None;
     }
     Some(QuoteLine {
-        type_id: text_of(value, "typeId")?.to_owned(),
-        rate_id: text_of(value, "rateId")?.to_owned(),
-        arrival: text_of(value, "arrival")?.to_owned(),
-        departure: text_of(value, "departure")?.to_owned(),
-        adults: amount_of(value, "adults")?,
+        type_id: present_text(value, "typeId", 128)?,
+        rate_id: present_text(value, "rateId", 128)?,
+        arrival: present_text(value, "arrival", 32)?,
+        departure: present_text(value, "departure", 32)?,
+        adults,
         child_ages,
-        quantity: amount_of(value, "quantity")?,
-        room_name: text_of(value, "roomName")?.to_owned(),
-        rate_name: text_of(value, "rateName")?.to_owned(),
-        inclusions: text_of(value, "inclusions")?.to_owned(),
+        quantity,
+        room_name: present_text(value, "roomName", 500)?,
+        rate_name: present_text(value, "rateName", 500)?,
+        inclusions: present_body(value, "inclusions", 10_000)?,
         total: amount_of(value, "total")?,
         due_now: amount_of(value, "dueNow")?,
         due_at_hotel: amount_of(value, "dueAtHotel")?,
@@ -411,20 +467,32 @@ fn quote_line_of(value: &Value) -> Option<QuoteLine> {
 }
 
 pub fn quote_of(value: &Value) -> Option<Quote> {
-    let mut lines = Vec::new();
-    for line in value.get("lines")?.as_array()? {
-        lines.push(quote_line_of(line)?);
-    }
-    if lines.is_empty() {
+    let line_rows = value.get("lines")?.as_array()?;
+    if line_rows.is_empty() || line_rows.len() > MAX_LINES {
         return None;
+    }
+    let mut lines = Vec::new();
+    for line in line_rows {
+        let line = quote_line_of(line)?;
+        if lines
+            .iter()
+            .any(|seen: &QuoteLine| seen.type_id == line.type_id && seen.rate_id == line.rate_id)
+        {
+            return None;
+        }
+        lines.push(line);
     }
     let policy_text = match value.get("policy") {
         None | Some(Value::Null) => None,
-        Some(policy) => Some(text_of(policy, "text")?.to_owned()),
+        Some(policy) => Some(present_body(policy, "text", 10_000)?),
     };
+    let property_id = present_text(value, "propertyId", 128)?;
+    if !valid_property_id(&property_id) {
+        return None;
+    }
     Some(Quote {
-        property_id: text_of(value, "propertyId")?.to_owned(),
-        currency: text_of(value, "currency")?.to_owned(),
+        property_id,
+        currency: present_text(value, "currency", 8)?,
         total: amount_of(value, "total")?,
         due_now: amount_of(value, "dueNow")?,
         due_at_hotel: amount_of(value, "dueAtHotel")?,
@@ -436,16 +504,25 @@ pub fn quote_of(value: &Value) -> Option<Quote> {
 pub fn offers_of(data: &Value) -> Result<Vec<OfferGroup>, CustomerError> {
     let bad = bad_response;
     let rows = data.as_array().ok_or_else(bad)?;
+    if rows.len() > MAX_GROUPS {
+        return Err(bad());
+    }
     let mut groups = Vec::new();
     for row in rows {
         let hotel = hotel_of(row.get("hotel").ok_or_else(bad)?).ok_or_else(bad)?;
-        let mut offers = Vec::new();
-        for offer in row
+        if groups.iter().any(|seen: &OfferGroup| seen.hotel.id == hotel.id) {
+            return Err(bad());
+        }
+        let offer_rows = row
             .get("offers")
             .ok_or_else(bad)?
             .as_array()
-            .ok_or_else(bad)?
-        {
+            .ok_or_else(bad)?;
+        if offer_rows.len() > MAX_OFFERS {
+            return Err(bad());
+        }
+        let mut offers = Vec::new();
+        for offer in offer_rows {
             let quote = quote_of(offer).ok_or_else(bad)?;
             if quote.property_id != hotel.id {
                 return Err(bad());
@@ -460,7 +537,12 @@ pub fn offers_of(data: &Value) -> Result<Vec<OfferGroup>, CustomerError> {
 pub fn quoted_of(data: &Value) -> Result<Quoted, CustomerError> {
     let bad = bad_response;
     let token = text_of(data, "token").ok_or_else(bad)?;
-    if token.is_empty() || token.chars().count() > 100_000 {
+    if token.is_empty()
+        || token.chars().count() > 100_000
+        || token
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
         return Err(bad());
     }
     Ok(Quoted {
@@ -511,17 +593,27 @@ pub fn receipt_of(
     };
     let refund_state = match data.get("refundState") {
         None | Some(Value::Null) => None,
-        Some(Value::String(text)) => Some(text.clone()),
+        Some(Value::String(text))
+            if !text.is_empty()
+                && text.len() <= 64
+                && !text.chars().any(char::is_control) =>
+        {
+            Some(text.clone())
+        }
         Some(_) => return Err(bad()),
     };
     let attempt_token = match data.get("attemptToken") {
         None => None,
-        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        Some(Value::String(text)) if valid_token(text) => Some(text.clone()),
         Some(_) => return Err(bad()),
     };
     let expires_at = match data.get("expiresAt") {
         None => None,
-        Some(raw) => Some(raw.as_i64().filter(|value| *value > 0).ok_or_else(bad)?),
+        Some(raw) => Some(
+            raw.as_i64()
+                .filter(|value| (1..=MAX_SAFE).contains(value))
+                .ok_or_else(bad)?,
+        ),
     };
     if attempt_token.is_some() && expires_at.is_none() {
         return Err(bad());
@@ -537,25 +629,24 @@ pub fn receipt_of(
     let version = data
         .get("version")
         .and_then(Value::as_i64)
-        .filter(|value| *value >= 1)
+        .filter(|value| (1..=MAX_SAFE).contains(value))
         .ok_or_else(bad)?;
     let management_token = text_of(data, "managementToken").ok_or_else(bad)?;
-    if management_token.is_empty() {
+    if management_token.is_empty()
+        || management_token.len() > 2048
+        || management_token
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
         return Err(bad());
     }
     Ok(Receipt {
-        id: text_of(data, "id")
-            .filter(|text| !text.is_empty())
-            .ok_or_else(bad)?
-            .to_owned(),
-        number: text_of(data, "number")
-            .filter(|text| !text.is_empty())
-            .ok_or_else(bad)?
-            .to_owned(),
+        id: present_text(data, "id", 200).ok_or_else(bad)?,
+        number: present_text(data, "number", 200).ok_or_else(bad)?,
         version,
         state: state.to_owned(),
         hotel_id: property_id.to_owned(),
-        hotel_name: text_of(hotel, "name").ok_or_else(bad)?.to_owned(),
+        hotel_name: present_text(hotel, "name", 500).ok_or_else(bad)?,
         guest_name: guest.name.clone(),
         guest_email: guest.email.clone(),
         currency: "THB".to_owned(),
@@ -572,35 +663,38 @@ pub fn receipt_of(
 pub fn managed_of(data: &Value) -> Result<ManagedBooking, CustomerError> {
     let bad = bad_response;
     let hotel = data.get("hotel").ok_or_else(bad)?;
-    let mut rooms = Vec::new();
-    for room in data
+    let room_rows = data
         .get("rooms")
         .ok_or_else(bad)?
         .as_array()
-        .ok_or_else(bad)?
-    {
-        rooms.push(ManagedRoom {
-            id: text_of(room, "id").ok_or_else(bad)?.to_owned(),
-            room_name: text_of(room, "roomName").ok_or_else(bad)?.to_owned(),
-            arrival: text_of(room, "arrival").ok_or_else(bad)?.to_owned(),
-            departure: text_of(room, "departure").ok_or_else(bad)?.to_owned(),
-            state: text_of(room, "state").ok_or_else(bad)?.to_owned(),
-        });
+        .ok_or_else(bad)?;
+    if room_rows.len() > MAX_ROOMS {
+        return Err(bad());
+    }
+    let mut rooms = Vec::new();
+    for room in room_rows {
+        let room = ManagedRoom {
+            id: present_text(room, "id", 200).ok_or_else(bad)?,
+            room_name: present_text(room, "roomName", 500).ok_or_else(bad)?,
+            arrival: present_text(room, "arrival", 32).ok_or_else(bad)?,
+            departure: present_text(room, "departure", 32).ok_or_else(bad)?,
+            state: present_text(room, "state", 64).ok_or_else(bad)?,
+        };
+        if rooms.iter().any(|seen: &ManagedRoom| seen.id == room.id) {
+            return Err(bad());
+        }
+        rooms.push(room);
     }
     Ok(ManagedBooking {
-        id: text_of(data, "id")
-            .filter(|text| !text.is_empty())
-            .ok_or_else(bad)?
-            .to_owned(),
-        number: text_of(data, "number").ok_or_else(bad)?.to_owned(),
-        state: text_of(data, "state").ok_or_else(bad)?.to_owned(),
-        hotel_name: text_of(hotel, "name").ok_or_else(bad)?.to_owned(),
-        guest_name: text_of(data.get("guest").ok_or_else(bad)?, "name")
-            .ok_or_else(bad)?
-            .to_owned(),
-        currency: text_of(data, "currency").ok_or_else(bad)?.to_owned(),
+        id: present_text(data, "id", 200).ok_or_else(bad)?,
+        number: present_text(data, "number", 200).ok_or_else(bad)?,
+        state: present_text(data, "state", 64).ok_or_else(bad)?,
+        hotel_name: present_text(hotel, "name", 500).ok_or_else(bad)?,
+        guest_name: present_text(data.get("guest").ok_or_else(bad)?, "name", 500)
+            .ok_or_else(bad)?,
+        currency: present_text(data, "currency", 8).ok_or_else(bad)?,
         total: amount_of(data, "total").ok_or_else(bad)?,
-        payment_state: text_of(data, "paymentState").ok_or_else(bad)?.to_owned(),
+        payment_state: present_text(data, "paymentState", 64).ok_or_else(bad)?,
         rooms,
     })
 }
@@ -662,35 +756,6 @@ fn valid_property_id(property_id: &str) -> bool {
         && !property_id
             .chars()
             .any(|ch| ch.is_whitespace() || ch.is_control())
-}
-
-fn map_status(status: u16, body: &str) -> CustomerError {
-    let (code, message) = error_fields(body);
-    let text = message.unwrap_or_default();
-    match status {
-        401 => CustomerError::Unauthorized,
-        404 => CustomerError::NotFound,
-        409 => CustomerError::Conflict(if text.is_empty() {
-            "This booking request conflicts with the current availability.".into()
-        } else {
-            text
-        }),
-        422 => CustomerError::Invalid(if text.is_empty() {
-            code.unwrap_or_else(|| "invalid booking request".into())
-        } else {
-            text
-        }),
-        _ if (500..600).contains(&status) => CustomerError::Unavailable(if text.is_empty() {
-            "Booking is unavailable right now. Please try again.".into()
-        } else {
-            text
-        }),
-        _ => CustomerError::Unavailable(if text.is_empty() {
-            format!("booking request failed with status {status}")
-        } else {
-            text
-        }),
-    }
 }
 
 fn data_of(body: &str) -> Result<Value, CustomerError> {
@@ -818,9 +883,17 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
             let reply = self.get("catalog")?;
             let data = data_of(&reply.body)?;
             let bad = bad_response;
+            let rows = data.as_array().ok_or_else(bad)?;
+            if rows.len() > MAX_GROUPS {
+                return Err(bad());
+            }
             let mut hotels = Vec::new();
-            for row in data.as_array().ok_or_else(bad)? {
-                hotels.push(hotel_of(row).ok_or_else(bad)?);
+            for row in rows {
+                let hotel = hotel_of(row).ok_or_else(bad)?;
+                if hotels.iter().any(|seen: &Hotel| seen.id == hotel.id) {
+                    return Err(bad());
+                }
+                hotels.push(hotel);
             }
             Ok(hotels)
         })
