@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    BindEvidence, CreateIncident, CreatePortalBinding, CreateSession, CreateSlaPolicy,
+    BindEvidence, ContactNote, CreateIncident, CreatePortalBinding, CreateSession, CreateSlaPolicy,
     CreateTicket, EVIDENCE_MAX_BYTES, EvidenceItem, EvidencePurpose, EvidenceUploadFile,
     EvidenceWorkspace, Incident, IncidentChangeInput, evidence_media_ok,
     IncidentDetail, IncidentEvent, IncidentPage, IncidentTicketSource, IncidentWorkspace,
@@ -566,6 +566,24 @@ pub fn ticket_context_rows(context: &TicketContext) -> (Vec<Row>, Option<String>
         .as_ref()
         .map(|item| ticket_clock_line(item, context.now));
     (rows, clock)
+}
+
+pub fn contact_note_row(note: &ContactNote) -> Row {
+    let title = if note.channel.trim().is_empty() {
+        "Customer contact".to_owned()
+    } else {
+        note.channel.clone()
+    };
+    Row {
+        id: note.id.clone(),
+        title,
+        sub: join_bits(&[&note.body, &expiry_label(note.occurred_at)]),
+        tag: format!("v{}", note.version),
+    }
+}
+
+pub fn ticket_contact_rows(detail: &TicketDetail) -> Vec<Row> {
+    detail.notes.iter().map(contact_note_row).collect()
 }
 
 pub const QUEUE_PAGE_SIZE: usize = 25;
@@ -2801,6 +2819,30 @@ fn ticket_detail(ticket: &Ticket) -> Element {
     }
 }
 
+fn ticket_contact_block(detail: &TicketDetail) -> Element {
+    let rows = ticket_contact_rows(detail);
+    if rows.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        p { class: "sup-empty-title", "Customer contact" }
+        p { class: "sup-muted", "Recorded customer contact used to confirm this case outcome." }
+        div { class: "sup-rows",
+            for row in rows {
+                div {
+                    key: "{row.id}",
+                    class: "sup-row",
+                    span {
+                        span { class: "sup-row-title", "{row.title}" }
+                        span { class: "sup-row-sub", "{row.sub}" }
+                    }
+                    span { class: "sup-row-tag", "{row.tag}" }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn TicketContextPanel(port: TicketPort, ticket_id: String) -> Element {
     ticket_context_panel(port.0, ticket_id)
@@ -2975,6 +3017,7 @@ fn TicketDetailBlock(port: TicketPort, detail: TicketDetail, on_refresh: Callbac
             port: port.clone(),
             ticket_id: detail.ticket.id.clone(),
         }
+        {ticket_contact_block(&detail)}
         EvidencePanel {
             port: port.clone(),
             detail: detail.clone(),
@@ -3158,7 +3201,7 @@ fn ticket_action_panel(
                                 option {
                                     key: "{item.id}",
                                     value: "{item.id}",
-                                    "{item.channel} · {item.body} · v{item.version}"
+                                    "{item.channel} · {expiry_label(item.occurred_at)} · v{item.version}"
                                 }
                             }
                         }
@@ -11082,6 +11125,59 @@ mod tests {
             sla_policy_approved_line(&policy_detail("", None)),
             "Not approved yet"
         );
+    }
+
+    fn contact_note(id: &str, channel: &str, occurred_at: i64, body: &str) -> ContactNote {
+        ContactNote {
+            id: id.to_owned(),
+            version: 1,
+            channel: channel.to_owned(),
+            occurred_at,
+            body: body.to_owned(),
+        }
+    }
+
+    #[test]
+    fn contact_note_row_shows_channel_body_and_occurred_time() {
+        let row = contact_note_row(&contact_note(
+            "n1",
+            "phone",
+            1_767_225_600_000,
+            "Customer called about printer",
+        ));
+        assert_eq!(row.id, "n1");
+        assert_eq!(row.title, "phone");
+        assert!(row.sub.contains("Customer called about printer"), "{}", row.sub);
+        assert!(row.sub.contains("UTC"), "{}", row.sub);
+        assert_eq!(row.tag, "v1");
+        let untitled = contact_note_row(&contact_note("n2", "  ", 0, "Confirmed on site"));
+        assert_eq!(untitled.title, "Customer contact");
+        assert!(untitled.sub.contains("Confirmed on site"), "{}", untitled.sub);
+    }
+
+    #[test]
+    fn ticket_contact_rows_follow_recorded_notes_only() {
+        let mut detail = TicketDetail {
+            ticket: stage_ticket("resolved", false),
+            can_work: false,
+            can_manage: true,
+            can_report: false,
+            can_confirm: true,
+            can_reopen: false,
+            has_sla_clock: false,
+            sla_policies: Vec::new(),
+            recipients: Vec::new(),
+            notes: Vec::new(),
+        };
+        assert!(ticket_contact_rows(&detail).is_empty());
+        detail.notes = vec![
+            contact_note("n1", "phone", 1_767_225_600_000, "Customer confirmed"),
+            contact_note("n2", "email", 1_767_225_600_000, "Customer replied"),
+        ];
+        let rows = ticket_contact_rows(&detail);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "n1");
+        assert_eq!(rows[1].title, "email");
     }
 
     fn team_options() -> ServiceTeamOptions {

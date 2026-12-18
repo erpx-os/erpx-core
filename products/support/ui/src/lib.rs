@@ -35,7 +35,8 @@ pub use screens::{
     build_create_session, build_create_sla_policy, build_incident_change, build_portal_decision,
     build_portal_prepare, build_portal_respond, build_revoke_evidence, build_service_team_input,
     build_session_change, build_sla_acknowledge, build_sla_attach, build_sla_policy_change,
-    build_ticket_change, case_tickets, clock_label, desk_tickets, evidence_download,
+    build_ticket_change, case_tickets, clock_label, contact_note_row, desk_tickets,
+    evidence_download,
     evidence_ready, evidence_share_message,
     filter_incidents, filter_portals, filter_service_teams, filter_sessions, filter_sla_clocks,
     filter_tickets, incident_actions, incident_statuses, is_case_ticket, is_desk_ticket,
@@ -47,6 +48,7 @@ pub use screens::{
     service_team_node_name, service_team_ready, service_team_row,
     session_actions, session_statuses, sla_attach_ready, sla_clock_row, sla_clock_statuses,
     filter_sla_policy_work, sla_policy_approved_line, sla_policy_work_queues, sla_policy_work_row,
-    ticket_actions, ticket_clock_breached, ticket_clock_line, ticket_context_rows,
+    ticket_actions, ticket_clock_breached, ticket_clock_line, ticket_contact_rows,
+    ticket_context_rows,
     ticket_event_row, ticket_incident_row, ticket_statuses, time_minutes,
 };
