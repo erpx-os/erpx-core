@@ -64,9 +64,103 @@ impl Screen {
     }
 }
 
-fn ready(text: &str) -> bool {
+fn id_ok(text: &str) -> bool {
     let text = text.trim();
-    !text.is_empty() && text.chars().count() <= 100
+    !text.is_empty()
+        && text.len() <= 256
+        && text != "."
+        && text != ".."
+        && !text.contains('/')
+        && !text.contains('\\')
+        && !text
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+}
+
+fn clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    id_ok(text).then(|| text.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Job(String),
+    Exception(String),
+    Support(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/service/") {
+        return Entry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "service" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "service" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "job" => Entry::Link(Link::Job(id.to_owned())),
+        "exception" => Entry::Link(Link::Exception(id.to_owned())),
+        "support" => Entry::Link(Link::Support(id.to_owned())),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_SERVICE_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_SERVICE_JOB_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/service/{slug}/job/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_SERVICE_EXCEPTION_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/service/{slug}/exception/{id}"));
+    }
+    crate::select::setting("ERPX_SERVICE_SUPPORT_ID")
+        .and_then(|value| clean_id(&value))
+        .map(|id| format!("/service/{slug}/support/{id}"))
 }
 
 #[component]
@@ -117,14 +211,33 @@ pub fn ServiceStandalone() -> Element {
         http = http.with_context(context);
     }
     let port: Arc<dyn ServicePort> = Arc::new(http);
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
-    let mut job_text = use_signal(String::new);
-    let mut job_id = use_signal(|| None::<String>);
-    let mut exc_text = use_signal(String::new);
-    let mut exc_id = use_signal(|| None::<String>);
-    let mut sup_text = use_signal(String::new);
-    let mut sup_id = use_signal(|| None::<String>);
+    let linked_screen = match &entry {
+        Entry::Link(Link::Job(_)) => Screen::Job,
+        Entry::Link(Link::Exception(_)) => Screen::Exception,
+        Entry::Link(Link::Support(_)) => Screen::Support,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    };
+    let linked_job = match &entry {
+        Entry::Link(Link::Job(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_exc = match &entry {
+        Entry::Link(Link::Exception(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_sup = match &entry {
+        Entry::Link(Link::Support(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let mut screen = use_signal(|| linked_screen);
+    let mut job_text = use_signal(|| linked_job.clone().unwrap_or_default());
+    let mut job_id = use_signal(|| linked_job.clone());
+    let mut exc_text = use_signal(|| linked_exc.clone().unwrap_or_default());
+    let mut exc_id = use_signal(|| linked_exc.clone());
+    let mut sup_text = use_signal(|| linked_sup.clone().unwrap_or_default());
+    let mut sup_id = use_signal(|| linked_sup.clone());
     let active = *screen.read();
     let job_value = job_text.read().clone();
     let open_job = job_id.read().clone();
@@ -133,6 +246,16 @@ pub fn ServiceStandalone() -> Element {
     let sup_value = sup_text.read().clone();
     let open_sup = sup_id.read().clone();
     let view = Port(port.clone());
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "svc-root",
+                section { class: "svc-card", aria_label: "Service record link unavailable",
+                    h2 { class: "svc-h2", "Record link unavailable" }
+                    p { class: "svc-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div { key: "{Screen::Home.key()}",
@@ -159,8 +282,7 @@ pub fn ServiceStandalone() -> Element {
                                 oninput: move |evt| job_text.set(evt.value()),
                                 onkeydown: move |event| {
                                     if event.key() == Key::Named(NamedKey::Enter) {
-                                        let query = job_text.read().trim().to_owned();
-                                        if ready(&query) {
+                                        if let Some(query) = clean_id(&job_text.read()) {
                                             job_id.set(Some(query));
                                         }
                                     }
@@ -170,10 +292,9 @@ pub fn ServiceStandalone() -> Element {
                         button {
                             class: "svc-btn",
                             type: "button",
-                            disabled: !ready(&job_value),
+                            disabled: !id_ok(&job_value),
                             onclick: move |_| {
-                                let query = job_text.read().trim().to_owned();
-                                if ready(&query) {
+                                if let Some(query) = clean_id(&job_text.read()) {
                                     job_id.set(Some(query));
                                 }
                             },
@@ -208,8 +329,7 @@ pub fn ServiceStandalone() -> Element {
                                 oninput: move |evt| exc_text.set(evt.value()),
                                 onkeydown: move |event| {
                                     if event.key() == Key::Named(NamedKey::Enter) {
-                                        let query = exc_text.read().trim().to_owned();
-                                        if ready(&query) {
+                                        if let Some(query) = clean_id(&exc_text.read()) {
                                             exc_id.set(Some(query));
                                         }
                                     }
@@ -219,10 +339,9 @@ pub fn ServiceStandalone() -> Element {
                         button {
                             class: "svc-btn",
                             type: "button",
-                            disabled: !ready(&exc_value),
+                            disabled: !id_ok(&exc_value),
                             onclick: move |_| {
-                                let query = exc_text.read().trim().to_owned();
-                                if ready(&query) {
+                                if let Some(query) = clean_id(&exc_text.read()) {
                                     exc_id.set(Some(query));
                                 }
                             },
@@ -252,8 +371,7 @@ pub fn ServiceStandalone() -> Element {
                                 oninput: move |evt| sup_text.set(evt.value()),
                                 onkeydown: move |event| {
                                     if event.key() == Key::Named(NamedKey::Enter) {
-                                        let query = sup_text.read().trim().to_owned();
-                                        if ready(&query) {
+                                        if let Some(query) = clean_id(&sup_text.read()) {
                                             sup_id.set(Some(query));
                                         }
                                     }
@@ -263,10 +381,9 @@ pub fn ServiceStandalone() -> Element {
                         button {
                             class: "svc-btn",
                             type: "button",
-                            disabled: !ready(&sup_value),
+                            disabled: !id_ok(&sup_value),
                             onclick: move |_| {
-                                let query = sup_text.read().trim().to_owned();
-                                if ready(&query) {
+                                if let Some(query) = clean_id(&sup_text.read()) {
                                     sup_id.set(Some(query));
                                 }
                             },
@@ -306,7 +423,7 @@ pub fn ServiceStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{ready, Screen};
+    use super::{Entry, Link, Screen, clean_id, entry_for, id_ok};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -320,11 +437,98 @@ mod tests {
     }
 
     #[test]
-    fn lookup_needs_a_short_id() {
-        assert!(!ready(""));
-        assert!(!ready("   "));
-        assert!(ready("job-1"));
-        assert!(ready(&"a".repeat(100)));
-        assert!(!ready(&"a".repeat(101)));
+    fn lookup_open_requires_a_bounded_valid_id() {
+        assert!(id_ok("job-1"));
+        assert!(id_ok("  job-1  "));
+        assert!(id_ok("job:2026.01_1"));
+        assert!(id_ok(&"x".repeat(256)));
+        assert!(!id_ok(""));
+        assert!(!id_ok("   "));
+        assert!(!id_ok("job\n1"));
+        assert!(!id_ok("job 1"));
+        assert!(!id_ok("job/1"));
+        assert!(!id_ok("job\\1"));
+        assert!(!id_ok("."));
+        assert!(!id_ok(".."));
+        assert!(!id_ok(&"x".repeat(257)));
+        assert_eq!(clean_id("  job-1  ").as_deref(), Some("job-1"));
+        assert_eq!(clean_id(""), None);
+        assert_eq!(clean_id("   "), None);
+        assert_eq!(clean_id("job 1"), None);
+        assert_eq!(clean_id("."), None);
+        assert_eq!(clean_id(&"x".repeat(257)), None);
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/service/acme/job/job-1".to_owned())),
+            Entry::Link(Link::Job("job-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/service/acme/exception/exc-1".to_owned())),
+            Entry::Link(Link::Exception("exc-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/service/acme/support/ticket-1".to_owned())),
+            Entry::Link(Link::Support("ticket-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/service/acme/job/job-1?tab=visits".to_owned())
+            ),
+            Entry::Link(Link::Job("job-1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/service/acme".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert_eq!(
+            entry_for("acme", Some("/service/other/job/job-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/service/acme/job/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/service/acme/job".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/service/acme/bogus/record-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/service//acme/job/job-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/service/acme/job/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/service/acme/support/.".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/service/acme/support/..".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/service/acme/job/{}", "x".repeat(257)))
+            ),
+            Entry::Unavailable
+        );
     }
 }
