@@ -4,13 +4,14 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_recruit_product_ui::port::{
-    Application, ApplicationDetail, ApplicationPage, Candidate, CandidatePrivacy, Fut,
-    HttpRecruitPort, Owner, PrivacyAction, PrivacyReceipt, RecruitError, RecruitPort, Requisition,
-    RequisitionAction, RequisitionPage, RequisitionReceipt, Workspace,
+    Application, ApplicationAction, ApplicationDetail, ApplicationPage, Candidate,
+    CandidatePrivacy, Fut, HttpRecruitPort, OfferAction, Owner, PrivacyAction, PrivacyReceipt,
+    ProposalAction, Recommendation, RecruitError, RecruitPort, Requisition, RequisitionAction,
+    RequisitionPage, RequisitionReceipt, Workspace,
 };
 use erpx_recruit_product_ui::screens::{
     application_create_ok, application_rows, can_create_application, can_create_candidate,
-    candidate_draft_ok, error_line, requisition_rows, retryable,
+    candidate_draft_ok, error_line, held_locked, held_uncertain, requisition_rows, retryable,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -315,6 +316,8 @@ impl RecruitPort for Mock {
                     actor_id: None,
                     owner_id: None,
                     created_by: None,
+                    history: Vec::new(),
+                    handoff: None,
                 })),
             }
         })
@@ -897,6 +900,8 @@ fn http_get_application_detail_request_and_full_parse() {
     assert_eq!(offer.base_amount_minor, 4500050);
     assert_eq!(offer.status, "draft");
     assert_eq!(offer.version, 1);
+    assert!(detail.history.is_empty());
+    assert_eq!(detail.handoff, None);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, "GET");
@@ -968,6 +973,90 @@ fn http_get_application_detail_malformed_payloads_are_unavailable() {
     ));
     let err = run(port.get_application_detail("app1")).expect_err("malformed offer must fail");
     assert_eq!(err, RecruitError::Unavailable("malformed offer".to_owned()));
+}
+
+#[test]
+fn http_get_application_detail_parses_history_and_handoff() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"accepted","candidate_name":"Jane Doe"},"history":[{"id":"talent-app-event-k1","application_id":"app1","version":1,"action":"apply","actor_id":"user-2","reason":"Candidate applied to approved requisition","status":"applied","created_at":1764000000000},{"id":"talent-app-event-k2","application_id":"app1","version":2,"action":"interview","actor_id":"user-2","reason":"Panel scheduled for Tuesday","status":"interview","created_at":1764100000000}],"offer":{"id":"talent-offer-1","application_id":"app1","application_version":4,"currency":"THB","base_amount_minor":4500050,"start_date":"2026-11-25","expires_on":"2026-12-01","terms":"Twelve-month contract","status":"accepted","created_by":"user-1","approved_by":"user-2","accepted_evidence":"Signed offer returned","version":5},"handoff":{"id":"talent-hire-k3","offer_id":"talent-offer-1","company_id":"co1","branch_id":"bkk","department_id":null,"candidate_id":"cand1","source_offer_version":5,"status":"open","created_at":1764200000000},"actorId":"user-2","canReview":true,"canWrite":true},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_application_detail("app1")).expect("application detail");
+    let detail = got.expect("some detail");
+    assert_eq!(detail.history.len(), 2);
+    let first = &detail.history[0];
+    assert_eq!(first.id, "talent-app-event-k1");
+    assert_eq!(first.application_id.as_deref(), Some("app1"));
+    assert_eq!(first.version, 1);
+    assert_eq!(first.action, "apply");
+    assert_eq!(first.actor_id, "user-2");
+    assert_eq!(first.reason, "Candidate applied to approved requisition");
+    assert_eq!(first.status, "applied");
+    assert_eq!(first.created_at, 1764000000000);
+    let second = &detail.history[1];
+    assert_eq!(second.version, 2);
+    assert_eq!(second.action, "interview");
+    assert_eq!(second.status, "interview");
+    let handoff = detail.handoff.expect("handoff");
+    assert_eq!(handoff.id, "talent-hire-k3");
+    assert_eq!(handoff.offer_id, "talent-offer-1");
+    assert_eq!(handoff.candidate_id, "cand1");
+    assert_eq!(handoff.source_offer_version, 5);
+    assert_eq!(handoff.status, "open");
+    assert_eq!(handoff.created_at, 1764200000000);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/applications/app1/detail"
+    );
+}
+
+#[test]
+fn http_get_application_detail_malformed_history_and_handoff_are_unavailable() {
+    let history_bodies = [
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"applied","candidate_name":"Jane Doe"},"history":{}},"context":{}}"#,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"applied","candidate_name":"Jane Doe"},"history":[{"id":"e1","application_id":"app1","version":1,"action":"promote","actor_id":"user-1","reason":"Valid reason here","status":"applied","created_at":1}]},"context":{}}"#,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"applied","candidate_name":"Jane Doe"},"history":[{"id":"e1","application_id":"app1","version":1,"action":"apply","actor_id":"user-1","reason":"Valid reason here","status":"applied","created_at":1},{"id":"e2","application_id":"app1","version":1,"action":"interview","actor_id":"user-1","reason":"Valid reason here","status":"interview","created_at":2}]},"context":{}}"#,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"applied","candidate_name":"Jane Doe"},"history":[{"id":"e1","application_id":"app2","version":1,"action":"apply","actor_id":"user-1","reason":"Valid reason here","status":"applied","created_at":1}]},"context":{}}"#,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"applied","candidate_name":"Jane Doe"},"history":[{"id":"e1","application_id":"app1","version":1,"action":"apply","actor_id":"user-1","reason":"no","status":"applied","created_at":1}]},"context":{}}"#,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"applied","candidate_name":"Jane Doe"},"history":[{"id":"e1","application_id":"app1","version":1,"action":"apply","actor_id":"user-1","reason":"Valid reason here","status":"pending","created_at":1}]},"context":{}}"#,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"applied","candidate_name":"Jane Doe"},"history":[{"id":"e1","application_id":"app1","version":1,"action":"apply","actor_id":"user-1","reason":"Valid reason here","status":"applied","created_at":-1}]},"context":{}}"#,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"applied","candidate_name":"Jane Doe"},"history":[null]},"context":{}}"#,
+    ];
+    for body in history_bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_application_detail("app1")).expect_err("malformed history must fail");
+        assert_eq!(
+            err,
+            RecruitError::Unavailable("malformed application history".to_owned()),
+            "body: {body}"
+        );
+    }
+    let offer = r#""offer":{"id":"talent-offer-1","application_id":"app1","application_version":4,"currency":"THB","base_amount_minor":4500050,"start_date":"2026-11-25","expires_on":"2026-12-01","terms":"Twelve-month contract","status":"accepted","version":5}"#;
+    let handoff_bodies = [
+        format!(r#"{{"data":{{"application":{{"id":"app1","job_title":"Engineer","status":"accepted","candidate_name":"Jane Doe"}},{offer},"handoff":{{"id":"talent-hire-k3","offer_id":"talent-offer-9","candidate_id":"cand1","source_offer_version":5,"status":"open","created_at":1}}}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"application":{{"id":"app1","job_title":"Engineer","status":"accepted","candidate_name":"Jane Doe"}},{offer},"handoff":{{"id":"talent-hire-k3","offer_id":"talent-offer-1","candidate_id":"cand1","source_offer_version":5,"status":"consumed","created_at":1}}}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"application":{{"id":"app1","job_title":"Engineer","status":"accepted","candidate_name":"Jane Doe"}},{offer},"handoff":{{"id":"talent-hire-k3","offer_id":"talent-offer-1","candidate_id":"cand1","source_offer_version":0,"status":"open","created_at":1}}}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"application":{{"id":"app1","job_title":"Engineer","status":"accepted","candidate_name":"Jane Doe"}},{offer},"handoff":"talent-hire-k3"}},"context":{{}}}}"#),
+    ];
+    for body in &handoff_bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_application_detail("app1")).expect_err("malformed handoff must fail");
+        assert!(
+            matches!(err, RecruitError::Unavailable(_)),
+            "body: {body} err: {err:?}"
+        );
+    }
+    let orphan = r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"accepted","candidate_name":"Jane Doe"},"offer":null,"handoff":{"id":"talent-hire-k3","offer_id":"talent-offer-1","candidate_id":"cand1","source_offer_version":5,"status":"open","created_at":1}},"context":{}}"#;
+    let port = http(Rec::new(200, orphan));
+    let err = run(port.get_application_detail("app1")).expect_err("orphan handoff must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed hire handoff".to_owned())
+    );
 }
 
 #[test]
@@ -1660,4 +1749,1234 @@ fn http_create_application_receipt_and_local_validation() {
     ))
     .expect_err("mock without create support must stay unavailable");
     assert!(matches!(err, RecruitError::Unavailable(_)), "{err}");
+}
+
+fn assert_locks(error: &RecruitError) {
+    assert!(retryable(error), "{error}");
+    assert!(held_uncertain(true, Some(error)), "{error}");
+    assert!(held_locked(true, false, Some(error)), "{error}");
+    assert!(!held_uncertain(false, Some(error)), "{error}");
+    assert!(!held_locked(false, false, Some(error)), "{error}");
+}
+
+fn assert_not_locks(error: &RecruitError) {
+    assert!(!held_uncertain(true, Some(error)), "{error}");
+    assert!(!held_locked(true, false, Some(error)), "{error}");
+}
+
+#[test]
+fn http_create_requisition_success_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"talent-req-rec-requisition-create-test1","status":"draft","version":1},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.create_requisition(
+        "  Engineer  ",
+        3,
+        "2027-01-15",
+        "  Build the product team.  ",
+        "rec-requisition-create-test1",
+    ))
+    .expect("receipt");
+    assert_eq!(receipt.id, "talent-req-rec-requisition-create-test1");
+    assert_eq!(receipt.status, "draft");
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "), "{}", calls[0].0);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/requisitions"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-requisition-create-test1")
+    );
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("body json");
+    assert_eq!(body["jobTitle"], "Engineer");
+    assert_eq!(body["openings"], 3);
+    assert_eq!(body["targetStartDate"], "2027-01-15");
+    assert_eq!(body["description"], "Build the product team.");
+}
+
+#[test]
+fn http_create_requisition_validation_and_forbidden() {
+    let rec = Rec::new(
+        422,
+        r#"{"error":{"code":"TALENT_VALIDATION","message":"Openings are required in this workspace."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_requisition(
+        "Engineer",
+        3,
+        "2027-01-15",
+        "Build the product team.",
+        "rec-requisition-create-test1",
+    ))
+    .expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("Openings are required in this workspace.".to_owned())
+    );
+    assert_not_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"TALENT_PERMISSION_REQUIRED","message":"No write authority"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_requisition(
+        "Engineer",
+        3,
+        "2027-01-15",
+        "Build the product team.",
+        "rec-requisition-create-test1",
+    ))
+    .expect_err("forbidden create must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    for (title, openings, starts, description, key) in [
+        ("E", 3, "2027-01-15", "Build the product team.", "rec-requisition-create-test1"),
+        ("Engineer", 0, "2027-01-15", "Build the product team.", "rec-requisition-create-test1"),
+        ("Engineer", 3, "2027-02-30", "Build the product team.", "rec-requisition-create-test1"),
+        ("Engineer", 3, "2027-01-15", "ab", "rec-requisition-create-test1"),
+        ("Engineer", 3, "2027-01-15", "Build the product team.", "short"),
+    ] {
+        let err = run(port.create_requisition(title, openings, starts, description, key))
+            .expect_err("invalid input must fail locally");
+        assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+        assert_not_locks(&err);
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_create_requisition_unknown_result_locks_held_draft() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_requisition(
+        "Engineer",
+        3,
+        "2027-01-15",
+        "Build the product team.",
+        "rec-requisition-create-test1",
+    ))
+    .expect_err("transport failure must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    assert_locks(&err);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "), "{}", calls[0].0);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-requisition-create-test1")
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"talent-req-rec-requisition-create-test1","status":"approved","version":1},"context":{}}"#,
+    ));
+    let err = run(port.create_requisition(
+        "Engineer",
+        3,
+        "2027-01-15",
+        "Build the product team.",
+        "rec-requisition-create-test1",
+    ))
+    .expect_err("malformed receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed requisition receipt".to_owned())
+    );
+    assert_locks(&err);
+}
+
+#[test]
+fn http_change_application_success_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"app1","status":"interview","version":3},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.change_application(
+        "app1",
+        ApplicationAction::Interview,
+        2,
+        "  Panel scheduled for Tuesday  ",
+        None,
+        "rec-application-change-test1",
+    ))
+    .expect("receipt");
+    assert_eq!(receipt.id, "app1");
+    assert_eq!(receipt.status, "interview");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/applications/app1"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-application-change-test1")
+    );
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("body json");
+    assert_eq!(body["action"], "interview");
+    assert_eq!(body["expectedVersion"], 2);
+    assert_eq!(body["reason"], "Panel scheduled for Tuesday");
+    assert_eq!(body.get("ownerId"), None);
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"app1","status":"interview","version":3},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.change_application(
+        "app1",
+        ApplicationAction::Reassign,
+        2,
+        "Owner is unavailable this week",
+        Some("user-2"),
+        "rec-application-reassign-test1",
+    ))
+    .expect("reassign receipt");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"reassign""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""ownerId":"user-2""#), "{}", calls[0].0);
+}
+
+#[test]
+fn http_change_application_validation_and_forbidden() {
+    let rec = Rec::new(
+        422,
+        r#"{"error":{"code":"TALENT_VALIDATION","message":"Give a reason of at least 3 characters."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_application(
+        "app1",
+        ApplicationAction::Interview,
+        2,
+        "Panel scheduled for Tuesday",
+        None,
+        "rec-application-change-test1",
+    ))
+    .expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("Give a reason of at least 3 characters.".to_owned())
+    );
+    assert_not_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No write authority"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_application(
+        "app1",
+        ApplicationAction::Interview,
+        2,
+        "Panel scheduled for Tuesday",
+        None,
+        "rec-application-change-test1",
+    ))
+    .expect_err("forbidden change must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    for (id, action, version, reason, owner, key) in [
+        ("app1", ApplicationAction::Interview, 0, "Panel scheduled", None, "rec-application-change-test1"),
+        ("app1", ApplicationAction::Interview, 2, "no", None, "rec-application-change-test1"),
+        ("app1", ApplicationAction::Reassign, 2, "Owner is unavailable", None, "rec-application-change-test1"),
+        ("app1", ApplicationAction::Interview, 2, "Panel scheduled", Some("user-2"), "rec-application-change-test1"),
+        ("", ApplicationAction::Interview, 2, "Panel scheduled", None, "rec-application-change-test1"),
+        ("app1", ApplicationAction::Interview, 2, "Panel scheduled", None, "short"),
+    ] {
+        let err = run(port.change_application(id, action, version, reason, owner, key))
+            .expect_err("invalid input must fail locally");
+        assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+        assert_not_locks(&err);
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_change_application_unknown_result_locks_held_draft() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.change_application(
+        "app1",
+        ApplicationAction::Interview,
+        2,
+        "Panel scheduled for Tuesday",
+        None,
+        "rec-application-change-test1",
+    ))
+    .expect_err("transport failure must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    assert_locks(&err);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-application-change-test1")
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"app1","status":"interview","version":9},"context":{}}"#,
+    ));
+    let err = run(port.change_application(
+        "app1",
+        ApplicationAction::Interview,
+        2,
+        "Panel scheduled for Tuesday",
+        None,
+        "rec-application-change-test1",
+    ))
+    .expect_err("malformed receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed application receipt".to_owned())
+    );
+    assert_locks(&err);
+}
+
+#[test]
+fn http_create_proposal_success_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"talent-proposal-rec-proposal-create-test1","status":"submitted","version":1},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.create_proposal(
+        "app1",
+        4,
+        Recommendation::Hire,
+        8750,
+        "  Strong interview evidence  ",
+        "rec-proposal-create-test1",
+    ))
+    .expect("receipt");
+    assert_eq!(receipt.id, "talent-proposal-rec-proposal-create-test1");
+    assert_eq!(receipt.status, "submitted");
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/proposals"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-proposal-create-test1")
+    );
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("body json");
+    assert_eq!(body["applicationId"], "app1");
+    assert_eq!(body["applicationVersion"], 4);
+    assert_eq!(body["recommendation"], "hire");
+    assert_eq!(body["scoreBps"], 8750);
+    assert_eq!(body["evidence"], "Strong interview evidence");
+}
+
+#[test]
+fn http_create_proposal_validation_and_forbidden() {
+    let rec = Rec::new(
+        422,
+        r#"{"error":{"code":"TALENT_VALIDATION","message":"Give a score between 0 and 10000."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_proposal(
+        "app1",
+        4,
+        Recommendation::Hire,
+        8750,
+        "Strong interview evidence",
+        "rec-proposal-create-test1",
+    ))
+    .expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("Give a score between 0 and 10000.".to_owned())
+    );
+    assert_not_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No write authority"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_proposal(
+        "app1",
+        4,
+        Recommendation::Hire,
+        8750,
+        "Strong interview evidence",
+        "rec-proposal-create-test1",
+    ))
+    .expect_err("forbidden create must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    for (app, version, score, evidence, key) in [
+        ("app1", 0, 8750, "Strong interview evidence", "rec-proposal-create-test1"),
+        ("app1", 4, 10001, "Strong interview evidence", "rec-proposal-create-test1"),
+        ("app1", 4, -1, "Strong interview evidence", "rec-proposal-create-test1"),
+        ("app1", 4, 8750, "ab", "rec-proposal-create-test1"),
+        ("", 4, 8750, "Strong interview evidence", "rec-proposal-create-test1"),
+        ("app1", 4, 8750, "Strong interview evidence", "short"),
+    ] {
+        let err = run(port.create_proposal(app, version, Recommendation::Hire, score, evidence, key))
+            .expect_err("invalid input must fail locally");
+        assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+        assert_not_locks(&err);
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_create_proposal_unknown_result_locks_held_draft() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_proposal(
+        "app1",
+        4,
+        Recommendation::Hire,
+        8750,
+        "Strong interview evidence",
+        "rec-proposal-create-test1",
+    ))
+    .expect_err("transport failure must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    assert_locks(&err);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-proposal-create-test1")
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"talent-proposal-rec-proposal-create-test1","status":"accepted","version":1},"context":{}}"#,
+    ));
+    let err = run(port.create_proposal(
+        "app1",
+        4,
+        Recommendation::Hire,
+        8750,
+        "Strong interview evidence",
+        "rec-proposal-create-test1",
+    ))
+    .expect_err("malformed receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed proposal receipt".to_owned())
+    );
+    assert_locks(&err);
+}
+
+#[test]
+fn http_change_proposal_success_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"talent-proposal-1","status":"accepted","version":3},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.change_proposal(
+        "talent-proposal-1",
+        ProposalAction::Accept,
+        2,
+        "  Evidence reviewed and accepted  ",
+        "rec-proposal-change-test1",
+    ))
+    .expect("receipt");
+    assert_eq!(receipt.id, "talent-proposal-1");
+    assert_eq!(receipt.status, "accepted");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/proposals/talent-proposal-1"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-proposal-change-test1")
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("body json");
+    assert_eq!(body["action"], "accept-proposal");
+    assert_eq!(body["expectedVersion"], 2);
+    assert_eq!(body["reason"], "Evidence reviewed and accepted");
+}
+
+#[test]
+fn http_change_proposal_validation_and_forbidden() {
+    let rec = Rec::new(
+        400,
+        r#"{"error":{"code":"TALENT_VALIDATION","message":"Give a reason of at least 3 characters."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_proposal(
+        "talent-proposal-1",
+        ProposalAction::Reject,
+        2,
+        "Evidence reviewed and accepted",
+        "rec-proposal-change-test1",
+    ))
+    .expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("Give a reason of at least 3 characters.".to_owned())
+    );
+    assert_not_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No write authority"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_proposal(
+        "talent-proposal-1",
+        ProposalAction::Reject,
+        2,
+        "Evidence reviewed and accepted",
+        "rec-proposal-change-test1",
+    ))
+    .expect_err("forbidden change must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    for (id, version, reason, key) in [
+        ("talent-proposal-1", 0, "Evidence reviewed", "rec-proposal-change-test1"),
+        ("talent-proposal-1", 2, "no", "rec-proposal-change-test1"),
+        ("", 2, "Evidence reviewed", "rec-proposal-change-test1"),
+        ("talent-proposal-1", 2, "Evidence reviewed", "short"),
+    ] {
+        let err = run(port.change_proposal(id, ProposalAction::Accept, version, reason, key))
+            .expect_err("invalid input must fail locally");
+        assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+        assert_not_locks(&err);
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_change_proposal_unknown_result_locks_held_draft() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.change_proposal(
+        "talent-proposal-1",
+        ProposalAction::Accept,
+        2,
+        "Evidence reviewed and accepted",
+        "rec-proposal-change-test1",
+    ))
+    .expect_err("transport failure must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    assert_locks(&err);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-proposal-change-test1")
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"talent-proposal-1","status":"accepted","version":9},"context":{}}"#,
+    ));
+    let err = run(port.change_proposal(
+        "talent-proposal-1",
+        ProposalAction::Accept,
+        2,
+        "Evidence reviewed and accepted",
+        "rec-proposal-change-test1",
+    ))
+    .expect_err("malformed receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed proposal receipt".to_owned())
+    );
+    assert_locks(&err);
+}
+
+#[test]
+fn http_create_offer_success_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"talent-offer-rec-offer-create-test1","status":"draft","version":1},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.create_offer(
+        "app1",
+        4,
+        "thb",
+        "45000.50",
+        "2026-11-25",
+        "2026-12-01",
+        "  Twelve-month contract  ",
+        "rec-offer-create-test1",
+    ))
+    .expect("receipt");
+    assert_eq!(receipt.id, "talent-offer-rec-offer-create-test1");
+    assert_eq!(receipt.status, "draft");
+    assert_eq!(receipt.version, 1);
+    assert_eq!(receipt.handoff_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/offers"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-offer-create-test1")
+    );
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("body json");
+    assert_eq!(body["applicationId"], "app1");
+    assert_eq!(body["applicationVersion"], 4);
+    assert_eq!(body["currency"], "THB");
+    assert_eq!(body["baseAmount"], "45000.50");
+    assert_eq!(body["startDate"], "2026-11-25");
+    assert_eq!(body["expiresOn"], "2026-12-01");
+    assert_eq!(body["terms"], "Twelve-month contract");
+}
+
+#[test]
+fn http_create_offer_validation_and_forbidden() {
+    let rec = Rec::new(
+        422,
+        r#"{"error":{"code":"TALENT_VALIDATION","message":"Offer expiry must not precede the start date."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_offer(
+        "app1",
+        4,
+        "THB",
+        "45000.50",
+        "2026-11-25",
+        "2026-12-01",
+        "Twelve-month contract",
+        "rec-offer-create-test1",
+    ))
+    .expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("Offer expiry must not precede the start date.".to_owned())
+    );
+    assert_not_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No write authority"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_offer(
+        "app1",
+        4,
+        "THB",
+        "45000.50",
+        "2026-11-25",
+        "2026-12-01",
+        "Twelve-month contract",
+        "rec-offer-create-test1",
+    ))
+    .expect_err("forbidden create must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    for (app, version, currency, amount, start, expires, terms, key) in [
+        ("app1", 0, "THB", "45000.50", "2026-11-25", "2026-12-01", "Twelve-month contract", "rec-offer-create-test1"),
+        ("app1", 4, "TH", "45000.50", "2026-11-25", "2026-12-01", "Twelve-month contract", "rec-offer-create-test1"),
+        ("app1", 4, "THB", "45,000", "2026-11-25", "2026-12-01", "Twelve-month contract", "rec-offer-create-test1"),
+        ("app1", 4, "THB", "45000.505", "2026-11-25", "2026-12-01", "Twelve-month contract", "rec-offer-create-test1"),
+        ("app1", 4, "THB", "45000.50", "2026-02-30", "2026-12-01", "Twelve-month contract", "rec-offer-create-test1"),
+        ("app1", 4, "THB", "45000.50", "2026-12-01", "2026-11-25", "Twelve-month contract", "rec-offer-create-test1"),
+        ("app1", 4, "THB", "45000.50", "2026-11-25", "2026-12-01", "ab", "rec-offer-create-test1"),
+        ("", 4, "THB", "45000.50", "2026-11-25", "2026-12-01", "Twelve-month contract", "rec-offer-create-test1"),
+        ("app1", 4, "THB", "45000.50", "2026-11-25", "2026-12-01", "Twelve-month contract", "short"),
+    ] {
+        let err = run(port.create_offer(app, version, currency, amount, start, expires, terms, key))
+            .expect_err("invalid input must fail locally");
+        assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+        assert_not_locks(&err);
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_create_offer_unknown_result_locks_held_draft() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_offer(
+        "app1",
+        4,
+        "THB",
+        "45000.50",
+        "2026-11-25",
+        "2026-12-01",
+        "Twelve-month contract",
+        "rec-offer-create-test1",
+    ))
+    .expect_err("transport failure must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    assert_locks(&err);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-offer-create-test1")
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"talent-offer-rec-offer-create-test1","status":"draft","version":1,"handoffId":"talent-hire-1"},"context":{}}"#,
+    ));
+    let err = run(port.create_offer(
+        "app1",
+        4,
+        "THB",
+        "45000.50",
+        "2026-11-25",
+        "2026-12-01",
+        "Twelve-month contract",
+        "rec-offer-create-test1",
+    ))
+    .expect_err("malformed receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed offer receipt".to_owned())
+    );
+    assert_locks(&err);
+}
+
+#[test]
+fn http_change_offer_success_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"talent-offer-1","status":"approved","version":2},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.change_offer(
+        "talent-offer-1",
+        OfferAction::Approve,
+        1,
+        "  Terms reviewed and approved  ",
+        None,
+        "rec-offer-change-test1",
+    ))
+    .expect("receipt");
+    assert_eq!(receipt.id, "talent-offer-1");
+    assert_eq!(receipt.status, "approved");
+    assert_eq!(receipt.version, 2);
+    assert_eq!(receipt.handoff_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/offers/talent-offer-1"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-offer-change-test1")
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("body json");
+    assert_eq!(body["action"], "approve-offer");
+    assert_eq!(body["expectedVersion"], 1);
+    assert_eq!(body["reason"], "Terms reviewed and approved");
+    assert_eq!(body.get("acceptanceEvidence"), None);
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"talent-offer-1","status":"accepted","version":5,"handoffId":"talent-hire-1"},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.change_offer(
+        "talent-offer-1",
+        OfferAction::Accept,
+        4,
+        "Candidate accepted the offer",
+        Some("  Signed offer returned  "),
+        "rec-offer-accept-test1",
+    ))
+    .expect("accept receipt");
+    assert_eq!(receipt.status, "accepted");
+    assert_eq!(receipt.version, 5);
+    assert_eq!(receipt.handoff_id.as_deref(), Some("talent-hire-1"));
+    let calls = rec.calls();
+    assert!(calls[0].0.contains(r#""action":"accept-offer""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""acceptanceEvidence":"Signed offer returned""#),
+        "{}",
+        calls[0].0
+    );
+}
+
+#[test]
+fn http_change_offer_validation_and_forbidden() {
+    let rec = Rec::new(
+        422,
+        r#"{"error":{"code":"TALENT_VALIDATION","message":"Record candidate acceptance evidence."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_offer(
+        "talent-offer-1",
+        OfferAction::Accept,
+        4,
+        "Candidate accepted the offer",
+        Some("Signed offer returned"),
+        "rec-offer-change-test1",
+    ))
+    .expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("Record candidate acceptance evidence.".to_owned())
+    );
+    assert_not_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No write authority"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_offer(
+        "talent-offer-1",
+        OfferAction::Approve,
+        1,
+        "Terms reviewed and approved",
+        None,
+        "rec-offer-change-test1",
+    ))
+    .expect_err("forbidden change must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    for (id, action, version, reason, evidence, key) in [
+        ("talent-offer-1", OfferAction::Approve, 0, "Terms reviewed", None, "rec-offer-change-test1"),
+        ("talent-offer-1", OfferAction::Approve, 1, "no", None, "rec-offer-change-test1"),
+        ("talent-offer-1", OfferAction::Accept, 4, "Candidate accepted", None, "rec-offer-change-test1"),
+        ("talent-offer-1", OfferAction::Accept, 4, "Candidate accepted", Some("ab"), "rec-offer-change-test1"),
+        ("talent-offer-1", OfferAction::Approve, 1, "Terms reviewed", Some("Signed offer returned"), "rec-offer-change-test1"),
+        ("", OfferAction::Approve, 1, "Terms reviewed", None, "rec-offer-change-test1"),
+        ("talent-offer-1", OfferAction::Approve, 1, "Terms reviewed", None, "short"),
+    ] {
+        let err = run(port.change_offer(id, action, version, reason, evidence, key))
+            .expect_err("invalid input must fail locally");
+        assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+        assert_not_locks(&err);
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_change_offer_unknown_result_locks_held_draft() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.change_offer(
+        "talent-offer-1",
+        OfferAction::Approve,
+        1,
+        "Terms reviewed and approved",
+        None,
+        "rec-offer-change-test1",
+    ))
+    .expect_err("transport failure must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    assert_locks(&err);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-offer-change-test1")
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"talent-offer-1","status":"accepted","version":5},"context":{}}"#,
+    ));
+    let err = run(port.change_offer(
+        "talent-offer-1",
+        OfferAction::Accept,
+        4,
+        "Candidate accepted the offer",
+        Some("Signed offer returned"),
+        "rec-offer-change-test1",
+    ))
+    .expect_err("malformed receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed offer receipt".to_owned())
+    );
+    assert_locks(&err);
+}
+
+#[test]
+fn http_change_requisition_validation_and_forbidden() {
+    let rec = Rec::new(
+        422,
+        r#"{"error":{"code":"TALENT_VALIDATION","message":"Give a reason of at least 3 characters."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_requisition(
+        "req1",
+        RequisitionAction::Approve,
+        2,
+        "Independent review complete",
+        "rec-requisition-change-test1",
+    ))
+    .expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("Give a reason of at least 3 characters.".to_owned())
+    );
+    assert_not_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"TALENT_PERMISSION_REQUIRED","message":"No write authority"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_requisition(
+        "req1",
+        RequisitionAction::Approve,
+        2,
+        "Independent review complete",
+        "rec-requisition-change-test1",
+    ))
+    .expect_err("forbidden change must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some("rec-requisition-change-test1")
+    );
+}
+
+#[test]
+fn http_change_requisition_unknown_result_locks_held_draft() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.change_requisition(
+        "req1",
+        RequisitionAction::Approve,
+        2,
+        "Independent review complete",
+        "rec-requisition-change-test1",
+    ))
+    .expect_err("transport failure must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    assert_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"req1","status":"open","version":3},"context":{}}"#,
+    ));
+    let err = run(port.change_requisition(
+        "req1",
+        RequisitionAction::Approve,
+        2,
+        "Independent review complete",
+        "rec-requisition-change-test1",
+    ))
+    .expect_err("malformed receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed requisition receipt".to_owned())
+    );
+    assert_locks(&err);
+}
+
+#[test]
+fn http_change_candidate_privacy_validation_and_forbidden() {
+    let rec = Rec::new(
+        422,
+        r#"{"error":{"code":"CANDIDATE_PRIVACY_VALIDATION","message":"Give a privacy decision reason of at least 8 characters."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_candidate_privacy(
+        "cand1",
+        PrivacyAction::Withdraw,
+        3,
+        "Candidate withdrew consent",
+        "rec-privacy-change-test1",
+    ))
+    .expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid(
+            "Give a privacy decision reason of at least 8 characters.".to_owned()
+        )
+    );
+    assert_not_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"CANDIDATE_PRIVACY_FORBIDDEN","message":"Choose a current Company privacy work role."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_candidate_privacy(
+        "cand1",
+        PrivacyAction::Withdraw,
+        3,
+        "Candidate withdrew consent",
+        "rec-privacy-change-test1",
+    ))
+    .expect_err("forbidden change must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some("rec-privacy-change-test1")
+    );
+}
+
+#[test]
+fn http_change_candidate_privacy_unknown_result_locks_held_draft() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.change_candidate_privacy(
+        "cand1",
+        PrivacyAction::Withdraw,
+        3,
+        "Candidate withdrew consent",
+        "rec-privacy-change-test1",
+    ))
+    .expect_err("transport failure must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    assert_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"cand1","status":"active","version":4,"privacyHold":true},"context":{}}"#,
+    ));
+    let err = run(port.change_candidate_privacy(
+        "cand1",
+        PrivacyAction::Withdraw,
+        3,
+        "Candidate withdrew consent",
+        "rec-privacy-change-test1",
+    ))
+    .expect_err("malformed receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed candidate privacy receipt".to_owned())
+    );
+    assert_locks(&err);
+}
+
+#[test]
+fn http_create_candidate_validation_and_forbidden() {
+    let rec = Rec::new(
+        422,
+        r#"{"error":{"code":"CANDIDATE_VALIDATION","message":"Give a valid candidate email address."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_candidate(
+        "Jane Doe",
+        "jane@example.test",
+        None,
+        "Consented at the careers fair.",
+        "2028-01-01",
+        "rec-candidate-test1",
+    ))
+    .expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("Give a valid candidate email address.".to_owned())
+    );
+    assert_not_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No write authority"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_candidate(
+        "Jane Doe",
+        "jane@example.test",
+        None,
+        "Consented at the careers fair.",
+        "2028-01-01",
+        "rec-candidate-test1",
+    ))
+    .expect_err("forbidden create must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some("rec-candidate-test1")
+    );
+}
+
+#[test]
+fn http_create_candidate_unknown_result_locks_held_draft() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_candidate(
+        "Jane Doe",
+        "jane@example.test",
+        None,
+        "Consented at the careers fair.",
+        "2028-01-01",
+        "rec-candidate-test1",
+    ))
+    .expect_err("transport failure must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    assert_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"talent-candidate-other","status":"active","version":1},"context":{}}"#,
+    ));
+    let err = run(port.create_candidate(
+        "Jane Doe",
+        "jane@example.test",
+        None,
+        "Consented at the careers fair.",
+        "2028-01-01",
+        "rec-candidate-test1",
+    ))
+    .expect_err("malformed receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed candidate receipt".to_owned())
+    );
+    assert_locks(&err);
+}
+
+#[test]
+fn http_create_application_validation_and_forbidden() {
+    let rec = Rec::new(
+        422,
+        r#"{"error":{"code":"TALENT_VALIDATION","message":"Refresh the requisition before continuing."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_application(
+        "req1",
+        2,
+        "cand1",
+        "user-1",
+        "rec-application-create-test1",
+    ))
+    .expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("Refresh the requisition before continuing.".to_owned())
+    );
+    assert_not_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No write authority"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_application(
+        "req1",
+        2,
+        "cand1",
+        "user-1",
+        "rec-application-create-test1",
+    ))
+    .expect_err("forbidden create must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some("rec-application-create-test1")
+    );
+}
+
+#[test]
+fn http_create_application_unknown_result_locks_held_draft() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_application(
+        "req1",
+        2,
+        "cand1",
+        "user-1",
+        "rec-application-create-test1",
+    ))
+    .expect_err("transport failure must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    assert_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"talent-application-rec-application-create-test1","status":"interview","version":1},"context":{}}"#,
+    ));
+    let err = run(port.create_application(
+        "req1",
+        2,
+        "cand1",
+        "user-1",
+        "rec-application-create-test1",
+    ))
+    .expect_err("malformed receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed application receipt".to_owned())
+    );
+    assert_locks(&err);
 }

@@ -8,7 +8,8 @@ use erpx_client::new_intent_nonce;
 
 use crate::port::{
     BookingError, BookingPort, ChangeKind, ChangeQuote, ChangeReceipt, DocumentEntry, DocumentRow,
-    EditRoom, Guest, GuestDocument, Hotel, HotelRecord, ManageRate, ManagedBooking, ManagedRoom,
+    EditRoom, Guest, GuestDocument, HistoryRow, Hotel, HotelRecord, ManageRate, ManagedBooking,
+    ManagedRoom,
     PaymentStatus, Purchases, Quote, QuoteGrant, QuoteLine, Receipt, ReserveIn, RoomChoice,
     SearchInput, check_room, uuid_key, validate_guest, validate_recover, validate_search,
 };
@@ -178,6 +179,44 @@ pub fn pick_hotel(hotels: &[Hotel], id: &str) -> Pick {
         Some(hotel) => Pick::Show(hotel.id.clone()),
         None => Pick::Missing(id.to_owned()),
     }
+}
+
+pub fn nights_total(room: &ManagedRoom) -> i64 {
+    room.nights
+        .iter()
+        .fold(0i64, |sum, night| sum.saturating_add(night.total))
+}
+
+pub fn policy_line(room: &ManagedRoom) -> &str {
+    room.policy_text
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or("Contact the hotel for booking terms")
+}
+
+pub fn history_row(row: &HistoryRow) -> Row {
+    Row {
+        id: row.at.to_string(),
+        title: row.action.clone(),
+        sub: row.at.to_string(),
+        amount: String::new(),
+    }
+}
+
+pub fn show_history(booking: &ManagedBooking) -> bool {
+    booking.purchases.history && !booking.history.is_empty()
+}
+
+pub fn pending_attempt(booking: &ManagedBooking) -> Option<&str> {
+    booking
+        .pending_change
+        .as_ref()
+        .map(|pending| pending.attempt_token.as_str())
+        .filter(|token| !token.is_empty())
+}
+
+pub fn hotel_line(booking: &ManagedBooking) -> String {
+    join_bits(&[&booking.hotel_address, &booking.hotel_phone])
 }
 
 pub fn purchase_label(purchases: &Purchases) -> Option<&'static str> {
@@ -641,6 +680,19 @@ fn ManageDetail(
             }
         }
     });
+    let mut pending_intent = use_signal(|| None::<String>);
+    let pending_port = port.clone();
+    let pending_hotel = booking.hotel_id.clone();
+    let pending_res = use_resource(move || {
+        let p = pending_port.clone();
+        let pending_hotel = pending_hotel.clone();
+        async move {
+            match pending_intent.read().clone() {
+                Some(attempt) => Some(p.payment_status(&attempt, Some(&pending_hotel)).await),
+                None => None,
+            }
+        }
+    });
     let quote_got = quote_res.read();
     let quote_state: Option<Option<Result<ChangeQuote, BookingError>>> = (*quote_got).clone();
     let confirm_got = confirm_res.read();
@@ -662,9 +714,22 @@ fn ManageDetail(
         _ => None,
     };
     let pending_call = confirm_pending.read().clone();
+    let pending_got = pending_res.read();
+    let pending_state: Option<Option<Result<Option<PaymentStatus>, BookingError>>> =
+        (*pending_got).clone();
+    let pending_status: Option<PaymentStatus> = match &pending_state {
+        Some(Some(Ok(Some(status)))) => Some(status.clone()),
+        _ => None,
+    };
+    let pending_missing = matches!(&pending_state, Some(Some(Ok(None))));
+    let pending_error: Option<BookingError> = match &pending_state {
+        Some(Some(Err(error))) => Some(error.clone()),
+        _ => None,
+    };
+    let pending_waiting = pending_intent.read().is_some() && pending_state.is_none();
     let quote_waiting = quote_intent.read().is_some() && quote_state.is_none();
     let confirm_waiting = confirm_intent.read().is_some() && confirm_state.is_none();
-    let busy = quote_waiting || confirm_waiting;
+    let busy = quote_waiting || confirm_waiting || pending_waiting;
     let editor_now = editor.read().clone();
     let toggle = Callback::new(move |id: String| {
         let mut next = selected.read().clone();
@@ -810,6 +875,7 @@ fn ManageDetail(
         confirm_pending.set(None);
         confirm_intent.set(None);
         quote_intent.set(None);
+        pending_intent.set(None);
         editor.set(None);
         drafts.set(Vec::new());
         selected.set(Vec::new());
@@ -818,7 +884,18 @@ fn ManageDetail(
         a.restart();
         let mut b = quote_res;
         b.restart();
+        let mut c = pending_res;
+        c.restart();
         refresh.call(());
+    });
+    let booking_for_pending = booking.clone();
+    let on_pending_refresh = Callback::new(move |_: ()| {
+        if let Some(attempt) = pending_attempt(&booking_for_pending) {
+            local_error.set(None);
+            pending_intent.set(Some(attempt.to_owned()));
+            let mut r = pending_res;
+            r.restart();
+        }
     });
     let selected_now = selected.read().clone();
     let drafts_now = drafts.read().clone();
@@ -834,8 +911,39 @@ fn ManageDetail(
             if let Some(label) = purchase_label(&booking.purchases) {
                 p { class: "bk-notice", "{label}" }
             }
-            if booking.pending_change.is_some() {
-                p { class: "bk-notice", "A booking change is awaiting confirmation." }
+            if pending_attempt(&booking).is_some() {
+                div { class: "bk-notice",
+                    p { "Your original booking remains confirmed while the change awaits payment." }
+                    if let Some(status) = &pending_status {
+                        dl { class: "bk-fields",
+                            div { class: "bk-field", dt { "Booking" } dd { "{status.number}" } }
+                            div { class: "bk-field", dt { "Payment" } dd { "{status.state} · {status.payment_state}" } }
+                            if let Some(refund) = &status.refund_state {
+                                div { class: "bk-field", dt { "Refund" } dd { "{refund}" } }
+                            }
+                            if let Some(url) = &status.checkout_url {
+                                div { class: "bk-field", dt { "Checkout" } dd { a { href: "{url}", "Continue to payment" } } }
+                            }
+                        }
+                        p { class: "bk-muted", "Refresh the booking to see the updated stay." }
+                    }
+                    if pending_missing {
+                        p { "That payment attempt was not found." }
+                    }
+                    if let Some(error) = &pending_error {
+                        p { class: "bk-error", role: "alert", "{error_line(error)}" }
+                    }
+                    button {
+                        class: "bk-btn bk-btn-ghost",
+                        disabled: pending_waiting,
+                        onclick: move |_| on_pending_refresh.call(()),
+                        if pending_waiting {
+                            "Refreshing…"
+                        } else {
+                            "Refresh payment status"
+                        }
+                    }
+                }
             }
             dl { class: "bk-fields",
                 div { class: "bk-field", dt { "Guest" } dd { "{booking.guest_name}" } }
@@ -908,6 +1016,8 @@ fn ManageDetail(
                                 div { class: "bk-row-title", "{room.room_name}" }
                                 div { class: "bk-row-sub", "{room.arrival} to {room.departure} · {room.state}" }
                                 div { class: "bk-row-sub", "{room.adults} adult(s) · {room.child_ages.len()} child(ren)" }
+                                div { class: "bk-row-sub", "{money(nights_total(room), &booking.currency)}" }
+                                p { class: "bk-muted", "{policy_line(room)}" }
                             }
                         }
                     }
@@ -1112,6 +1222,25 @@ fn ManageDetail(
                     }
                 }
             }
+            if show_history(&booking) {
+                details {
+                    summary { class: "bk-h3", "Booking history" }
+                    div { class: "bk-rows",
+                        for entry in &booking.history {
+                            {history_row_view(entry)}
+                        }
+                    }
+                }
+            }
+            if !hotel_line(&booking).is_empty() || !booking.hotel_email.is_empty() {
+                p { class: "bk-muted",
+                    "{hotel_line(&booking)}"
+                    if !booking.hotel_email.is_empty() {
+                        " "
+                        a { href: "mailto:{booking.hotel_email}", "{booking.hotel_email}" }
+                    }
+                }
+            }
         }
     }
 }
@@ -1145,6 +1274,18 @@ fn document_view(document: &GuestDocument) -> Element {
                 for entry in &document.entries {
                     {entry_row_view(entry)}
                 }
+            }
+        }
+    }
+}
+
+fn history_row_view(row: &HistoryRow) -> Element {
+    let view = history_row(row);
+    rsx! {
+        div { class: "bk-row-static",
+            div {
+                div { class: "bk-row-title", "{view.title}" }
+                div { class: "bk-row-sub", "{view.sub}" }
             }
         }
     }

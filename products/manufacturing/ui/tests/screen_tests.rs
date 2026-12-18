@@ -2144,3 +2144,1018 @@ fn http_order_events_carry_review_only_access_gate() {
         "http://127.0.0.1:4100/api/v1/holdings/acme/production/orders/ord1/events"
     );
 }
+
+fn ok_port(body: &str) -> (HttpManufacturingPort<Rec>, Rec) {
+    let rec = Rec::new(200, body);
+    let port = http(rec.clone());
+    (port, rec)
+}
+
+fn err_port(status: u16, code: &str, message: &str) -> (HttpManufacturingPort<Rec>, Rec) {
+    let rec = Rec::new(
+        status,
+        &format!(r#"{{"error":{{"code":"{code}","message":"{message}"}}}}"#),
+    );
+    let port = http(rec.clone());
+    (port, rec)
+}
+
+fn down_port() -> (HttpManufacturingPort<Rec>, Rec) {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    (port, rec)
+}
+
+fn spec_draft() -> CreateSpec {
+    CreateSpec {
+        name: "Widget A".to_owned(),
+        mode: "bom".to_owned(),
+        output_product_id: "prod1".to_owned(),
+        batch_quantity: "12.5".to_owned(),
+        expected_yield_bps: 9500,
+        lines: vec![SpecLine {
+            product_id: "prod2".to_owned(),
+            quantity: "2.25".to_owned(),
+            substitution_group: Some("alt".to_owned()),
+        }],
+        operations: vec![SpecOp {
+            resource_id: "res1".to_owned(),
+            name: "Mix".to_owned(),
+            setup_minutes: 15,
+            run_minutes_per_batch: 30,
+        }],
+    }
+}
+
+fn calc_draft() -> CalculateScenario {
+    CalculateScenario {
+        warehouse_id: "wh1".to_owned(),
+        specification_id: "spec1".to_owned(),
+        specification_version: 3,
+        demand_quantity: "25.5".to_owned(),
+        due_date: "2026-09-01".to_owned(),
+        start_date: Some("2026-08-01".to_owned()),
+        capacity_minutes: 480,
+    }
+}
+
+fn report_draft() -> ReportOrder {
+    ReportOrder {
+        output_quantity: "12.5".to_owned(),
+        scrap_quantity: "0.25".to_owned(),
+        labor_cost: "30.00".to_owned(),
+        overhead_cost: "5.5".to_owned(),
+    }
+}
+
+fn op_draft() -> CompleteOperation {
+    CompleteOperation {
+        operation_id: "op1".to_owned(),
+        labor_minutes: 45,
+        machine_minutes: 60,
+    }
+}
+
+fn mat_allocs() -> Vec<MaterialAllocation> {
+    vec![MaterialAllocation {
+        product_id: "prod1".to_owned(),
+        lot_id: "lot1".to_owned(),
+        quantity: "2.5".to_owned(),
+        balance_version: 4,
+    }]
+}
+
+fn out_allocs() -> Vec<OutputAllocation> {
+    vec![OutputAllocation {
+        quantity: "12.5".to_owned(),
+        lot_code: Some("FG-1".to_owned()),
+        serial_number: Some("SN-1".to_owned()),
+        expiry_date: Some("2027-06-30".to_owned()),
+    }]
+}
+
+#[test]
+fn http_create_spec_write_paths() {
+    let draft = spec_draft();
+    let (port, rec) = ok_port(r#"{"data":{"id":"spec9","status":"draft","version":1},"context":{}}"#);
+    let done = run(port.create_spec(&draft, "key-create-1001")).expect("create spec");
+    assert_eq!(done.id, "spec9");
+    assert_eq!(done.status, "draft");
+    assert_eq!(done.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""name":"Widget A""#));
+    assert!(calls[0].0.contains(r#""mode":"bom""#));
+    assert!(calls[0].0.contains(r#""outputProductId":"prod1""#));
+    assert!(calls[0].0.contains(r#""batchQuantity":"12.5""#));
+    assert!(calls[0].0.contains(r#""expectedYieldBps":9500"#));
+    assert!(calls[0].0.contains(r#""productId":"prod2""#));
+    assert!(calls[0].0.contains(r#""quantity":"2.25""#));
+    assert!(calls[0].0.contains(r#""substitutionGroup":"alt""#));
+    assert!(calls[0].0.contains(r#""resourceId":"res1""#));
+    assert!(calls[0].0.contains(r#""setupMinutes":15"#));
+    assert!(calls[0].0.contains(r#""runMinutesPerBatch":30"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/specifications"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-create-1001"));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let (port, rec) = err_port(422, "VALIDATION", "batch quantity is required");
+    let err = run(port.create_spec(&draft, "key-create-1002")).expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("batch quantity is required".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.create_spec(&draft, "key-create-1003")).expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.create_spec(&draft, "key-create-1004")).expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-create-1004"));
+    let (port, rec) = ok_port("{}");
+    let err = run(port.create_spec(&draft, "bad key!")).expect_err("bad key must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("Use a valid Idempotency-Key for this action.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_review_spec_write_paths() {
+    let (port, rec) =
+        ok_port(r#"{"data":{"id":"spec2","status":"approved","version":2},"context":{}}"#);
+    let done = run(port.review_spec("spec2", "approve", 1, "looks correct", "key-review-1001"))
+        .expect("review spec");
+    assert_eq!(done.id, "spec2");
+    assert_eq!(done.status, "approved");
+    assert_eq!(done.version, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""action":"approve""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#));
+    assert!(calls[0].0.contains(r#""reason":"looks correct""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/specifications/spec2"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-review-1001"));
+    let (port, rec) = err_port(422, "VALIDATION", "specification is not reviewable");
+    let err = run(port.review_spec("spec2", "approve", 1, "looks correct", "key-review-1002"))
+        .expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("specification is not reviewable".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.review_spec("spec2", "approve", 1, "looks correct", "key-review-1003"))
+        .expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.review_spec("spec2", "approve", 1, "looks correct", "key-review-1004"))
+        .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-review-1004"));
+    let (port, rec) = ok_port("{}");
+    let err = run(port.review_spec("", "approve", 1, "looks correct", "key-review-1005"))
+        .expect_err("empty id must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("specification id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_calculate_scenario_write_paths() {
+    let calc = calc_draft();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"scn9","recommendationId":"rec9","status":"calculated","version":1,"feasibleDate":"2026-08-20","requiredMinutes":300,"shortages":[{"id":"x1"},{"id":"x2"}]},"context":{}}"#,
+    );
+    let done = run(port.calculate_scenario(&calc, "key-calc-1001")).expect("calculate scenario");
+    assert_eq!(done.id, "scn9");
+    assert_eq!(done.recommendation_id, "rec9");
+    assert_eq!(done.status, "calculated");
+    assert_eq!(done.version, 1);
+    assert_eq!(done.feasible_date, "2026-08-20");
+    assert_eq!(done.required_minutes, 300);
+    assert_eq!(done.shortage_count, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""warehouseId":"wh1""#));
+    assert!(calls[0].0.contains(r#""specificationId":"spec1""#));
+    assert!(calls[0].0.contains(r#""specificationVersion":3"#));
+    assert!(calls[0].0.contains(r#""demandQuantity":"25.5""#));
+    assert!(calls[0].0.contains(r#""dueDate":"2026-09-01""#));
+    assert!(calls[0].0.contains(r#""startDate":"2026-08-01""#));
+    assert!(calls[0].0.contains(r#""capacityMinutes":480"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/scenarios"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-calc-1001"));
+    let (port, rec) = err_port(422, "VALIDATION", "specification is not approved");
+    let err = run(port.calculate_scenario(&calc, "key-calc-1002")).expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("specification is not approved".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.calculate_scenario(&calc, "key-calc-1003")).expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.calculate_scenario(&calc, "key-calc-1004")).expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-calc-1004"));
+    let mut bad = calc_draft();
+    bad.capacity_minutes = -1;
+    let (port, rec) = ok_port("{}");
+    let err = run(port.calculate_scenario(&bad, "key-calc-1005"))
+        .expect_err("negative capacity must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("capacity minutes must be zero or more".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_cancel_scenario_write_paths() {
+    let (port, rec) =
+        ok_port(r#"{"data":{"id":"scn1","status":"cancelled","version":3},"context":{}}"#);
+    let done = run(port.cancel_scenario("scn1", 2, "plan abandoned", "key-cancel-1001"))
+        .expect("cancel scenario");
+    assert_eq!(done.id, "scn1");
+    assert_eq!(done.status, "cancelled");
+    assert_eq!(done.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""action":"cancel""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(calls[0].0.contains(r#""reason":"plan abandoned""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/scenarios/scn1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-cancel-1001"));
+    let (port, rec) = err_port(422, "VALIDATION", "scenario already cancelled");
+    let err = run(port.cancel_scenario("scn1", 2, "plan abandoned", "key-cancel-1002"))
+        .expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("scenario already cancelled".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.cancel_scenario("scn1", 2, "plan abandoned", "key-cancel-1003"))
+        .expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.cancel_scenario("scn1", 2, "plan abandoned", "key-cancel-1004"))
+        .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-cancel-1004"));
+    let (port, rec) = ok_port("{}");
+    let err = run(port.cancel_scenario("scn1", 0, "plan abandoned", "key-cancel-1005"))
+        .expect_err("zero version must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("reload the planning scenario before cancelling".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_review_recommendation_write_paths() {
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"rec1","status":"approved","version":2,"orderId":"ord9"},"context":{}}"#,
+    );
+    let done =
+        run(port.review_recommendation("rec1", "approve", 1, "checked plan", "key-rec-1001"))
+            .expect("approve recommendation");
+    assert_eq!(done.id, "rec1");
+    assert_eq!(done.status, "approved");
+    assert_eq!(done.version, 2);
+    assert_eq!(done.order_id.as_deref(), Some("ord9"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""action":"approve""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#));
+    assert!(calls[0].0.contains(r#""reason":"checked plan""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/recommendations/rec1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-rec-1001"));
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"rec1","status":"rejected","version":2,"orderId":null},"context":{}}"#,
+    );
+    let done =
+        run(port.review_recommendation("rec1", "reject", 1, "not feasible", "key-rec-1002"))
+            .expect("reject recommendation");
+    assert_eq!(done.status, "rejected");
+    assert_eq!(done.order_id, None);
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(422, "VALIDATION", "recommendation already reviewed");
+    let err = run(port.review_recommendation("rec1", "approve", 1, "checked plan", "key-rec-1003"))
+        .expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("recommendation already reviewed".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.review_recommendation("rec1", "approve", 1, "checked plan", "key-rec-1004"))
+        .expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.review_recommendation("rec1", "approve", 1, "checked plan", "key-rec-1005"))
+        .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-rec-1005"));
+    let (port, rec) = ok_port("{}");
+    let err = run(port.review_recommendation("rec1", "retire", 1, "checked plan", "key-rec-1006"))
+        .expect_err("bad action must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("choose approve or reject".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_cancel_order_write_paths() {
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"cancelled","version":3,"journalId":null},"context":{}}"#,
+    );
+    let done = run(port.cancel_order("ord1", 2, "plan changed", "key-ocancel-1001"))
+        .expect("cancel order");
+    assert_eq!(done.id, "ord1");
+    assert_eq!(done.status, "cancelled");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.journal_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(calls[0].0.contains(r#""reason":"plan changed""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/orders/ord1/cancel"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-ocancel-1001"));
+    let (port, rec) = err_port(422, "VALIDATION", "order already started");
+    let err = run(port.cancel_order("ord1", 2, "plan changed", "key-ocancel-1002"))
+        .expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("order already started".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.cancel_order("ord1", 2, "plan changed", "key-ocancel-1003"))
+        .expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.cancel_order("ord1", 2, "plan changed", "key-ocancel-1004"))
+        .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-ocancel-1004"));
+    let (port, rec) = ok_port("{}");
+    let err = run(port.cancel_order("", 2, "plan changed", "key-ocancel-1005"))
+        .expect_err("empty id must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("work order id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_scrap_order_write_paths() {
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"cancelled","version":4,"journalId":"jr9"},"context":{}}"#,
+    );
+    let done = run(port.scrap_order("ord1", 3, "qc failed batch", "key-oscrap-1001"))
+        .expect("scrap order");
+    assert_eq!(done.id, "ord1");
+    assert_eq!(done.status, "cancelled");
+    assert_eq!(done.version, 4);
+    assert_eq!(done.journal_id.as_deref(), Some("jr9"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""expectedVersion":3"#));
+    assert!(calls[0].0.contains(r#""reason":"qc failed batch""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/orders/ord1/scrap"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-oscrap-1001"));
+    let (port, rec) = err_port(422, "VALIDATION", "order is not scrappable");
+    let err = run(port.scrap_order("ord1", 3, "qc failed batch", "key-oscrap-1002"))
+        .expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("order is not scrappable".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.scrap_order("ord1", 3, "qc failed batch", "key-oscrap-1003"))
+        .expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.scrap_order("ord1", 3, "qc failed batch", "key-oscrap-1004"))
+        .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-oscrap-1004"));
+    let (port, rec) = ok_port("{}");
+    let err = run(port.scrap_order("ord1", 3, "no", "key-oscrap-1005"))
+        .expect_err("short reason must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("give a scrap reason of at least 3 characters".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_reserve_order_write_paths() {
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"reserved","version":2,"journalId":null},"context":{}}"#,
+    );
+    let done = run(port.reserve_order(
+        "ord1",
+        1,
+        1_900_000_000_000,
+        "hold materials",
+        Some("2026-12-18"),
+        "key-reserve-1001",
+    ))
+    .expect("reserve order");
+    assert_eq!(done.id, "ord1");
+    assert_eq!(done.status, "reserved");
+    assert_eq!(done.version, 2);
+    assert_eq!(done.journal_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""entity":"order""#));
+    assert!(calls[0].0.contains(r#""action":"reserve""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#));
+    assert!(calls[0].0.contains(r#""expiresAt":1900000000000"#));
+    assert!(calls[0].0.contains(r#""entryDate":"2026-12-18""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-reserve-1001"));
+    let (port, rec) = err_port(422, "VALIDATION", "insufficient stock to reserve");
+    let err = run(port.reserve_order(
+        "ord1",
+        1,
+        1_900_000_000_000,
+        "hold materials",
+        None,
+        "key-reserve-1002",
+    ))
+    .expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("insufficient stock to reserve".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.reserve_order(
+        "ord1",
+        1,
+        1_900_000_000_000,
+        "hold materials",
+        None,
+        "key-reserve-1003",
+    ))
+    .expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.reserve_order(
+        "ord1",
+        1,
+        1_900_000_000_000,
+        "hold materials",
+        None,
+        "key-reserve-1004",
+    ))
+    .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-reserve-1004"));
+    let (port, rec) = ok_port("{}");
+    let err = run(port.reserve_order(
+        "ord1",
+        1,
+        1_900_000_000_000,
+        "hold materials",
+        Some("2026-02-30"),
+        "key-reserve-1005",
+    ))
+    .expect_err("bad entry date must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("use a valid entry date such as 2026-12-31".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_issue_order_write_paths() {
+    let allocs = mat_allocs();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"in_progress","version":3,"journalId":"jr-issue"},"context":{}}"#,
+    );
+    let done = run(port.issue_order("ord1", 2, "issue materials", None, &allocs, "key-issue-1001"))
+        .expect("issue order");
+    assert_eq!(done.id, "ord1");
+    assert_eq!(done.status, "in_progress");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.journal_id.as_deref(), Some("jr-issue"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(calls[0].0.contains(r#""materialLotAllocations":["#));
+    assert!(calls[0].0.contains(r#""productId":"prod1""#));
+    assert!(calls[0].0.contains(r#""lotId":"lot1""#));
+    assert!(calls[0].0.contains(r#""quantity":"2.5""#));
+    assert!(calls[0].0.contains(r#""balanceVersion":4"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/orders/ord1/issue"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-issue-1001"));
+    let (port, rec) = err_port(422, "VALIDATION", "lot balance has changed");
+    let err = run(port.issue_order("ord1", 2, "issue materials", None, &allocs, "key-issue-1002"))
+        .expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("lot balance has changed".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.issue_order("ord1", 2, "issue materials", None, &allocs, "key-issue-1003"))
+        .expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.issue_order("ord1", 2, "issue materials", None, &allocs, "key-issue-1004"))
+        .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-issue-1004"));
+    let bad = vec![MaterialAllocation {
+        product_id: "prod1".to_owned(),
+        lot_id: "lot1".to_owned(),
+        quantity: "0".to_owned(),
+        balance_version: 4,
+    }];
+    let (port, rec) = ok_port("{}");
+    let err = run(port.issue_order("ord1", 2, "issue materials", None, &bad, "key-issue-1005"))
+        .expect_err("zero quantity must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid(
+            "give each material lot a product, lot, positive quantity and current balance version"
+                .to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_report_order_write_paths() {
+    let report = report_draft();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":null},"context":{}}"#,
+    );
+    let done = run(port.report_order("ord1", 3, "run finished", None, &report, "key-report-1001"))
+        .expect("report order");
+    assert_eq!(done.id, "ord1");
+    assert_eq!(done.status, "awaiting_qc");
+    assert_eq!(done.version, 4);
+    assert_eq!(done.journal_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""entity":"order""#));
+    assert!(calls[0].0.contains(r#""action":"report""#));
+    assert!(calls[0].0.contains(r#""outputQuantity":"12.5""#));
+    assert!(calls[0].0.contains(r#""scrapQuantity":"0.25""#));
+    assert!(calls[0].0.contains(r#""laborCost":"30.00""#));
+    assert!(calls[0].0.contains(r#""overheadCost":"5.5""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-report-1001"));
+    let (port, rec) = err_port(422, "VALIDATION", "output exceeds planned quantity");
+    let err = run(port.report_order("ord1", 3, "run finished", None, &report, "key-report-1002"))
+        .expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("output exceeds planned quantity".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.report_order("ord1", 3, "run finished", None, &report, "key-report-1003"))
+        .expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.report_order("ord1", 3, "run finished", None, &report, "key-report-1004"))
+        .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-report-1004"));
+    let bad = ReportOrder {
+        output_quantity: "12.5".to_owned(),
+        scrap_quantity: "-1".to_owned(),
+        labor_cost: "30.00".to_owned(),
+        overhead_cost: "5.5".to_owned(),
+    };
+    let (port, rec) = ok_port("{}");
+    let err = run(port.report_order("ord1", 3, "run finished", None, &bad, "key-report-1005"))
+        .expect_err("negative scrap must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("report a positive output quantity and valid scrap and costs".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_pass_qc_order_write_paths() {
+    let allocs = out_allocs();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"completed","version":5,"journalId":null},"context":{}}"#,
+    );
+    let done = run(port.pass_qc_order("ord1", 4, "qc passed", None, &allocs, "key-passqc-1001"))
+        .expect("pass qc order");
+    assert_eq!(done.id, "ord1");
+    assert_eq!(done.status, "completed");
+    assert_eq!(done.version, 5);
+    assert_eq!(done.journal_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""expectedVersion":4"#));
+    assert!(calls[0].0.contains(r#""outputLotAllocations":["#));
+    assert!(calls[0].0.contains(r#""quantity":"12.5""#));
+    assert!(calls[0].0.contains(r#""lotCode":"FG-1""#));
+    assert!(calls[0].0.contains(r#""serialNumber":"SN-1""#));
+    assert!(calls[0].0.contains(r#""expiryDate":"2027-06-30""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/orders/ord1/pass-qc"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-passqc-1001"));
+    let (port, rec) = err_port(422, "VALIDATION", "output lot already received");
+    let err = run(port.pass_qc_order("ord1", 4, "qc passed", None, &allocs, "key-passqc-1002"))
+        .expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("output lot already received".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.pass_qc_order("ord1", 4, "qc passed", None, &allocs, "key-passqc-1003"))
+        .expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.pass_qc_order("ord1", 4, "qc passed", None, &allocs, "key-passqc-1004"))
+        .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-passqc-1004"));
+    let bad = vec![OutputAllocation {
+        quantity: "0".to_owned(),
+        lot_code: Some("FG-1".to_owned()),
+        serial_number: None,
+        expiry_date: None,
+    }];
+    let (port, rec) = ok_port("{}");
+    let err = run(port.pass_qc_order("ord1", 4, "qc passed", None, &bad, "key-passqc-1005"))
+        .expect_err("zero output quantity must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid(
+            "give each output lot a positive quantity and a valid lot identity and expiry"
+                .to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_fail_qc_order_write_paths() {
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"qc_failed","version":5,"journalId":null},"context":{}}"#,
+    );
+    let done = run(port.fail_qc_order("ord1", 4, "surface defects", None, "key-failqc-1001"))
+        .expect("fail qc order");
+    assert_eq!(done.id, "ord1");
+    assert_eq!(done.status, "qc_failed");
+    assert_eq!(done.version, 5);
+    assert_eq!(done.journal_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""entity":"order""#));
+    assert!(calls[0].0.contains(r#""action":"fail-qc""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":4"#));
+    assert!(calls[0].0.contains(r#""reason":"surface defects""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-failqc-1001"));
+    let (port, rec) = err_port(422, "VALIDATION", "order is not awaiting qc");
+    let err = run(port.fail_qc_order("ord1", 4, "surface defects", None, "key-failqc-1002"))
+        .expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("order is not awaiting qc".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.fail_qc_order("ord1", 4, "surface defects", None, "key-failqc-1003"))
+        .expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.fail_qc_order("ord1", 4, "surface defects", None, "key-failqc-1004"))
+        .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-failqc-1004"));
+    let (port, rec) = ok_port("{}");
+    let err = run(port.fail_qc_order("ord1", 4, "no", None, "key-failqc-1005"))
+        .expect_err("short reason must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("give a reason of at least 3 characters".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_rework_order_write_paths() {
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"in_progress","version":6,"journalId":null},"context":{}}"#,
+    );
+    let done = run(port.rework_order(
+        "ord1",
+        5,
+        "rework defects",
+        Some("2026-12-19"),
+        "key-rework-1001",
+    ))
+    .expect("rework order");
+    assert_eq!(done.id, "ord1");
+    assert_eq!(done.status, "in_progress");
+    assert_eq!(done.version, 6);
+    assert_eq!(done.journal_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""entity":"order""#));
+    assert!(calls[0].0.contains(r#""action":"rework""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":5"#));
+    assert!(calls[0].0.contains(r#""entryDate":"2026-12-19""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-rework-1001"));
+    let (port, rec) = err_port(422, "VALIDATION", "order has not failed qc");
+    let err = run(port.rework_order("ord1", 5, "rework defects", None, "key-rework-1002"))
+        .expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("order has not failed qc".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.rework_order("ord1", 5, "rework defects", None, "key-rework-1003"))
+        .expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.rework_order("ord1", 5, "rework defects", None, "key-rework-1004"))
+        .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-rework-1004"));
+    let (port, rec) = ok_port("{}");
+    let err = run(port.rework_order("ord1", 0, "rework defects", None, "key-rework-1005"))
+        .expect_err("zero version must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("reload the work order before continuing".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_complete_order_operation_write_paths() {
+    let operation = op_draft();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"in_progress","version":4,"journalId":null},"context":{}}"#,
+    );
+    let done = run(port.complete_order_operation(
+        "ord1",
+        3,
+        "mixing done",
+        None,
+        &operation,
+        "key-complete-1001",
+    ))
+    .expect("complete order operation");
+    assert_eq!(done.id, "ord1");
+    assert_eq!(done.status, "in_progress");
+    assert_eq!(done.version, 4);
+    assert_eq!(done.journal_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""entity":"order""#));
+    assert!(calls[0].0.contains(r#""action":"complete-operation""#));
+    assert!(calls[0].0.contains(r#""operationId":"op1""#));
+    assert!(calls[0].0.contains(r#""laborMinutes":45"#));
+    assert!(calls[0].0.contains(r#""machineMinutes":60"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-complete-1001"));
+    let (port, rec) = err_port(422, "VALIDATION", "operation already completed");
+    let err = run(port.complete_order_operation(
+        "ord1",
+        3,
+        "mixing done",
+        None,
+        &operation,
+        "key-complete-1002",
+    ))
+    .expect_err("422 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("operation already completed".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    let err = run(port.complete_order_operation(
+        "ord1",
+        3,
+        "mixing done",
+        None,
+        &operation,
+        "key-complete-1003",
+    ))
+    .expect_err("403 must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.complete_order_operation(
+        "ord1",
+        3,
+        "mixing done",
+        None,
+        &operation,
+        "key-complete-1004",
+    ))
+    .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-complete-1004"));
+    let bad = CompleteOperation {
+        operation_id: "".to_owned(),
+        labor_minutes: 45,
+        machine_minutes: 60,
+    };
+    let (port, rec) = ok_port("{}");
+    let err = run(port.complete_order_operation(
+        "ord1",
+        3,
+        "mixing done",
+        None,
+        &bad,
+        "key-complete-1005",
+    ))
+    .expect_err("empty operation id must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid(
+            "give the routing operation and nonnegative labor and machine minutes".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+}

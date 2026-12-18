@@ -27,40 +27,42 @@ pub fn unavailable() -> BusinessError {
     )
 }
 
-pub fn returns_rows(sql: &str) -> bool {
+fn words(sql: &str) -> Vec<String> {
+    sql.to_ascii_uppercase()
+        .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn head_is(sql: &str, keyword: &str) -> bool {
     let head = sql.trim_start();
-    head.get(..6)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("select"))
-        || head
-            .get(..4)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("with"))
+    head.get(..keyword.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(keyword))
+        && head[keyword.len()..]
+            .chars()
+            .next()
+            .is_none_or(|character| !(character.is_ascii_alphanumeric() || character == '_'))
+}
+
+pub fn returns_rows(sql: &str) -> bool {
+    head_is(sql, "select") || head_is(sql, "with")
 }
 
 pub fn holds_transaction_lock(sql: &str) -> bool {
-    let upper = sql.to_ascii_uppercase();
-    upper.contains("FOR UPDATE") || upper.contains("PG_ADVISORY")
+    let words = words(sql);
+    words.iter().any(|word| word.contains("PG_ADVISORY"))
+        || words.windows(2).any(|pair| {
+            (pair[0] == "FOR"
+                && matches!(pair[1].as_str(), "UPDATE" | "SHARE" | "NO" | "KEY"))
+                || (pair[0] == "LOCK" && pair[1] == "TABLE")
+        })
 }
 
 fn writes_rows(sql: &str) -> bool {
-    let normalized: String = sql
-        .chars()
-        .map(|character| {
-            if matches!(character, '\n' | '\r' | '\t') {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect();
-    let upper = normalized.to_ascii_uppercase();
-    upper.contains(" INSERT ")
-        || upper.contains("UPDATE ")
-        || upper.contains(" DELETE ")
-        || upper.contains(" MERGE ")
-        || upper.starts_with("INSERT ")
-        || upper.starts_with("UPDATE ")
-        || upper.starts_with("DELETE ")
-        || upper.starts_with("MERGE ")
+    words(sql)
+        .iter()
+        .any(|word| matches!(word.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE"))
 }
 
 pub fn executable_read(kind: &str, sql: &str) -> bool {
@@ -234,7 +236,7 @@ pub async fn execute_plan_statement(
     sql: &str,
     values: &[Value],
 ) -> Result<Value, BusinessError> {
-    if !returns_rows(sql) || holds_transaction_lock(sql) {
+    if !returns_rows(sql) || holds_transaction_lock(sql) || writes_rows(sql) {
         return Err(invalid());
     }
     let sql = pg_sql(sql, values.len())?;

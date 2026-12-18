@@ -42,6 +42,7 @@ pub mod document_derivative_http;
 pub mod document_derivative_postgres;
 pub mod pms_front_attachment;
 pub mod pms_front_attachment_reads;
+pub mod files_command_backend;
 pub mod files_plan_execute;
 pub mod files_wave1b_http;
 pub mod files_wave1b_postgres;

@@ -5,8 +5,9 @@ use dioxus::prelude::*;
 use erpx_client::wire::{command_key, escape};
 
 use crate::port::{
-    BindingScope, EvidenceSet, LinkStatus, PortalError, PortalPage, PortalPort, PortalRecord,
-    RecordReceipt, Thread, TicketItem, TicketProjection,
+    BindingScope, EvidenceReservation, EvidenceSet, LinkStatus, PortalError, PortalPage,
+    PortalPort, PortalRecord, RecordReceipt, Thread, TicketItem, TicketProjection, UPLOAD_MAX_BYTES,
+    UploadFile, upload_media_type,
 };
 
 const CSS: &str = include_str!("portal.css");
@@ -47,6 +48,15 @@ pub struct TicketAttempt {
     pub response_version: i64,
     pub note: String,
     pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadAttempt {
+    pub binding_id: String,
+    pub version: i64,
+    pub set_id: Option<String>,
+    pub file: UploadFile,
+    pub create_key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,6 +270,42 @@ pub fn record_action_key(
     command_key("customer-portal-action", &parts)
 }
 
+pub fn evidence_create_key(binding_id: &str, version: i64) -> String {
+    command_key(
+        "customer-portal-evidence-create",
+        &[binding_id, &version.to_string()],
+    )
+}
+
+pub fn evidence_reserve_key(set_id: &str, file: &UploadFile) -> String {
+    command_key(
+        "customer-portal-evidence-reserve",
+        &[
+            set_id,
+            file.name.trim(),
+            &file.media_type,
+            &file.bytes.len().to_string(),
+        ],
+    )
+}
+
+pub fn evidence_set_for_upload(sets: &[EvidenceSet], version: i64) -> Option<String> {
+    sets.iter()
+        .find(|set| support_set(set) && set.expected_target_version == version)
+        .map(|set| set.id.clone())
+}
+
+pub fn upload_file_ok(file: &UploadFile) -> bool {
+    let name = file.name.trim();
+    !name.is_empty()
+        && name.encode_utf16().count() <= 255
+        && !name.chars().any(char::is_control)
+        && upload_media_type(file.name.as_str(), Some(file.media_type.as_str()))
+            .as_deref()
+            == Some(file.media_type.as_str())
+        && (1..=UPLOAD_MAX_BYTES as usize).contains(&file.bytes.len())
+}
+
 pub fn withdraw_key(link_id: &str, reason: &str) -> String {
     command_key(
         "customer-portal-evidence-withdraw",
@@ -366,6 +412,14 @@ pub fn RecordDetail(
     on_retry_threads: Callback<()>,
     on_retry_evidence: Callback<()>,
     on_withdraw: Callback<String>,
+    upload_available: bool,
+    upload_file: Option<UploadFile>,
+    upload_attempt: Option<UploadAttempt>,
+    upload_failed: Option<PortalError>,
+    upload_notice: Option<String>,
+    on_upload_pick: Callback<dioxus::html::FileData>,
+    on_upload: Callback<()>,
+    on_retry_upload: Callback<()>,
 ) -> Element {
     let thread_rows = thread_rows(&threads);
     let scope_line = match &scope {
@@ -391,6 +445,10 @@ pub fn RecordDetail(
     let withdraw_busy = withdraw_attempt.is_some();
     let withdraw_held = withdraw_busy && withdraw_failed.as_ref().is_some_and(retryable);
     let can_withdraw = allowed && open && !support_requested;
+    let upload_busy = upload_attempt.is_some();
+    let upload_held = upload_busy && upload_failed.as_ref().is_some_and(retryable);
+    let can_upload = allowed && open && !support_requested;
+    let upload_ready = upload_file.as_ref().is_some_and(upload_file_ok);
     let evidence_links: Vec<(String, String, String, bool)> = evidence
         .iter()
         .flat_map(|set| set.links.iter())
@@ -492,6 +550,56 @@ pub fn RecordDetail(
             }
             if evidence_refreshing {
                 p { class: "ptl-muted", role: "status", "Checking whether your files have passed their security scan…" }
+            }
+            if can_upload {
+                if !upload_available {
+                    p { class: "ptl-muted", "Adding evidence files is not available in this workspace." }
+                } else {
+                    h3 { class: "ptl-h3", "Add evidence files" }
+                    p { class: "ptl-muted", "Optionally attach photos or documents that explain this support request. Every file is scanned before it can be submitted." }
+                    label { class: "ptl-label", r#for: "ptl-evidence-file", "Photo or document (up to 10 MB)" }
+                    input {
+                        id: "ptl-evidence-file",
+                        class: "ptl-input",
+                        r#type: "file",
+                        accept: ".pdf,.jpg,.jpeg,.png,.gif,.webp,.txt,.doc,.docx,.xlsx,.pptx,.zip",
+                        disabled: upload_busy,
+                        onchange: move |event| {
+                            if let Some(data) = event.files().into_iter().next() {
+                                on_upload_pick.call(data);
+                            }
+                        },
+                    }
+                    if let Some(file) = &upload_file {
+                        p { class: "ptl-muted", "{file.name} · {file.bytes.len()} bytes" }
+                    }
+                    div { class: "ptl-action-row",
+                        button {
+                            class: "ptl-btn",
+                            type: "button",
+                            disabled: upload_busy || !upload_ready,
+                            onclick: move |_| on_upload.call(()),
+                            if upload_busy { "Sending…" } else if upload_held { "Retry upload" } else { "Add evidence file" }
+                        }
+                        if upload_held {
+                            button {
+                                class: "ptl-btn ptl-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_retry_upload.call(()),
+                                "Retry submitted upload"
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(message) = &upload_notice {
+                p { class: "ptl-notice", role: "status", "{message}" }
+            }
+            if let Some(error) = &upload_failed {
+                p { class: "ptl-error", role: "alert", "{error_line(error)}" }
+                if upload_held {
+                    p { class: "ptl-muted", "The original upload has no confirmed result. Retry it exactly as submitted." }
+                }
             }
             if can_withdraw && !evidence_links.is_empty() {
                 label { class: "ptl-label", r#for: "ptl-withdraw-reason", "Reason for withdrawing a file" }
@@ -679,6 +787,65 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
     let status_attempt = use_signal(|| None::<Vec<String>>);
     let status_error = use_signal(|| None::<PortalError>);
     let status_seen = use_signal(|| None::<String>);
+    let upload_attempt = use_signal(|| None::<UploadAttempt>);
+    let upload_failed = use_signal(|| None::<PortalError>);
+    let upload_notice = use_signal(|| None::<String>);
+    let picked_file = use_signal(|| None::<dioxus::html::FileData>);
+    let upload_file = use_signal(|| None::<UploadFile>);
+    let pick_failed = use_signal(|| None::<String>);
+    let picked_read = use_resource(move || {
+        let picked = picked_file;
+        async move {
+            match picked.read().clone() {
+                Some(data) => {
+                    let name = data.name();
+                    let size = data.size();
+                    match upload_media_type(&name, data.content_type().as_deref()) {
+                        Some(media_type)
+                            if (1..=(UPLOAD_MAX_BYTES as u64)).contains(&size) =>
+                        {
+                            match data.read_bytes().await {
+                                Ok(bytes) => Ok(Some(UploadFile {
+                                    name,
+                                    media_type,
+                                    bytes: Arc::new(bytes.to_vec()),
+                                })),
+                                Err(_) => Err(
+                                    "The selected file could not be read.".to_owned()
+                                ),
+                            }
+                        }
+                        _ => Err(
+                            "Select a PDF, image, or document between 1 byte and 10 MB."
+                                .to_owned(),
+                        ),
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        match &*picked_read.read() {
+            Some(Ok(Some(file))) => {
+                if upload_file.read().as_ref() != Some(file) {
+                    let mut current = upload_file;
+                    current.set(Some(file.clone()));
+                }
+                if pick_failed.read().is_some() {
+                    let mut failed = pick_failed;
+                    failed.set(None);
+                }
+            }
+            Some(Err(message)) => {
+                if pick_failed.read().as_deref() != Some(message.as_str()) {
+                    let mut failed = pick_failed;
+                    failed.set(Some(message.clone()));
+                }
+            }
+            _ => {}
+        }
+    });
     let quick_attempt = use_signal(|| None::<QuickAttempt>);
     let quick_failed = use_signal(|| None::<PortalError>);
     let quick_notice = use_signal(|| None::<String>);
@@ -713,6 +880,18 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         se.set(None);
         let mut ss = status_seen;
         ss.set(None);
+        let mut ua = upload_attempt;
+        ua.set(None);
+        let mut uf = upload_failed;
+        uf.set(None);
+        let mut un = upload_notice;
+        un.set(None);
+        let mut pf = picked_file;
+        pf.set(None);
+        let mut fu = upload_file;
+        fu.set(None);
+        let mut pe = pick_failed;
+        pe.set(None);
     });
     use_effect(move || {
         if pins.read().is_some() {
@@ -963,6 +1142,92 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             ev.restart();
         }
     });
+    let u_port = port.clone();
+    let upload_run = use_resource(move || {
+        let p = u_port.clone();
+        async move {
+            match upload_attempt.read().clone() {
+                Some(a) => {
+                    let ready: Result<EvidenceReservation, PortalError> = async {
+                        let set_id = match &a.set_id {
+                            Some(id) => Ok(id.clone()),
+                            None => p.create_evidence_set(&a.binding_id, a.version, &a.create_key)
+                                .await
+                                .map(|set| set.id),
+                        }?;
+                        let reserve_key = evidence_reserve_key(&set_id, &a.file);
+                        p.reserve_evidence_file(
+                            &set_id,
+                            &a.file.name,
+                            &a.file.media_type,
+                            a.file.bytes.len() as i64,
+                            &reserve_key,
+                        )
+                        .await
+                    }
+                    .await;
+                    let result = match ready {
+                        Ok(reservation) => p
+                            .upload_evidence_file(
+                                &reservation,
+                                &a.file.media_type,
+                                &a.file.bytes,
+                            )
+                            .await
+                            .map(|_| ()),
+                        Err(error) => Err(error),
+                    };
+                    Some((a.create_key.clone(), result))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = upload_attempt.read().clone() else {
+            return;
+        };
+        let Some(Some((came_key, result))) = (*upload_run.read()).clone() else {
+            return;
+        };
+        if came_key != current.create_key {
+            return;
+        }
+        match result {
+            Ok(_) => {
+                let mut a = upload_attempt;
+                a.set(None);
+                let mut f = upload_failed;
+                f.set(None);
+                let mut m = upload_notice;
+                m.set(Some(
+                    "Evidence file uploaded. It will be attached when its security scan passes."
+                        .to_owned(),
+                ));
+                let same_file = upload_file.read().as_ref().is_some_and(|file| {
+                    file.name == current.file.name
+                        && file.media_type == current.file.media_type
+                        && file.bytes.len() == current.file.bytes.len()
+                });
+                if same_file {
+                    let mut fu = upload_file;
+                    fu.set(None);
+                    let mut pf = picked_file;
+                    pf.set(None);
+                }
+                let mut ev = evidence;
+                ev.restart();
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = upload_attempt;
+                    a.set(None);
+                }
+                let mut f = upload_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let page_value = list.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut l = list;
@@ -1058,6 +1323,58 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                     m.set(None);
                                 }
                             });
+                            let record_up = record.clone();
+                            let sets_up = evidence_sets.clone();
+                            let held_upload = upload_attempt;
+                            let fail_upload = upload_failed;
+                            let notice_upload = upload_notice;
+                            let file_sig = upload_file;
+                            let on_upload = Callback::new(move |_: ()| {
+                                if held_upload.read().is_some() {
+                                    return;
+                                }
+                                let Some(file) = file_sig.read().clone() else {
+                                    return;
+                                };
+                                if !upload_file_ok(&file) {
+                                    return;
+                                }
+                                let mut a = held_upload;
+                                a.set(Some(UploadAttempt {
+                                    binding_id: record_up.binding_id.clone(),
+                                    version: record_up.binding_version,
+                                    set_id: evidence_set_for_upload(
+                                        &sets_up,
+                                        record_up.binding_version,
+                                    ),
+                                    create_key: evidence_create_key(
+                                        &record_up.binding_id,
+                                        record_up.binding_version,
+                                    ),
+                                    file,
+                                }));
+                                let mut f = fail_upload;
+                                f.set(None);
+                                let mut n = notice_upload;
+                                n.set(None);
+                            });
+                            let picked_sig = picked_file;
+                            let pick_read = picked_read;
+                            let pick_fail = pick_failed;
+                            let on_upload_pick =
+                                Callback::new(move |data: dioxus::html::FileData| {
+                                    let mut p = picked_sig;
+                                    p.set(Some(data));
+                                    let mut r = pick_read;
+                                    r.restart();
+                                    let mut e = pick_fail;
+                                    e.set(None);
+                                });
+                            let upload_failed_now = pick_failed
+                                .read()
+                                .clone()
+                                .map(PortalError::Invalid)
+                                .or_else(|| upload_failed.read().clone());
                             let (scope_opt, scope_node): (Option<BindingScope>, Element) = match view(scope_value.as_ref()) {
                                 View::Wait => (None, rsx! { p { class: "ptl-muted", "Opening document…" } }),
                                 View::Fail(error) => (None, fail_block(error, retry_scope)),
@@ -1096,6 +1413,14 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                         on_retry_threads: retry_threads,
                                         on_retry_evidence: retry_evidence,
                                         on_withdraw,
+                                        upload_available: port.upload_available(),
+                                        upload_file: upload_file.read().clone(),
+                                        upload_attempt: upload_attempt.read().clone(),
+                                        upload_failed: upload_failed_now,
+                                        upload_notice: upload_notice.read().clone(),
+                                        on_upload_pick,
+                                        on_upload,
+                                        on_retry_upload: Callback::new(move |_: ()| { let mut r = upload_run; r.restart(); }),
                                     }
                                 }
                             }

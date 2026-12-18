@@ -802,8 +802,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn holdings_router_rejects_empty_and_duplicate_targets() {
+    #[tokio::test]
+    async fn holdings_router_rejects_empty_and_duplicate_targets() {
         let empty = benefits_command_http_router_for_holdings(Vec::new()).unwrap_err();
         assert_eq!(empty.code, "BENEFITS_COMMAND_CONFIGURATION_INVALID");
         let duplicate = benefits_command_http_router_for_holdings(vec![
@@ -995,8 +995,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn holdings_router_accepts_distinct_targets() {
+    #[tokio::test]
+    async fn holdings_router_accepts_distinct_targets() {
         let router = benefits_command_http_router_for_holdings(vec![
             (
                 holdings_target("acme.example.test", "acme"),

@@ -4,20 +4,23 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_learn_product_ui::port::{
-    Assignment, AssignmentAction, AssignmentDetail, AssignmentPage, Course, CoursePage,
-    EligibilityQuery, ExecutiveMetricKind, ExecutiveMetricQuery, Fut, HttpLearnPort, LearnError,
-    LearnPort, MetricBreakdown, MetricPage, MetricRow, WorkerAccount, WorkerDepartment,
-    WorkerEngagement, WorkerNamed, WorkerPersonOption, WorkerPlacementRequest, WorkerPosition,
-    WorkerPrepare, WorkerPreview, WorkerProfile, WorkerSelection, WorkerView,
+    Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage,
+    AssignmentRequest, BenefitConsumption, CertificateRevocation, Course, CourseAction,
+    CourseChange, CoursePage, CourseRequest, EligibilityQuery, ExecutiveMetricKind,
+    ExecutiveMetricQuery, Fut, HttpLearnPort, LearnError, LearnPort, MetricBreakdown, MetricPage,
+    MetricRow, WorkerAccount, WorkerDepartment, WorkerEngagement, WorkerNamed,
+    WorkerPersonOption, WorkerPlacementRequest, WorkerPosition, WorkerPrepare, WorkerPreview,
+    WorkerProfile, WorkerSelection, WorkerView,
 };
 use erpx_learn_product_ui::screens::{
-    WorkerForm, WorkerMode, actions_for, assignment_rows, can_cancel_worker, can_link,
-    can_prepare, can_preview_worker, can_submit_worker, course_rows, day_ms, dur_text,
-    effective_at_ms, effective_pick, error_line, metric_lines, plan_cancel, plan_draft,
-    plan_metric, plan_prepare, plan_submit, readiness_text, retryable, review_selection,
-    same_company, score_text, worker_create_ok, worker_modes_for,
-    worker_placement_request as placement_request_of,
-    worker_preview_state, worker_selection_changed, worker_source_of,
+    ChangeDraft, ConsumeDraft, CourseChangeDraft, CourseCreateDraft, EnrollDraft, RevokeDraft,
+    WorkerCancelDraft, WorkerForm, WorkerMode, WorkerPrepareDraft, WorkerSubmitDraft, actions_for,
+    assignment_rows, can_cancel_worker, can_link, can_prepare, can_preview_worker,
+    can_submit_worker, course_rows, day_ms, dur_text, effective_at_ms, effective_pick, error_line,
+    metric_lines, plan_cancel, plan_draft, plan_metric, plan_prepare, plan_submit, readiness_text,
+    replay_held, retryable, review_selection, same_company, score_text, worker_create_ok,
+    worker_modes_for, worker_placement_request as placement_request_of, worker_preview_state,
+    worker_selection_changed, worker_source_of,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -2412,4 +2415,1374 @@ fn mock_worker_defaults_fail_closed() {
         err,
         LearnError::Invalid("This workspace cannot cancel placement.".to_owned())
     );
+}
+
+const FORBIDDEN_BODY: &str = r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#;
+const ACK_BODY: &str = r#"{"data":{"id":"a1"},"context":{}}"#;
+
+fn complete_change() -> AssignmentChange {
+    AssignmentChange {
+        action: AssignmentAction::Complete,
+        expected_version: 2,
+        reason: "Learner finished the course".to_owned(),
+        attendance: Some("attended".to_owned()),
+        score_bps: Some(9050),
+        evidence: Some("score sheet".to_owned()),
+    }
+}
+
+fn start_change() -> AssignmentChange {
+    AssignmentChange {
+        action: AssignmentAction::Start,
+        expected_version: 2,
+        reason: "Learner started the course".to_owned(),
+        attendance: None,
+        score_bps: None,
+        evidence: None,
+    }
+}
+
+fn revocation() -> CertificateRevocation {
+    CertificateRevocation {
+        expected_assignment_version: 3,
+        reason: "Certificate was issued in error".to_owned(),
+    }
+}
+
+fn enroll_request() -> AssignmentRequest {
+    AssignmentRequest {
+        course_id: "c1".to_owned(),
+        course_version: 1,
+        learner_id: "p1".to_owned(),
+        due_date: "2026-03-01".to_owned(),
+        reason: "Required safety training".to_owned(),
+    }
+}
+
+fn new_course_request() -> CourseRequest {
+    CourseRequest {
+        title: "Forklift safety".to_owned(),
+        description: "Safe forklift operation".to_owned(),
+        provider: "Acme Learn".to_owned(),
+        duration_minutes: 60,
+        required_for: Some("All staff".to_owned()),
+    }
+}
+
+fn publish_change() -> CourseChange {
+    CourseChange {
+        action: CourseAction::Publish,
+        expected_version: 1,
+        reason: "Ready to publish now".to_owned(),
+    }
+}
+
+fn benefit_request() -> BenefitConsumption {
+    BenefitConsumption {
+        person_id: "p1".to_owned(),
+        required_code: "BC1".to_owned(),
+        effective_date: "2026-12-01".to_owned(),
+        election_id: "e1".to_owned(),
+    }
+}
+
+#[test]
+fn http_change_assignment_success_posts_then_rereads() {
+    let rec = Rec::split(200, DETAIL_FULL_BODY, 200, ACK_BODY);
+    let port = http(rec.clone());
+    let detail = run(port.change_assignment("a1", &complete_change(), "learn-change-key-1"))
+        .expect("completed detail");
+    assert_eq!(detail.assignment.id, "a1");
+    assert_eq!(detail.assignment.state, "completed");
+    assert_eq!(detail.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/assignments/a1"
+    );
+    assert!(calls[0].0.contains(r#""action":"complete""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""attendance":"attended""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""scoreBps":9050"#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""evidence":"score sheet""#), "{}", calls[0].0);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("learn-change-key-1"));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(calls[1].1, calls[0].1);
+}
+
+#[test]
+fn http_change_assignment_validation_stays_local() {
+    let rec = Rec::split(200, DETAIL_FULL_BODY, 200, ACK_BODY);
+    let port = http(rec.clone());
+    let change = complete_change();
+    let err = run(port.change_assignment("", &change, "learn-change-key-1"))
+        .expect_err("empty id");
+    assert_eq!(err, LearnError::Invalid("assignment id is required".to_owned()));
+    let err = run(port.change_assignment("a1", &change, "bad")).expect_err("bad key");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Use a valid action key. Retry the action.".to_owned())
+    );
+    let mut stale = complete_change();
+    stale.expected_version = 0;
+    let err = run(port.change_assignment("a1", &stale, "learn-change-key-1"))
+        .expect_err("stale version");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Refresh the enrollment before continuing.".to_owned())
+    );
+    let mut short_reason = complete_change();
+    short_reason.reason = "no".to_owned();
+    let err = run(port.change_assignment("a1", &short_reason, "learn-change-key-1"))
+        .expect_err("short reason");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Give a reason of at least 3 characters.".to_owned())
+    );
+    let mut no_attendance = complete_change();
+    no_attendance.attendance = None;
+    let err = run(port.change_assignment("a1", &no_attendance, "learn-change-key-1"))
+        .expect_err("attendance");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Choose whether the learner attended.".to_owned())
+    );
+    let mut bad_score = complete_change();
+    bad_score.score_bps = Some(10_001);
+    let err = run(port.change_assignment("a1", &bad_score, "learn-change-key-1"))
+        .expect_err("score");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Enter a score from 0% to 100%.".to_owned())
+    );
+    let mut short_evidence = complete_change();
+    short_evidence.evidence = Some("no".to_owned());
+    let err = run(port.change_assignment("a1", &short_evidence, "learn-change-key-1"))
+        .expect_err("evidence");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Give result evidence of at least 3 characters.".to_owned())
+    );
+    let mut start_with_score = start_change();
+    start_with_score.score_bps = Some(5000);
+    let err = run(port.change_assignment("a1", &start_with_score, "learn-change-key-1"))
+        .expect_err("start with score");
+    assert_eq!(
+        err,
+        LearnError::Invalid("This action does not take attendance, score or evidence.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::posting(
+        400,
+        r#"{"error":{"code":"VALIDATION","message":"Server rejected the action."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_assignment("a1", &complete_change(), "learn-change-key-1"))
+        .expect_err("server validation");
+    assert_eq!(err, LearnError::Invalid("Server rejected the action.".to_owned()));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_change_assignment_forbidden_is_unauthorized() {
+    let rec = Rec::posting(403, FORBIDDEN_BODY);
+    let port = http(rec.clone());
+    let err = run(port.change_assignment("a1", &complete_change(), "learn-change-key-1"))
+        .expect_err("forbidden change");
+    assert_eq!(err, LearnError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/assignments/a1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("learn-change-key-1"));
+}
+
+#[test]
+fn http_change_assignment_result_unknown_lock_holds_draft() {
+    let held = Some(ChangeDraft {
+        id: "a1".to_owned(),
+        change: complete_change(),
+        key: "learn-change-key-1".to_owned(),
+    });
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.change_assignment("a1", &complete_change(), "learn-change-key-1"))
+        .expect_err("transport change");
+    assert_eq!(err, LearnError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert!(replay_held(&held, Some(&err)));
+    assert!(!replay_held(&None::<ChangeDraft>, Some(&err)));
+    assert!(!replay_held(&held, Some(&LearnError::Invalid("bad".to_owned()))));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::split(200, DETAIL_FULL_BODY, 200, ACK_BODY);
+    let port = http(rec.clone());
+    let err = run(port.change_assignment("a1", &start_change(), "learn-change-key-1"))
+        .expect_err("reread state mismatch");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the enrollment state did not become in_progress after saving. Refresh the enrollment."
+                .to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 2);
+    let rec = Rec::split(
+        404,
+        r#"{"error":{"code":"LEARNING_ASSIGNMENT_NOT_FOUND","message":"Learning assignment not found in this scope."}}"#,
+        200,
+        ACK_BODY,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_assignment("a1", &complete_change(), "learn-change-key-1"))
+        .expect_err("reread missing");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the updated enrollment could not be re-read. Refresh the enrollment."
+                .to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn http_revoke_certificate_success_posts_then_rereads() {
+    let revoked = DETAIL_FULL_BODY.replace(r#""revocation_id":null"#, r#""revocation_id":"rev-1""#);
+    assert_ne!(revoked, DETAIL_FULL_BODY);
+    let rec = Rec::split(200, &revoked, 200, ACK_BODY);
+    let port = http(rec.clone());
+    let detail = run(port.revoke_certificate("a1", "cert1", &revocation(), "learn-revoke-key-1"))
+        .expect("revoked detail");
+    let cert = detail.certificate.expect("some certificate");
+    assert_eq!(cert.id, "cert1");
+    assert_eq!(cert.revocation_id, "rev-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/certificates/cert1/revoke"
+    );
+    assert!(calls[0].0.contains(r#""expectedAssignmentVersion":3"#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""reason":"Certificate was issued in error""#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("learn-revoke-key-1"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/assignments/a1"
+    );
+}
+
+#[test]
+fn http_revoke_certificate_validation_stays_local() {
+    let rec = Rec::split(200, DETAIL_FULL_BODY, 200, ACK_BODY);
+    let port = http(rec.clone());
+    let err = run(port.revoke_certificate("", "cert1", &revocation(), "learn-revoke-key-1"))
+        .expect_err("empty assignment");
+    assert_eq!(err, LearnError::Invalid("assignment id is required".to_owned()));
+    let err = run(port.revoke_certificate("a1", "", &revocation(), "learn-revoke-key-1"))
+        .expect_err("empty certificate");
+    assert_eq!(err, LearnError::Invalid("certificate id is required".to_owned()));
+    let err = run(port.revoke_certificate("a1", "cert1", &revocation(), "bad"))
+        .expect_err("bad key");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Use a valid action key. Retry the action.".to_owned())
+    );
+    let stale = CertificateRevocation {
+        expected_assignment_version: 0,
+        reason: "Certificate was issued in error".to_owned(),
+    };
+    let err = run(port.revoke_certificate("a1", "cert1", &stale, "learn-revoke-key-1"))
+        .expect_err("stale version");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Refresh the enrollment before continuing.".to_owned())
+    );
+    let short = CertificateRevocation {
+        expected_assignment_version: 3,
+        reason: "short".to_owned(),
+    };
+    let err = run(port.revoke_certificate("a1", "cert1", &short, "learn-revoke-key-1"))
+        .expect_err("short reason");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Give a revocation reason of at least 8 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::posting(
+        422,
+        r#"{"error":{"code":"VALIDATION","message":"Server rejected the revocation."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.revoke_certificate("a1", "cert1", &revocation(), "learn-revoke-key-1"))
+        .expect_err("server validation");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Server rejected the revocation.".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_revoke_certificate_forbidden_is_unauthorized() {
+    let rec = Rec::posting(403, FORBIDDEN_BODY);
+    let port = http(rec.clone());
+    let err = run(port.revoke_certificate("a1", "cert1", &revocation(), "learn-revoke-key-1"))
+        .expect_err("forbidden revoke");
+    assert_eq!(err, LearnError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/certificates/cert1/revoke"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("learn-revoke-key-1"));
+}
+
+#[test]
+fn http_revoke_certificate_result_unknown_lock_holds_draft() {
+    let held = Some(RevokeDraft {
+        id: "a1".to_owned(),
+        certificate_id: "cert1".to_owned(),
+        revocation: revocation(),
+        key: "learn-revoke-key-1".to_owned(),
+    });
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.revoke_certificate("a1", "cert1", &revocation(), "learn-revoke-key-1"))
+        .expect_err("transport revoke");
+    assert_eq!(err, LearnError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert!(replay_held(&held, Some(&err)));
+    assert!(!replay_held(&None::<RevokeDraft>, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::split(200, DETAIL_FULL_BODY, 200, ACK_BODY);
+    let port = http(rec.clone());
+    let err = run(port.revoke_certificate("a1", "cert1", &revocation(), "learn-revoke-key-1"))
+        .expect_err("reread not revoked");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the certificate did not become revoked after saving. Refresh the enrollment."
+                .to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 2);
+    let rec = Rec::split(
+        404,
+        r#"{"error":{"code":"LEARNING_ASSIGNMENT_NOT_FOUND","message":"Learning assignment not found in this scope."}}"#,
+        200,
+        ACK_BODY,
+    );
+    let port = http(rec.clone());
+    let err = run(port.revoke_certificate("a1", "cert1", &revocation(), "learn-revoke-key-1"))
+        .expect_err("reread missing");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the updated enrollment could not be re-read. Refresh the enrollment."
+                .to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 2);
+}
+
+const ENROLL_RECEIPT: &str = r#"{"data":{"id":"a9","status":"assigned","version":1},"context":{}}"#;
+
+#[test]
+fn http_create_assignment_success_posts_then_rereads() {
+    let detail = DETAIL_FULL_BODY
+        .replace(r#""id":"a1","company_id""#, r#""id":"a9","company_id""#)
+        .replace(r#""due_date":"2026-01-15""#, r#""due_date":"2026-03-01""#)
+        .replace(r#""status":"completed","attendance""#, r#""status":"assigned","attendance""#);
+    assert_ne!(detail, DETAIL_FULL_BODY);
+    let rec = Rec::split(200, &detail, 201, ENROLL_RECEIPT);
+    let port = http(rec.clone());
+    let assignment = run(port.create_assignment(&enroll_request(), "learn-enroll-key-1"))
+        .expect("enrolled assignment");
+    assert_eq!(assignment.id, "a9");
+    assert_eq!(assignment.course_id, "c1");
+    assert_eq!(assignment.learner_name, "Niran");
+    assert_eq!(assignment.due_date, "2026-03-01");
+    assert_eq!(assignment.state, "assigned");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/assignments"
+    );
+    assert!(calls[0].0.contains(r#""courseId":"c1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""courseVersion":1"#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""learnerId":"p1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""dueDate":"2026-03-01""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""reason":"Required safety training""#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("learn-enroll-key-1"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/assignments/a9"
+    );
+}
+
+#[test]
+fn http_create_assignment_validation_stays_local() {
+    let rec = Rec::split(200, DETAIL_FULL_BODY, 201, ENROLL_RECEIPT);
+    let port = http(rec.clone());
+    let mut request = enroll_request();
+    request.course_id = String::new();
+    let err = run(port.create_assignment(&request, "learn-enroll-key-1")).expect_err("course");
+    assert_eq!(err, LearnError::Invalid("course id is required".to_owned()));
+    let err = run(port.create_assignment(&enroll_request(), "bad")).expect_err("bad key");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Use a valid enrollment key. Retry enrolling.".to_owned())
+    );
+    let mut stale = enroll_request();
+    stale.course_version = 0;
+    let err = run(port.create_assignment(&stale, "learn-enroll-key-1")).expect_err("version");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Refresh the course before enrolling.".to_owned())
+    );
+    let mut no_learner = enroll_request();
+    no_learner.learner_id = "  ".to_owned();
+    let err = run(port.create_assignment(&no_learner, "learn-enroll-key-1")).expect_err("learner");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Choose a learner to enroll.".to_owned())
+    );
+    let mut bad_due = enroll_request();
+    bad_due.due_date = "2026-02-30".to_owned();
+    let err = run(port.create_assignment(&bad_due, "learn-enroll-key-1")).expect_err("due date");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Enter a due date as YYYY-MM-DD.".to_owned())
+    );
+    let mut short_reason = enroll_request();
+    short_reason.reason = "no".to_owned();
+    let err = run(port.create_assignment(&short_reason, "learn-enroll-key-1"))
+        .expect_err("reason");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Give a reason of at least 3 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::posting(
+        400,
+        r#"{"error":{"code":"VALIDATION","message":"Server rejected the enrollment."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_assignment(&enroll_request(), "learn-enroll-key-1"))
+        .expect_err("server validation");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Server rejected the enrollment.".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_create_assignment_forbidden_is_unauthorized() {
+    let rec = Rec::posting(403, FORBIDDEN_BODY);
+    let port = http(rec.clone());
+    let err = run(port.create_assignment(&enroll_request(), "learn-enroll-key-1"))
+        .expect_err("forbidden enroll");
+    assert_eq!(err, LearnError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/assignments"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("learn-enroll-key-1"));
+}
+
+#[test]
+fn http_create_assignment_result_unknown_lock_holds_draft() {
+    let held = Some(EnrollDraft {
+        course_id: "c1".to_owned(),
+        request: enroll_request(),
+        key: "learn-enroll-key-1".to_owned(),
+    });
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_assignment(&enroll_request(), "learn-enroll-key-1"))
+        .expect_err("transport enroll");
+    assert_eq!(err, LearnError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert!(replay_held(&held, Some(&err)));
+    assert!(!replay_held(&None::<EnrollDraft>, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::posting(
+        201,
+        r#"{"data":{"id":"a9","status":"in_progress","version":1},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_assignment(&enroll_request(), "learn-enroll-key-1"))
+        .expect_err("receipt status");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the enrollment receipt was not assigned at version 1. Refresh the course."
+                .to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::split(200, DETAIL_FULL_BODY, 201, ENROLL_RECEIPT);
+    let port = http(rec.clone());
+    let err = run(port.create_assignment(&enroll_request(), "learn-enroll-key-1"))
+        .expect_err("reread id mismatch");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("assignment id mismatch".to_owned())
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 2);
+    let wrong_due = DETAIL_FULL_BODY
+        .replace(r#""id":"a1","company_id""#, r#""id":"a9","company_id""#)
+        .replace(r#""status":"completed","attendance""#, r#""status":"assigned","attendance""#);
+    assert_ne!(wrong_due, DETAIL_FULL_BODY);
+    let rec = Rec::split(200, &wrong_due, 201, ENROLL_RECEIPT);
+    let port = http(rec.clone());
+    let err = run(port.create_assignment(&enroll_request(), "learn-enroll-key-1"))
+        .expect_err("reread mismatch");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the new enrollment did not match after saving. Refresh the course."
+                .to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 2);
+    let rec = Rec::split(
+        404,
+        r#"{"error":{"code":"LEARNING_ASSIGNMENT_NOT_FOUND","message":"Learning assignment not found in this scope."}}"#,
+        201,
+        ENROLL_RECEIPT,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_assignment(&enroll_request(), "learn-enroll-key-1"))
+        .expect_err("reread missing");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the new enrollment could not be re-read. Refresh the course.".to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 2);
+}
+
+const COURSE_RECEIPT: &str = r#"{"data":{"id":"c9","status":"draft","version":1},"context":{}}"#;
+
+fn created_course_body() -> String {
+    COURSE_BODY
+        .replace(r#""id":"c2""#, r#""id":"c9""#)
+        .replace(r#""title":"Privacy""#, r#""title":"Forklift safety""#)
+        .replace(r#""description":"Data handling""#, r#""description":"Safe forklift operation""#)
+        .replace(r#""provider":"Northstar""#, r#""provider":"Acme Learn""#)
+        .replace(r#""duration_minutes":30"#, r#""duration_minutes":60"#)
+        .replace(r#""required_for":null"#, r#""required_for":"All staff""#)
+}
+
+#[test]
+fn http_create_course_success_posts_then_rereads() {
+    let body = created_course_body();
+    assert_ne!(body, COURSE_BODY);
+    let rec = Rec::split(200, &body, 201, COURSE_RECEIPT);
+    let port = http(rec.clone());
+    let course = run(port.create_course(&new_course_request(), "learn-course-key-1"))
+        .expect("created course");
+    assert_eq!(course.id, "c9");
+    assert_eq!(course.title, "Forklift safety");
+    assert_eq!(course.description, "Safe forklift operation");
+    assert_eq!(course.provider, "Acme Learn");
+    assert_eq!(course.duration_min, 60);
+    assert_eq!(course.required_for, "All staff");
+    assert_eq!(course.state, "draft");
+    assert_eq!(course.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/courses"
+    );
+    assert!(calls[0].0.contains(r#""title":"Forklift safety""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""durationMinutes":60"#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""requiredFor":"All staff""#), "{}", calls[0].0);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("learn-course-key-1"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/courses/c9"
+    );
+}
+
+#[test]
+fn http_create_course_validation_stays_local() {
+    let rec = Rec::split(200, COURSE_BODY, 201, COURSE_RECEIPT);
+    let port = http(rec.clone());
+    let err = run(port.create_course(&new_course_request(), "bad")).expect_err("bad key");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Use a valid course key. Retry creating the course.".to_owned())
+    );
+    let mut short_title = new_course_request();
+    short_title.title = "ab".to_owned();
+    let err = run(port.create_course(&short_title, "learn-course-key-1")).expect_err("title");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Give a course title of at least 3 characters.".to_owned())
+    );
+    let mut short_desc = new_course_request();
+    short_desc.description = "ab".to_owned();
+    let err = run(port.create_course(&short_desc, "learn-course-key-1")).expect_err("description");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Give a course description of at least 3 characters.".to_owned())
+    );
+    let mut short_provider = new_course_request();
+    short_provider.provider = "A".to_owned();
+    let err = run(port.create_course(&short_provider, "learn-course-key-1")).expect_err("provider");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Give a course provider of at least 2 characters.".to_owned())
+    );
+    let mut no_duration = new_course_request();
+    no_duration.duration_minutes = 0;
+    let err = run(port.create_course(&no_duration, "learn-course-key-1")).expect_err("duration");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Enter a duration of at least 1 minute.".to_owned())
+    );
+    let mut short_required = new_course_request();
+    short_required.required_for = Some("x".to_owned());
+    let err = run(port.create_course(&short_required, "learn-course-key-1"))
+        .expect_err("required for");
+    assert_eq!(
+        err,
+        LearnError::Invalid(
+            "Give a required-for code of at least 2 characters, or leave it empty.".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::posting(
+        400,
+        r#"{"error":{"code":"VALIDATION","message":"Server rejected the course."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_course(&new_course_request(), "learn-course-key-1"))
+        .expect_err("server validation");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Server rejected the course.".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_create_course_forbidden_is_unauthorized() {
+    let rec = Rec::posting(403, FORBIDDEN_BODY);
+    let port = http(rec.clone());
+    let err = run(port.create_course(&new_course_request(), "learn-course-key-1"))
+        .expect_err("forbidden create");
+    assert_eq!(err, LearnError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/courses"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("learn-course-key-1"));
+}
+
+#[test]
+fn http_create_course_result_unknown_lock_holds_draft() {
+    let held = Some(CourseCreateDraft {
+        actor_id: "u1".to_owned(),
+        request: new_course_request(),
+        key: "learn-course-key-1".to_owned(),
+    });
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_course(&new_course_request(), "learn-course-key-1"))
+        .expect_err("transport create");
+    assert_eq!(err, LearnError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert!(replay_held(&held, Some(&err)));
+    assert!(!replay_held(&None::<CourseCreateDraft>, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::posting(
+        201,
+        r#"{"data":{"id":"c9","status":"published","version":1},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_course(&new_course_request(), "learn-course-key-1"))
+        .expect_err("receipt status");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the course receipt did not match after saving. Refresh the courses."
+                .to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::split(200, COURSE_BODY, 201, COURSE_RECEIPT);
+    let port = http(rec.clone());
+    let err = run(port.create_course(&new_course_request(), "learn-course-key-1"))
+        .expect_err("reread id mismatch");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("course id mismatch".to_owned())
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 2);
+    let wrong_title = created_course_body().replace(
+        r#""title":"Forklift safety""#,
+        r#""title":"Privacy essentials""#,
+    );
+    assert_ne!(wrong_title, created_course_body());
+    let rec = Rec::split(200, &wrong_title, 201, COURSE_RECEIPT);
+    let port = http(rec.clone());
+    let err = run(port.create_course(&new_course_request(), "learn-course-key-1"))
+        .expect_err("reread mismatch");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the new course did not match after saving. Refresh the courses.".to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 2);
+    let rec = Rec::split(
+        404,
+        r#"{"error":{"code":"LEARNING_COURSE_NOT_FOUND","message":"Learning course not found in this Company."}}"#,
+        201,
+        COURSE_RECEIPT,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_course(&new_course_request(), "learn-course-key-1"))
+        .expect_err("reread missing");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the new course could not be re-read. Refresh the courses.".to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 2);
+}
+
+const PUBLISH_RECEIPT: &str = r#"{"data":{"id":"c2","status":"published","version":2},"context":{}}"#;
+
+#[test]
+fn http_change_course_success_posts_then_rereads() {
+    let body = COURSE_BODY
+        .replace(r#""status":"draft""#, r#""status":"published""#)
+        .replace(
+            r#""reviewed_at":null,"version":1"#,
+            r#""reviewed_at":null,"version":2"#,
+        );
+    assert_ne!(body, COURSE_BODY);
+    let rec = Rec::split(200, &body, 200, PUBLISH_RECEIPT);
+    let port = http(rec.clone());
+    let course = run(port.change_course("c2", &publish_change(), "learn-review-key-1"))
+        .expect("published course");
+    assert_eq!(course.id, "c2");
+    assert_eq!(course.state, "published");
+    assert_eq!(course.version, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/courses/c2"
+    );
+    assert!(calls[0].0.contains(r#""action":"publish""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""reason":"Ready to publish now""#), "{}", calls[0].0);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("learn-review-key-1"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(calls[1].1, calls[0].1);
+}
+
+#[test]
+fn http_change_course_validation_stays_local() {
+    let rec = Rec::split(200, COURSE_BODY, 200, PUBLISH_RECEIPT);
+    let port = http(rec.clone());
+    let err = run(port.change_course("", &publish_change(), "learn-review-key-1"))
+        .expect_err("empty id");
+    assert_eq!(err, LearnError::Invalid("course id is required".to_owned()));
+    let err = run(port.change_course("c2", &publish_change(), "bad")).expect_err("bad key");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Use a valid review key. Retry reviewing the course.".to_owned())
+    );
+    let mut stale = publish_change();
+    stale.expected_version = 0;
+    let err = run(port.change_course("c2", &stale, "learn-review-key-1")).expect_err("stale");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Refresh the course before continuing.".to_owned())
+    );
+    let mut short_reason = publish_change();
+    short_reason.reason = "no".to_owned();
+    let err = run(port.change_course("c2", &short_reason, "learn-review-key-1"))
+        .expect_err("reason");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Give a reason of at least 3 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::posting(
+        400,
+        r#"{"error":{"code":"VALIDATION","message":"Server rejected the review."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_course("c2", &publish_change(), "learn-review-key-1"))
+        .expect_err("server validation");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Server rejected the review.".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_change_course_forbidden_is_unauthorized() {
+    let rec = Rec::posting(403, FORBIDDEN_BODY);
+    let port = http(rec.clone());
+    let err = run(port.change_course("c2", &publish_change(), "learn-review-key-1"))
+        .expect_err("forbidden review");
+    assert_eq!(err, LearnError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/courses/c2"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("learn-review-key-1"));
+}
+
+#[test]
+fn http_change_course_result_unknown_lock_holds_draft() {
+    let held = Some(CourseChangeDraft {
+        course_id: "c2".to_owned(),
+        change: publish_change(),
+        key: "learn-review-key-1".to_owned(),
+    });
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.change_course("c2", &publish_change(), "learn-review-key-1"))
+        .expect_err("transport review");
+    assert_eq!(err, LearnError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert!(replay_held(&held, Some(&err)));
+    assert!(!replay_held(&None::<CourseChangeDraft>, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::posting(
+        200,
+        r#"{"data":{"id":"c2","status":"published","version":1},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_course("c2", &publish_change(), "learn-review-key-1"))
+        .expect_err("receipt version");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the course receipt did not match after saving. Refresh the courses."
+                .to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::posting(
+        200,
+        r#"{"data":{"id":"c9","status":"published","version":2},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_course("c2", &publish_change(), "learn-review-key-1"))
+        .expect_err("receipt id");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the reviewed course did not match after saving. Refresh the course."
+                .to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::split(200, COURSE_BODY, 200, PUBLISH_RECEIPT);
+    let port = http(rec.clone());
+    let err = run(port.change_course("c2", &publish_change(), "learn-review-key-1"))
+        .expect_err("reread mismatch");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the course review did not match after saving. Refresh the course.".to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 2);
+    let rec = Rec::split(
+        404,
+        r#"{"error":{"code":"LEARNING_COURSE_NOT_FOUND","message":"Learning course not found in this Company."}}"#,
+        200,
+        PUBLISH_RECEIPT,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_course("c2", &publish_change(), "learn-review-key-1"))
+        .expect_err("reread missing");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the reviewed course could not be re-read. Refresh the course.".to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 2);
+}
+
+const BENEFIT_RECEIPT: &str = r#"{"data":{"id":"cons1","certificateId":"cert1","electionId":"e1","personId":"p1","eligibilityCode":"BC1","purpose":"Benefits eligibility at election creation","commandId":"cmd1","createdAt":5},"context":{}}"#;
+
+#[test]
+fn http_consume_benefit_success_receipt() {
+    let rec = Rec::posting(201, BENEFIT_RECEIPT);
+    let port = http(rec.clone());
+    let receipt = run(port.consume_benefit(&benefit_request(), "learn-consume-key-1"))
+        .expect("benefit receipt");
+    assert_eq!(receipt.id, "cons1");
+    assert_eq!(receipt.certificate_id, "cert1");
+    assert_eq!(receipt.election_id, "e1");
+    assert_eq!(receipt.person_id, "p1");
+    assert_eq!(receipt.eligibility_code, "BC1");
+    assert_eq!(receipt.purpose, "Benefits eligibility at election creation");
+    assert_eq!(receipt.command_id, "cmd1");
+    assert_eq!(receipt.created_at, 5);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/benefits/consumption"
+    );
+    assert!(calls[0].0.contains(r#""personId":"p1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""requiredCode":"BC1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""effectiveDate":"2026-12-01""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""electionId":"e1""#), "{}", calls[0].0);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("learn-consume-key-1"));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+}
+
+#[test]
+fn http_consume_benefit_validation_stays_local() {
+    let rec = Rec::posting(201, BENEFIT_RECEIPT);
+    let port = http(rec.clone());
+    let mut no_person = benefit_request();
+    no_person.person_id = String::new();
+    let err = run(port.consume_benefit(&no_person, "learn-consume-key-1")).expect_err("person");
+    assert_eq!(err, LearnError::Invalid("learner id is required".to_owned()));
+    let err = run(port.consume_benefit(&benefit_request(), "bad")).expect_err("bad key");
+    assert_eq!(
+        err,
+        LearnError::Invalid(
+            "Use a valid continuation key. Retry recording the continuation.".to_owned()
+        )
+    );
+    let mut no_code = benefit_request();
+    no_code.required_code = "  ".to_owned();
+    let err = run(port.consume_benefit(&no_code, "learn-consume-key-1")).expect_err("code");
+    assert_eq!(
+        err,
+        LearnError::Invalid(
+            "No benefit eligibility code is available for this enrollment.".to_owned()
+        )
+    );
+    let mut bad_date = benefit_request();
+    bad_date.effective_date = "2026-02-30".to_owned();
+    let err = run(port.consume_benefit(&bad_date, "learn-consume-key-1")).expect_err("date");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Enter an effective date as YYYY-MM-DD.".to_owned())
+    );
+    let mut bad_election = benefit_request();
+    bad_election.election_id = "e 1".to_owned();
+    let err = run(port.consume_benefit(&bad_election, "learn-consume-key-1"))
+        .expect_err("election");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Enter the Benefits election ID to continue.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::posting(
+        400,
+        r#"{"error":{"code":"VALIDATION","message":"Server rejected the continuation."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.consume_benefit(&benefit_request(), "learn-consume-key-1"))
+        .expect_err("server validation");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Server rejected the continuation.".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_consume_benefit_forbidden_is_unauthorized() {
+    let rec = Rec::posting(403, FORBIDDEN_BODY);
+    let port = http(rec.clone());
+    let err = run(port.consume_benefit(&benefit_request(), "learn-consume-key-1"))
+        .expect_err("forbidden consume");
+    assert_eq!(err, LearnError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/benefits/consumption"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("learn-consume-key-1"));
+}
+
+#[test]
+fn http_consume_benefit_result_unknown_lock_holds_draft() {
+    let held = Some(ConsumeDraft {
+        request: benefit_request(),
+        key: "learn-consume-key-1".to_owned(),
+    });
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.consume_benefit(&benefit_request(), "learn-consume-key-1"))
+        .expect_err("transport consume");
+    assert_eq!(err, LearnError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert!(replay_held(&held, Some(&err)));
+    assert!(!replay_held(&None::<ConsumeDraft>, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let mismatched = BENEFIT_RECEIPT.replace(r#""personId":"p1""#, r#""personId":"p9""#);
+    assert_ne!(mismatched, BENEFIT_RECEIPT);
+    let rec = Rec::posting(201, &mismatched);
+    let port = http(rec.clone());
+    let err = run(port.consume_benefit(&benefit_request(), "learn-consume-key-1"))
+        .expect_err("receipt mismatch");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the benefit receipt did not match after saving. Check eligibility again."
+                .to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::posting(201, r#"{"data":{},"context":{}}"#);
+    let port = http(rec.clone());
+    let err = run(port.consume_benefit(&benefit_request(), "learn-consume-key-1"))
+        .expect_err("receipt missing");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("missing benefit receipt after saving".to_owned())
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::posting(
+        503,
+        r#"{"error":{"code":"UNAVAILABLE","message":"Benefit service unavailable."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.consume_benefit(&benefit_request(), "learn-consume-key-1"))
+        .expect_err("server unavailable");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("Benefit service unavailable.".to_owned())
+    );
+    assert!(replay_held(&held, Some(&err)));
+}
+
+fn worker_create_request() -> WorkerPrepare {
+    WorkerPrepare::Create {
+        account_id: "acct-1".to_owned(),
+        context_key: worker_ctx(),
+        profile: worker_profile(),
+    }
+}
+
+#[test]
+fn http_prepare_worker_forbidden_is_unauthorized() {
+    let rec = Rec::split(200, &worker_view_body("link-required"), 403, FORBIDDEN_BODY);
+    let port = http(rec.clone());
+    let err = run(port.prepare_worker(&worker_create_request(), "worker-prepare-key-1"))
+        .expect_err("forbidden prepare");
+    assert_eq!(err, LearnError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/learning-worker-startup/prepare"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("worker-prepare-key-1"));
+}
+
+#[test]
+fn http_prepare_worker_result_unknown_lock_holds_draft() {
+    let held = Some(WorkerPrepareDraft {
+        source: worker_source_of(&worker_view()),
+        request: worker_create_request(),
+        key: "worker-prepare-key-1".to_owned(),
+    });
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.prepare_worker(&worker_create_request(), "worker-prepare-key-1"))
+        .expect_err("transport prepare");
+    assert_eq!(err, LearnError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert!(replay_held(&held, Some(&err)));
+    assert!(!replay_held(&None::<WorkerPrepareDraft>, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::split(
+        200,
+        &worker_view_body("link-required"),
+        201,
+        r#"{"data":{"id":"person-other","version":1},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.prepare_worker(&worker_create_request(), "worker-prepare-key-1"))
+        .expect_err("receipt mismatch");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the preparation receipt did not match after saving. Refresh learner setup."
+                .to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_submit_worker_forbidden_is_unauthorized() {
+    let rec = Rec::split(200, &worker_view_body("placement-pending"), 403, FORBIDDEN_BODY);
+    let port = http(rec.clone());
+    let token = "b".repeat(64);
+    let err = run(port.submit_worker_placement(
+        "p-1",
+        &worker_placement_request(),
+        &token,
+        "worker-submit-key-1",
+    ))
+    .expect_err("forbidden submit");
+    assert_eq!(err, LearnError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/learning-worker-startup/p-1/placement/submit"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("worker-submit-key-1"));
+}
+
+#[test]
+fn http_submit_worker_result_unknown_lock_holds_draft() {
+    let token = "b".repeat(64);
+    let held = Some(WorkerSubmitDraft {
+        source: worker_source_of(&worker_view()),
+        person_id: "p-1".to_owned(),
+        request: worker_placement_request(),
+        token: token.clone(),
+        key: "worker-submit-key-1".to_owned(),
+    });
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.submit_worker_placement(
+        "p-1",
+        &worker_placement_request(),
+        &token,
+        "worker-submit-key-1",
+    ))
+    .expect_err("transport submit");
+    assert_eq!(err, LearnError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert!(replay_held(&held, Some(&err)));
+    assert!(!replay_held(&None::<WorkerSubmitDraft>, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let wrong = r#"{"data":{"id":"lifecycle-worker-submit-key-1","version":1,"status":"completed"},"context":{}}"#;
+    let rec = Rec::split(200, &worker_view_body("placement-pending"), 201, wrong);
+    let port = http(rec.clone());
+    let err = run(port.submit_worker_placement(
+        "p-1",
+        &worker_placement_request(),
+        &token,
+        "worker-submit-key-1",
+    ))
+    .expect_err("receipt mismatch");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the placement receipt did not match after saving. Refresh learner setup."
+                .to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_cancel_worker_forbidden_is_unauthorized() {
+    let rec = Rec::split(200, &worker_view_body("placement-required"), 403, FORBIDDEN_BODY);
+    let port = http(rec.clone());
+    let err = run(port.cancel_worker_placement("p-1", "case-1", 2, "worker-cancel-key-1"))
+        .expect_err("forbidden cancel");
+    assert_eq!(err, LearnError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/learning-worker-startup/p-1/placements/case-1/cancel"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("worker-cancel-key-1"));
+}
+
+#[test]
+fn http_cancel_worker_result_unknown_lock_holds_draft() {
+    let held = Some(WorkerCancelDraft {
+        source: worker_source_of(&worker_view()),
+        person_id: "p-1".to_owned(),
+        case_id: "case-1".to_owned(),
+        expected_version: 2,
+        key: "worker-cancel-key-1".to_owned(),
+    });
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.cancel_worker_placement("p-1", "case-1", 2, "worker-cancel-key-1"))
+        .expect_err("transport cancel");
+    assert_eq!(err, LearnError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert!(replay_held(&held, Some(&err)));
+    assert!(!replay_held(&None::<WorkerCancelDraft>, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::split(
+        200,
+        &worker_view_body("placement-required"),
+        201,
+        r#"{"data":{"id":"case-1","status":"scheduled"},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.cancel_worker_placement("p-1", "case-1", 2, "worker-cancel-key-1"))
+        .expect_err("receipt mismatch");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the cancellation receipt did not match after saving. Refresh learner setup."
+                .to_owned()
+        )
+    );
+    assert!(replay_held(&held, Some(&err)));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_preview_worker_forbidden_and_transport() {
+    let rec = Rec::split(200, &worker_view_body("ready"), 403, FORBIDDEN_BODY);
+    let port = http(rec.clone());
+    let err = run(port.preview_worker_placement("p-1", &worker_placement_request()))
+        .expect_err("forbidden preview");
+    assert_eq!(err, LearnError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.preview_worker_placement("p-1", &worker_placement_request()))
+        .expect_err("transport preview");
+    assert_eq!(err, LearnError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_worker_write_validation_keys_and_ids_stay_local() {
+    let rec = Rec::split(200, &worker_view_body("ready"), 201, ACK_BODY);
+    let port = http(rec.clone());
+    let token = "b".repeat(64);
+    let err = run(port.prepare_worker(&worker_create_request(), "bad")).expect_err("prepare key");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Use a valid preparation key. Retry preparing the learner.".to_owned())
+    );
+    let err = run(port.preview_worker_placement("", &worker_placement_request()))
+        .expect_err("preview empty person");
+    assert_eq!(err, LearnError::Invalid("learner id is required".to_owned()));
+    let err = run(port.preview_worker_placement("bad id", &worker_placement_request()))
+        .expect_err("preview person shape");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Review the actual worker before previewing placement.".to_owned())
+    );
+    let err = run(port.submit_worker_placement(
+        "",
+        &worker_placement_request(),
+        &token,
+        "worker-submit-key-9",
+    ))
+    .expect_err("submit empty person");
+    assert_eq!(err, LearnError::Invalid("learner id is required".to_owned()));
+    let err = run(port.submit_worker_placement(
+        "bad id",
+        &worker_placement_request(),
+        &token,
+        "worker-submit-key-9",
+    ))
+    .expect_err("submit person shape");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Review the actual worker before submitting placement.".to_owned())
+    );
+    let err = run(port.submit_worker_placement(
+        "p-1",
+        &worker_placement_request(),
+        &token,
+        "bad",
+    ))
+    .expect_err("submit key");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Use a valid placement key. Retry submitting placement.".to_owned())
+    );
+    let err = run(port.cancel_worker_placement("bad id", "case-1", 2, "worker-cancel-key-9"))
+        .expect_err("cancel person shape");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Review the actual placement before cancelling.".to_owned())
+    );
+    let err = run(port.cancel_worker_placement("p-1", "bad case", 2, "worker-cancel-key-9"))
+        .expect_err("cancel case shape");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Review the actual placement before cancelling.".to_owned())
+    );
+    let err = run(port.cancel_worker_placement("p-1", "case-1", 2, "bad"))
+        .expect_err("cancel key");
+    assert_eq!(
+        err,
+        LearnError::Invalid(
+            "Use a valid cancellation key. Retry cancelling placement.".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
 }

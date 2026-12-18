@@ -594,14 +594,20 @@ mod tests {
         let pair = pair(2);
         let pins = pins();
         for signed_at in [99, NOW - MAX_AGE_MS - 1, NOW + 1] {
-            let branch = attestation(
-                &pair,
-                ApproverRole::Branch,
-                "person-branch",
-                "user-branch",
-                &SEED_BRANCH,
-                signed_at,
-            );
+            let draft = ApproverAttestation {
+                role: ApproverRole::Branch,
+                person_id: "person-branch".to_owned(),
+                user_id: UserId::new("user-branch").unwrap(),
+                signature: [0u8; 64],
+                signed_at_ms: signed_at,
+            };
+            let body = payload(&pair, &draft, "manifest-1", "rollback-1");
+            let mut signature = [0u8; 64];
+            signature.copy_from_slice(&sign(&SEED_BRANCH, &body));
+            let branch = ApproverAttestation {
+                signature,
+                ..draft
+            };
             assert!(
                 verify_attestation(&pins, &pair, &branch, "manifest-1", "rollback-1", NOW).is_err()
             );

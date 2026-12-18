@@ -24,6 +24,8 @@ pub(crate) mod collaboration_work_wire;
 
 pub(crate) mod handbook;
 
+pub(crate) mod handbook_pg;
+
 pub(crate) mod handbook_http;
 
 pub(crate) mod handbook_wire;

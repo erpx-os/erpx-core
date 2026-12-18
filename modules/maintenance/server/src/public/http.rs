@@ -4,5 +4,6 @@ pub use crate::adapters::http::{
     MaintenanceHttpBackend, MaintenanceHttpCommand, MaintenanceHttpCommandRequest,
     MaintenanceHttpDowntimeRequest, MaintenanceHttpFuture, MaintenanceHttpReadKind,
     MaintenanceHttpReadRequest, MaintenanceHttpResponse, MaintenanceHttpTarget,
-    PreventiveHttpCommandRequest, decoded_operation, decoded_plan_operation, maintenance_router,
+    MaintenancePlanAccessResolver, MaintenancePlanBackend, PreventiveHttpCommandRequest,
+    decoded_operation, decoded_plan_operation, maintenance_router,
 };

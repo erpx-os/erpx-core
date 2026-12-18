@@ -14,6 +14,7 @@ use crate::notes::{
     NoteChangeInput, NoteCreateInput, NoteResult, NotesView, change_note_body, create_note_body,
     note_result_of, notes_view_of,
 };
+use crate::quick_access::{QuickAccess, bad_quick, quick_access_of, save_body};
 use crate::tickets::{HttpTicketPort, TicketPort};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -269,6 +270,26 @@ pub trait CustomerPort: Send + Sync {
         Box::pin(async move {
             Err(CustomerError::Invalid(
                 "Contact notes are not available for this account.".into(),
+            ))
+        })
+    }
+    fn list_quick_access<'a>(&'a self) -> Fut<'a, QuickAccess> {
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Quick access is not available for this account.".into(),
+            ))
+        })
+    }
+    fn save_quick_access<'a>(
+        &'a self,
+        pins: &'a [String],
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, QuickAccess> {
+        let _ = (pins, expected_version, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Quick access is not available for this account.".into(),
             ))
         })
     }
@@ -607,6 +628,27 @@ impl<T: Transport> HttpCustomerPort<T> {
         }
         Err(map_command_status(reply.status, &reply.body))
     }
+
+    fn post_portal_command(
+        &self,
+        suffix: &str,
+        key: &str,
+        body: &str,
+    ) -> Result<TransportResponse, CustomerError> {
+        if self.slug.is_empty() {
+            return Err(CustomerError::Invalid("holding slug is required".into()));
+        }
+        let headers = command_headers(self.send_headers(), key);
+        let reply = self
+            .transport
+            .post(&self.portal_url(suffix), &headers, body)
+            .map_err(CustomerError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_command_status(reply.status, &reply.body))
+    }
+
     fn request_support_with(
         &self,
         doc: &Doc,
@@ -1428,6 +1470,53 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             Ok(result)
+        })
+    }
+
+    fn list_quick_access<'a>(&'a self) -> Fut<'a, QuickAccess> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(CustomerError::Invalid("holding slug is required".into()));
+            }
+            let generation = self.generation();
+            let reply = self.get_portal("/quick-access")?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            quick_access_of(&data)
+        })
+    }
+
+    fn save_quick_access<'a>(
+        &'a self,
+        pins: &'a [String],
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, QuickAccess> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(CustomerError::Invalid("holding slug is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(CustomerError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = save_body(pins, expected_version)?;
+            if self.booking_origin().is_none() {
+                return Err(CustomerError::Invalid(
+                    "Quick access needs the application origin. Reload the page, then try again."
+                        .into(),
+                ));
+            }
+            let generation = self.generation();
+            let reply = self.post_portal_command("/quick-access", key, &body)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            let saved = quick_access_of(&data)?;
+            if saved.pinned_ids.as_slice() != pins {
+                return Err(bad_quick());
+            }
+            Ok(saved)
         })
     }
 }

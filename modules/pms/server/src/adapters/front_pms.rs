@@ -1377,7 +1377,7 @@ mod tests {
     }
 
     #[test]
-    fn command_gate_partitions_front_ops_27_native_11_closed() {
+    fn command_gate_partitions_front_ops_28_native_10_closed() {
         assert_eq!(FRONT_PMS_OPERATIONS.len(), 38);
         let native = [
             "reservation.create",
@@ -1393,6 +1393,7 @@ mod tests {
             "stay.preview_checkout",
             "stay.check_out",
             "charge.add",
+            "guest_account.close",
             "shift.open",
             "cash.move",
             "shift.close",
@@ -1408,7 +1409,7 @@ mod tests {
             "night.start",
             "night.resume",
         ];
-        assert_eq!(native.len(), 27);
+        assert_eq!(native.len(), 28);
         for operation in native {
             front_command_gate(operation).unwrap_or_else(|error| panic!("{operation}: {error:?}"));
         }
@@ -1423,9 +1424,8 @@ mod tests {
             "refund.request",
             "refund.pay",
             "charge.correction.request",
-            "guest_account.close",
         ];
-        assert_eq!(closed.len(), 11);
+        assert_eq!(closed.len(), 10);
         for operation in closed {
             let error = front_command_gate(operation).expect_err("closed");
             assert_eq!(error.code, "FRONT_PMS_COMMAND_UNAVAILABLE", "{operation}");

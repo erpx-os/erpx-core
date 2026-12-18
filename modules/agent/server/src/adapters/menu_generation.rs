@@ -8,9 +8,10 @@ use crate::application::supplementary_menu::{
 };
 use crate::application::transport::GeneratedJson;
 use crate::domain::quota::FundingSource;
-use crate::domain::transport::{AiEndpoint, AiMessage, host_of};
+use crate::domain::transport::{AiEndpoint, AiMessage, AiMessageContent, host_of};
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde_json::{Value, json};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -74,12 +75,103 @@ fn unavailable() -> BusinessError {
     )
 }
 
-fn simulation_unavailable() -> BusinessError {
+fn simulation_invalid(message: &'static str) -> BusinessError {
+    BusinessError::invalid("MENU_GENERATION_SIMULATION_INVALID", message)
+}
+
+fn company_mismatch() -> BusinessError {
     BusinessError::new(
-        FailureKind::Unavailable,
-        "MENU_GENERATION_SIMULATION_UNAVAILABLE",
-        "Simulation menu generation is unavailable in the native service.",
+        FailureKind::Forbidden,
+        "MENU_GENERATION_COMPANY_MISMATCH",
+        "The selected AI provider belongs to another Company scope.",
     )
+}
+
+fn bounded(value: &str, max: usize) -> bool {
+    !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+}
+
+fn simulation_collection(menu_id: &str) -> String {
+    let mut collection = String::from("ext_");
+    for character in menu_id.chars() {
+        if collection.len() >= 80 {
+            break;
+        }
+        collection.push(if character.is_ascii_alphanumeric() {
+            character.to_ascii_lowercase()
+        } else {
+            '_'
+        });
+    }
+    while collection.len() > 3 {
+        match collection.chars().last() {
+            Some(character) if character.is_ascii_alphanumeric() => break,
+            Some(_) => {
+                collection.pop();
+            }
+            None => break,
+        }
+    }
+    collection
+}
+
+fn simulation_draft(
+    messages: &[AiMessage],
+    company_id: &str,
+) -> Result<GeneratedJson, BusinessError> {
+    let invalid_request = "Simulation menu generation needs a bounded projected schema request.";
+    let user = messages
+        .iter()
+        .rev()
+        .find_map(|message| match &message.content {
+            AiMessageContent::Text(text) => Some(text.as_str()),
+            AiMessageContent::Parts(_) => None,
+        })
+        .ok_or_else(|| simulation_invalid(invalid_request))?;
+    let request: Value =
+        serde_json::from_str(user).map_err(|_| simulation_invalid(invalid_request))?;
+    let menu_id = request
+        .get("menuId")
+        .and_then(Value::as_str)
+        .filter(|value| bounded(value, 180))
+        .ok_or_else(|| simulation_invalid(invalid_request))?;
+    let request_company = request
+        .get("companyId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| simulation_invalid(invalid_request))?;
+    if request_company != company_id {
+        return Err(company_mismatch());
+    }
+    let version = request
+        .get("sourceVersion")
+        .and_then(Value::as_i64)
+        .filter(|value| *value >= 1)
+        .ok_or_else(|| simulation_invalid(invalid_request))?;
+    let fields = request
+        .get("projectedSchema")
+        .and_then(|schema| schema.get("fields"))
+        .and_then(Value::as_array)
+        .filter(|fields| !fields.is_empty())
+        .ok_or_else(|| simulation_invalid(invalid_request))?;
+    let title = fields
+        .first()
+        .and_then(|field| field.get("label"))
+        .and_then(Value::as_str)
+        .filter(|value| bounded(value, 200))
+        .ok_or_else(|| simulation_invalid(invalid_request))?;
+    Ok(GeneratedJson {
+        result: json!({
+            "id": menu_id,
+            "companyId": request_company,
+            "title": title,
+            "version": version,
+            "state": "draft",
+            "storage": {"collection": simulation_collection(menu_id)},
+            "fields": fields.clone(),
+        }),
+        input_tokens: 0,
+        output_tokens: 0,
+    })
 }
 
 fn into_business(error: GuidedIntakeError) -> BusinessError {
@@ -178,7 +270,14 @@ impl MenuGenerationPorts for PgMenuGeneration {
         messages: &[AiMessage],
     ) -> Result<GeneratedJson, BusinessError> {
         if self.snapshot.as_ref().is_some_and(is_simulation_snapshot) {
-            return Err(simulation_unavailable());
+            let holds_tenant = self
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.company_id == self.company_id);
+            if !holds_tenant {
+                return Err(company_mismatch());
+            }
+            return simulation_draft(messages, &self.company_id);
         }
         self.transport.generate(endpoint, messages, 2_000).await
     }
@@ -334,25 +433,107 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn generate_rejects_simulation_without_transport() {
+    fn simulation_messages(company_id: &str) -> Vec<AiMessage> {
+        vec![
+            AiMessage::system("design a menu"),
+            AiMessage::user(
+                json!({
+                    "instruction": "design a shift record menu",
+                    "menuId": "menu-shift-record",
+                    "companyId": company_id,
+                    "sourceVersion": 1,
+                    "projectedSchema": {
+                        "fields": [
+                            {"name": "note", "label": "Note", "kind": "text", "required": true, "extensionField": "shift.note"}
+                        ]
+                    },
+                    "syntheticRows": []
+                })
+                .to_string(),
+            ),
+        ]
+    }
+
+    fn simulation_generation(
+        company_id: &str,
+    ) -> (PgMenuGeneration, Arc<Mutex<Vec<(String, usize, i64)>>>) {
         let seen = calls();
-        let mut value = generation(
+        let value = generation(
             seen.clone(),
             Some(snapshot(
-                "company",
+                company_id,
                 None,
                 AiProviderFunding::Simulation,
                 Some("simulation:thai-hotel-v1"),
             )),
         );
+        (value, seen)
+    }
+
+    #[tokio::test]
+    async fn generate_simulation_is_deterministic_without_transport() {
+        use crate::application::supplementary_menu::parse_menu_definition;
+        use std::collections::BTreeSet;
+        let (mut value, seen) = simulation_generation("company");
+        let endpoint = AiEndpoint::new("simulation://thai-hotel-v1", "fixture-model");
+        let messages = simulation_messages("company");
+        let first = value.generate(&endpoint, &messages).await.unwrap();
+        let second = value.generate(&endpoint, &messages).await.unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.input_tokens, 0);
+        assert_eq!(first.output_tokens, 0);
+        assert_eq!(first.result["id"], json!("menu-shift-record"));
+        assert_eq!(first.result["companyId"], json!("company"));
+        assert_eq!(first.result["title"], json!("Note"));
+        assert_eq!(first.result["version"], json!(1));
+        assert_eq!(first.result["state"], json!("draft"));
+        assert_eq!(
+            first.result["storage"]["collection"],
+            json!("ext_menu_shift_record")
+        );
+        assert_eq!(
+            first.result["fields"],
+            json!([{"name": "note", "label": "Note", "kind": "text", "required": true, "extensionField": "shift.note"}])
+        );
+        let approved = BTreeSet::from(["shift.note".to_owned()]);
+        let definition = parse_menu_definition(&first.result, &approved).unwrap();
+        assert_eq!(definition.id, "menu-shift-record");
+        assert_eq!(definition.company_id, "company");
+        assert_eq!(definition.storage.collection, "ext_menu_shift_record");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn generate_simulation_rejects_foreign_tenant_without_transport() {
+        let endpoint = AiEndpoint::new("simulation://thai-hotel-v1", "fixture-model");
+        let (mut foreign_request, seen) = simulation_generation("company");
+        let error = foreign_request
+            .generate(&endpoint, &simulation_messages("other-company"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_COMPANY_MISMATCH");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(seen.lock().unwrap().is_empty());
+        let (mut foreign_snapshot, seen) = simulation_generation("other-tenant");
+        let error = foreign_snapshot
+            .generate(&endpoint, &simulation_messages("other-tenant"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_COMPANY_MISMATCH");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn generate_simulation_rejects_malformed_request_without_transport() {
+        let (mut value, seen) = simulation_generation("company");
         let endpoint = AiEndpoint::new("simulation://thai-hotel-v1", "fixture-model");
         let error = value
             .generate(&endpoint, &[AiMessage::system("design a menu")])
             .await
             .unwrap_err();
-        assert_eq!(error.code, "MENU_GENERATION_SIMULATION_UNAVAILABLE");
-        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "MENU_GENERATION_SIMULATION_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
         assert!(seen.lock().unwrap().is_empty());
     }
 

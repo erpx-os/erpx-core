@@ -4,21 +4,26 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_supply_product_ui::port::{
-    Availability, Bill, BillAccount, BillDetail, BillPage, CountProductOption, CountStockOption,
-    CountWarehouseOption, Fut, HttpSupplyPort, PromiseDetail, PromiseLine, PromiseOrder, Rfq,
-    RfqActInput, RfqCreateInput, RfqCreateLine, RfqCurrentOffer, RfqDetail, RfqDetailLine,
-    RfqOfferInput, RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
-    StockCountDetail, StockCountOptions, SupplyError, SupplyPort, Transfer,
-    TransferTransitionInput,
+    Availability, Bill, BillAccount, BillDecisionInput, BillDetail, BillPage, CountProductOption,
+    CountStockOption, CountWarehouseOption, Fut, HttpSupplyPort, PromiseDetail, PromiseLine,
+    PromiseOrder, PromiseRecordInput, Rfq, RfqActInput, RfqCreateInput, RfqCreateLine,
+    RfqCurrentOffer, RfqDetail, RfqDetailLine, RfqOfferInput, RfqOfferLineInput, RfqPage,
+    RfqSupplierOption, RfqTransitionInput, StockCount, StockCountDetail, StockCountOptions,
+    StockCountSaveInput, SupplyError, SupplyPort, Transfer, TransferLotOption, TransferOptions,
+    TransferSaveAllocation,
+    TransferSaveInput, TransferSaveLine, TransferStockOption, TransferTransitionInput,
 };
 use erpx_supply_product_ui::screens::{
     CountSaveLineDraft, bill_rows, count_input, count_problems, count_ready, count_save_input,
     count_save_problems, count_save_ready, create_input, create_problems, current_offer_options,
-    decide_input, decide_problems, decide_ready, error_line, money, next_count_status,
-    promise_input, promise_problems, promise_ready, retryable, rfq_actions, rfq_offer_input,
-    rfq_offer_line_label, rfq_offer_problems, rfq_offer_ready, rfq_rows, rfq_transition_input,
-    rfq_transition_problems, stock_row, supplier_options, tax_bps_of, transfer_actions,
-    transfer_input, transfer_problems, transfer_ready, transfer_rows,
+    decide_input, decide_problems, decide_ready, decide_replay_held, error_line, money,
+    next_count_status, promise_input, promise_problems, promise_ready, promise_replay_held,
+    retryable, rfq_actions, rfq_act_replay_held, rfq_offer_input, rfq_offer_line_label,
+    rfq_offer_problems, rfq_offer_ready, rfq_rows, rfq_transition_input, rfq_transition_problems,
+    stock_row, supplier_options, tax_bps_of, transfer_actions, transfer_input, transfer_lot_options,
+    transfer_problems, transfer_product_options, transfer_ready, transfer_rows, transfer_save_input,
+    transfer_save_problems, transfer_source_options, transfer_warehouse_options,
+    TransferSaveAllocationDraft, TransferSaveLineDraft,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -2434,4 +2439,1567 @@ fn transfer_problems_and_input_follow_server_reason_rules() {
     assert_eq!(submit.reason, None);
     let post = transfer_input("post", 2, " Received at Branch. ");
     assert_eq!(post.reason.as_deref(), Some("Received at Branch."));
+}
+
+fn sample_transfer_options() -> TransferOptions {
+    TransferOptions {
+        warehouses: vec![
+            CountWarehouseOption {
+                id: "wh1".to_owned(),
+                name: "Main".to_owned(),
+                branch_id: Some("b1".to_owned()),
+            },
+            CountWarehouseOption {
+                id: "wh2".to_owned(),
+                name: "Branch".to_owned(),
+                branch_id: Some("b2".to_owned()),
+            },
+        ],
+        sources: vec![CountWarehouseOption {
+            id: "wh1".to_owned(),
+            name: "Main".to_owned(),
+            branch_id: Some("b1".to_owned()),
+        }],
+        stock: vec![
+            TransferStockOption {
+                warehouse_id: "wh1".to_owned(),
+                product_id: "prod1".to_owned(),
+                sku: "SKU-1".to_owned(),
+                name: "Chairs".to_owned(),
+                unit: "pcs".to_owned(),
+                tracking_mode: "none".to_owned(),
+                quantity_milli: 10_000,
+                available_milli: 9_000,
+                value_minor: 60_000,
+                version: 3,
+            },
+            TransferStockOption {
+                warehouse_id: "wh1".to_owned(),
+                product_id: "prod2".to_owned(),
+                sku: "SKU-2".to_owned(),
+                name: "Labels".to_owned(),
+                unit: "roll".to_owned(),
+                tracking_mode: "lot".to_owned(),
+                quantity_milli: 5_000,
+                available_milli: 5_000,
+                value_minor: 25_000,
+                version: 2,
+            },
+            TransferStockOption {
+                warehouse_id: "wh1".to_owned(),
+                product_id: "prod3".to_owned(),
+                sku: "SKU-3".to_owned(),
+                name: "Tablets".to_owned(),
+                unit: "pcs".to_owned(),
+                tracking_mode: "serial".to_owned(),
+                quantity_milli: 3_000,
+                available_milli: 3_000,
+                value_minor: 90_000,
+                version: 4,
+            },
+            TransferStockOption {
+                warehouse_id: "wh2".to_owned(),
+                product_id: "prod1".to_owned(),
+                sku: "SKU-1".to_owned(),
+                name: "Chairs".to_owned(),
+                unit: "pcs".to_owned(),
+                tracking_mode: "none".to_owned(),
+                quantity_milli: 7_000,
+                available_milli: 7_000,
+                value_minor: 42_000,
+                version: 5,
+            },
+        ],
+        lots: vec![
+            TransferLotOption {
+                id: "lot1".to_owned(),
+                product_id: "prod2".to_owned(),
+                warehouse_id: "wh1".to_owned(),
+                tracking_mode: "lot".to_owned(),
+                lot_code: Some("LOT-A".to_owned()),
+                serial_number: None,
+                expiry_date: Some("2028-01-31".to_owned()),
+                quantity_milli: 4_000,
+                value_minor: 20_000,
+                quality_held: false,
+            },
+            TransferLotOption {
+                id: "lot2".to_owned(),
+                product_id: "prod2".to_owned(),
+                warehouse_id: "wh1".to_owned(),
+                tracking_mode: "lot".to_owned(),
+                lot_code: Some("LOT-B".to_owned()),
+                serial_number: None,
+                expiry_date: None,
+                quantity_milli: 2_000,
+                value_minor: 10_000,
+                quality_held: true,
+            },
+            TransferLotOption {
+                id: "lot3".to_owned(),
+                product_id: "prod2".to_owned(),
+                warehouse_id: "wh2".to_owned(),
+                tracking_mode: "lot".to_owned(),
+                lot_code: Some("LOT-C".to_owned()),
+                serial_number: None,
+                expiry_date: None,
+                quantity_milli: 1_000,
+                value_minor: 5_000,
+                quality_held: false,
+            },
+            TransferLotOption {
+                id: "ser1".to_owned(),
+                product_id: "prod3".to_owned(),
+                warehouse_id: "wh1".to_owned(),
+                tracking_mode: "serial".to_owned(),
+                lot_code: None,
+                serial_number: Some("SN-1".to_owned()),
+                expiry_date: None,
+                quantity_milli: 1_000,
+                value_minor: 30_000,
+                quality_held: false,
+            },
+        ],
+    }
+}
+
+fn transfer_options_json() -> String {
+    r#"{"data":{"warehouses":[{"id":"wh1","name":"Main","branch_id":"b1"},{"id":"wh2","name":"Branch","branch_id":"b2"}],"sources":[{"id":"wh1","name":"Main","branch_id":"b1"}],"stock":[{"warehouse_id":"wh1","product_id":"prod1","sku":"SKU-1","name":"Chairs","unit":"pcs","tracking_mode":"none","quantity_milli":10000,"available_milli":9000,"value_minor":60000,"version":3},{"warehouse_id":"wh1","product_id":"prod2","sku":"SKU-2","name":"Labels","unit":"roll","tracking_mode":"lot","quantity_milli":5000,"available_milli":5000,"value_minor":25000,"version":2}],"lots":[{"id":"lot1","company_id":"co1","product_id":"prod2","warehouse_id":"wh1","tracking_mode":"lot","lot_code":"LOT-A","serial_number":null,"expiry_date":"2028-01-31","quantity_milli":4000,"value_minor":20000,"quality_held":0},{"id":"lot2","company_id":"co1","product_id":"prod2","warehouse_id":"wh1","tracking_mode":"lot","lot_code":"LOT-B","serial_number":null,"expiry_date":null,"quantity_milli":2000,"value_minor":10000,"quality_held":1}]}}"#
+        .to_owned()
+}
+
+fn none_transfer_line() -> TransferSaveLine {
+    TransferSaveLine {
+        product_id: "prod1".to_owned(),
+        quantity: "2".to_owned(),
+        allocations: Vec::new(),
+    }
+}
+
+fn lot_transfer_line() -> TransferSaveLine {
+    TransferSaveLine {
+        product_id: "prod2".to_owned(),
+        quantity: "2".to_owned(),
+        allocations: vec![TransferSaveAllocation {
+            lot_id: "lot1".to_owned(),
+            quantity: "2".to_owned(),
+        }],
+    }
+}
+
+fn serial_transfer_line() -> TransferSaveLine {
+    TransferSaveLine {
+        product_id: "prod3".to_owned(),
+        quantity: "1".to_owned(),
+        allocations: vec![TransferSaveAllocation {
+            lot_id: "ser1".to_owned(),
+            quantity: "1".to_owned(),
+        }],
+    }
+}
+
+fn valid_transfer_input() -> TransferSaveInput {
+    TransferSaveInput {
+        source_warehouse_id: "wh1".to_owned(),
+        target_warehouse_id: "wh2".to_owned(),
+        transfer_date: "2027-01-20".to_owned(),
+        delivery_mode: "direct".to_owned(),
+        arrival_due_date: None,
+        reason: "Rebalance branch stock".to_owned(),
+        lines: vec![none_transfer_line(), lot_transfer_line(), serial_transfer_line()],
+    }
+}
+
+#[test]
+fn http_list_transfer_options_parse_and_shape() {
+    let rec = Rec::new(200, &transfer_options_json());
+    let port = http(rec.clone());
+    let options = run(port.list_transfer_options()).expect("options");
+    assert_eq!(options.warehouses.len(), 2);
+    assert_eq!(options.warehouses[1].name, "Branch");
+    assert_eq!(options.sources.len(), 1);
+    assert_eq!(options.sources[0].id, "wh1");
+    assert_eq!(options.stock.len(), 2);
+    assert_eq!(options.stock[0].tracking_mode, "none");
+    assert_eq!(options.stock[0].available_milli, 9_000);
+    assert_eq!(options.stock[1].tracking_mode, "lot");
+    assert_eq!(options.lots.len(), 2);
+    assert_eq!(options.lots[0].lot_code.as_deref(), Some("LOT-A"));
+    assert_eq!(options.lots[0].expiry_date.as_deref(), Some("2028-01-31"));
+    assert!(!options.lots[0].quality_held);
+    assert!(options.lots[1].quality_held);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-transfers/options"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_list_transfer_options_forbidden_and_malformed() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    assert_eq!(
+        run(port.list_transfer_options()).expect_err("prepare permission must gate options"),
+        SupplyError::Forbidden
+    );
+    let missing_lots = transfer_options_json().replace(",\"lots\":", ",\"gone\":");
+    let port = http(Rec::new(200, &missing_lots));
+    assert!(matches!(
+        run(port.list_transfer_options()).expect_err("missing lots must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let over_available = transfer_options_json().replace("\"available_milli\":9000", "\"available_milli\":11000");
+    let port = http(Rec::new(200, &over_available));
+    assert!(matches!(
+        run(port.list_transfer_options()).expect_err("available above on-hand must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let bad_held = transfer_options_json().replace("\"quality_held\":0", "\"quality_held\":2");
+    let port = http(Rec::new(200, &bad_held));
+    assert!(matches!(
+        run(port.list_transfer_options()).expect_err("quality_held outside 0 or 1 must fail"),
+        SupplyError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_create_transfer_success_shape_and_receipt() {
+    let rec = Rec::new(
+        201,
+        r#"{"data":{"id":"transfer-supply-transfer-test-1","status":"draft","version":1}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(
+        port.create_transfer(&valid_transfer_input(), "supply-transfer-test-1"),
+    )
+    .expect("receipt");
+    assert_eq!(receipt.id, "transfer-supply-transfer-test-1");
+    assert_eq!(receipt.status, "draft");
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-transfers"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("supply-transfer-test-1")
+    );
+    let sent = posted_body(&calls[0]);
+    assert_eq!(sent["sourceWarehouseId"], "wh1");
+    assert_eq!(sent["targetWarehouseId"], "wh2");
+    assert_eq!(sent["transferDate"], "2027-01-20");
+    assert_eq!(sent["deliveryMode"], "direct");
+    assert_eq!(sent["reason"], "Rebalance branch stock");
+    assert!(sent.get("arrivalDueDate").is_none());
+    assert!(sent.get("expectedVersion").is_none());
+    assert_eq!(sent["lines"].as_array().expect("lines").len(), 3);
+    assert_eq!(sent["lines"][0]["productId"], "prod1");
+    assert_eq!(sent["lines"][0]["quantity"], "2");
+    assert_eq!(sent["lines"][0]["allocations"].as_array().expect("allocations").len(), 0);
+    assert_eq!(sent["lines"][1]["allocations"][0]["lotId"], "lot1");
+    assert_eq!(sent["lines"][1]["allocations"][0]["quantity"], "2");
+    assert_eq!(sent["lines"][2]["allocations"][0]["lotId"], "ser1");
+}
+
+#[test]
+fn http_create_transfer_transit_includes_arrival_due() {
+    let rec = Rec::new(
+        201,
+        r#"{"data":{"id":"transfer-supply-transfer-test-2","status":"draft","version":1}}"#,
+    );
+    let port = http(rec.clone());
+    let mut input = valid_transfer_input();
+    input.lines = vec![none_transfer_line()];
+    input.delivery_mode = "transit".to_owned();
+    input.arrival_due_date = Some("2027-01-25".to_owned());
+    let receipt = run(port.create_transfer(&input, "supply-transfer-test-2")).expect("receipt");
+    assert_eq!(receipt.version, 1);
+    let sent = posted_body(&rec.calls()[0]);
+    assert_eq!(sent["deliveryMode"], "transit");
+    assert_eq!(sent["arrivalDueDate"], "2027-01-25");
+}
+
+#[test]
+fn http_create_transfer_validation_stays_local() {
+    let rec = Rec::new(
+        201,
+        r#"{"data":{"id":"transfer-supply-transfer-test-3","status":"draft","version":1}}"#,
+    );
+    let port = http(rec.clone());
+    let mut same_warehouse = valid_transfer_input();
+    same_warehouse.target_warehouse_id = "wh1".to_owned();
+    assert!(matches!(
+        run(port.create_transfer(&same_warehouse, "supply-transfer-test-3"))
+            .expect_err("same warehouse must fail locally"),
+        SupplyError::Invalid(_)
+    ));
+    let mut short_reason = valid_transfer_input();
+    short_reason.reason = "Four".to_owned();
+    assert!(matches!(
+        run(port.create_transfer(&short_reason, "supply-transfer-test-3"))
+            .expect_err("four character reason must fail locally"),
+        SupplyError::Invalid(_)
+    ));
+    let mut transit_no_due = valid_transfer_input();
+    transit_no_due.delivery_mode = "transit".to_owned();
+    assert!(matches!(
+        run(port.create_transfer(&transit_no_due, "supply-transfer-test-3"))
+            .expect_err("transit without arrival date must fail locally"),
+        SupplyError::Invalid(_)
+    ));
+    let mut early_due = transit_no_due.clone();
+    early_due.arrival_due_date = Some("2027-01-19".to_owned());
+    assert!(matches!(
+        run(port.create_transfer(&early_due, "supply-transfer-test-3"))
+            .expect_err("arrival before transfer date must fail locally"),
+        SupplyError::Invalid(_)
+    ));
+    let mut duplicate = valid_transfer_input();
+    duplicate.lines = vec![none_transfer_line(), none_transfer_line()];
+    assert!(matches!(
+        run(port.create_transfer(&duplicate, "supply-transfer-test-3"))
+            .expect_err("duplicate product must fail locally"),
+        SupplyError::Invalid(_)
+    ));
+    let mut zero_qty = valid_transfer_input();
+    zero_qty.lines = vec![TransferSaveLine {
+        quantity: "0".to_owned(),
+        ..none_transfer_line()
+    }];
+    assert!(matches!(
+        run(port.create_transfer(&zero_qty, "supply-transfer-test-3"))
+            .expect_err("zero quantity must fail locally"),
+        SupplyError::Invalid(_)
+    ));
+    let mut shape_qty = valid_transfer_input();
+    shape_qty.lines = vec![TransferSaveLine {
+        quantity: "1.0001".to_owned(),
+        ..none_transfer_line()
+    }];
+    assert!(matches!(
+        run(port.create_transfer(&shape_qty, "supply-transfer-test-3"))
+            .expect_err("four decimal places must fail locally"),
+        SupplyError::Invalid(_)
+    ));
+    let mut duplicate_lot = valid_transfer_input();
+    duplicate_lot.lines = vec![TransferSaveLine {
+        allocations: vec![
+            TransferSaveAllocation {
+                lot_id: "lot1".to_owned(),
+                quantity: "1".to_owned(),
+            },
+            TransferSaveAllocation {
+                lot_id: "lot1".to_owned(),
+                quantity: "1".to_owned(),
+            },
+        ],
+        ..lot_transfer_line()
+    }];
+    assert!(matches!(
+        run(port.create_transfer(&duplicate_lot, "supply-transfer-test-3"))
+            .expect_err("duplicate lot must fail locally"),
+        SupplyError::Invalid(_)
+    ));
+    assert!(matches!(
+        run(port.create_transfer(&valid_transfer_input(), "short"))
+            .expect_err("short idempotency key must fail locally"),
+        SupplyError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_create_transfer_receipt_and_server_errors_stay_distinct() {
+    let input = valid_transfer_input();
+    let port = http(Rec::new(
+        201,
+        r#"{"data":{"id":"transfer-other","status":"draft","version":1}}"#,
+    ));
+    assert!(matches!(
+        run(port.create_transfer(&input, "supply-transfer-test-4"))
+            .expect_err("foreign receipt id must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"transfer-supply-transfer-test-4","status":"posted","version":1}}"#,
+    ));
+    assert!(matches!(
+        run(port.create_transfer(&input, "supply-transfer-test-4"))
+            .expect_err("posted receipt for a create must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"transfer-supply-transfer-test-4","status":"draft","version":2}}"#,
+    ));
+    assert!(matches!(
+        run(port.create_transfer(&input, "supply-transfer-test-4"))
+            .expect_err("version two receipt for a create must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"TRANSFER_PREPARER_REQUIRED","message":"An inventory operator must prepare a warehouse transfer."}}"#,
+    ));
+    assert_eq!(
+        run(port.create_transfer(&input, "supply-transfer-test-4"))
+            .expect_err("preparer gate must surface as forbidden"),
+        SupplyError::Forbidden
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.create_transfer(&input, "supply-transfer-test-4"))
+            .expect_err("expired session must surface as unauthorized"),
+        SupplyError::Unauthorized
+    );
+    let port = http(Rec::new(
+        400,
+        r#"{"error":{"code":"TRANSFER_QUANTITY_INVALID","message":"Use a positive quantity with at most three decimal places."}}"#,
+    ));
+    assert_eq!(
+        run(port.create_transfer(&input, "supply-transfer-test-4"))
+            .expect_err("server invalid quantity must surface with its message"),
+        SupplyError::Invalid(
+            "Use a positive quantity with at most three decimal places.".to_owned()
+        )
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.create_transfer(&input, "supply-transfer-test-4"))
+            .expect_err("transport failure must surface as unavailable"),
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn transfer_save_problems_mirror_server_rules() {
+    let options = sample_transfer_options();
+    let has = |input: &TransferSaveInput, needle: &str| {
+        transfer_save_problems(input, &options)
+            .iter()
+            .any(|problem| problem.contains(needle))
+    };
+    assert!(transfer_save_problems(&valid_transfer_input(), &options).is_empty());
+
+    let mut input = valid_transfer_input();
+    input.target_warehouse_id = "wh1".to_owned();
+    assert!(has(&input, "different source and receiving"));
+
+    input = valid_transfer_input();
+    input.reason = "Four".to_owned();
+    assert!(has(&input, "between 5 and 2000"));
+
+    input = valid_transfer_input();
+    input.delivery_mode = "transit".to_owned();
+    assert!(has(&input, "arrival date on or after"));
+
+    input = valid_transfer_input();
+    input.delivery_mode = "transit".to_owned();
+    input.arrival_due_date = Some("2027-01-19".to_owned());
+    assert!(has(&input, "arrival date on or after"));
+
+    input = valid_transfer_input();
+    input.arrival_due_date = Some("2027-13-01".to_owned());
+    assert!(has(&input, "valid arrival date"));
+
+    input = valid_transfer_input();
+    input.delivery_mode = "carrier".to_owned();
+    assert!(has(&input, "Choose a delivery mode"));
+
+    input = valid_transfer_input();
+    input.lines = vec![TransferSaveLine {
+        quantity: "0".to_owned(),
+        ..none_transfer_line()
+    }];
+    assert!(has(&input, "positive number"));
+
+    input = valid_transfer_input();
+    input.lines = vec![TransferSaveLine {
+        quantity: "10".to_owned(),
+        ..none_transfer_line()
+    }];
+    assert!(has(&input, "within available source stock"));
+
+    input = valid_transfer_input();
+    input.lines = vec![none_transfer_line(), none_transfer_line()];
+    assert!(has(&input, "one line per product"));
+
+    input = valid_transfer_input();
+    input.source_warehouse_id = "wh9".to_owned();
+    assert!(has(&input, "stock at the source warehouse"));
+
+    input = valid_transfer_input();
+    input.lines = vec![TransferSaveLine {
+        allocations: vec![TransferSaveAllocation {
+            lot_id: "lot1".to_owned(),
+            quantity: "1".to_owned(),
+        }],
+        ..none_transfer_line()
+    }];
+    assert!(has(&input, "not lot or serial tracked"));
+
+    input = valid_transfer_input();
+    input.lines = vec![TransferSaveLine {
+        allocations: Vec::new(),
+        ..lot_transfer_line()
+    }];
+    assert!(has(&input, "Allocate the full transfer quantity"));
+
+    input = valid_transfer_input();
+    input.lines = vec![TransferSaveLine {
+        quantity: "3".to_owned(),
+        ..lot_transfer_line()
+    }];
+    assert!(has(&input, "Allocate the full transfer quantity"));
+
+    input = valid_transfer_input();
+    input.lines = vec![TransferSaveLine {
+        allocations: vec![TransferSaveAllocation {
+            lot_id: "lot2".to_owned(),
+            quantity: "2".to_owned(),
+        }],
+        ..lot_transfer_line()
+    }];
+    assert!(has(&input, "unavailable in this source warehouse"));
+
+    input = valid_transfer_input();
+    input.lines = vec![TransferSaveLine {
+        allocations: vec![TransferSaveAllocation {
+            lot_id: "lot3".to_owned(),
+            quantity: "2".to_owned(),
+        }],
+        ..lot_transfer_line()
+    }];
+    assert!(has(&input, "unavailable in this source warehouse"));
+
+    input = valid_transfer_input();
+    input.lines = vec![TransferSaveLine {
+        quantity: "5".to_owned(),
+        allocations: vec![TransferSaveAllocation {
+            lot_id: "lot1".to_owned(),
+            quantity: "5".to_owned(),
+        }],
+        ..lot_transfer_line()
+    }];
+    assert!(has(&input, "unavailable in this source warehouse"));
+
+    input = valid_transfer_input();
+    input.lines = vec![TransferSaveLine {
+        quantity: "2".to_owned(),
+        allocations: vec![TransferSaveAllocation {
+            lot_id: "ser1".to_owned(),
+            quantity: "2".to_owned(),
+        }],
+        ..serial_transfer_line()
+    }];
+    assert!(has(&input, "exactly one unit"));
+
+    input = valid_transfer_input();
+    input.lines = vec![TransferSaveLine {
+        allocations: vec![TransferSaveAllocation {
+            lot_id: String::new(),
+            quantity: "2".to_owned(),
+        }],
+        ..lot_transfer_line()
+    }];
+    assert!(has(&input, "Choose a lot or serial"));
+}
+
+#[test]
+fn transfer_save_input_trims_and_maps_drafts() {
+    let drafts = vec![
+        TransferSaveLineDraft {
+            product_id: " prod1 ".to_owned(),
+            quantity: " 2 ".to_owned(),
+            allocations: Vec::new(),
+        },
+        TransferSaveLineDraft {
+            product_id: "prod2".to_owned(),
+            quantity: "2".to_owned(),
+            allocations: vec![TransferSaveAllocationDraft {
+                lot_id: " lot1 ".to_owned(),
+                quantity: " 2 ".to_owned(),
+            }],
+        },
+    ];
+    let staged = transfer_save_input(
+        " wh1 ",
+        " wh2 ",
+        " 2027-01-20 ",
+        " transit ",
+        " 2027-01-25 ",
+        " Rebalance branch stock ",
+        &drafts,
+    );
+    assert_eq!(staged.source_warehouse_id, "wh1");
+    assert_eq!(staged.target_warehouse_id, "wh2");
+    assert_eq!(staged.delivery_mode, "transit");
+    assert_eq!(staged.arrival_due_date.as_deref(), Some("2027-01-25"));
+    assert_eq!(staged.reason, "Rebalance branch stock");
+    assert_eq!(staged.lines[0].product_id, "prod1");
+    assert_eq!(staged.lines[0].quantity, "2");
+    assert_eq!(staged.lines[1].allocations[0].lot_id, "lot1");
+    assert_eq!(staged.lines[1].allocations[0].quantity, "2");
+    let direct = transfer_save_input(
+        "wh1",
+        "wh2",
+        "2027-01-20",
+        "direct",
+        "  ",
+        "Rebalance branch stock",
+        &drafts,
+    );
+    assert_eq!(direct.arrival_due_date, None);
+    let empty = TransferSaveLineDraft::empty();
+    assert!(empty.product_id.is_empty() && empty.allocations.is_empty());
+    let empty_alloc = TransferSaveAllocationDraft::empty();
+    assert!(empty_alloc.lot_id.is_empty() && empty_alloc.quantity.is_empty());
+}
+
+#[test]
+fn transfer_option_helpers_filter_by_source_stock_and_lots() {
+    let options = sample_transfer_options();
+    assert_eq!(
+        transfer_source_options(&options),
+        vec![("wh1".to_owned(), "Main".to_owned())]
+    );
+    assert_eq!(
+        transfer_warehouse_options(&options)
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<String>>(),
+        vec!["wh1".to_owned(), "wh2".to_owned()]
+    );
+    let at_main = transfer_product_options(&options, "wh1", &["prod1".to_owned()]);
+    assert_eq!(
+        at_main
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<String>>(),
+        vec!["prod2".to_owned(), "prod3".to_owned()]
+    );
+    let at_branch = transfer_product_options(&options, "wh2", &[]);
+    assert_eq!(
+        at_branch
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<String>>(),
+        vec!["prod1".to_owned()]
+    );
+    assert!(transfer_product_options(&options, "wh9", &[]).is_empty());
+    let free_lots = transfer_lot_options(&options, "wh1", "prod2", &[]);
+    assert_eq!(
+        free_lots
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<String>>(),
+        vec!["lot1".to_owned()]
+    );
+    assert!(free_lots[0].1.contains("LOT-A"));
+    assert!(free_lots[0].1.contains("4 available"));
+    assert!(free_lots[0].1.contains("expires 2028-01-31"));
+    assert!(transfer_lot_options(&options, "wh1", "prod2", &["lot1".to_owned()]).is_empty());
+    let serials = transfer_lot_options(&options, "wh1", "prod3", &[]);
+    assert_eq!(serials.len(), 1);
+    assert!(serials[0].1.contains("SN-1"));
+    assert!(serials[0].1.contains("1 available"));
+    assert!(!serials[0].1.contains("expires"));
+}
+
+#[test]
+fn replay_held_helpers_lock_only_on_matching_retryable_errors() {
+    let unavailable = SupplyError::Unavailable("connection refused".to_owned());
+    let forbidden = SupplyError::Forbidden;
+    let unauthorized = SupplyError::Unauthorized;
+    let invalid = SupplyError::Invalid("bad".to_owned());
+    let not_found = SupplyError::NotFound;
+    for error in [&unavailable, &forbidden, &unauthorized] {
+        assert!(decide_replay_held(Some("bill1"), "bill1", Some(error)));
+        assert!(promise_replay_held(Some("ord1"), "ord1", Some(error)));
+        assert!(rfq_act_replay_held(Some("rfq1"), "rfq1", Some(error)));
+    }
+    for error in [&invalid, &not_found] {
+        assert!(!decide_replay_held(Some("bill1"), "bill1", Some(error)));
+        assert!(!promise_replay_held(Some("ord1"), "ord1", Some(error)));
+        assert!(!rfq_act_replay_held(Some("rfq1"), "rfq1", Some(error)));
+    }
+    assert!(!decide_replay_held(Some("bill1"), "bill1", None));
+    assert!(!decide_replay_held(Some("bill2"), "bill1", Some(&forbidden)));
+    assert!(!promise_replay_held(None, "ord1", Some(&unavailable)));
+    assert!(!promise_replay_held(Some("ord2"), "ord1", Some(&forbidden)));
+    assert!(!rfq_act_replay_held(Some("rfq2"), "rfq1", Some(&unavailable)));
+    assert!(!rfq_act_replay_held(None, "rfq1", Some(&unauthorized)));
+}
+
+#[test]
+fn http_act_rfq_result_unknown_locks_replay_for_offer_and_transition() {
+    let key = "supply-rfq-0123456789abcdef0123456789abcdef-8";
+    let transition = RfqActInput::Transition(rfq_transition_input(
+        "cancel",
+        3,
+        "",
+        "No longer needed this quarter.",
+    ));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.act_rfq("rfq1", &transition, key)).expect_err("transport down");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    assert!(rfq_act_replay_held(Some("rfq1"), "rfq1", Some(&err)));
+    assert!(!rfq_act_replay_held(Some("rfq2"), "rfq1", Some(&err)));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/procurement-rfqs/rfq1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    let tuples = vec![("line1".to_owned(), "12.50".to_owned(), 700_i64)];
+    let offer = RfqActInput::Offer(rfq_offer_input(
+        3,
+        "sup1",
+        "Quote Q-100",
+        "Supplier terms attached",
+        "2027-02-10",
+        "2027-03-01",
+        &tuples,
+    ));
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.act_rfq("rfq1", &offer, key)).expect_err("offer transport down");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    assert!(rfq_act_replay_held(Some("rfq1"), "rfq1", Some(&err)));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"rfq1","version":9,"status":"cancelled"}}"#,
+    ));
+    let err = run(port.act_rfq("rfq1", &transition, key)).expect_err("bad receipt version");
+    assert!(matches!(err, SupplyError::Unavailable(_)));
+    assert!(rfq_act_replay_held(Some("rfq1"), "rfq1", Some(&err)));
+}
+
+#[test]
+fn http_create_rfq_forbidden_and_server_validation_stay_distinct() {
+    let lines = vec![("prod1".to_owned(), "12.5".to_owned())];
+    let input = create_input(
+        "New chairs quote",
+        "wh1",
+        "2027-02-01",
+        "Demand from facilities team",
+        &lines,
+    );
+    let key = "supply-rfq-0123456789abcdef0123456789abcdef-2";
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant procurement create access."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_rfq(&input, key)).expect_err("must be forbidden");
+    assert_eq!(err, SupplyError::Forbidden);
+    assert!(error_line(&err).contains("permission"));
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/procurement-rfqs"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"PROCUREMENT_REQUEST_INVALID","message":"Warehouse is not in this scope."}}"#,
+    ));
+    let err = run(port.create_rfq(&input, key)).expect_err("server validation must stay invalid");
+    assert_eq!(
+        err,
+        SupplyError::Invalid("Warehouse is not in this scope.".to_owned())
+    );
+    assert!(!retryable(&err));
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.create_rfq(&input, key)).expect_err("must be unauthorized");
+    assert_eq!(err, SupplyError::Unauthorized);
+    assert!(retryable(&err));
+}
+
+#[test]
+fn http_create_rfq_result_unknown_transport_and_receipt_hold_retry() {
+    let lines = vec![("prod1".to_owned(), "12.5".to_owned())];
+    let input = create_input(
+        "New chairs quote",
+        "wh1",
+        "2027-02-01",
+        "Demand from facilities team",
+        &lines,
+    );
+    let key = "supply-rfq-0123456789abcdef0123456789abcdef-3";
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_rfq(&input, key)).expect_err("transport down");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    assert_eq!(error_line(&err), "connection refused");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    let bodies = [
+        r#"{"data":{"id":"rfq-new-1","version":0}}"#,
+        r#"{"data":{"version":1}}"#,
+        r#"{"data":{"id":"rfq-new-1"}}"#,
+        r#"{"data":{"id":"","version":1}}"#,
+    ];
+    for body in bodies {
+        let port = http(Rec::new(201, body));
+        let err = run(port.create_rfq(&input, key)).expect_err("malformed receipt must fail");
+        assert_eq!(
+            err,
+            SupplyError::Unavailable("malformed quotation request receipt".to_owned()),
+            "{body}"
+        );
+        assert!(retryable(&err), "{body}");
+    }
+}
+
+#[test]
+fn http_decide_bill_validation_stays_local() {
+    let key = "supply-bill-0123456789abcdef0123456789abcdef-2";
+    let cases = vec![
+        decide_input("hold", 3, "Verified against goods receipt.", "acc1"),
+        decide_input("approve", 0, "Verified against goods receipt.", "acc1"),
+        decide_input("approve", 3, "ab", ""),
+        BillDecisionInput {
+            action: "approve".to_owned(),
+            expected_version: 3,
+            reason: "Verified against goods receipt.".to_owned(),
+            variance_account_id: Some(String::new()),
+        },
+        BillDecisionInput {
+            action: "approve".to_owned(),
+            expected_version: 3,
+            reason: "Verified against goods receipt.".to_owned(),
+            variance_account_id: Some("x".repeat(201)),
+        },
+    ];
+    for input in cases {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"bill1","version":4,"status":"approved"}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.decide_bill("bill1", &input, key)).expect_err("must stay local");
+        assert!(
+            matches!(err, SupplyError::Invalid(_)),
+            "expected Invalid, got {err:?} for {input:?}"
+        );
+        assert!(rec.calls().is_empty(), "no transport call for {input:?}");
+    }
+    let ok = decide_input("approve", 3, "Verified against goods receipt.", "");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"bill1","version":4,"status":"approved"}}"#,
+    );
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.decide_bill("bill1", &ok, "short")).expect_err("short key must fail locally"),
+        SupplyError::Invalid(_)
+    ));
+    assert_eq!(
+        run(port.decide_bill("", &ok, key)).expect_err("empty id must fail locally"),
+        SupplyError::Invalid("Refresh the bill before deciding.".to_owned())
+    );
+    assert_eq!(
+        run(port.decide_bill("bad id", &ok, key)).expect_err("bad id must fail locally"),
+        SupplyError::Invalid("Refresh the bill before deciding.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_decide_bill_forbidden_and_result_unknown_lock_replay() {
+    let key = "supply-bill-0123456789abcdef0123456789abcdef-3";
+    let input = decide_input("approve", 3, "Verified against goods receipt.", "acc1");
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Denied."}}"#,
+    ));
+    let err = run(port.decide_bill("bill1", &input, key)).expect_err("must be forbidden");
+    assert_eq!(err, SupplyError::Forbidden);
+    assert!(decide_replay_held(Some("bill1"), "bill1", Some(&err)));
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"SUPPLIER_BILL_INVALID","message":"Bill version is stale."}}"#,
+    ));
+    let err = run(port.decide_bill("bill1", &input, key)).expect_err("server invalid");
+    assert_eq!(
+        err,
+        SupplyError::Invalid("Bill version is stale.".to_owned())
+    );
+    assert!(!retryable(&err));
+    assert!(!decide_replay_held(Some("bill1"), "bill1", Some(&err)));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.decide_bill("bill1", &input, key)).expect_err("transport down");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    assert!(decide_replay_held(Some("bill1"), "bill1", Some(&err)));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/supplier-bills/bill1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    let bodies = [
+        r#"{"data":{"id":"bill1","version":4,"status":"returned"}}"#,
+        r#"{"data":{"id":"bill1","version":9,"status":"approved"}}"#,
+        r#"{"data":{"id":"billX","version":4,"status":"approved"}}"#,
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.decide_bill("bill1", &input, key)).expect_err("bad receipt");
+        assert_eq!(
+            err,
+            SupplyError::Unavailable("malformed supplier bill decision receipt".to_owned()),
+            "{body}"
+        );
+        assert!(decide_replay_held(Some("bill1"), "bill1", Some(&err)), "{body}");
+    }
+}
+
+#[test]
+fn http_transition_stock_count_validation_stays_local() {
+    let key = "supply-count-0123456789abcdef0123456789abcdef-2";
+    let cases = vec![
+        count_input("hold", 2, "Ready to submit now."),
+        count_input("submit", 0, ""),
+        count_input("approve", 2, ""),
+        count_input("approve", 2, "ab"),
+        count_input("submit", 2, "ab"),
+    ];
+    for input in cases {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"cnt1","version":3,"status":"submitted"}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.transition_stock_count("cnt1", &input, key))
+            .expect_err("must stay local");
+        assert!(
+            matches!(err, SupplyError::Invalid(_)),
+            "expected Invalid, got {err:?} for {input:?}"
+        );
+        assert!(rec.calls().is_empty(), "no transport call for {input:?}");
+    }
+    let ok = count_input("submit", 2, "");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"cnt1","version":3,"status":"submitted"}}"#,
+    );
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.transition_stock_count("cnt1", &ok, "short"))
+            .expect_err("short key must fail locally"),
+        SupplyError::Invalid(_)
+    ));
+    assert_eq!(
+        run(port.transition_stock_count("", &ok, key)).expect_err("empty id must fail locally"),
+        SupplyError::Invalid("Refresh the stock count before continuing.".to_owned())
+    );
+    assert_eq!(
+        run(port.transition_stock_count("bad id", &ok, key))
+            .expect_err("bad id must fail locally"),
+        SupplyError::Invalid("Refresh the stock count before continuing.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_transition_stock_count_forbidden_and_result_unknown_lock_replay() {
+    let key = "supply-count-0123456789abcdef0123456789abcdef-3";
+    let input = count_input("submit", 2, "");
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Denied."}}"#,
+    ));
+    let err = run(port.transition_stock_count("cnt1", &input, key))
+        .expect_err("must be forbidden");
+    assert_eq!(err, SupplyError::Forbidden);
+    assert!(decide_replay_held(Some("cnt1"), "cnt1", Some(&err)));
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"COUNT_INVALID","message":"Count version is stale."}}"#,
+    ));
+    let err = run(port.transition_stock_count("cnt1", &input, key)).expect_err("server invalid");
+    assert_eq!(
+        err,
+        SupplyError::Invalid("Count version is stale.".to_owned())
+    );
+    assert!(!decide_replay_held(Some("cnt1"), "cnt1", Some(&err)));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.transition_stock_count("cnt1", &input, key)).expect_err("transport down");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    assert!(decide_replay_held(Some("cnt1"), "cnt1", Some(&err)));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-counts/cnt1/submit"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    let bodies = [
+        r#"{"data":{"id":"cnt1","version":3,"status":"approved"}}"#,
+        r#"{"data":{"id":"cnt1","version":9,"status":"submitted"}}"#,
+        r#"{"data":{"id":"cnt1","version":3,"status":"submitted","journalId":7}}"#,
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.transition_stock_count("cnt1", &input, key))
+            .expect_err("bad receipt");
+        assert_eq!(
+            err,
+            SupplyError::Unavailable("malformed stock count transition receipt".to_owned()),
+            "{body}"
+        );
+        assert!(decide_replay_held(Some("cnt1"), "cnt1", Some(&err)), "{body}");
+    }
+}
+
+#[test]
+fn http_save_stock_count_create_validation_stays_local() {
+    let key = "supply-count-save-0123456789abcdef0123456789abcdef-3";
+    let line = sample_count_line();
+    let base = count_save_input(
+        "wh1",
+        "2027-01-15",
+        "Cycle count January",
+        None,
+        std::slice::from_ref(&line),
+    );
+    let mut bad_warehouse = base.clone();
+    bad_warehouse.warehouse_id = "bad id".to_owned();
+    let mut bad_date = base.clone();
+    bad_date.count_date = "2027-02-30".to_owned();
+    let mut short_reason = base.clone();
+    short_reason.reason = "Four".to_owned();
+    let mut with_version = base.clone();
+    with_version.expected_version = Some(1);
+    let mut no_lines = base.clone();
+    no_lines.lines.clear();
+    let mut duplicate = base.clone();
+    duplicate.lines = vec![base.lines[0].clone(), base.lines[0].clone()];
+    let mut bad_quantity = base.clone();
+    bad_quantity.lines[0].counted_quantity = "1.0001".to_owned();
+    let mut bad_cost = base.clone();
+    bad_cost.lines[0].unit_cost = Some("1.234".to_owned());
+    let mut bad_product = base.clone();
+    bad_product.lines[0].product_id = "bad id".to_owned();
+    let cases: Vec<StockCountSaveInput> = vec![
+        bad_warehouse,
+        bad_date,
+        short_reason,
+        with_version,
+        no_lines,
+        duplicate,
+        bad_quantity,
+        bad_cost,
+        bad_product,
+    ];
+    let want_id = format!("count-{key}");
+    let reply = serde_json::json!({
+        "data": { "id": want_id, "version": 1, "status": "draft" }
+    })
+    .to_string();
+    let rec = Rec::new(201, &reply);
+    let port = http(rec.clone());
+    for input in cases {
+        let err = run(port.save_stock_count(None, &input, key)).expect_err("must stay local");
+        assert!(
+            matches!(err, SupplyError::Invalid(_)),
+            "expected Invalid, got {err:?} for {input:?}"
+        );
+    }
+    let err = run(port.save_stock_count(None, &base, "short")).expect_err("short key local");
+    assert!(matches!(err, SupplyError::Invalid(_)));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_save_stock_count_revise_validation_stays_local() {
+    let key = "supply-count-save-0123456789abcdef0123456789abcdef-4";
+    let line = sample_count_line();
+    let base = count_save_input(
+        "wh1",
+        "2027-01-16",
+        "Recount after review",
+        Some(2),
+        std::slice::from_ref(&line),
+    );
+    let mut no_version = base.clone();
+    no_version.expected_version = None;
+    let mut zero_version = base.clone();
+    zero_version.expected_version = Some(0);
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"cnt1","version":3,"status":"draft"}}"#,
+    );
+    let port = http(rec.clone());
+    for input in [no_version, zero_version] {
+        let err =
+            run(port.save_stock_count(Some("cnt1"), &input, key)).expect_err("must stay local");
+        assert!(
+            matches!(err, SupplyError::Invalid(_)),
+            "expected Invalid, got {err:?} for {input:?}"
+        );
+    }
+    assert_eq!(
+        run(port.save_stock_count(Some("bad id"), &base, key))
+            .expect_err("bad id must fail locally"),
+        SupplyError::Invalid("Refresh the stock count before continuing.".to_owned())
+    );
+    let err = run(port.save_stock_count(Some("cnt1"), &base, "short"))
+        .expect_err("short key must fail locally");
+    assert!(matches!(err, SupplyError::Invalid(_)));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_save_stock_count_forbidden_and_result_unknown_hold_retry_both_modes() {
+    let line = sample_count_line();
+    let create = count_save_input(
+        "wh1",
+        "2027-01-15",
+        "Cycle count January",
+        None,
+        std::slice::from_ref(&line),
+    );
+    let create_key = "supply-count-save-0123456789abcdef0123456789abcdef-5";
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Denied."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.save_stock_count(None, &create, create_key))
+        .expect_err("create must be forbidden");
+    assert_eq!(err, SupplyError::Forbidden);
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-counts"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(create_key));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.save_stock_count(None, &create, create_key))
+        .expect_err("create transport down");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"COUNT_INVALID","message":"Count date is outside the open period."}}"#,
+    ));
+    let err = run(port.save_stock_count(None, &create, create_key))
+        .expect_err("create server invalid");
+    assert_eq!(
+        err,
+        SupplyError::Invalid("Count date is outside the open period.".to_owned())
+    );
+    assert!(!retryable(&err));
+    let port = http(Rec::new(
+        201,
+        r#"{"data":{"id":"count-other","version":1,"status":"draft"}}"#,
+    ));
+    let err = run(port.save_stock_count(None, &create, create_key))
+        .expect_err("create bad receipt");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("malformed stock count save receipt".to_owned())
+    );
+    assert!(retryable(&err));
+    let revise = count_save_input(
+        "wh1",
+        "2027-01-16",
+        "Recount after review",
+        Some(2),
+        std::slice::from_ref(&line),
+    );
+    let revise_key = "supply-count-save-0123456789abcdef0123456789abcdef-6";
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Denied."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.save_stock_count(Some("cnt1"), &revise, revise_key))
+        .expect_err("revise must be forbidden");
+    assert_eq!(err, SupplyError::Forbidden);
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-counts/cnt1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(revise_key));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.save_stock_count(Some("cnt1"), &revise, revise_key))
+        .expect_err("revise transport down");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"cnt1","version":99,"status":"draft"}}"#,
+    ));
+    let err = run(port.save_stock_count(Some("cnt1"), &revise, revise_key))
+        .expect_err("revise bad receipt");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("malformed stock count save receipt".to_owned())
+    );
+    assert!(retryable(&err));
+}
+
+#[test]
+fn http_record_promise_validation_stays_local() {
+    let key = "supply-promise-0123456789abcdef0123456789abcdef-2";
+    let tuples = vec![("line1".to_owned(), "6".to_owned(), "2027-03-01".to_owned())];
+    let base = promise_input(
+        "confirmed",
+        4,
+        "2027-02-01",
+        "SUP-REF-991",
+        "Supplier confirmed by email.",
+        &tuples,
+    );
+    let mut bad_kind = base.clone();
+    bad_kind.kind = "later".to_owned();
+    let mut bad_version = base.clone();
+    bad_version.expected_version = 0;
+    let mut bad_date = base.clone();
+    bad_date.confirmation_date = "2027-02-30".to_owned();
+    let mut short_reference = base.clone();
+    short_reference.supplier_reference = "ab".to_owned();
+    let mut short_evidence = base.clone();
+    short_evidence.evidence = "tiny".to_owned();
+    let mut withdrawn_with_lines = base.clone();
+    withdrawn_with_lines.kind = "withdrawn".to_owned();
+    let mut no_lines = base.clone();
+    no_lines.lines.clear();
+    let mut zero_quantity = base.clone();
+    zero_quantity.lines[0].quantity = "0".to_owned();
+    let mut shape_quantity = base.clone();
+    shape_quantity.lines[0].quantity = "1.0001".to_owned();
+    let mut early_date = base.clone();
+    early_date.lines[0].promised_date = "2027-01-01".to_owned();
+    let mut duplicate = base.clone();
+    duplicate.lines.push(base.lines[0].clone());
+    let mut empty_line = base.clone();
+    empty_line.lines[0].order_line_id.clear();
+    let cases: Vec<PromiseRecordInput> = vec![
+        bad_kind,
+        bad_version,
+        bad_date,
+        short_reference,
+        short_evidence,
+        withdrawn_with_lines,
+        no_lines,
+        zero_quantity,
+        shape_quantity,
+        early_date,
+        duplicate,
+        empty_line,
+    ];
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","promiseId":"supplier-promise-x","version":5}}"#,
+    );
+    let port = http(rec.clone());
+    for input in cases {
+        let err = run(port.record_promise("ord1", &input, key)).expect_err("must stay local");
+        assert!(
+            matches!(err, SupplyError::Invalid(_)),
+            "expected Invalid, got {err:?} for {input:?}"
+        );
+    }
+    let err = run(port.record_promise("ord1", &base, "short"))
+        .expect_err("short key must fail locally");
+    assert!(matches!(err, SupplyError::Invalid(_)));
+    assert_eq!(
+        run(port.record_promise("", &base, key)).expect_err("empty id must fail locally"),
+        SupplyError::Invalid(
+            "Refresh the purchase order before recording a promise.".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_record_promise_forbidden_and_result_unknown_lock_replay() {
+    let tuples = vec![("line1".to_owned(), "6".to_owned(), "2027-03-01".to_owned())];
+    let input = promise_input(
+        "confirmed",
+        4,
+        "2027-02-01",
+        "SUP-REF-991",
+        "Supplier confirmed by email.",
+        &tuples,
+    );
+    let key = "supply-promise-0123456789abcdef0123456789abcdef-3";
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Denied."}}"#,
+    ));
+    let err = run(port.record_promise("ord1", &input, key)).expect_err("must be forbidden");
+    assert_eq!(err, SupplyError::Forbidden);
+    assert!(promise_replay_held(Some("ord1"), "ord1", Some(&err)));
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"PROMISE_INVALID","message":"Purchase order version is stale."}}"#,
+    ));
+    let err = run(port.record_promise("ord1", &input, key)).expect_err("server invalid");
+    assert_eq!(
+        err,
+        SupplyError::Invalid("Purchase order version is stale.".to_owned())
+    );
+    assert!(!promise_replay_held(Some("ord1"), "ord1", Some(&err)));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.record_promise("ord1", &input, key)).expect_err("transport down");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    assert!(promise_replay_held(Some("ord1"), "ord1", Some(&err)));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/supplier-promises/ord1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    let want_promise = format!("supplier-promise-{key}");
+    let bodies = vec![
+        r#"{"data":{"id":"ord1","promiseId":"supplier-promise-other","version":5}}"#.to_owned(),
+        r#"{"data":{"id":"ord1","promiseId":"WANT","version":9}}"#.replace("WANT", &want_promise),
+        r#"{"data":{"id":"ordX","promiseId":"WANT","version":5}}"#.replace("WANT", &want_promise),
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.record_promise("ord1", &input, key)).expect_err("bad receipt");
+        assert_eq!(
+            err,
+            SupplyError::Unavailable("malformed supplier promise receipt".to_owned()),
+            "{body}"
+        );
+        assert!(promise_replay_held(Some("ord1"), "ord1", Some(&err)), "{body}");
+    }
+}
+
+#[test]
+fn http_record_promise_withdrawn_success_shape_and_receipt() {
+    assert!(promise_problems(
+        "withdrawn",
+        4,
+        "2027-02-02",
+        "SUP-REF-992",
+        "Supplier withdrew by email.",
+        &[],
+    )
+    .is_empty());
+    let input = promise_input(
+        "withdrawn",
+        4,
+        "2027-02-02",
+        "SUP-REF-992",
+        "Supplier withdrew by email.",
+        &[],
+    );
+    assert!(input.lines.is_empty());
+    let key = "supply-promise-0123456789abcdef0123456789abcdef-4";
+    let want_promise = format!("supplier-promise-{key}");
+    let reply = serde_json::json!({
+        "data": { "id": "ord1", "promiseId": want_promise, "version": 5 }
+    })
+    .to_string();
+    let rec = Rec::new(200, &reply);
+    let port = http(rec.clone());
+    let receipt = run(port.record_promise("ord1", &input, key)).expect("withdrawn promise");
+    assert_eq!(receipt.id, "ord1");
+    assert_eq!(receipt.promise_id, want_promise);
+    assert_eq!(receipt.version, 5);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["kind"], "withdrawn");
+    assert_eq!(body["expectedVersion"], 4);
+    assert_eq!(body["lines"].as_array().expect("lines").len(), 0);
+}
+
+#[test]
+fn http_transition_transfer_validation_stays_local_id_key_and_reason() {
+    let key = "supply-transfer-test-7";
+    let cases = vec![
+        transfer_input("submit", 2, "ab"),
+        transfer_input("post", 2, "ab"),
+        transfer_input("", 2, ""),
+    ];
+    for input in cases {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"tr1","status":"submitted","version":3}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.transition_transfer("tr1", &input, key)).expect_err("must stay local");
+        assert!(
+            matches!(err, SupplyError::Invalid(_)),
+            "expected Invalid, got {err:?} for {input:?}"
+        );
+        assert!(rec.calls().is_empty(), "no transport call for {input:?}");
+    }
+    let ok = transfer_input("submit", 2, "");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"tr1","status":"submitted","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.transition_transfer("tr1", &ok, "short"))
+            .expect_err("short key must fail locally"),
+        SupplyError::Invalid(_)
+    ));
+    assert_eq!(
+        run(port.transition_transfer("", &ok, key)).expect_err("empty id must fail locally"),
+        SupplyError::Invalid("Refresh the warehouse transfer before continuing.".to_owned())
+    );
+    assert_eq!(
+        run(port.transition_transfer("bad id", &ok, key)).expect_err("bad id must fail locally"),
+        SupplyError::Invalid("Refresh the warehouse transfer before continuing.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_transition_transfer_forbidden_and_result_unknown_lock_replay() {
+    let key = "supply-transfer-test-8";
+    let input = transfer_input("submit", 2, "");
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Denied."}}"#,
+    ));
+    let err = run(port.transition_transfer("tr1", &input, key))
+        .expect_err("must be forbidden");
+    assert_eq!(err, SupplyError::Forbidden);
+    assert!(decide_replay_held(Some("tr1"), "tr1", Some(&err)));
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"TRANSFER_INVALID","message":"Transfer version is stale."}}"#,
+    ));
+    let err = run(port.transition_transfer("tr1", &input, key)).expect_err("server invalid");
+    assert_eq!(
+        err,
+        SupplyError::Invalid("Transfer version is stale.".to_owned())
+    );
+    assert!(!decide_replay_held(Some("tr1"), "tr1", Some(&err)));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.transition_transfer("tr1", &input, key)).expect_err("transport down");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    assert!(decide_replay_held(Some("tr1"), "tr1", Some(&err)));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-transfers/tr1/submit"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"tr1","status":"submitted","version":9}}"#,
+    ));
+    let err = run(port.transition_transfer("tr1", &input, key)).expect_err("bad receipt");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("malformed warehouse transfer receipt".to_owned())
+    );
+    assert!(decide_replay_held(Some("tr1"), "tr1", Some(&err)));
+}
+
+#[test]
+fn http_create_transfer_result_unknown_holds_retry_and_server_invalid_releases() {
+    let input = valid_transfer_input();
+    let key = "supply-transfer-test-9";
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_transfer(&input, key)).expect_err("transport down");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-transfers"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    let port = http(Rec::new(
+        201,
+        r#"{"data":{"id":"transfer-other","status":"draft","version":1}}"#,
+    ));
+    let err = run(port.create_transfer(&input, key)).expect_err("bad receipt");
+    assert!(matches!(err, SupplyError::Unavailable(_)));
+    assert!(retryable(&err));
+    let port = http(Rec::new(
+        400,
+        r#"{"error":{"code":"TRANSFER_QUANTITY_INVALID","message":"Use a positive quantity with at most three decimal places."}}"#,
+    ));
+    let err = run(port.create_transfer(&input, key)).expect_err("server invalid");
+    assert_eq!(
+        err,
+        SupplyError::Invalid(
+            "Use a positive quantity with at most three decimal places.".to_owned()
+        )
+    );
+    assert!(!retryable(&err));
 }

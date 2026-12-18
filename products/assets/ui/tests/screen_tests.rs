@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
@@ -6,8 +7,11 @@ use erpx_assets_product_ui::port::{
     AccountOption, Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError,
     AssetsPort, ChartOption, CompleteRequest, ConditionRequest, Consumption, CreatePlanRequest,
     CreateRequest, CreateWorkRequest, DimensionOption, DimensionValueOption, FinanceOption,
-    FinancialAsset, FinancialDepreciation, FinancialDetail, FinancialDetailView,
-    FinancialDisposal, FinancialEvent, FinancialLink, FinancialPage, FinancialPrerequisites,
+    FinancialAccountRequest, FinancialAsset, FinancialChartRequest, FinancialCreateRequest,
+    FinancialDecideRequest, FinancialDecisionRequest, FinancialDepreciation, FinancialDetail,
+    FinancialDetailView, FinancialDisposal, FinancialDisposalRequest, FinancialEditRequest,
+    FinancialEvent, FinancialLink, FinancialPage, FinancialPeriodRequest,
+    FinancialPrerequisites, FinancialRateRequest, FinancialRecognizeRequest,
     Fut, HttpAssetsPort, IssuePartRequest, LinkFinanceRequest, LotAllocation, NodeOption,
     PeriodOption, PersonOption, PlaceRequest, Plan, PlanChangeRequest, PlanDetailView,
     RateOption, RetireRequest, RevisePlanRequest, ScheduleRequest, SpareLotOption,
@@ -15,19 +19,26 @@ use erpx_assets_product_ui::port::{
     WorkPage, WorkWorkspaceView,
 };
 use erpx_assets_product_ui::screens::{
-    PlanIntent, WorkIntent, account_row, approve_blocker, asset_rows, chart_row,
+    FinancialIntent, FinancialSetupIntent, PlanIntent, WorkIntent, account_row, approve_blocker,
+    asset_rows, chart_row,
     complete_input_error, condition_blocker, condition_input_error, condition_key,
     consumption_row, create_blocker, create_branches, create_departments, create_finance_options,
     create_input_error, create_key, create_plan_blocker, create_work_blocker,
     create_work_input_error, custody_assets, custody_counts, custody_label, datetime_input_text,
     depreciation_row, disposal_blocker, disposal_row, error_line, finance_candidate,
-    financial_action_blocker, financial_create_blocker, financial_event_row, financial_link_row,
-    financial_row, financial_rows, issue_blocker, issue_input_error, link_blocker, link_candidates,
-    link_input_error, link_key, lot_label, milli_text, money, named_detail, period_row,
+    financial_account_input_error, financial_account_label, financial_account_options,
+    financial_action_blocker, financial_asset_input_error, financial_chart_input_error,
+    financial_create_blocker, financial_disposal_input_error, financial_event_row, financial_key,
+    financial_link_row, financial_open_periods, financial_period_input_error,
+    financial_rate_input_error, financial_recognize_input_error, financial_row, financial_rows,
+    financial_setup_blocker, financial_setup_label, issue_blocker, issue_input_error,
+    link_blocker, link_candidates, link_input_error, link_key, lot_label, milli_text,
+    minor_decimal, money, named_detail, period_row,
     place_blocker, place_input_error, place_intent_error, place_key, plan_action_blocker,
     plan_allowed_actions, plan_blocker, plan_is_owner, plan_key, plan_rows, plan_save_input_error,
     prerequisites_blocker, quantity_milli_of, rate_row, retire_blocker, retire_input_error,
-    retire_key, retire_renewable, retryable, revise_blocker, same_create_plan, same_create_work,
+    retire_key, retire_renewable, retryable, revise_blocker, same_create_financial,
+    same_create_plan, same_create_work, same_financial_intent, same_financial_setup_intent,
     same_plan_intent, same_revise_plan, same_work_intent, schedule_input_error, scheduled_label,
     scheduled_text, spare_choice_label, spare_choices, spare_lots_for, work_action_blocker,
     work_after_status, work_allowed_actions, work_blocker, work_can_act, work_datetime_ms,
@@ -3715,6 +3726,7 @@ fn http_financial_errors_map_deterministically() {
 fn fin_page(available: bool, can_create: bool, reason: Option<&str>) -> FinancialPage {
     FinancialPage {
         available,
+        context_key: None,
         unavailable_reason: reason.map(str::to_owned),
         can_create,
         can_read_physical_register: false,
@@ -3740,6 +3752,7 @@ fn fin_page(available: bool, can_create: bool, reason: Option<&str>) -> Financia
 fn fin_prereq(available: bool) -> FinancialPrerequisites {
     FinancialPrerequisites {
         available,
+        context_key: None,
         unavailable_reason: (!available).then(|| "authority-required".to_owned()),
         can_create_chart: false,
         can_create_account: false,
@@ -3797,6 +3810,11 @@ fn fin_view(
         events: Vec::new(),
         depreciations: Vec::new(),
         physical_links: Vec::new(),
+        context_key: None,
+        accounts: Vec::new(),
+        periods: Vec::new(),
+        dimensions: Vec::new(),
+        dimension_values: Vec::new(),
         prerequisites: fin_prereq(true),
     }
 }
@@ -3917,4 +3935,742 @@ fn financial_fixture_rows_render_deterministically() {
         name: "Ops".to_owned(),
     };
     assert_eq!(value.dimension_id, dimension.id);
+}
+
+fn fin_ctx_key() -> String {
+    "a".repeat(64)
+}
+
+fn fin_create_request() -> FinancialCreateRequest {
+    FinancialCreateRequest {
+        asset_number: "FA-9".to_owned(),
+        name: "Pump".to_owned(),
+        account_id: "acc1".to_owned(),
+        depreciation_account_id: Some("acc2".to_owned()),
+        depreciation_expense_account_id: Some("acc3".to_owned()),
+        currency: "thb".to_owned(),
+        cost: "1864".to_owned(),
+        residual: "0".to_owned(),
+        useful_life_months: 60,
+        in_service_date: "2026-01-15".to_owned(),
+        idempotency_key: ok_key(),
+    }
+}
+
+#[test]
+fn http_create_financial_posts_real_command_and_receipt() {
+    let rec = CmdRec::new(
+        201,
+        r#"{"data":{"id":"asset-assets-test-key-0001","status":"draft","version":1,"cost":"1864.00"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.create_financial(&fin_create_request())).expect("create outcome");
+    assert_eq!(outcome.id, "asset-assets-test-key-0001");
+    assert_eq!(outcome.version, 1);
+    assert_eq!(outcome.status, "draft");
+    assert_eq!(outcome.cost, "1864.00");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets/financial-assets"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("assets-test-key-0001")
+    );
+    assert_eq!(
+        header(&calls[0].2, "origin"),
+        Some("https://acme.jesadakorn.com")
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("command body must be json");
+    assert_eq!(body["assetNumber"], "FA-9");
+    assert_eq!(body["accountId"], "acc1");
+    assert_eq!(body["depreciationAccountId"], "acc2");
+    assert_eq!(body["depreciationExpenseAccountId"], "acc3");
+    assert_eq!(body["currency"], "THB");
+    assert_eq!(body["cost"], "1864");
+    assert_eq!(body["usefulLifeMonths"], 60);
+    assert_eq!(body["inServiceDate"], "2026-01-15");
+    assert!(body.get("expectedVersion").is_none());
+}
+
+#[test]
+fn http_create_financial_validation_and_receipt_fail_locally() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    let mut bad = fin_create_request();
+    bad.cost = "1.1234567".to_owned();
+    assert!(matches!(
+        run(port.create_financial(&bad)).expect_err("money schema"),
+        AssetsError::Invalid(_)
+    ));
+    let mut bad = fin_create_request();
+    bad.in_service_date = "2026-02-30".to_owned();
+    assert!(matches!(
+        run(port.create_financial(&bad)).expect_err("calendar date"),
+        AssetsError::Invalid(_)
+    ));
+    let mut bad = fin_create_request();
+    bad.useful_life_months = 0;
+    assert!(matches!(
+        run(port.create_financial(&bad)).expect_err("useful life"),
+        AssetsError::Invalid(_)
+    ));
+    let mut bad = fin_create_request();
+    bad.account_id = String::new();
+    assert_eq!(
+        run(port.create_financial(&bad)).expect_err("account required"),
+        AssetsError::Invalid("Choose an account.".to_owned())
+    );
+    let mut bad = fin_create_request();
+    bad.idempotency_key = "x".to_owned();
+    assert!(matches!(
+        run(port.create_financial(&bad)).expect_err("key required"),
+        AssetsError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+    let port = cmd_http(CmdRec::new(
+        201,
+        r#"{"data":{"id":"asset-assets-test-key-0001","status":"draft","version":1,"cost":"999.00"},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.create_financial(&fin_create_request())).expect_err("cost mismatch"),
+        AssetsError::Unavailable("financial asset command receipt mismatch".to_owned())
+    );
+}
+
+#[test]
+fn http_edit_cancel_recognize_post_real_commands() {
+    let edit = FinancialEditRequest {
+        asset_number: "FA-9".to_owned(),
+        name: "Pump revised".to_owned(),
+        account_id: "acc1".to_owned(),
+        depreciation_account_id: Some("acc2".to_owned()),
+        depreciation_expense_account_id: Some("acc3".to_owned()),
+        currency: "THB".to_owned(),
+        cost: "1900.00".to_owned(),
+        residual: "10".to_owned(),
+        useful_life_months: 60,
+        in_service_date: "2026-01-15".to_owned(),
+        expected_version: 1,
+        reason: "Correct the reviewed cost".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let rec = CmdRec::new(
+        201,
+        r#"{"data":{"id":"fa1","status":"draft","version":2,"cost":"1900.00"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.edit_financial("fa1", &edit)).expect("edit outcome");
+    assert_eq!(outcome.version, 2);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets/financial-assets/fa1/edit"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("edit body must be json");
+    assert_eq!(body["expectedVersion"], 1);
+    assert_eq!(body["reason"], "Correct the reviewed cost");
+    assert_eq!(body["name"], "Pump revised");
+
+    let cancel = FinancialDecisionRequest {
+        expected_version: 2,
+        reason: "Prepared in error".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let rec = CmdRec::new(
+        201,
+        r#"{"data":{"id":"fa1","status":"retired","version":3,"cancelled":true},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.cancel_financial("fa1", &cancel)).expect("cancel outcome");
+    assert!(outcome.cancelled);
+    assert_eq!(outcome.status, "retired");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets/financial-assets/fa1/cancel"
+    );
+
+    let mut dimensions = BTreeMap::new();
+    dimensions.insert("dept".to_owned(), "ops".to_owned());
+    let recognize = FinancialRecognizeRequest {
+        expected_version: 1,
+        period_id: "per1".to_owned(),
+        entry_date: "2026-01-15".to_owned(),
+        offset_account_id: "acc9".to_owned(),
+        evidence_ref: "Invoice INV-1 reviewed".to_owned(),
+        dimensions,
+        idempotency_key: ok_key(),
+    };
+    let rec = CmdRec::new(
+        201,
+        r#"{"data":{"id":"fa1","status":"in_service","version":2,"journalId":"jrn1"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.recognize_financial("fa1", &recognize)).expect("recognize outcome");
+    assert_eq!(outcome.journal_id, "jrn1");
+    assert_eq!(outcome.status, "in_service");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets/financial-assets/fa1/recognize"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("recognize body must be json");
+    assert_eq!(body["periodId"], "per1");
+    assert_eq!(body["offsetAccountId"], "acc9");
+    assert_eq!(body["dimensions"]["dept"], "ops");
+}
+
+#[test]
+fn http_prepare_and_decide_disposal_post_real_commands() {
+    let prepare = FinancialDisposalRequest {
+        expected_version: 3,
+        period_id: "per1".to_owned(),
+        entry_date: "2026-02-01".to_owned(),
+        proceeds: "0".to_owned(),
+        proceeds_account_id: None,
+        gain_account_id: "accG".to_owned(),
+        loss_account_id: "accL".to_owned(),
+        evidence_ref: "Disposal approved by operations".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let rec = CmdRec::new(
+        201,
+        r#"{"data":{"id":"asset-disposal-assets-test-key-0001","assetId":"fa1","status":"draft","version":1},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.prepare_financial_disposal("fa1", &prepare)).expect("prepare outcome");
+    assert_eq!(outcome.asset_id, "fa1");
+    assert_eq!(outcome.version, 1);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets/financial-assets/fa1/disposals"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("prepare body must be json");
+    assert_eq!(body["proceeds"], "0");
+    assert!(body.get("proceedsAccountId").is_none());
+
+    let decide = FinancialDecideRequest {
+        asset_id: "fa1".to_owned(),
+        asset_version: 2,
+        expected_version: 1,
+        reason: "Reviewed disposal evidence".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let rec = CmdRec::new(
+        201,
+        r#"{"data":{"id":"d1","assetId":"fa1","status":"posted","version":2,"journalId":"jrn9","assetVersion":3,"secondaryJournalIds":["jrn10"]},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.decide_financial_disposal("d1", true, &decide)).expect("post outcome");
+    assert_eq!(outcome.journal_id.as_deref(), Some("jrn9"));
+    assert_eq!(outcome.asset_version, 3);
+    assert_eq!(outcome.secondary_journal_ids, vec!["jrn10".to_owned()]);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets/financial-assets/disposals/d1/post"
+    );
+
+    let rec = CmdRec::new(
+        201,
+        r#"{"data":{"id":"d1","assetId":"fa1","status":"cancelled","version":2,"journalId":null,"assetVersion":2,"secondaryJournalIds":[]},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.decide_financial_disposal("d1", false, &decide)).expect("cancel outcome");
+    assert_eq!(outcome.journal_id, None);
+    assert_eq!(outcome.asset_version, 2);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets/financial-assets/disposals/d1/cancel"
+    );
+}
+
+#[test]
+fn http_disposal_validation_stays_local() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    let mut bad = FinancialDisposalRequest {
+        expected_version: 3,
+        period_id: "per1".to_owned(),
+        entry_date: "2026-02-01".to_owned(),
+        proceeds: "10".to_owned(),
+        proceeds_account_id: None,
+        gain_account_id: "accG".to_owned(),
+        loss_account_id: "accL".to_owned(),
+        evidence_ref: "Disposal proceeds reviewed".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    assert_eq!(
+        run(port.prepare_financial_disposal("fa1", &bad)).expect_err("proceeds account"),
+        AssetsError::Invalid("Choose a proceeds account for positive proceeds.".to_owned())
+    );
+    bad.proceeds = "-1".to_owned();
+    bad.proceeds_account_id = Some("acc1".to_owned());
+    assert!(matches!(
+        run(port.prepare_financial_disposal("fa1", &bad)).expect_err("negative proceeds"),
+        AssetsError::Invalid(_)
+    ));
+    bad.proceeds = "1.001".to_owned();
+    assert!(matches!(
+        run(port.prepare_financial_disposal("fa1", &bad)).expect_err("proceeds scale"),
+        AssetsError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_financial_setups_post_wrapped_commands() {
+    let chart = FinancialChartRequest {
+        context_key: fin_ctx_key(),
+        name: "Thai GAAP".to_owned(),
+        base_currency: "thb".to_owned(),
+        accounting_basis: "IFRS".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let rec = CmdRec::new(
+        201,
+        r#"{"data":{"id":"chart-assets-test-key-0001","name":"Thai GAAP","baseCurrency":"THB","accountingBasis":"IFRS","companyId":"co1","version":1},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.create_financial_chart(&chart)).expect("chart outcome");
+    assert_eq!(outcome.version, 1);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets/financial-assets/charts"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("chart body must be json");
+    assert_eq!(body["expectedVersion"], 0);
+    assert_eq!(body["contextKey"], fin_ctx_key());
+    assert_eq!(body["input"]["name"], "Thai GAAP");
+    assert_eq!(body["input"]["baseCurrency"], "THB");
+
+    let account = FinancialAccountRequest {
+        context_key: fin_ctx_key(),
+        chart_id: "ch1".to_owned(),
+        code: "1010".to_owned(),
+        name: "Equipment".to_owned(),
+        category: "asset".to_owned(),
+        currency: None,
+        control_kind: "none".to_owned(),
+        is_control: false,
+        idempotency_key: ok_key(),
+    };
+    let rec = CmdRec::new(
+        201,
+        r#"{"data":{"id":"acct-assets-test-key-0001","chartId":"ch1","code":"1010","name":"Equipment","category":"asset","currency":"THB","isControl":false,"controlKind":"none","companyId":"co1","version":1},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.create_financial_account(&account)).expect("account outcome");
+    assert_eq!(outcome.currency, "THB");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets/financial-assets/accounts"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("account body must be json");
+    assert!(body["input"].get("currency").is_none());
+    assert_eq!(body["input"]["controlKind"], "none");
+    assert_eq!(body["input"]["isControl"], false);
+
+    let period = FinancialPeriodRequest {
+        context_key: fin_ctx_key(),
+        name: "2026-02".to_owned(),
+        start_date: "2026-02-01".to_owned(),
+        end_date: "2026-02-28".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let rec = CmdRec::new(
+        201,
+        r#"{"data":{"id":"period-assets-test-key-0001","name":"2026-02","startDate":"2026-02-01","endDate":"2026-02-28","state":"open","companyId":"co1","version":0},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.create_financial_period(&period)).expect("period outcome");
+    assert_eq!(outcome.version, 0);
+    assert_eq!(outcome.state, "open");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets/financial-assets/periods"
+    );
+
+    let rate = FinancialRateRequest {
+        context_key: fin_ctx_key(),
+        currency: "eur".to_owned(),
+        effective_date: "2026-01-01".to_owned(),
+        currency_per_usd: "0.92".to_owned(),
+        note: String::new(),
+        idempotency_key: ok_key(),
+    };
+    let rec = CmdRec::new(
+        201,
+        r#"{"data":{"id":"fx-1","currency":"EUR","effectiveDate":"2026-01-01","currencyPerUsd":"0.92","confirmedAt":1735689600},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.confirm_financial_rate(&rate)).expect("rate outcome");
+    assert_eq!(outcome.id, "fx-1");
+    assert_eq!(outcome.confirmed_at, 1_735_689_600);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets/financial-assets/rates"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("rate body must be json");
+    assert_eq!(body["input"]["currency"], "EUR");
+    assert_eq!(body["input"]["currencyPerUsd"], "0.92");
+}
+
+#[test]
+fn http_financial_setup_validation_and_receipt_fail_locally() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    let mut bad_chart = FinancialChartRequest {
+        context_key: "short".to_owned(),
+        name: "Thai GAAP".to_owned(),
+        base_currency: "THB".to_owned(),
+        accounting_basis: "IFRS".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    assert_eq!(
+        run(port.create_financial_chart(&bad_chart)).expect_err("context key"),
+        AssetsError::Invalid("Review current posting references, then try again.".to_owned())
+    );
+    bad_chart.context_key = fin_ctx_key();
+    bad_chart.base_currency = "TH".to_owned();
+    assert!(matches!(
+        run(port.create_financial_chart(&bad_chart)).expect_err("currency length"),
+        AssetsError::Invalid(_)
+    ));
+    let bad_account = FinancialAccountRequest {
+        context_key: fin_ctx_key(),
+        chart_id: "ch1".to_owned(),
+        code: "1010".to_owned(),
+        name: "Equipment".to_owned(),
+        category: "bogus".to_owned(),
+        currency: None,
+        control_kind: "none".to_owned(),
+        is_control: false,
+        idempotency_key: ok_key(),
+    };
+    assert!(matches!(
+        run(port.create_financial_account(&bad_account)).expect_err("category"),
+        AssetsError::Invalid(_)
+    ));
+    let mut bad_rate = FinancialRateRequest {
+        context_key: fin_ctx_key(),
+        currency: "USD".to_owned(),
+        effective_date: "2026-01-01".to_owned(),
+        currency_per_usd: "1".to_owned(),
+        note: String::new(),
+        idempotency_key: ok_key(),
+    };
+    assert!(matches!(
+        run(port.confirm_financial_rate(&bad_rate)).expect_err("usd rate"),
+        AssetsError::Invalid(_)
+    ));
+    bad_rate.currency = "EUR".to_owned();
+    bad_rate.currency_per_usd = "abc".to_owned();
+    assert!(matches!(
+        run(port.confirm_financial_rate(&bad_rate)).expect_err("quote shape"),
+        AssetsError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+    let port = cmd_http(CmdRec::new(
+        201,
+        r#"{"data":{"id":"chart-assets-test-key-0001","name":"Other","baseCurrency":"THB","accountingBasis":"IFRS","companyId":"co1","version":1},"context":{}}"#,
+    ));
+    let chart = FinancialChartRequest {
+        context_key: fin_ctx_key(),
+        name: "Thai GAAP".to_owned(),
+        base_currency: "THB".to_owned(),
+        accounting_basis: "IFRS".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    assert_eq!(
+        run(port.create_financial_chart(&chart)).expect_err("chart name mismatch"),
+        AssetsError::Unavailable("financial asset command receipt mismatch".to_owned())
+    );
+}
+
+#[test]
+fn http_financial_context_key_and_detail_lists_parse() {
+    let key = fin_ctx_key();
+    let body = FIN_PAGE.replace("\"contextKey\":null", &format!("\"contextKey\":\"{key}\""));
+    let port = http(Rec::new(200, &body));
+    let page = run(port.list_financial()).expect("financial page");
+    assert_eq!(page.context_key.as_deref(), Some(key.as_str()));
+    assert_eq!(page.prerequisites.context_key.as_deref(), Some(key.as_str()));
+
+    let detail_body = FIN_DETAIL.replace(
+        "\"accounts\":[],\"periods\":[],\"dimensions\":[],\"dimensionValues\":[]",
+        "\"accounts\":[{\"id\":\"acc1\",\"chartId\":\"ch1\",\"code\":\"1010\",\"name\":\"Equipment\",\"category\":\"asset\",\"status\":\"active\",\"currency\":\"THB\"}],\"periods\":[{\"id\":\"per1\",\"name\":\"2026-01\",\"startDate\":\"2026-01-01\",\"endDate\":\"2026-01-31\",\"state\":\"open\"}],\"dimensions\":[{\"id\":\"dim1\",\"code\":\"dept\",\"name\":\"Department\",\"required\":true}],\"dimensionValues\":[{\"dimensionId\":\"dim1\",\"code\":\"ops\",\"name\":\"Ops\"}]",
+    );
+    let detail_body = detail_body.replace("\"contextKey\":null", &format!("\"contextKey\":\"{key}\""));
+    let port = http(Rec::new(200, &detail_body));
+    let view = run(port.get_financial_detail("fa1"))
+        .expect("detail read")
+        .expect("some detail");
+    assert_eq!(view.context_key.as_deref(), Some(key.as_str()));
+    assert_eq!(view.accounts.len(), 1);
+    assert_eq!(view.accounts[0].code, "1010");
+    assert_eq!(view.periods.len(), 1);
+    assert_eq!(view.dimensions.len(), 1);
+    assert_eq!(view.dimension_values[0].code, "ops");
+
+    let bad_body = FIN_PAGE.replace("\"contextKey\":null", "\"contextKey\":\"XYZ\"");
+    let port = http(Rec::new(200, &bad_body));
+    assert_eq!(
+        run(port.list_financial()).expect_err("malformed context key"),
+        AssetsError::Unavailable("malformed financial workspace row".to_owned())
+    );
+}
+
+#[test]
+fn financial_setup_blockers_gate_each_kind() {
+    let mut prereq = fin_prereq(true);
+    prereq.context_key = Some(fin_ctx_key());
+    prereq.can_create_chart = true;
+    prereq.can_create_account = true;
+    prereq.can_create_period = true;
+    prereq.can_confirm_rate = true;
+    for kind in ["charts", "accounts", "periods", "rates"] {
+        assert_eq!(financial_setup_blocker(&prereq, kind), None);
+    }
+    prereq.can_create_chart = false;
+    assert!(financial_setup_blocker(&prereq, "charts")
+        .expect("chart blocker")
+        .contains("permission"));
+    assert_eq!(financial_setup_blocker(&prereq, "accounts"), None);
+    assert!(financial_setup_blocker(&prereq, "bogus").is_some());
+    assert_eq!(
+        financial_setup_blocker(&fin_prereq(false), "rates").as_deref(),
+        Some("authority-required")
+    );
+    assert_eq!(financial_setup_label("charts"), "Create a chart");
+    assert_eq!(financial_setup_label("rates"), "Confirm a rate");
+    assert_eq!(financial_setup_label("bogus"), "Record setup");
+}
+
+#[test]
+fn financial_asset_input_errors_cover_each_field() {
+    let valid = |number: &str, name: &str, currency: &str, cost: &str, residual: &str, life: &str, date: &str, account: &str, depreciation: &str, expense: &str| {
+        financial_asset_input_error(number, name, currency, cost, residual, life, date, account, depreciation, expense)
+    };
+    assert_eq!(
+        valid("FA-9", "Pump", "THB", "1864.00", "0", "60", "2026-01-15", "acc1", "acc2", "acc3"),
+        None
+    );
+    assert!(valid("", "Pump", "THB", "1", "0", "60", "2026-01-15", "a", "b", "c").is_some());
+    assert!(valid("FA-9", "", "THB", "1", "0", "60", "2026-01-15", "a", "b", "c").is_some());
+    assert!(valid("FA-9", "Pump", "THB", "1", "0", "60", "2026-01-15", "", "b", "c").is_some());
+    assert!(valid("FA-9", "Pump", "THB", "1", "0", "60", "2026-01-15", "a", "", "c").is_some());
+    assert!(valid("FA-9", "Pump", "THB", "1", "0", "60", "2026-01-15", "a", "b", "").is_some());
+    assert!(valid("FA-9", "Pump", "TH", "1", "0", "60", "2026-01-15", "a", "b", "c").is_some());
+    assert!(valid("FA-9", "Pump", "THB", "1.1234567", "0", "60", "2026-01-15", "a", "b", "c").is_some());
+    assert!(valid("FA-9", "Pump", "THB", "1", "0", "0", "2026-01-15", "a", "b", "c").is_some());
+    assert!(valid("FA-9", "Pump", "THB", "1", "0", "abc", "2026-01-15", "a", "b", "c").is_some());
+    assert!(valid("FA-9", "Pump", "THB", "1", "0", "60", "2026-02-30", "a", "b", "c").is_some());
+}
+
+#[test]
+fn financial_recognize_and_disposal_input_errors_gate_roles() {
+    let mut view = fin_view(false, false, true, true);
+    view.dimensions = vec![DimensionOption {
+        id: "dim1".to_owned(),
+        code: "dept".to_owned(),
+        name: "Department".to_owned(),
+        required: true,
+    }];
+    let empty = BTreeMap::new();
+    assert!(financial_recognize_input_error(&view, "per1", "2026-01-15", "acc9", "Invoice INV-1 reviewed", &empty).is_some());
+    let mut dims = BTreeMap::new();
+    dims.insert("dept".to_owned(), "ops".to_owned());
+    assert_eq!(
+        financial_recognize_input_error(&view, "per1", "2026-01-15", "acc9", "Invoice INV-1 reviewed", &dims),
+        None
+    );
+    assert!(financial_recognize_input_error(&view, "", "2026-01-15", "acc9", "Invoice INV-1 reviewed", &dims).is_some());
+    assert!(financial_recognize_input_error(&view, "per1", "2026-02-30", "acc9", "Invoice INV-1 reviewed", &dims).is_some());
+    assert!(financial_recognize_input_error(&view, "per1", "2026-01-15", "", "Invoice INV-1 reviewed", &dims).is_some());
+    assert!(financial_recognize_input_error(&view, "per1", "2026-01-15", "acc9", "no", &dims).is_some());
+
+    assert_eq!(
+        financial_disposal_input_error("per1", "2026-02-01", "0", "", "accG", "accL", "Disposal evidence reviewed"),
+        None
+    );
+    assert_eq!(
+        financial_disposal_input_error("per1", "2026-02-01", "10", "acc1", "accG", "accL", "Disposal evidence reviewed"),
+        None
+    );
+    assert!(financial_disposal_input_error("per1", "2026-02-01", "10", "", "accG", "accL", "Disposal evidence reviewed").is_some());
+    assert!(financial_disposal_input_error("per1", "2026-02-01", "-1", "acc1", "accG", "accL", "Disposal evidence reviewed").is_some());
+    assert!(financial_disposal_input_error("per1", "2026-02-01", "1.001", "acc1", "accG", "accL", "Disposal evidence reviewed").is_some());
+    assert!(financial_disposal_input_error("per1", "2026-02-01", "0", "", "", "accL", "Disposal evidence reviewed").is_some());
+}
+
+#[test]
+fn financial_setup_input_errors_cover_each_kind() {
+    assert_eq!(financial_chart_input_error("Thai GAAP", "THB", "IFRS"), None);
+    assert!(financial_chart_input_error("", "THB", "IFRS").is_some());
+    assert!(financial_chart_input_error("Thai GAAP", "TH", "IFRS").is_some());
+    assert_eq!(
+        financial_account_input_error("ch1", "1010", "Equipment", "asset", "", "none"),
+        None
+    );
+    assert!(financial_account_input_error("", "1010", "Equipment", "asset", "", "none").is_some());
+    assert!(financial_account_input_error("ch1", "1010", "Equipment", "bogus", "", "none").is_some());
+    assert!(financial_account_input_error("ch1", "1010", "Equipment", "asset", "TH", "none").is_some());
+    assert!(financial_account_input_error("ch1", "1010", "Equipment", "asset", "", "bogus").is_some());
+    assert_eq!(financial_period_input_error("2026-02", "2026-02-01", "2026-02-28"), None);
+    assert!(financial_period_input_error("2026-02", "2026-02-30", "2026-02-28").is_some());
+    assert_eq!(financial_rate_input_error("EUR", "2026-01-01", "0.92", ""), None);
+    assert_eq!(financial_rate_input_error("eur", "2026-01-01", "0.92", ""), None);
+    assert!(financial_rate_input_error("USD", "2026-01-01", "1", "").is_some());
+    assert!(financial_rate_input_error("EUR", "2026-01-01", "abc", "").is_some());
+    assert!(financial_rate_input_error("EUR", "2026-02-30", "0.92", "").is_some());
+}
+
+#[test]
+fn financial_intents_retain_original_request_only() {
+    let held = fin_create_request();
+    let mut same = fin_create_request();
+    same.name = "  Pump  ".to_owned();
+    same.currency = "THB".to_owned();
+    assert!(same_create_financial(&held, &same));
+    same.cost = "1900".to_owned();
+    assert!(!same_create_financial(&held, &same));
+
+    let edit = FinancialIntent::Edit(FinancialEditRequest {
+        asset_number: "FA-9".to_owned(),
+        name: "Pump".to_owned(),
+        account_id: "acc1".to_owned(),
+        depreciation_account_id: Some("acc2".to_owned()),
+        depreciation_expense_account_id: Some("acc3".to_owned()),
+        currency: "THB".to_owned(),
+        cost: "1864.00".to_owned(),
+        residual: "0".to_owned(),
+        useful_life_months: 60,
+        in_service_date: "2026-01-15".to_owned(),
+        expected_version: 1,
+        reason: "Correct the reviewed cost".to_owned(),
+        idempotency_key: ok_key(),
+    });
+    let mut edit_same = match &edit {
+        FinancialIntent::Edit(request) => FinancialIntent::Edit(request.clone()),
+        _ => unreachable!(),
+    };
+    if let FinancialIntent::Edit(request) = &mut edit_same {
+        request.reason = "  Correct the reviewed cost  ".to_owned();
+        request.idempotency_key = "assets-test-key-9999".to_owned();
+    }
+    assert!(same_financial_intent(&edit, &edit_same));
+    assert_eq!(edit.action(), "edit");
+    assert_eq!(edit.expected_version(), 1);
+    let cancel = FinancialIntent::Cancel(FinancialDecisionRequest {
+        expected_version: 1,
+        reason: "Correct the reviewed cost".to_owned(),
+        idempotency_key: ok_key(),
+    });
+    assert!(!same_financial_intent(&edit, &cancel));
+
+    let setup_a = FinancialSetupIntent::Rate(FinancialRateRequest {
+        context_key: fin_ctx_key(),
+        currency: "EUR".to_owned(),
+        effective_date: "2026-01-01".to_owned(),
+        currency_per_usd: "0.92".to_owned(),
+        note: String::new(),
+        idempotency_key: ok_key(),
+    });
+    let mut setup_b = setup_a.clone();
+    if let FinancialSetupIntent::Rate(request) = &mut setup_b {
+        request.currency = "eur".to_owned();
+        request.idempotency_key = "assets-test-key-9999".to_owned();
+    }
+    assert!(same_financial_setup_intent(&setup_a, &setup_b));
+    assert_eq!(setup_a.kind(), "rates");
+}
+
+#[test]
+fn financial_key_pick_helpers_and_minor_decimal() {
+    let key = financial_key().expect("financial key");
+    assert!(key.starts_with("assets-financial-"));
+    assert_eq!(key.len(), "assets-financial-".len() + 32);
+    assert!(key["assets-financial-".len()..]
+        .bytes()
+        .all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(minor_decimal(186_400), "1864.00");
+    assert_eq!(minor_decimal(-500), "-5.00");
+    assert_eq!(minor_decimal(5), "0.05");
+    assert_eq!(minor_decimal(0), "0.00");
+    let accounts = vec![
+        AccountOption {
+            id: "a1".to_owned(),
+            chart_id: "ch1".to_owned(),
+            code: "1010".to_owned(),
+            name: "Equipment".to_owned(),
+            category: "asset".to_owned(),
+            currency: Some("THB".to_owned()),
+            control_kind: None,
+            status: None,
+        },
+        AccountOption {
+            id: "a2".to_owned(),
+            chart_id: "ch2".to_owned(),
+            code: "2010".to_owned(),
+            name: "Other chart".to_owned(),
+            category: "asset".to_owned(),
+            currency: None,
+            control_kind: None,
+            status: None,
+        },
+        AccountOption {
+            id: "a3".to_owned(),
+            chart_id: "ch1".to_owned(),
+            code: "5010".to_owned(),
+            name: "Depreciation".to_owned(),
+            category: "expense".to_owned(),
+            currency: None,
+            control_kind: None,
+            status: None,
+        },
+    ];
+    let picked = financial_account_options(&accounts, "ch1", &["asset"]);
+    assert_eq!(picked.len(), 1);
+    assert_eq!(picked[0].id, "a1");
+    assert_eq!(financial_account_label(&accounts[0]), "1010 · Equipment · THB");
+    assert_eq!(financial_account_options(&accounts, "", &["expense"]).len(), 1);
+    let periods = vec![
+        PeriodOption {
+            id: "p1".to_owned(),
+            name: "2026-01".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-01-31".to_owned(),
+            state: "open".to_owned(),
+            version: None,
+        },
+        PeriodOption {
+            id: "p2".to_owned(),
+            name: "2025-12".to_owned(),
+            start_date: "2025-12-01".to_owned(),
+            end_date: "2025-12-31".to_owned(),
+            state: "closed".to_owned(),
+            version: None,
+        },
+    ];
+    let open = financial_open_periods(&periods);
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].id, "p1");
 }

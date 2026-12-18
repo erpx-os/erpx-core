@@ -48,6 +48,7 @@ pub struct Access {
     pub read: bool,
     pub write: bool,
     pub approve: bool,
+    pub pay: bool,
     pub role: Option<String>,
 }
 
@@ -62,6 +63,10 @@ impl Access {
 
     pub fn can_approve(&self) -> bool {
         self.write && self.approve
+    }
+
+    pub fn can_pay(&self) -> bool {
+        self.write && self.pay
     }
 }
 
@@ -295,6 +300,61 @@ pub struct ApprovedRefund {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Payment {
+    pub id: String,
+    pub number: String,
+    pub kind: String,
+    pub counterparty: String,
+    pub payment_date: String,
+    pub amount_minor: i64,
+    pub outstanding_minor: i64,
+    pub currency: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentPage {
+    pub items: Vec<Payment>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentAllocation {
+    pub id: String,
+    pub invoice_id: String,
+    pub invoice_number: String,
+    pub status: String,
+    pub amount_minor: i64,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentDetail {
+    pub payment: Payment,
+    pub withheld_minor: i64,
+    pub bank_account: Option<String>,
+    pub journal_id: Option<String>,
+    pub party_id: Option<String>,
+    pub party_code: Option<String>,
+    pub settlement_invoice_id: Option<String>,
+    pub version: i64,
+    pub created_by: String,
+    pub approved_by: Option<String>,
+    pub released_by: Option<String>,
+    pub allocations: Vec<PaymentAllocation>,
+    pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedPayment {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub bank_evidence_required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FinanceError {
     Unauthorized,
     Forbidden(String),
@@ -493,6 +553,49 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "refund approval is not available on this connection".into(),
+            ))
+        })
+    }
+    fn list_payments<'a>(&'a self) -> Fut<'a, PaymentPage> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "payment list is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_payment_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PaymentDetail>> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "payment detail is not available on this connection".into(),
+            ))
+        })
+    }
+    fn approve_payment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        proof: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedPayment> {
+        let _ = (id, expected_version, proof, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "payment approval is not available on this connection".into(),
+            ))
+        })
+    }
+    fn release_payment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        proof: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedPayment> {
+        let _ = (id, expected_version, proof, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "payment release is not available on this connection".into(),
             ))
         })
     }
@@ -799,6 +902,74 @@ impl<T: Transport> HttpFinancePort<T> {
         let mut detail = refund_detail_of(&data, id)?;
         detail.access = access_of_body(&reply.body).unwrap_or_default();
         Ok(Some(detail))
+    }
+
+    fn payment_page(&self) -> Result<PaymentPage, FinanceError> {
+        let reply = self.get("/payments")?;
+        let data = data_of(&reply.body)?;
+        let rows = data
+            .as_array()
+            .ok_or_else(|| FinanceError::Unavailable("missing payment list".into()))?;
+        let items = rows
+            .iter()
+            .map(|row| {
+                payment_of(row)
+                    .ok_or_else(|| FinanceError::Unavailable("malformed payment row".into()))
+            })
+            .collect::<Result<Vec<Payment>, FinanceError>>()?;
+        Ok(PaymentPage {
+            items,
+            access: access_of_body(&reply.body).unwrap_or_default(),
+        })
+    }
+
+    fn payment_by_id(&self, id: &str) -> Result<Option<PaymentDetail>, FinanceError> {
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("payment id is required".into()));
+        }
+        let suffix = format!("/payments/{}/workspace", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["PAYMENT_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        let mut detail = payment_detail_of(&data, id)?;
+        detail.access = access_of_body(&reply.body).unwrap_or_default();
+        detail.current_user_id = context_user_id(&reply.body);
+        Ok(Some(detail))
+    }
+
+    fn payment_decision(
+        &self,
+        id: &str,
+        expected_version: i64,
+        proof: &str,
+        key: &str,
+        approve: bool,
+    ) -> Result<DecidedPayment, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("payment id is required".into()));
+        }
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = decision_body(expected_version, proof, approve).map_err(FinanceError::Invalid)?;
+        let suffix = format!(
+            "/payments/{}/{}",
+            escape(id),
+            if approve { "approve" } else { "release" }
+        );
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        decided_of(
+            &data_of(&reply.body)?,
+            id,
+            expected_version,
+            if approve { "approved" } else { "released" },
+        )
     }
 }
 
@@ -1530,6 +1701,149 @@ pub fn reconcile_key(nonce: &str) -> Option<String> {
     Some(wire_command_key("finance-bank-reconcile", &[nonce]))
 }
 
+fn payment_of(row: &Value) -> Option<Payment> {
+    let id = req_text(row, "id").filter(|value| !value.is_empty())?;
+    let amount_minor = req_minor(row, "amount_minor").filter(|value| *value > 0)?;
+    let outstanding_minor = req_minor(row, "outstanding_minor")
+        .filter(|value| *value >= 0 && *value <= amount_minor)?;
+    Some(Payment {
+        id,
+        number: req_text(row, "payment_number").unwrap_or_default(),
+        kind: req_text(row, "kind").filter(|value| !value.is_empty())?,
+        counterparty: opt_text(row, "party_name")?.unwrap_or_default(),
+        payment_date: req_text(row, "payment_date").filter(|value| !value.is_empty())?,
+        amount_minor,
+        outstanding_minor,
+        currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
+        status: req_text(row, "status").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn allocation_of(row: &Value) -> Option<PaymentAllocation> {
+    Some(PaymentAllocation {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        invoice_id: req_text(row, "invoice_id").filter(|value| !value.is_empty())?,
+        invoice_number: req_text(row, "invoice_number").unwrap_or_default(),
+        status: req_text(row, "status").filter(|value| !value.is_empty())?,
+        amount_minor: req_minor(row, "amount_minor").filter(|value| *value > 0)?,
+        created_at: req_minor(row, "created_at").filter(|value| *value >= 0)?,
+    })
+}
+
+fn payment_detail_of(data: &Value, id: &str) -> Result<PaymentDetail, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed payment workspace".into());
+    let raw = data
+        .get("payment")
+        .filter(|value| !value.is_null())
+        .ok_or_else(malformed)?;
+    let payment = payment_of(raw).ok_or_else(malformed)?;
+    if payment.id != id {
+        return Err(malformed());
+    }
+    let withheld_minor = match raw.get("withheld_minor") {
+        None | Some(Value::Null) => 0,
+        Some(Value::Number(value)) => value
+            .as_i64()
+            .filter(|amount| *amount >= 0 && *amount < payment.amount_minor)
+            .ok_or_else(malformed)?,
+        Some(_) => return Err(malformed()),
+    };
+    let allocations = rows_of(data, "allocations", "payment allocation")?
+        .iter()
+        .map(|row| allocation_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<PaymentAllocation>, FinanceError>>()?;
+    Ok(PaymentDetail {
+        payment,
+        withheld_minor,
+        bank_account: opt_text(raw, "bank_account").ok_or_else(malformed)?,
+        journal_id: opt_text(raw, "journal_id").ok_or_else(malformed)?,
+        party_id: opt_text(raw, "party_id").ok_or_else(malformed)?,
+        party_code: opt_text(raw, "party_code").ok_or_else(malformed)?,
+        settlement_invoice_id: opt_text(raw, "settlement_invoice_id").ok_or_else(malformed)?,
+        version: req_minor(raw, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        created_by: req_text(raw, "created_by")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        approved_by: opt_text(raw, "approved_by").ok_or_else(malformed)?,
+        released_by: opt_text(raw, "released_by").ok_or_else(malformed)?,
+        allocations,
+        access: Access::none(),
+        current_user_id: None,
+    })
+}
+
+fn decided_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+    want_status: &str,
+) -> Result<DecidedPayment, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed payment decision".into());
+    let decided = DecidedPayment {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        bank_evidence_required: match data.get("bankEvidenceRequired") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => return Err(malformed()),
+        },
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    if decided.id != id || decided.status != want_status || decided.version != wanted {
+        return Err(malformed());
+    }
+    if want_status == "released" && !decided.bank_evidence_required {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+pub fn validate_decision(expected_version: i64, proof: &str, approve: bool) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the payment, then decide it again.".into());
+    }
+    if proof.trim().is_empty() {
+        return Err(if approve {
+            "Payment approval evidence is required.".into()
+        } else {
+            "Payment release evidence is required.".into()
+        });
+    }
+    Ok(())
+}
+
+pub fn decision_body(expected_version: i64, proof: &str, approve: bool) -> Result<String, String> {
+    validate_decision(expected_version, proof, approve)?;
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "proof": proof.trim(),
+    })
+    .to_string())
+}
+
+pub fn payment_decision_key(approve: bool, nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key(
+        if approve {
+            "finance-payment-approve"
+        } else {
+            "finance-payment-release"
+        },
+        &[nonce],
+    ))
+}
+
 fn refund_of(row: &Value) -> Option<Refund> {
     let id = req_text(row, "id").filter(|value| !value.is_empty())?;
     let version = req_minor(row, "version").filter(|value| *value >= 1)?;
@@ -1834,8 +2148,15 @@ fn access_of_body(body: &str) -> Option<Access> {
         read: has("finance.read"),
         write: has("finance.write"),
         approve: has("finance.approve"),
+        pay: has("finance.pay"),
         role: req_text(context, "role").filter(|value| !value.is_empty()),
     })
+}
+
+fn context_user_id(body: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    let context = root.get("context")?;
+    req_text(context, "userId").filter(|value| !value.is_empty())
 }
 
 fn data_of(body: &str) -> Result<Value, FinanceError> {
@@ -2151,6 +2472,34 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
             let reply = self.post(&suffix, &body, &extra)?;
             approved_of(&data_of(&reply.body)?, id.trim(), expected_version)
         })
+    }
+
+    fn list_payments<'a>(&'a self) -> Fut<'a, PaymentPage> {
+        Box::pin(async move { self.payment_page() })
+    }
+
+    fn get_payment_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PaymentDetail>> {
+        Box::pin(async move { self.payment_by_id(id) })
+    }
+
+    fn approve_payment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        proof: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedPayment> {
+        Box::pin(async move { self.payment_decision(id, expected_version, proof, key, true) })
+    }
+
+    fn release_payment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        proof: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedPayment> {
+        Box::pin(async move { self.payment_decision(id, expected_version, proof, key, false) })
     }
 }
 

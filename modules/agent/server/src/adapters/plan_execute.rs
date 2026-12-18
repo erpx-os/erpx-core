@@ -548,8 +548,8 @@ mod tests {
             .map(str::to_owned)
     }
 
-    #[test]
-    fn scoped_executor_selects_holding_and_control_pools() {
+    #[tokio::test]
+    async fn scoped_executor_selects_holding_and_control_pools() {
         let executor = PgAgentPlanExecutor::scoped(
             [
                 ("acme".to_owned(), lazy_pool("acme_plan_db")),
@@ -583,8 +583,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn single_pool_executor_keeps_legacy_selection() {
+    #[tokio::test]
+    async fn single_pool_executor_keeps_legacy_selection() {
         let executor = PgAgentPlanExecutor::new(lazy_pool("solo_plan_db"));
         for (slug, control) in [("acme", false), ("acme", true), ("missing", false)] {
             assert_eq!(

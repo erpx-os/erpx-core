@@ -9,7 +9,9 @@ use crate::port::{
     RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
     StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountSaveAllocation,
     StockCountSaveInput, StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput,
-    SupplyError, SupplyPort, Transfer, TransferPage, TransferTransitionInput,
+    SupplyError, SupplyPort, Transfer, TransferLotOption, TransferOptions, TransferPage,
+    TransferSaveAllocation, TransferSaveInput, TransferSaveLine, TransferStockOption,
+    TransferTransitionInput,
 };
 
 const CSS: &str = include_str!("supply.css");
@@ -689,6 +691,335 @@ fn mint_transfer_key(attempt: u64) -> Option<String> {
         return None;
     }
     Some(format!("supply-transfer-{nonce}-{attempt}"))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferSaveAllocationDraft {
+    pub lot_id: String,
+    pub quantity: String,
+}
+
+impl TransferSaveAllocationDraft {
+    pub fn empty() -> Self {
+        Self {
+            lot_id: String::new(),
+            quantity: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferSaveLineDraft {
+    pub product_id: String,
+    pub quantity: String,
+    pub allocations: Vec<TransferSaveAllocationDraft>,
+}
+
+impl TransferSaveLineDraft {
+    pub fn empty() -> Self {
+        Self {
+            product_id: String::new(),
+            quantity: String::new(),
+            allocations: Vec::new(),
+        }
+    }
+}
+
+pub fn transfer_source_options(options: &TransferOptions) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for item in &options.sources {
+        if out.iter().any(|(id, _)| id == &item.id) {
+            continue;
+        }
+        let label = if item.name.trim().is_empty() {
+            item.id.clone()
+        } else {
+            item.name.clone()
+        };
+        out.push((item.id.clone(), label));
+    }
+    out
+}
+
+pub fn transfer_warehouse_options(options: &TransferOptions) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for item in &options.warehouses {
+        if out.iter().any(|(id, _)| id == &item.id) {
+            continue;
+        }
+        let label = if item.name.trim().is_empty() {
+            item.id.clone()
+        } else {
+            item.name.clone()
+        };
+        out.push((item.id.clone(), label));
+    }
+    out
+}
+
+pub fn transfer_stock_at<'a>(
+    options: &'a TransferOptions,
+    warehouse_id: &str,
+    product_id: &str,
+) -> Option<&'a TransferStockOption> {
+    options
+        .stock
+        .iter()
+        .find(|item| item.warehouse_id == warehouse_id && item.product_id == product_id)
+}
+
+pub fn transfer_tracking(options: &TransferOptions, product_id: &str) -> String {
+    options
+        .stock
+        .iter()
+        .find(|item| item.product_id == product_id)
+        .map(|item| item.tracking_mode.clone())
+        .unwrap_or_default()
+}
+
+pub fn transfer_product_options(
+    options: &TransferOptions,
+    source_id: &str,
+    used: &[String],
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for item in &options.stock {
+        if item.warehouse_id != source_id
+            || used.iter().any(|seen| seen == &item.product_id)
+            || out.iter().any(|(id, _)| id == &item.product_id)
+        {
+            continue;
+        }
+        let label = join_bits(&[&item.sku, &item.name]);
+        let label = if label.is_empty() {
+            item.product_id.clone()
+        } else {
+            label
+        };
+        out.push((item.product_id.clone(), label));
+    }
+    out
+}
+
+pub fn transfer_lot_label(lot: &TransferLotOption) -> String {
+    let base = lot
+        .serial_number
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| lot.lot_code.as_deref().filter(|value| !value.trim().is_empty()))
+        .unwrap_or(lot.id.as_str())
+        .to_owned();
+    let mut text = format!("{base} · {} available", plain_milli(lot.quantity_milli));
+    if let Some(expiry) = &lot.expiry_date {
+        text.push_str(&format!(" · expires {expiry}"));
+    }
+    text
+}
+
+pub fn transfer_lot_free<'a>(
+    options: &'a TransferOptions,
+    source_id: &str,
+    product_id: &str,
+    lot_id: &str,
+) -> Option<&'a TransferLotOption> {
+    options.lots.iter().find(|item| {
+        item.id == lot_id
+            && item.warehouse_id == source_id
+            && item.product_id == product_id
+            && !item.quality_held
+            && item.quantity_milli > 0
+    })
+}
+
+pub fn transfer_lot_options(
+    options: &TransferOptions,
+    source_id: &str,
+    product_id: &str,
+    used: &[String],
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for item in &options.lots {
+        if item.warehouse_id != source_id
+            || item.product_id != product_id
+            || item.quality_held
+            || item.quantity_milli <= 0
+            || used.iter().any(|seen| seen == &item.id)
+            || out.iter().any(|(id, _)| id == &item.id)
+        {
+            continue;
+        }
+        out.push((item.id.clone(), transfer_lot_label(item)));
+    }
+    out
+}
+
+pub fn transfer_save_problems(
+    input: &TransferSaveInput,
+    options: &TransferOptions,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let source_id = input.source_warehouse_id.trim();
+    let target_id = input.target_warehouse_id.trim();
+    if source_id.is_empty() {
+        problems.push("Choose a source warehouse.".to_owned());
+    }
+    if target_id.is_empty() {
+        problems.push("Choose a receiving warehouse.".to_owned());
+    }
+    if !source_id.is_empty() && source_id == target_id {
+        problems.push("Choose different source and receiving warehouses.".to_owned());
+    }
+    let transfer_date = input.transfer_date.trim();
+    let date_valid = date_ok(transfer_date);
+    if !date_valid {
+        problems.push("Choose a valid transfer date.".to_owned());
+    }
+    let mode = input.delivery_mode.trim();
+    if mode != "direct" && mode != "transit" {
+        problems.push("Choose a delivery mode.".to_owned());
+    }
+    let due = input.arrival_due_date.as_deref().unwrap_or_default().trim();
+    if !due.is_empty() && !date_ok(due) {
+        problems.push("Choose a valid arrival date.".to_owned());
+    }
+    if mode == "transit" && (due.is_empty() || !date_ok(due) || (date_valid && due < transfer_date))
+    {
+        problems.push("Choose an arrival date on or after the transfer date.".to_owned());
+    }
+    if !(5..=2000).contains(&input.reason.trim().chars().count()) {
+        problems.push("Reason needs between 5 and 2000 characters.".to_owned());
+    }
+    if input.lines.is_empty() || input.lines.len() > 20 {
+        problems.push("Transfer between one and twenty product lines.".to_owned());
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for line in &input.lines {
+        let product_id = line.product_id.trim();
+        if product_id.is_empty() {
+            problems.push("Each line needs a product.".to_owned());
+            continue;
+        }
+        if seen.iter().any(|seen_id| seen_id == product_id) {
+            problems.push("Use one line per product.".to_owned());
+        }
+        seen.push(product_id.to_owned());
+        let Some(stock) = transfer_stock_at(options, source_id, product_id) else {
+            problems.push(
+                "Choose a product with stock at the source warehouse.".to_owned(),
+            );
+            continue;
+        };
+        let quantity = parse_milli(line.quantity.trim());
+        match quantity {
+            Some(value) if value > 0 => {
+                if value > stock.available_milli {
+                    problems
+                        .push("Transfer quantity must be within available source stock.".to_owned());
+                }
+            }
+            _ => {
+                problems.push(
+                    "Quantity must be a positive number with up to 3 decimal places.".to_owned(),
+                );
+            }
+        }
+        if stock.tracking_mode == "none" {
+            if !line.allocations.is_empty() {
+                problems.push(
+                    "Remove lot allocations — this product is not lot or serial tracked."
+                        .to_owned(),
+                );
+            }
+            continue;
+        }
+        if line.allocations.is_empty() || line.allocations.len() > 200 {
+            problems
+                .push("Allocate the full transfer quantity to lots or serial numbers.".to_owned());
+            continue;
+        }
+        let mut lots_seen: Vec<String> = Vec::new();
+        let mut total: i64 = 0;
+        let mut totals_ok = quantity.is_some();
+        for allocation in &line.allocations {
+            let lot_id = allocation.lot_id.trim();
+            if lot_id.is_empty() {
+                problems.push("Choose a lot or serial for each allocation.".to_owned());
+                continue;
+            }
+            if lots_seen.iter().any(|seen_lot| seen_lot == lot_id) {
+                problems.push("Use each lot or serial once per transfer line.".to_owned());
+            }
+            lots_seen.push(lot_id.to_owned());
+            let lot = transfer_lot_free(options, source_id, product_id, lot_id);
+            if lot.is_none() {
+                problems.push(
+                    "The selected lot or serial is unavailable in this source warehouse."
+                        .to_owned(),
+                );
+            }
+            let allocated = parse_milli(allocation.quantity.trim());
+            match allocated {
+                Some(value) if value > 0 => total = total.saturating_add(value),
+                _ => {
+                    totals_ok = false;
+                    problems.push(
+                        "Allocation quantity must be positive with up to 3 decimal places."
+                            .to_owned(),
+                    );
+                }
+            }
+            if let (Some(lot), Some(value)) = (lot, allocated) {
+                if value > lot.quantity_milli {
+                    problems.push(
+                        "The selected lot or serial is unavailable in this source warehouse."
+                            .to_owned(),
+                    );
+                }
+                if stock.tracking_mode == "serial" && value != 1000 {
+                    problems.push("Each serial allocation must be exactly one unit.".to_owned());
+                }
+            }
+        }
+        if totals_ok && Some(total) != quantity {
+            problems
+                .push("Allocate the full transfer quantity to lots or serial numbers.".to_owned());
+        }
+    }
+    problems
+}
+
+pub fn transfer_save_input(
+    source_id: &str,
+    target_id: &str,
+    transfer_date: &str,
+    delivery_mode: &str,
+    arrival_due_date: &str,
+    reason: &str,
+    lines: &[TransferSaveLineDraft],
+) -> TransferSaveInput {
+    TransferSaveInput {
+        source_warehouse_id: source_id.trim().to_owned(),
+        target_warehouse_id: target_id.trim().to_owned(),
+        transfer_date: transfer_date.trim().to_owned(),
+        delivery_mode: delivery_mode.trim().to_owned(),
+        arrival_due_date: opt_trimmed(arrival_due_date),
+        reason: reason.trim().to_owned(),
+        lines: lines
+            .iter()
+            .map(|line| TransferSaveLine {
+                product_id: line.product_id.trim().to_owned(),
+                quantity: line.quantity.trim().to_owned(),
+                allocations: line
+                    .allocations
+                    .iter()
+                    .map(|allocation| TransferSaveAllocation {
+                        lot_id: allocation.lot_id.trim().to_owned(),
+                        quantity: allocation.quantity.trim().to_owned(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
 }
 
 pub fn promise_ready(detail: &PromiseDetail) -> bool {
@@ -4163,6 +4494,541 @@ pub fn TransferTransitionJourney(
     }
 }
 
+fn transfer_allocation_rows(
+    index: usize,
+    line: TransferSaveLineDraft,
+    options: &TransferOptions,
+    source_now: &str,
+    tracking: &str,
+    saving: bool,
+    mut form_lines: Signal<Vec<TransferSaveLineDraft>>,
+) -> Element {
+    let options_owned = options.clone();
+    let source_owned = source_now.to_owned();
+    let product_now = line.product_id.trim().to_owned();
+    rsx! {
+        for (alloc_index, allocation) in line.allocations.clone().into_iter().enumerate() {
+            {
+                let used_lots = line
+                    .allocations
+                    .iter()
+                    .enumerate()
+                    .filter(|(seen_index, _)| *seen_index != alloc_index)
+                    .map(|(_, seen)| seen.lot_id.trim().to_owned())
+                    .collect::<Vec<String>>();
+                let lots = transfer_lot_options(
+                    &options_owned,
+                    &source_owned,
+                    &product_now,
+                    &used_lots,
+                );
+                rsx! {
+                    div { class: "sup-line-row", key: "{alloc_index}",
+                        select {
+                            class: "sup-search-input",
+                            value: "{allocation.lot_id}",
+                            disabled: saving,
+                            aria_label: if tracking == "serial" { "Serial number" } else { "Lot" },
+                            onchange: move |evt| {
+                                let mut next = form_lines.read().clone();
+                                next[index].allocations[alloc_index].lot_id = evt.value();
+                                form_lines.set(next);
+                            },
+                            option { value: "",
+                                if tracking == "serial" { "Select serial" } else { "Select lot" }
+                            }
+                            for (id, label) in lots.clone() {
+                                option { key: "{id}", value: "{id}", "{label}" }
+                            }
+                        }
+                        input {
+                            class: "sup-search-input",
+                            r#type: "text",
+                            inputmode: "decimal",
+                            value: "{allocation.quantity}",
+                            disabled: saving || tracking == "serial",
+                            placeholder: "Quantity",
+                            aria_label: "Allocation quantity",
+                            oninput: move |evt| {
+                                let mut next = form_lines.read().clone();
+                                next[index].allocations[alloc_index].quantity = evt.value();
+                                form_lines.set(next);
+                            },
+                        }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            disabled: saving,
+                            aria_label: "Remove allocation",
+                            onclick: move |_| {
+                                let mut next = form_lines.read().clone();
+                                next[index].allocations.remove(alloc_index);
+                                form_lines.set(next);
+                            },
+                            "Remove"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn transfer_line_rows(
+    lines_now: Vec<TransferSaveLineDraft>,
+    options: &TransferOptions,
+    source_now: &str,
+    saving: bool,
+    mut form_lines: Signal<Vec<TransferSaveLineDraft>>,
+) -> Element {
+    let options_owned = options.clone();
+    let source_owned = source_now.to_owned();
+    rsx! {
+        for (index, line) in lines_now.clone().into_iter().enumerate() {
+            {
+                let options_for_line = options_owned.clone();
+                let tracking = transfer_tracking(&options_owned, line.product_id.trim());
+                let tracked = tracking == "lot" || tracking == "serial";
+                let others = lines_now
+                    .iter()
+                    .enumerate()
+                    .filter(|(seen_index, _)| *seen_index != index)
+                    .map(|(_, seen)| seen.product_id.trim().to_owned())
+                    .collect::<Vec<String>>();
+                let products =
+                    transfer_product_options(&options_owned, &source_owned, &others);
+                let unit = transfer_stock_at(
+                    &options_owned,
+                    &source_owned,
+                    line.product_id.trim(),
+                )
+                .map(|stock| stock.unit.clone())
+                .unwrap_or_default();
+                let allocated = line
+                    .allocations
+                    .iter()
+                    .filter_map(|allocation| parse_milli(allocation.quantity.trim()))
+                    .fold(0_i64, i64::saturating_add);
+                rsx! {
+                    div { key: "{index}",
+                        div { class: "sup-line-row",
+                            select {
+                                class: "sup-search-input",
+                                value: "{line.product_id}",
+                                disabled: saving,
+                                aria_label: "Product",
+                                onchange: move |evt| {
+                                    let mut next = form_lines.read().clone();
+                                    next[index].product_id = evt.value();
+                                    let next_tracking = transfer_tracking(
+                                        &options_for_line,
+                                        next[index].product_id.trim(),
+                                    );
+                                    next[index].allocations =
+                                        if next_tracking == "serial" {
+                                            vec![TransferSaveAllocationDraft {
+                                                lot_id: String::new(),
+                                                quantity: "1".to_owned(),
+                                            }]
+                                        } else if next_tracking == "lot" {
+                                            vec![TransferSaveAllocationDraft::empty()]
+                                        } else {
+                                            Vec::new()
+                                        };
+                                    form_lines.set(next);
+                                },
+                                option { value: "", "Select product" }
+                                for (id, label) in products.clone() {
+                                    option { key: "{id}", value: "{id}", "{label}" }
+                                }
+                            }
+                            if tracked {
+                                span { class: "sup-muted", "Allocated {plain_milli(allocated)} {unit}" }
+                            } else {
+                                input {
+                                    class: "sup-search-input",
+                                    r#type: "text",
+                                    inputmode: "decimal",
+                                    value: "{line.quantity}",
+                                    disabled: saving,
+                                    placeholder: "Quantity",
+                                    aria_label: "Quantity",
+                                    oninput: move |evt| {
+                                        let mut next = form_lines.read().clone();
+                                        next[index].quantity = evt.value();
+                                        form_lines.set(next);
+                                    },
+                                }
+                            }
+                            if lines_now.len() > 1 {
+                                button {
+                                    class: "sup-btn sup-btn-ghost",
+                                    disabled: saving,
+                                    aria_label: "Remove line",
+                                    onclick: move |_| {
+                                        let mut next = form_lines.read().clone();
+                                        next.remove(index);
+                                        form_lines.set(next);
+                                    },
+                                    "Remove"
+                                }
+                            }
+                        }
+                        if tracked {
+                            {transfer_allocation_rows(index, line.clone(), &options_for_line, &source_owned, &tracking, saving, form_lines)}
+                            div { class: "sup-actions",
+                                button {
+                                    class: "sup-btn sup-btn-ghost",
+                                    disabled: saving || line.allocations.len() >= 200,
+                                    onclick: move |_| {
+                                        let mut next = form_lines.read().clone();
+                                        if next[index].allocations.len() < 200 {
+                                            next[index].allocations.push(
+                                                TransferSaveAllocationDraft {
+                                                    lot_id: String::new(),
+                                                    quantity: if tracking == "serial" {
+                                                        "1".to_owned()
+                                                    } else {
+                                                        String::new()
+                                                    },
+                                                },
+                                            );
+                                            form_lines.set(next);
+                                        }
+                                    },
+                                    if tracking == "serial" { "Add serial" } else { "Add lot" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TransferCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<String>) -> Element {
+    let first = port.clone();
+    let options_src = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_transfer_options().await }
+    });
+    let mut draft = use_signal(|| None::<(TransferSaveInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p.create_transfer(&input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut open = use_signal(|| false);
+    let mut source = use_signal(String::new);
+    let mut target = use_signal(String::new);
+    let mut transfer_date = use_signal(String::new);
+    let mut delivery_mode = use_signal(|| "direct".to_owned());
+    let mut arrival_due = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut form_lines = use_signal(|| vec![TransferSaveLineDraft::empty()]);
+    let got_options = options_src.read();
+    let options_now = match view((*got_options).as_ref()) {
+        View::Ready(options) => options.clone(),
+        _ => TransferOptions {
+            warehouses: Vec::new(),
+            sources: Vec::new(),
+            stock: Vec::new(),
+            lots: Vec::new(),
+        },
+    };
+    let options_ready = matches!(view((*got_options).as_ref()), View::Ready(_));
+    let options_waiting = (*got_options).is_none();
+    let options_error = match view((*got_options).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let sources = transfer_source_options(&options_now);
+    let warehouses = transfer_warehouse_options(&options_now);
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt))
+            if matches!(&held_now, Some((_, key)) if format!("transfer-{key}") == receipt.id)
+                && receipt.version == 1 =>
+        {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let create_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
+    let replay_held = draft.read().is_some() && create_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_created.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let retry_options = Callback::new(move |_: ()| {
+        let mut r = options_src;
+        r.restart();
+    });
+    let options_now_submit = options_now.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        if !options_ready {
+            problems.set(vec![
+                "Wait for the warehouse and product options to load.".to_owned(),
+            ]);
+            return;
+        }
+        let mut lines_now = form_lines.read().clone();
+        for line in &mut lines_now {
+            let tracking = transfer_tracking(&options_now_submit, line.product_id.trim());
+            if tracking == "lot" || tracking == "serial" {
+                let mut total: i64 = 0;
+                let mut complete = true;
+                for allocation in &line.allocations {
+                    match parse_milli(allocation.quantity.trim()) {
+                        Some(value) => total = total.saturating_add(value),
+                        None => complete = false,
+                    }
+                }
+                line.quantity = if complete {
+                    plain_milli(total)
+                } else {
+                    String::new()
+                };
+            }
+        }
+        let input = transfer_save_input(
+            &source.read().clone(),
+            &target.read().clone(),
+            &transfer_date.read().clone(),
+            &delivery_mode.read().clone(),
+            &arrival_due.read().clone(),
+            &reason.read().clone(),
+            &lines_now,
+        );
+        let found = transfer_save_problems(&input, &options_now_submit);
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        let held = draft.read().clone();
+        if let Some((held_input, _)) = &held {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_transfer_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| {
+        draft.set(None);
+        announced.set(None);
+    });
+    let source_now = source.read().clone();
+    let target_now = target.read().clone();
+    let date_now = transfer_date.read().clone();
+    let mode_now = delivery_mode.read().clone();
+    let due_now = arrival_due.read().clone();
+    let reason_now = reason.read().clone();
+    let lines_now = form_lines.read().clone();
+    let problems_now = problems.read().clone();
+    let is_open = open.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "New warehouse transfer",
+            div { class: "sup-form-head",
+                h2 { class: "sup-h2", "New warehouse transfer" }
+                button {
+                    class: "sup-btn sup-btn-ghost",
+                    aria_expanded: if is_open { "true" } else { "false" },
+                    onclick: move |_| {
+                        let now = open.read().clone();
+                        open.set(!now);
+                    },
+                    if is_open { "Close form" } else { "New transfer" }
+                }
+            }
+            if is_open {
+                if options_waiting {
+                    p { class: "sup-muted", "Loading…" }
+                }
+                if let Some(error) = &options_error {
+                    {fail_block(error, retry_options)}
+                }
+                if options_ready {
+                    div {
+                        div { class: "sup-form-field",
+                            label { class: "sup-search-label", r#for: "sup-transfer-source", "Source warehouse" }
+                            select {
+                                id: "sup-transfer-source",
+                                class: "sup-search-input",
+                                value: "{source_now}",
+                                disabled: saving,
+                                onchange: move |evt| {
+                                    source.set(evt.value());
+                                    form_lines.set(vec![TransferSaveLineDraft::empty()]);
+                                    if target.read().clone() == source.read().clone() {
+                                        target.set(String::new());
+                                    }
+                                },
+                                option { value: "", "Select source warehouse" }
+                                for (id, name) in sources.clone() {
+                                    option { key: "{id}", value: "{id}", "{name}" }
+                                }
+                            }
+                        }
+                        div { class: "sup-form-field",
+                            label { class: "sup-search-label", r#for: "sup-transfer-target", "Receiving warehouse" }
+                            select {
+                                id: "sup-transfer-target",
+                                class: "sup-search-input",
+                                value: "{target_now}",
+                                disabled: saving,
+                                onchange: move |evt| target.set(evt.value()),
+                                option { value: "", "Select receiving warehouse" }
+                                for (id, name) in warehouses.clone() {
+                                    option { key: "{id}", value: "{id}", "{name}" }
+                                }
+                            }
+                        }
+                        div { class: "sup-form-field",
+                            label { class: "sup-search-label", r#for: "sup-transfer-date", "Transfer date" }
+                            input {
+                                id: "sup-transfer-date",
+                                class: "sup-search-input",
+                                r#type: "date",
+                                value: "{date_now}",
+                                disabled: saving,
+                                oninput: move |evt| transfer_date.set(evt.value()),
+                            }
+                        }
+                        div { class: "sup-form-field",
+                            label { class: "sup-search-label", r#for: "sup-transfer-mode", "Transport mode" }
+                            select {
+                                id: "sup-transfer-mode",
+                                class: "sup-search-input",
+                                value: "{mode_now}",
+                                disabled: saving,
+                                onchange: move |evt| {
+                                    delivery_mode.set(evt.value());
+                                    arrival_due.set(String::new());
+                                },
+                                option { value: "direct", "Completed direct movement" }
+                                option { value: "transit", "Dispatch and receive separately" }
+                            }
+                        }
+                        if mode_now.trim() == "transit" {
+                            div { class: "sup-form-field",
+                                label { class: "sup-search-label", r#for: "sup-transfer-due", "Expected arrival" }
+                                input {
+                                    id: "sup-transfer-due",
+                                    class: "sup-search-input",
+                                    r#type: "date",
+                                    value: "{due_now}",
+                                    disabled: saving,
+                                    oninput: move |evt| arrival_due.set(evt.value()),
+                                }
+                            }
+                        }
+                        div { class: "sup-form-field",
+                            label { class: "sup-search-label", r#for: "sup-transfer-reason", "Reason" }
+                            textarea {
+                                id: "sup-transfer-reason",
+                                class: "sup-search-input",
+                                rows: "3",
+                                value: "{reason_now}",
+                                disabled: saving,
+                                placeholder: "Why is this stock moving?",
+                                oninput: move |evt| reason.set(evt.value()),
+                            }
+                        }
+                        h3 { class: "sup-h3", "Products" }
+                        {transfer_line_rows(lines_now.clone(), &options_now, &source_now, saving, form_lines)}
+                        div { class: "sup-actions",
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                disabled: saving || lines_now.len() >= 20,
+                                onclick: move |_| {
+                                    let mut next = form_lines.read().clone();
+                                    if next.len() < 20 {
+                                        next.push(TransferSaveLineDraft::empty());
+                                        form_lines.set(next);
+                                    }
+                                },
+                                "Add product line"
+                            }
+                            button {
+                                class: "sup-btn",
+                                disabled: saving,
+                                onclick: move |_| submit.call(()),
+                                if saving { "Creating…" } else { "Create transfer" }
+                            }
+                        }
+                        if !problems_now.is_empty() {
+                            div { class: "sup-problems", role: "alert",
+                                for problem in problems_now.clone() {
+                                    p { class: "sup-error", "{problem}" }
+                                }
+                            }
+                        }
+                        if saving {
+                            p { class: "sup-muted", "Creating your warehouse transfer…" }
+                        }
+                        if let Some(error) = &create_error {
+                            {fail_block(error, retry_made)}
+                        }
+                        if let Some(receipt) = &created {
+                            div { class: "sup-created", role: "status",
+                                p { "Warehouse transfer created — {receipt.id} (version {receipt.version}). It is selected in the list below." }
+                                button {
+                                    class: "sup-btn sup-btn-ghost",
+                                    onclick: move |_| dismiss.call(()),
+                                    "Dismiss"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn TransferJourney(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
@@ -4205,7 +5071,13 @@ pub fn TransferJourney(port: Arc<dyn SupplyPort>) -> Element {
         let mut r = record;
         r.restart();
     });
+    let on_created = Callback::new(move |id: String| {
+        picked.set(Some(id));
+        let mut l = list;
+        l.restart();
+    });
     rsx! {
+        {TransferCreateJourney(port.clone(), on_created)}
         section { class: "sup-card", aria_label: "Warehouse transfers",
             h2 { class: "sup-h2", "Warehouse transfers" }
             if waiting {

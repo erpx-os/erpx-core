@@ -8,6 +8,7 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::Row;
+use std::collections::BTreeSet;
 
 pub const COLUMNS: &str =
     "id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent";
@@ -94,6 +95,12 @@ fn check_revoke(plan: &RevokePlan) -> Result<(), BusinessError> {
 fn check_revokes(plans: &[RevokePlan]) -> Result<(), BusinessError> {
     for plan in plans {
         check_revoke(plan)?;
+    }
+    let mut seen = BTreeSet::new();
+    for plan in plans {
+        if !seen.insert(plan.id.as_str()) {
+            return Err(session_changed());
+        }
     }
     Ok(())
 }
@@ -402,7 +409,10 @@ mod tests {
     #[test]
     fn revoke_others_plan_validation_covers_every_plan() {
         assert!(check_revokes(&[]).is_ok());
-        assert!(check_revokes(&[revoke_plan(), revoke_plan()]).is_ok());
+        assert_eq!(
+            check_revokes(&[revoke_plan(), revoke_plan()]).unwrap_err().code,
+            "SESSION_CHANGED"
+        );
         let mut bad = RevokePlan {
             id: "s-2".to_owned(),
             user_id: "user-1".to_owned(),

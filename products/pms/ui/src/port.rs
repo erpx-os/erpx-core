@@ -205,6 +205,35 @@ pub struct GuestAccountDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceRequest {
+    pub id: String,
+    pub text: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Guest {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub phone: String,
+    pub nationality: String,
+    pub document_ref: String,
+    pub notes: String,
+    pub preferred_language: String,
+    pub room_preference: String,
+    pub requests: Vec<ServiceRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestPage {
+    pub items: Vec<Guest>,
+    pub next_cursor: Option<String>,
+    pub permissions: Vec<String>,
+    pub property_state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reservation {
     pub id: String,
     pub number: String,
@@ -473,6 +502,8 @@ pub const TASK_KINDS: &[&str] = &["arrival", "stayover", "departure"];
 
 pub const TASK_PRIORITIES: &[&str] = &["normal", "urgent"];
 
+pub const SERVICE_STATES: &[&str] = &["open", "completed", "cancelled"];
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReservationFilter {
     pub status: String,
@@ -534,6 +565,23 @@ impl AccountFilter {
             && self.q.is_empty()
             && self.from.is_none()
             && self.to.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuestFilter {
+    pub q: String,
+}
+
+impl GuestFilter {
+    pub fn new(q: String) -> Result<Self, PmsError> {
+        let q = q.trim().to_owned();
+        check_len(&q, 200)?;
+        Ok(Self { q })
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.q.is_empty()
     }
 }
 
@@ -655,6 +703,22 @@ pub fn can_financial(permissions: &[String]) -> bool {
 
 pub fn can_reservations(permissions: &[String]) -> bool {
     has_perm(permissions, "pms.reservations")
+}
+
+pub fn can_guests_view(permissions: &[String]) -> bool {
+    can_reservations(permissions) || can_frontdesk(permissions) || can_financial(permissions)
+}
+
+pub fn can_guest_save(permissions: &[String], property_state: &str) -> bool {
+    can_reservations(permissions) && (property_state == "open" || property_state == "setup")
+}
+
+pub fn can_service_request(permissions: &[String], property_state: &str) -> bool {
+    can_frontdesk(permissions) && property_state == "open"
+}
+
+pub fn can_edit_request(state: &str) -> bool {
+    state == "open"
 }
 
 pub fn can_task_start(state: &str) -> bool {
@@ -921,6 +985,23 @@ pub enum SectionAction {
     CashMove { shift_id: String, amount_minor: i64, reason: String },
     ShiftClose { shift_id: String, counted_minor: i64, handover: String },
     ShiftReview { shift_id: String },
+    GuestSave {
+        id: Option<String>,
+        name: String,
+        email: String,
+        phone: String,
+        nationality: String,
+        document_ref: String,
+        notes: String,
+        preferred_language: Option<String>,
+        room_preference: Option<String>,
+    },
+    ServiceRequest {
+        guest_id: String,
+        request_id: Option<String>,
+        text: String,
+        state: String,
+    },
 }
 
 impl SectionAction {
@@ -943,6 +1024,8 @@ impl SectionAction {
             SectionAction::CashMove { .. } => "cash.move",
             SectionAction::ShiftClose { .. } => "shift.close",
             SectionAction::ShiftReview { .. } => "shift.review",
+            SectionAction::GuestSave { .. } => "guest.save",
+            SectionAction::ServiceRequest { .. } => "guest.service_request",
         }
     }
 
@@ -962,6 +1045,8 @@ impl SectionAction {
             SectionAction::CashMove { shift_id, .. }
             | SectionAction::ShiftClose { shift_id, .. }
             | SectionAction::ShiftReview { shift_id } => Some(shift_id),
+            SectionAction::GuestSave { id, .. } => id.as_deref(),
+            SectionAction::ServiceRequest { guest_id, .. } => Some(guest_id),
             SectionAction::ShiftOpen { .. }
             | SectionAction::NightStart
             | SectionAction::ReservationCreate { .. } => None,
@@ -986,7 +1071,11 @@ impl SectionAction {
             SectionAction::CashMove { .. }
             | SectionAction::ShiftClose { .. }
             | SectionAction::ShiftReview { .. } => Some("shift"),
-            SectionAction::NightStart | SectionAction::ReservationCreate { .. } => None,
+            SectionAction::GuestSave { id: Some(_), .. } => Some("guest"),
+            SectionAction::ServiceRequest { .. } => Some("guest"),
+            SectionAction::NightStart
+            | SectionAction::ReservationCreate { .. }
+            | SectionAction::GuestSave { id: None, .. } => None,
         }
     }
 }
@@ -1017,6 +1106,14 @@ fn opt_notes(notes: &str) -> Result<String, PmsError> {
     Ok(notes.to_owned())
 }
 
+fn opt_field(value: &str, message: &str) -> Result<String, PmsError> {
+    let value = value.trim();
+    if value.chars().count() > 2000 {
+        return Err(PmsError::Invalid(message.into()));
+    }
+    Ok(value.to_owned())
+}
+
 fn checked_list(checked: &[String]) -> Result<Vec<String>, PmsError> {
     if checked.len() > 200 {
         return Err(PmsError::Invalid("checklist is too long".into()));
@@ -1034,7 +1131,7 @@ fn checked_list(checked: &[String]) -> Result<Vec<String>, PmsError> {
     Ok(out)
 }
 
-fn valid_email_ui(value: &str) -> bool {
+pub(crate) fn valid_email_ui(value: &str) -> bool {
     let mut parts = value.split('@');
     let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
         return false;
@@ -1263,6 +1360,117 @@ pub fn build_section_command(
         SectionAction::ShiftReview { shift_id } => {
             serde_json::json!({"id": shift_id})
         }
+        SectionAction::GuestSave {
+            id,
+            name,
+            email,
+            phone,
+            nationality,
+            document_ref,
+            notes,
+            preferred_language,
+            room_preference,
+        } => {
+            if id.as_deref().is_some_and(|value| !valid_id(value)) {
+                return Err(PmsError::Invalid("choose a guest for this update".into()));
+            }
+            let name = req_reason(name, 1, "enter the guest name (up to 2000 characters)")?;
+            let email = email.trim();
+            if !email.is_empty() && (email.chars().count() > 254 || !valid_email_ui(email)) {
+                return Err(PmsError::Invalid(
+                    "enter a valid email or leave it empty".into(),
+                ));
+            }
+            let phone = opt_field(phone, "phone is too long (up to 2000 characters)")?;
+            let nationality =
+                opt_field(nationality, "nationality is too long (up to 2000 characters)")?;
+            let document_ref =
+                opt_field(document_ref, "document reference is too long (up to 2000 characters)")?;
+            let notes = opt_field(notes, "notes are too long (up to 2000 characters)")?;
+            let language = match preferred_language {
+                Some(value) => {
+                    let value = value.trim();
+                    if value.chars().count() > 40 {
+                        return Err(PmsError::Invalid(
+                            "preferred language is too long (up to 40 characters)".into(),
+                        ));
+                    }
+                    if value.is_empty() {
+                        None
+                    } else {
+                        Some(value.to_owned())
+                    }
+                }
+                None => None,
+            };
+            let room = match room_preference {
+                Some(value) => {
+                    let value = value.trim();
+                    if value.chars().count() > 200 {
+                        return Err(PmsError::Invalid(
+                            "room preference is too long (up to 200 characters)".into(),
+                        ));
+                    }
+                    if value.is_empty() {
+                        None
+                    } else {
+                        Some(value.to_owned())
+                    }
+                }
+                None => None,
+            };
+            let mut input = serde_json::json!({
+                "name": name,
+                "email": email,
+                "phone": phone,
+                "nationality": nationality,
+                "documentRef": document_ref,
+                "notes": notes,
+            });
+            if let Some(id) = id {
+                input["id"] = Value::from(id.as_str());
+            }
+            if let Some(language) = language {
+                input["preferredLanguage"] = Value::from(language);
+            }
+            if let Some(room) = room {
+                input["roomPreference"] = Value::from(room);
+            }
+            input
+        }
+        SectionAction::ServiceRequest {
+            guest_id,
+            request_id,
+            text,
+            state,
+        } => {
+            if request_id.as_deref().is_some_and(|value| !valid_id(value)) {
+                return Err(PmsError::Invalid(
+                    "choose an open service request to update".into(),
+                ));
+            }
+            let text = text.trim();
+            if text.is_empty() || text.chars().count() > 500 {
+                return Err(PmsError::Invalid(
+                    "enter a service request (up to 500 characters)".into(),
+                ));
+            }
+            if !SERVICE_STATES.contains(&state.as_str()) {
+                return Err(PmsError::Invalid("choose a service request state".into()));
+            }
+            if request_id.is_none() && state != "open" {
+                return Err(PmsError::Invalid("new service requests start open".into()));
+            }
+            let mut input = serde_json::json!({
+                "guestId": guest_id,
+                "text": text,
+                "state": state,
+            });
+            if let Some(request_id) = request_id {
+                input["requestId"] = Value::from(request_id.as_str());
+            }
+            input
+        }
     };
     Ok(serde_json::json!({
         "operation": intent.action.operation(),
@@ -1417,6 +1625,24 @@ pub trait PmsPort: Send + Sync {
         Box::pin(async move {
             Err(PmsError::Invalid(
                 "guest accounts are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_guests_in<'a>(
+        &'a self,
+        _filter: &'a GuestFilter,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, GuestPage> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "guests are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_guest<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Guest>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "guests are not supported by this port".to_owned(),
             ))
         })
     }
@@ -2442,6 +2668,69 @@ fn entries_of(snapshot: &Value) -> Result<Vec<Entry>, PmsError> {
     Ok(entries)
 }
 
+fn request_of(row: &Value) -> Result<ServiceRequest, PmsError> {
+    if !row.is_object() {
+        return Err(bad("malformed service request in PMS response"));
+    }
+    let text = req_text(row, &["text"], true, "service request text")?;
+    if text.trim().chars().count() > 500 {
+        return Err(bad("malformed service request in PMS response"));
+    }
+    let state = req_text(row, &["state"], true, "service request state")?;
+    if !SERVICE_STATES.contains(&state) {
+        return Err(bad("malformed service request in PMS response"));
+    }
+    Ok(ServiceRequest {
+        id: req_text(row, &["id"], true, "service request id")?.to_owned(),
+        text: text.to_owned(),
+        state: state.to_owned(),
+    })
+}
+
+fn requests_of(data: &Value) -> Result<Vec<ServiceRequest>, PmsError> {
+    match data.get("serviceRequests") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => {
+            if list.len() > 100 {
+                return Err(bad("malformed service requests in PMS response"));
+            }
+            let mut out = Vec::with_capacity(list.len());
+            for row in list {
+                out.push(request_of(row)?);
+            }
+            Ok(out)
+        }
+        Some(_) => Err(bad("malformed service requests in PMS response")),
+    }
+}
+
+fn guest_of(row: &Value) -> Result<Guest, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    Ok(Guest {
+        id,
+        name: req_text(data, &["name"], true, "guest name")?.to_owned(),
+        email: opt_text_of(data, "email", "guest email")?,
+        phone: opt_text_of(data, "phone", "guest phone")?,
+        nationality: opt_text_of(data, "nationality", "guest nationality")?,
+        document_ref: opt_text_of(data, "documentRef", "guest document reference")?,
+        notes: opt_text_of(data, "notes", "guest notes")?,
+        preferred_language: opt_text_of(data, "preferredLanguage", "guest language")?,
+        room_preference: opt_text_of(data, "roomPreference", "guest room preference")?,
+        requests: requests_of(data)?,
+    })
+}
+
+fn directory_of(snapshot: &Value) -> Result<Vec<Guest>, PmsError> {
+    let mut guests = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "guest" {
+            guests.push(guest_of(row)?);
+        }
+    }
+    Ok(guests)
+}
+
 fn guest_name_of(guests: &[GuestOption], guest_id: &str) -> String {
     guests
         .iter()
@@ -2824,6 +3113,27 @@ fn accounts_page_of(body: &str) -> Result<GuestAccountPage, PmsError> {
     })
 }
 
+fn guests_page_of(body: &str) -> Result<GuestPage, PmsError> {
+    let data = data_of(body)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(GuestPage {
+            items: Vec::new(),
+            next_cursor: None,
+            permissions: permissions_of(&data)?,
+            property_state: String::new(),
+        });
+    };
+    let meta = meta_of(snapshot)?;
+    let (_, property_state) = property_view_of(snapshot)?;
+    let items = page_of(directory_of(snapshot)?, &meta, |guest| guest.id.as_str())?;
+    Ok(GuestPage {
+        items,
+        next_cursor: next_cursor_of(&meta)?,
+        permissions: permissions_of(&data)?,
+        property_state,
+    })
+}
+
 impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
     fn list_rooms<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, RoomPage> {
         Box::pin(async move {
@@ -3169,6 +3479,39 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
         })
     }
 
+    fn list_guests_in<'a>(
+        &'a self,
+        filter: &'a GuestFilter,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, GuestPage> {
+        Box::pin(async move {
+            let suffix = list_suffix("guests", "", &filter.q, &None, &None, cursor, &[])?;
+            let reply = self.get(&suffix)?;
+            guests_page_of(&reply.body)
+        })
+    }
+
+    fn get_guest<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Guest>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(PmsError::Invalid("guest id is required".into()));
+            }
+            let Some(data) = self.detail_opt(id)? else {
+                return Ok(None);
+            };
+            let Some(snapshot) = snapshot_of(&data)? else {
+                return Ok(None);
+            };
+            let Some(row) = row_by_id(snapshot, id)? else {
+                return Ok(None);
+            };
+            if row_kind(row)? != "guest" {
+                return Ok(None);
+            }
+            Ok(Some(guest_of(row)?))
+        })
+    }
+
     fn section_action<'a>(&'a self, intent: &'a SectionIntent) -> Fut<'a, Value> {
         Box::pin(async move {
             let (property_id, property_version, record_version) =
@@ -3184,6 +3527,9 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                             }
                             SectionAction::ShiftOpen { .. } => {
                                 section_suffix("cashier", None, &[])?
+                            }
+                            SectionAction::GuestSave { id: None, .. } => {
+                                section_suffix("guests", None, &[])?
                             }
                             _ => section_suffix("reservations", None, &[])?,
                         };

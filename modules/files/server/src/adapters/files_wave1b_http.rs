@@ -104,7 +104,10 @@ fn configuration_invalid() -> BusinessError {
     )
 }
 
-fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
+pub(crate) fn unique_header(
+    headers: &HeaderMap,
+    name: HeaderName,
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -123,7 +126,7 @@ fn valid_origin(origin: &str) -> bool {
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
     })
 }
-fn valid_slug(slug: &str) -> bool {
+pub(crate) fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {

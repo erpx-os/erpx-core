@@ -163,10 +163,6 @@ mod tests {
 
     const NOW: i64 = 1_700_000_000_000;
 
-    fn block_on<F: std::future::Future>(future: F) -> F::Output {
-        tokio::runtime::Runtime::new().unwrap().block_on(future)
-    }
-
     fn holding(id: &str) -> HoldingId {
         HoldingId::new(id).unwrap()
     }
@@ -247,69 +243,82 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fail_closed_backend_denies_every_path_before_work() {
+    #[tokio::test]
+    async fn fail_closed_backend_denies_every_path_before_work() {
         let backend = BillingAccessEventBackend::fail_closed(holding("h001"));
         let headers = headers(Some("platform_admin"), None);
-        let append_err = block_on(backend.append(append_request(&headers))).unwrap_err();
+        let append_err = backend.append(append_request(&headers)).await.unwrap_err();
         assert_eq!(append_err.code, "BILLING_EVIDENCE_SESSION_UNAVAILABLE");
         assert_eq!(append_err.kind, FailureKind::Unavailable);
         let input = owner_input("increment_account_version", vec![json!("h001")]);
-        let write_err = block_on(backend.owner_write(owner_request(&headers, &input))).unwrap_err();
+        let write_err = backend
+            .owner_write(owner_request(&headers, &input))
+            .await
+            .unwrap_err();
         assert_eq!(write_err.code, "BILLING_EVIDENCE_SESSION_UNAVAILABLE");
-        let execute_err =
-            block_on(backend.execute_owner_write(owner_request(&headers, &input))).unwrap_err();
+        let execute_err = backend
+            .execute_owner_write(owner_request(&headers, &input))
+            .await
+            .unwrap_err();
         assert_eq!(execute_err.code, "BILLING_EVIDENCE_SESSION_UNAVAILABLE");
     }
 
-    #[test]
-    fn append_requires_session_before_any_persistence() {
+    #[tokio::test]
+    async fn append_requires_session_before_any_persistence() {
         let backend = backend("h001");
         let headers = headers(None, None);
-        let err = block_on(backend.append(append_request(&headers))).unwrap_err();
+        let err = backend.append(append_request(&headers)).await.unwrap_err();
         assert_eq!(err.code, "SIGN_IN_REQUIRED");
         assert_eq!(err.kind, FailureKind::Unauthenticated);
     }
 
-    #[test]
-    fn append_and_owner_write_require_platform_admin() {
+    #[tokio::test]
+    async fn append_and_owner_write_require_platform_admin() {
         let backend = backend("h001");
         let headers = headers(Some("platform_auditor"), None);
-        let err = block_on(backend.append(append_request(&headers))).unwrap_err();
+        let err = backend.append(append_request(&headers)).await.unwrap_err();
         assert_eq!(err.code, "FORBIDDEN");
         assert_eq!(err.kind, FailureKind::Forbidden);
         let input = owner_input("increment_account_version", vec![json!("h001")]);
-        let err = block_on(backend.owner_write(owner_request(&headers, &input))).unwrap_err();
+        let err = backend
+            .owner_write(owner_request(&headers, &input))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, "FORBIDDEN");
-        let err =
-            block_on(backend.execute_owner_write(owner_request(&headers, &input))).unwrap_err();
+        let err = backend
+            .execute_owner_write(owner_request(&headers, &input))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, "FORBIDDEN");
     }
 
-    #[test]
-    fn expired_session_fails_before_any_persistence() {
+    #[tokio::test]
+    async fn expired_session_fails_before_any_persistence() {
         let backend = backend("h001");
         let headers = headers(Some("platform_admin"), Some(NOW));
-        let err = block_on(backend.append(append_request(&headers))).unwrap_err();
+        let err = backend.append(append_request(&headers)).await.unwrap_err();
         assert_eq!(err.code, "WORK_CONTEXT_CHANGED");
         assert_eq!(err.kind, FailureKind::Conflict);
     }
 
-    #[test]
-    fn erpx_own_holding_is_not_a_customer_target() {
+    #[tokio::test]
+    async fn erpx_own_holding_is_not_a_customer_target() {
         let backend = backend("h003");
         let headers = headers(Some("platform_admin"), None);
-        let err = block_on(backend.append(append_request(&headers))).unwrap_err();
+        let err = backend.append(append_request(&headers)).await.unwrap_err();
         assert_eq!(err.code, "ERPX_NOT_CUSTOMER");
         assert_eq!(err.kind, FailureKind::Forbidden);
     }
 
-    #[test]
-    fn owner_write_builds_allow_listed_statement_for_backend_holding() {
+    #[tokio::test]
+    async fn owner_write_builds_allow_listed_statement_for_backend_holding() {
         let backend = backend("h002");
         let headers = headers(Some("platform_admin"), None);
         let input = owner_input("increment_account_version", vec![json!("h002")]);
-        let response = block_on(backend.owner_write(owner_request(&headers, &input))).unwrap();
+        let response = backend
+            .owner_write(owner_request(&headers, &input))
+            .await
+            .unwrap();
         assert_eq!(
             response.data,
             json!({
@@ -321,12 +330,15 @@ mod tests {
         assert_eq!(response.context["role"], json!("platform_admin"));
     }
 
-    #[test]
-    fn owner_write_rejects_placeholder_mismatch() {
+    #[tokio::test]
+    async fn owner_write_rejects_placeholder_mismatch() {
         let backend = backend("h001");
         let headers = headers(Some("platform_admin"), None);
         let input = owner_input("increment_account_version", vec![]);
-        let err = block_on(backend.owner_write(owner_request(&headers, &input))).unwrap_err();
+        let err = backend
+            .owner_write(owner_request(&headers, &input))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, "BILLING_OWNER_WRITE_INVALID");
     }
 }

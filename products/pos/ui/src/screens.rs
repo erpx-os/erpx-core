@@ -3,8 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    KitchenItem, KitchenPage, Line, PosError, PosPort, Refund, Sale, SalePage, Shift, ShiftPage,
-    Ticket,
+    CashMovement, KitchenItem, KitchenPage, Line, PosError, PosPort, Refund, Sale, SalePage, Shift,
+    ShiftPage, Ticket,
 };
 
 const CSS: &str = include_str!("pos.css");
@@ -239,6 +239,26 @@ pub fn line_removable(ticket: &Ticket, line_id: &str) -> bool {
             line.id == line_id
                 && matches!(line.fulfillment_state.as_str(), "draft" | "cancelled")
         })
+}
+
+pub fn add_product_ok(product: &str) -> bool {
+    let product = product.trim();
+    !product.is_empty() && product.chars().count() <= 200
+}
+
+pub fn add_line_ready(ticket: &Ticket, product: &str, quantity_milli: i64, dirty: bool) -> bool {
+    ticket.can_sell
+        && ticket.version >= 1
+        && matches!(ticket.sale.state.as_str(), "open" | "held")
+        && add_product_ok(product)
+        && (1..=999_999_999).contains(&quantity_milli)
+        && !dirty
+}
+
+pub type AddAct = (String, i64, i64, i64, String, Vec<String>);
+
+pub fn add_landed(ticket: &Ticket, held: &AddAct) -> bool {
+    ticket.version > held.3 && ticket.lines.iter().any(|line| !held.5.contains(&line.id))
 }
 
 pub type HoldAct = (bool, i64);
@@ -555,6 +575,207 @@ pub fn kitchen_cancel_landed(page: &KitchenPage, held: &(String, i64)) -> bool {
     }
 }
 
+pub fn minor_from_text(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    let (whole, frac) = match rest.split_once('.') {
+        Some((whole, frac)) => (whole, Some(frac)),
+        None => (rest, None),
+    };
+    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let frac_minor = match frac {
+        None => 0,
+        Some(frac) if frac.is_empty() => 0,
+        Some(frac) if frac.len() <= 2 && frac.bytes().all(|byte| byte.is_ascii_digit()) => {
+            let value: i64 = frac.parse().ok()?;
+            if frac.len() == 1 {
+                value * 10
+            } else {
+                value
+            }
+        }
+        Some(_) => return None,
+    };
+    let whole_minor: i64 = whole.parse().ok()?;
+    let total = whole_minor.checked_mul(100)?.checked_add(frac_minor)?;
+    if total > 99_999_999_999 {
+        return None;
+    }
+    Some(if negative { -total } else { total })
+}
+
+pub fn cash_count_ok(minor: Option<i64>) -> bool {
+    minor.is_some_and(|value| (0..=99_999_999_999).contains(&value))
+}
+
+pub fn cash_amount_ok(minor: Option<i64>) -> bool {
+    minor.is_some_and(|value| value != 0 && (-99_999_999_999..=99_999_999_999).contains(&value))
+}
+
+pub fn shift_reason_ok(reason: &str) -> bool {
+    (3..=1000).contains(&reason.trim().chars().count())
+}
+
+pub fn shift_can_open(page: &ShiftPage) -> bool {
+    page.can_sell
+}
+
+pub fn shift_can_close(page: &ShiftPage, shift: &Shift) -> bool {
+    page.can_sell && shift.version >= 1 && shift.state == "open"
+}
+
+pub fn shift_can_move(page: &ShiftPage, shift: &Shift) -> bool {
+    page.can_sell && shift.version >= 1 && shift.state == "open"
+}
+
+pub fn shift_can_review(page: &ShiftPage, shift: &Shift) -> bool {
+    page.can_approve && shift.version >= 1 && shift.state == "closed"
+}
+
+pub fn movement_can_approve(page: &ShiftPage, shift: &Shift, movement: &CashMovement) -> bool {
+    page.can_approve && shift.state == "open" && !movement.approved
+}
+
+pub fn shift_movements(page: &ShiftPage, shift_id: &str) -> Vec<CashMovement> {
+    page.movements
+        .iter()
+        .filter(|movement| movement.shift_id == shift_id)
+        .cloned()
+        .collect()
+}
+
+pub type ShiftAct = (String, i64);
+
+pub fn shift_act_landed(page: &ShiftPage, held: &ShiftAct) -> bool {
+    match page.items.iter().find(|shift| shift.id == held.0) {
+        None => true,
+        Some(shift) => shift.version > held.1,
+    }
+}
+
+pub fn open_landed(page: &ShiftPage, shift_id: &str) -> bool {
+    page.items.iter().any(|shift| shift.id == shift_id)
+}
+
+pub fn movement_landed(page: &ShiftPage, movement_id: &str) -> bool {
+    page.movements
+        .iter()
+        .any(|movement| movement.id == movement_id)
+}
+
+pub fn movement_approved(page: &ShiftPage, movement_id: &str) -> bool {
+    page.movements
+        .iter()
+        .find(|movement| movement.id == movement_id)
+        .map(|movement| movement.approved)
+        .unwrap_or(false)
+}
+
+pub fn open_recorded(page: &ShiftPage, register_id: &str, opening_minor: i64) -> bool {
+    page.items.iter().any(|shift| {
+        shift.register_id == register_id
+            && shift.opening_minor == opening_minor
+            && shift.state == "open"
+    })
+}
+
+pub type MoveAct = (String, i64, i64, String);
+
+pub fn movement_recorded(page: &ShiftPage, held: &MoveAct) -> bool {
+    page.movements.iter().any(|movement| {
+        movement.shift_id == held.0
+            && movement.amount_minor == held.2
+            && movement.reason == held.3.trim()
+    })
+}
+
+pub fn shift_done_text(operation: &str) -> &'static str {
+    match operation {
+        "open" => "Cash session opened.",
+        "close" => "Cash session closed.",
+        "review" => "Variance reviewed.",
+        "move" => "Cash movement requested.",
+        "approve" => "Cash movement approved.",
+        _ => "Shift updated.",
+    }
+}
+
+pub fn open_shifts(page: &ShiftPage) -> Vec<Shift> {
+    page.items
+        .iter()
+        .filter(|shift| shift.state == "open")
+        .cloned()
+        .collect()
+}
+
+pub fn guests_from_text(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let guests: i64 = text.parse().ok()?;
+    (1..=100).contains(&guests).then_some(guests)
+}
+
+pub fn sale_mode_ok(mode: &str) -> bool {
+    matches!(mode, "retail" | "dine_in" | "takeaway")
+}
+
+pub fn sale_mode_label(mode: &str) -> &'static str {
+    match mode {
+        "retail" => "Retail",
+        "dine_in" => "Dine in",
+        "takeaway" => "Takeaway",
+        _ => "Sale",
+    }
+}
+
+pub fn sale_currency_ok(text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty()
+        || (text.chars().count() == 3 && text.bytes().all(|byte| byte.is_ascii_uppercase()))
+}
+
+pub fn create_sale_ready(
+    page: &ShiftPage,
+    shift_id: &str,
+    guests: &str,
+    mode: &str,
+    currency: &str,
+) -> bool {
+    page.can_sell
+        && sale_mode_ok(mode)
+        && guests_from_text(guests).is_some()
+        && sale_currency_ok(currency)
+        && page
+            .items
+            .iter()
+            .any(|shift| shift.id == shift_id && shift.state == "open")
+}
+
+pub type CreateAct = (String, i64, String, Option<String>, String);
+
+pub fn same_create_intent(
+    held: &CreateAct,
+    shift: &str,
+    guests: i64,
+    mode: &str,
+    currency: &Option<String>,
+) -> bool {
+    held.0 == shift && held.1 == guests && held.2 == mode && held.3 == *currency
+}
+
 fn valid_option_label(text: &str) -> bool {
     !text.is_empty()
         && text.chars().count() <= 200
@@ -732,6 +953,10 @@ fn sale_detail(sale: &Sale) -> Element {
 }
 
 fn shift_detail(shift: &Shift) -> Element {
+    let counted = shift
+        .counted_minor
+        .map(|value| money(value, ""))
+        .unwrap_or_else(|| "—".to_owned());
     let expected = shift
         .expected_minor
         .map(|value| money(value, ""))
@@ -746,6 +971,7 @@ fn shift_detail(shift: &Shift) -> Element {
             div { class: "pos-field", dt { "Business date" } dd { "{shift.business_date}" } }
             div { class: "pos-field", dt { "State" } dd { "{shift.state}" } }
             div { class: "pos-field", dt { "Opening" } dd { "{money(shift.opening_minor, \"\")}" } }
+            div { class: "pos-field", dt { "Counted" } dd { "{counted}" } }
             div { class: "pos-field", dt { "Expected" } dd { "{expected}" } }
             div { class: "pos-field", dt { "Variance" } dd { "{variance}" } }
         }
@@ -958,6 +1184,27 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     let mut rev_ask = use_signal(|| None::<String>);
     let mut rev_target = use_signal(|| None::<(String, i64)>);
     let mut rev_reason = use_signal(|| String::new());
+    let mut add_act = use_signal(|| None::<(String, i64, i64, i64, String, Vec<String>)>);
+    let ninth = port.clone();
+    let add_id = id.clone();
+    let added = use_resource(move || {
+        let p = ninth.clone();
+        let add_id = add_id.clone();
+        async move {
+            match add_act.read().clone() {
+                Some((product, quantity, discount, version, note, _before)) => {
+                    p.add_line(&add_id, version, &product, quantity, discount, &note)
+                        .await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut add_product = use_signal(|| String::new());
+    let mut add_note = use_signal(|| String::new());
+    let mut add_qty = use_signal(|| 1000_i64);
+    let mut add_msg = use_signal(|| None::<String>);
     let mut ret_sel = use_signal(|| Vec::<(String, i64, bool)>::new());
     let mut ret_reason = use_signal(|| String::new());
     let mut ret_shift = use_signal(|| None::<String>);
@@ -1044,7 +1291,16 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         rm_act.read().is_some() && rm_error.as_ref().is_some_and(uncertain);
     let hold_uncertain_now =
         hold_act.read().is_some() && hold_error.as_ref().is_some_and(uncertain);
-    let checkout_locked = pay_uncertain_now || done_uncertain_now || hold_uncertain_now;
+    let got_add = added.read();
+    let added_now = matches!(view((*got_add).as_ref()), View::Ready(Some(())));
+    let add_error = match view((*got_add).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let add_uncertain_now =
+        add_act.read().is_some() && add_error.as_ref().is_some_and(uncertain);
+    let checkout_locked =
+        pay_uncertain_now || done_uncertain_now || hold_uncertain_now || add_uncertain_now;
     let qty_locked = qty_uncertain_now || rm_uncertain_now || checkout_locked;
     let rows: Vec<(Line, i64, bool, String, String, String, String, String)> = ready
         .as_ref()
@@ -1205,6 +1461,22 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         .as_ref()
         .map(|found| found.lines.iter().any(|line| returnable_milli(line) > 0))
         .unwrap_or(false);
+    let add_product_value = add_product.read().clone();
+    let add_note_value = add_note.read().clone();
+    let add_qty_value = *add_qty.read();
+    let add_note_ok = add_note_value.chars().count() <= 500;
+    let add_before: Vec<String> = ready
+        .as_ref()
+        .map(|found| found.lines.iter().map(|line| line.id.clone()).collect())
+        .unwrap_or_default();
+    let can_add = ready
+        .as_ref()
+        .map(|found| {
+            add_line_ready(found, &add_product_value, add_qty_value, dirty)
+                && add_note_ok
+                && !add_uncertain_now
+        })
+        .unwrap_or(false);
     let ret_rows: Vec<(Line, i64, bool, String, String, String, String, i64)> = ready
         .as_ref()
         .map(|found| {
@@ -1244,6 +1516,8 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         refund_review_done_text(rev_approve_now)
     } else if returned_now {
         "Return requested."
+    } else if added_now {
+        "Line added."
     } else if removed_now {
         "Line removed."
     } else if let Some(text) = recovered.read().clone() {
@@ -1257,6 +1531,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         || (rm_act.read().is_some() && (*got_rm).is_none())
         || (hold_act.read().is_some() && (*got_hold).is_none())
         || (rev_act.read().is_some() && (*got_rev).is_none())
+        || (add_act.read().is_some() && (*got_add).is_none())
         || (ret_act.read().is_some() && (*got_ret).is_none());
     let retry_ticket = Callback::new(move |_: ()| {
         let mut r = ticket;
@@ -1294,6 +1569,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         let mut r = rev;
         r.restart();
     });
+    let retry_add = Callback::new(move |_: ()| {
+        let mut r = added;
+        r.restart();
+    });
     let reload_line = saved_line.clone();
     let rm_line = removed_line.clone();
     let ret_keep = ret_locked;
@@ -1303,6 +1582,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     let rm_keep = rm_uncertain_now;
     let hold_keep = hold_uncertain_now;
     let rev_keep = rev_uncertain_now;
+    let add_keep = add_uncertain_now;
     let reload = Callback::new(move |_: ()| {
         if let Some(line) = reload_line.clone() {
             pending.write().retain(|(line_id, _)| line_id != &line);
@@ -1327,6 +1607,13 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         }
         if !rev_keep {
             rev_act.set(None);
+        }
+        if !add_keep {
+            add_act.set(None);
+            add_product.set(String::new());
+            add_note.set(String::new());
+            add_qty.set(1000);
+            add_msg.set(None);
         }
         rev_ask.set(None);
         rev_target.set(None);
@@ -1412,6 +1699,17 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                 rev_target.set(None);
                 rev_reason.set(String::new());
                 recovered.set(Some(refund_review_done_text(held.0)));
+            }
+        }
+        let held = add_act.read().clone();
+        if let Some(held) = held {
+            if add_landed(&fresh, &held) {
+                add_act.set(None);
+                add_product.set(String::new());
+                add_note.set(String::new());
+                add_qty.set(1000);
+                add_msg.set(None);
+                recovered.set(Some("Line added."));
             }
         }
     });
@@ -1545,6 +1843,98 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         }
                     }
                 }
+                section { class: "pos-ready", aria_label: "Add item",
+                    h3 { class: "pos-h3", "Add item" }
+                    if !found.can_sell {
+                        p { class: "pos-muted", "Your role cannot add items to this sale." }
+                    }
+                    div { class: "pos-field",
+                        span { "Product" }
+                        input {
+                            class: "pos-input",
+                            type: "text",
+                            value: "{add_product_value}",
+                            placeholder: "Product id",
+                            aria_label: "Product id",
+                            disabled: !found.can_sell || busy || add_uncertain_now,
+                            oninput: move |evt| {
+                                add_product.set(evt.value());
+                                add_msg.set(None);
+                            },
+                        }
+                    }
+                    if !add_product_ok(&add_product_value) {
+                        p { class: "pos-muted", "Enter the product id for the item to add." }
+                    }
+                    div { class: "pos-field",
+                        span { "Quantity" }
+                        div { class: "pos-stepper", role: "group", aria_label: "Quantity to add",
+                            button {
+                                class: "pos-step",
+                                type: "button",
+                                aria_label: "Decrease quantity to add",
+                                disabled: !found.can_sell || busy || add_uncertain_now || add_qty_value <= 1000,
+                                onclick: move |_| add_qty.set((add_qty_value - 1000).max(1000)),
+                                "−"
+                            }
+                            span { class: "pos-qty", aria_live: "polite", "{qty_text(add_qty_value)}" }
+                            button {
+                                class: "pos-step",
+                                type: "button",
+                                aria_label: "Increase quantity to add",
+                                disabled: !found.can_sell || busy || add_uncertain_now || add_qty_value >= 999_999_999,
+                                onclick: move |_| add_qty.set((add_qty_value + 1000).min(999_999_999)),
+                                "+"
+                            }
+                        }
+                    }
+                    div { class: "pos-field",
+                        span { "Note" }
+                        input {
+                            class: "pos-input",
+                            type: "text",
+                            value: "{add_note_value}",
+                            placeholder: "Note (optional)",
+                            aria_label: "Line note",
+                            disabled: !found.can_sell || busy || add_uncertain_now,
+                            oninput: move |evt| add_note.set(evt.value()),
+                        }
+                    }
+                    if !add_note_ok {
+                        p { class: "pos-muted", "Keep the note to 500 characters or fewer." }
+                    }
+                    if dirty {
+                        p { class: "pos-muted", "Save the quantity change first." }
+                    }
+                    if let Some(error) = &add_error {
+                        {fail_block(error, retry_add)}
+                    }
+                    if add_uncertain_now {
+                        p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same line once — it will not add it twice. Refresh the status to check whether it landed; adding stays locked until the outcome is known." }
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            onclick: move |_| refresh_ticket.call(()),
+                            "Refresh status"
+                        }
+                    }
+                    if let Some(msg) = add_msg.read().clone() {
+                        p { class: "pos-error", role: "alert", "{msg}" }
+                    }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: !can_add || busy,
+                        onclick: move |_| {
+                            recovered.set(None);
+                            add_msg.set(None);
+                            let product = add_product.read().trim().to_owned();
+                            let note = add_note.read().clone();
+                            add_act.set(Some((product, add_qty_value, 0, version, note, add_before.clone())));
+                        },
+                        "Add line"
+                    }
+                }
                 section { class: "pos-ready", aria_label: "Checkout readiness",
                     h3 { class: "pos-h3", "Checkout" }
                     p { class: "pos-muted", "Paid {money(paid, &found.sale.currency)} of {money(found.sale.total_minor, &found.sale.currency)}" }
@@ -1623,7 +2013,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                             "Refresh status"
                         }
                     }
-                    if saved_line.is_some() || completed_now || paid_now || returned_now || reviewed_now || removed_now || held_now || resumed_now || recovered.read().is_some() {
+                    if saved_line.is_some() || completed_now || paid_now || returned_now || reviewed_now || removed_now || added_now || held_now || resumed_now || recovered.read().is_some() {
                         div { class: "pos-done", role: "status",
                             p { class: "pos-muted", "{done_text}" }
                             button {
@@ -1983,6 +2373,32 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let third = port.clone();
+    let shifts = use_resource(move || {
+        let p = third.clone();
+        async move { p.list_shifts().await }
+    });
+    let mut create_act = use_signal(|| None::<(String, i64, String, Option<String>, String)>);
+    let fourth = port.clone();
+    let created = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match create_act.read().clone() {
+                Some((shift, guests, mode, currency, nonce)) => {
+                    let id = p
+                        .create_sale(&shift, guests, &mode, currency.as_deref(), &nonce)
+                        .await?;
+                    Ok(Some(id))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut create_shift = use_signal(|| None::<String>);
+    let mut create_guests = use_signal(|| "1".to_owned());
+    let mut create_mode = use_signal(|| "retail".to_owned());
+    let mut create_currency = use_signal(|| String::new());
+    let mut create_msg = use_signal(|| None::<String>);
     let got = list.read();
     let (rows, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (sale_rows(page), None),
@@ -2002,7 +2418,50 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let lookup_missing =
         matches!(view((*got_lookup).as_ref()), View::Ready(None)) && lookup_act.read().is_some();
     let lookup_value = lookup_text.read().clone();
-    let want = picked.read().clone().or(lookup_found);
+    let got_shifts = shifts.read();
+    let shifts_page = match view((*got_shifts).as_ref()) {
+        View::Ready(page) => Some(page.clone()),
+        _ => None,
+    };
+    let shifts_error = match view((*got_shifts).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let shifts_waiting = (*got_shifts).is_none();
+    let open = shifts_page.as_ref().map(open_shifts).unwrap_or_default();
+    let create_shift_value = create_shift.read().clone();
+    let create_guests_value = create_guests.read().clone();
+    let create_mode_value = create_mode.read().clone();
+    let create_currency_value = create_currency.read().clone();
+    let create_guests_count = guests_from_text(&create_guests_value);
+    let create_role_ok = shifts_page.as_ref().map(|page| page.can_sell).unwrap_or(false);
+    let can_create = shifts_page
+        .as_ref()
+        .map(|page| {
+            create_sale_ready(
+                page,
+                create_shift_value.as_deref().unwrap_or_default(),
+                &create_guests_value,
+                &create_mode_value,
+                &create_currency_value,
+            )
+        })
+        .unwrap_or(false);
+    let got_created = created.read();
+    let created_id = match view((*got_created).as_ref()) {
+        View::Ready(Some(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let created_now = created_id.is_some();
+    let create_error = match view((*got_created).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let create_uncertain_now =
+        create_act.read().is_some() && create_error.as_ref().is_some_and(uncertain);
+    let create_busy = create_act.read().is_some() && (*got_created).is_none();
+    let create_locked = create_uncertain_now || created_now;
+    let want = picked.read().clone().or(lookup_found).or(created_id);
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -2011,10 +2470,216 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         let mut r = lookup;
         r.restart();
     });
+    let retry_shifts = Callback::new(move |_: ()| {
+        let mut r = shifts;
+        r.restart();
+    });
+    let retry_created = Callback::new(move |_: ()| {
+        let mut r = created;
+        r.restart();
+    });
+    let reload_sales = Callback::new(move |_: ()| {
+        if !create_uncertain_now {
+            create_act.set(None);
+            create_msg.set(None);
+        }
+        let mut r = list;
+        r.restart();
+        let mut r = shifts;
+        r.restart();
+    });
+    use_effect(move || {
+        if matches!((*created.read()).as_ref(), Some(Ok(Some(_))))
+            && create_act.read().is_some()
+        {
+            create_act.set(None);
+            let mut r = list;
+            r.restart();
+        }
+    });
     rsx! {
         div { class: "pos-root",
             style { "{CSS}" }
             {head("Sales", &holding_slug)}
+            section { class: "pos-card", aria_label: "New sale",
+                h2 { class: "pos-h2", "New sale" }
+                if shifts_waiting {
+                    p { class: "pos-muted", "Loading…" }
+                }
+                if let Some(error) = &shifts_error {
+                    {fail_block(error, retry_shifts)}
+                }
+                if let Some(page) = &shifts_page {
+                    if !page.can_sell {
+                        p { class: "pos-muted", "Your role cannot create sales in this workspace." }
+                    }
+                    if open.is_empty() {
+                        p { class: "pos-muted", "Open a cash session before creating a sale." }
+                    } else {
+                        p { class: "pos-muted", "Choose the open cash session for this sale." }
+                        div { class: "pos-rows",
+                            for shift in open.clone() {
+                                button {
+                                    key: "create-shift-{shift.id}",
+                                    class: if create_shift_value.as_ref() == Some(&shift.id) { "pos-row pos-row-active" } else { "pos-row" },
+                                    aria_pressed: if create_shift_value.as_ref() == Some(&shift.id) { "true" } else { "false" },
+                                    disabled: !page.can_sell || create_locked || create_busy,
+                                    onclick: move |_| {
+                                        create_shift.set(Some(shift.id.clone()));
+                                        create_msg.set(None);
+                                    },
+                                    span {
+                                        span { class: "pos-row-title", "{shift_row(&shift).title}" }
+                                        span { class: "pos-row-sub", "{shift_row(&shift).sub}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "pos-field",
+                    span { "Guests" }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{create_guests_value}",
+                        aria_label: "Guests",
+                        disabled: !create_role_ok || create_locked || create_busy,
+                        oninput: move |evt| {
+                            create_guests.set(evt.value());
+                            create_msg.set(None);
+                        },
+                    }
+                }
+                if create_guests_count.is_none() {
+                    p { class: "pos-muted", "Choose between 1 and 100 guests." }
+                }
+                div { class: "pos-field",
+                    span { "Mode" }
+                    div { class: "pos-stepper", role: "group", aria_label: "Sale mode",
+                        button {
+                            class: if create_mode_value == "retail" { "pos-btn" } else { "pos-btn pos-btn-ghost" },
+                            type: "button",
+                            aria_pressed: if create_mode_value == "retail" { "true" } else { "false" },
+                            disabled: !create_role_ok || create_locked || create_busy,
+                            onclick: move |_| {
+                                create_mode.set("retail".to_owned());
+                                create_msg.set(None);
+                            },
+                            "Retail"
+                        }
+                        button {
+                            class: if create_mode_value == "dine_in" { "pos-btn" } else { "pos-btn pos-btn-ghost" },
+                            type: "button",
+                            aria_pressed: if create_mode_value == "dine_in" { "true" } else { "false" },
+                            disabled: !create_role_ok || create_locked || create_busy,
+                            onclick: move |_| {
+                                create_mode.set("dine_in".to_owned());
+                                create_msg.set(None);
+                            },
+                            "Dine in"
+                        }
+                        button {
+                            class: if create_mode_value == "takeaway" { "pos-btn" } else { "pos-btn pos-btn-ghost" },
+                            type: "button",
+                            aria_pressed: if create_mode_value == "takeaway" { "true" } else { "false" },
+                            disabled: !create_role_ok || create_locked || create_busy,
+                            onclick: move |_| {
+                                create_mode.set("takeaway".to_owned());
+                                create_msg.set(None);
+                            },
+                            "Takeaway"
+                        }
+                    }
+                }
+                div { class: "pos-field",
+                    span { "Currency" }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{create_currency_value}",
+                        placeholder: "Optional, e.g. THB",
+                        aria_label: "Currency",
+                        disabled: !create_role_ok || create_locked || create_busy,
+                        oninput: move |evt| {
+                            create_currency.set(evt.value());
+                            create_msg.set(None);
+                        },
+                    }
+                }
+                if !sale_currency_ok(&create_currency_value) {
+                    p { class: "pos-muted", "Use a three-letter currency code, or leave it blank." }
+                }
+                if let Some(msg) = create_msg.read().clone() {
+                    p { class: "pos-error", role: "alert", "{msg}" }
+                }
+                if let Some(error) = &create_error {
+                    {fail_block(error, retry_created)}
+                }
+                if create_uncertain_now {
+                    p { class: "pos-muted", "The connection broke before an answer arrived. Try again creates this sale once — it will not create it twice. Reload the sales to check; creating stays locked until the outcome is known." }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_sales.call(()),
+                        "Reload sales"
+                    }
+                }
+                if created_now {
+                    div { class: "pos-done", role: "status",
+                        p { class: "pos-muted", "Sale created." }
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload_sales.call(()),
+                            "Reload sales"
+                        }
+                    }
+                }
+                button {
+                    class: "pos-btn",
+                    type: "button",
+                    disabled: !can_create || create_busy || create_locked,
+                    onclick: move |_| {
+                        let Some(shift_id) = create_shift.read().clone() else {
+                            return;
+                        };
+                        let Some(guests) = guests_from_text(&create_guests.read()) else {
+                            return;
+                        };
+                        let mode = create_mode.read().clone();
+                        let currency_text = create_currency.read().trim().to_owned();
+                        let currency = if currency_text.is_empty() {
+                            None
+                        } else {
+                            Some(currency_text)
+                        };
+                        let held_act = create_act.read().clone();
+                        if let Some(held) = held_act {
+                            if create_uncertain_now
+                                || same_create_intent(&held, &shift_id, guests, &mode, &currency)
+                            {
+                                create_act.set(Some(held));
+                                return;
+                            }
+                        }
+                        let nonce = match erpx_client::new_intent_nonce() {
+                            Some(nonce) => nonce,
+                            None => {
+                                create_msg.set(Some(
+                                    "Could not start the sale reference. Try again.".to_owned(),
+                                ));
+                                return;
+                            }
+                        };
+                        picked.set(None);
+                        lookup_act.set(None);
+                        create_msg.set(None);
+                        create_act.set(Some((shift_id, guests, mode, currency, nonce)));
+                    },
+                    "Create sale"
+                }
+            }
             section { class: "pos-card", aria_label: "Sales",
                 h2 { class: "pos-h2", "Sales" }
                 div { class: "pos-lookup",
@@ -2116,33 +2781,329 @@ pub fn ShiftList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         async move { p.list_shifts().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut open_act = use_signal(|| None::<(String, i64)>);
     let second = port.clone();
-    let record = use_resource(move || {
+    let opened = use_resource(move || {
         let p = second.clone();
         async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_shift(&id).await,
+            match open_act.read().clone() {
+                Some((register, opening)) => {
+                    let id = p.open_shift(&register, opening).await?;
+                    Ok(Some(id))
+                }
                 None => Ok(None),
             }
         }
     });
+    let mut close_act = use_signal(|| None::<(ShiftAct, i64)>);
+    let third = port.clone();
+    let closed = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match close_act.read().clone() {
+                Some(((id, version), counted)) => {
+                    p.close_shift(&id, version, counted).await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut review_act = use_signal(|| None::<(ShiftAct, String)>);
+    let fourth = port.clone();
+    let reviewed = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match review_act.read().clone() {
+                Some(((id, version), reason)) => {
+                    p.review_shift(&id, version, &reason).await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut move_act = use_signal(|| None::<MoveAct>);
+    let fifth = port.clone();
+    let moved = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            match move_act.read().clone() {
+                Some((shift, version, amount, reason)) => {
+                    let id = p.create_cash_movement(&shift, version, amount, &reason).await?;
+                    Ok(Some(id))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut approve_act = use_signal(|| None::<(String, i64, String)>);
+    let sixth = port.clone();
+    let approved = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            match approve_act.read().clone() {
+                Some((shift, version, movement)) => {
+                    p.approve_cash_movement(&shift, version, &movement).await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut counted_text = use_signal(String::new);
+    let mut register_pick = use_signal(|| None::<String>);
+    let mut opening_text = use_signal(|| "0".to_owned());
+    let mut move_amount_text = use_signal(String::new);
+    let mut move_reason_text = use_signal(String::new);
+    let mut review_reason_text = use_signal(String::new);
+    let mut recovered = use_signal(|| None::<String>);
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (shift_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, list_error, page_ready) = match view((*got).as_ref()) {
+        View::Ready(page) => (shift_rows(page), None, Some(page.clone())),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
+        View::Wait => (Vec::new(), None, None),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
-    let got_record = record.read();
+    let got_opened = opened.read();
+    let open_error = match view((*got_opened).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let open_done_id = match view((*got_opened).as_ref()) {
+        View::Ready(Some(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let open_uncertain_now =
+        open_act.read().is_some() && open_error.as_ref().is_some_and(uncertain);
+    let got_closed = closed.read();
+    let close_error = match view((*got_closed).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let close_done = matches!(view((*got_closed).as_ref()), View::Ready(Some(())));
+    let close_uncertain_now =
+        close_act.read().is_some() && close_error.as_ref().is_some_and(uncertain);
+    let got_reviewed = reviewed.read();
+    let review_error = match view((*got_reviewed).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let review_done = matches!(view((*got_reviewed).as_ref()), View::Ready(Some(())));
+    let review_uncertain_now =
+        review_act.read().is_some() && review_error.as_ref().is_some_and(uncertain);
+    let got_moved = moved.read();
+    let move_error = match view((*got_moved).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let move_done_id = match view((*got_moved).as_ref()) {
+        View::Ready(Some(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let move_uncertain_now =
+        move_act.read().is_some() && move_error.as_ref().is_some_and(uncertain);
+    let got_approved = approved.read();
+    let approve_error = match view((*got_approved).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let approve_done = matches!(view((*got_approved).as_ref()), View::Ready(Some(())));
+    let approve_uncertain_now =
+        approve_act.read().is_some() && approve_error.as_ref().is_some_and(uncertain);
+    let busy_any = (open_act.read().is_some() && (*got_opened).is_none())
+        || (close_act.read().is_some() && (*got_closed).is_none())
+        || (review_act.read().is_some() && (*got_reviewed).is_none())
+        || (move_act.read().is_some() && (*got_moved).is_none())
+        || (approve_act.read().is_some() && (*got_approved).is_none());
+    let active_registers: Vec<(String, String)> = page_ready
+        .as_ref()
+        .map(|page| {
+            page.registers
+                .iter()
+                .filter(|register| register.active)
+                .map(|register| (register.id.clone(), register.name.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let picked_register = register_pick.read().clone();
+    let effective_register = active_registers
+        .iter()
+        .find(|(id, _)| picked_register.as_ref() == Some(id))
+        .map(|(id, _)| id.clone())
+        .or_else(|| active_registers.first().map(|(id, _)| id.clone()));
+    let opening_value = opening_text.read().clone();
+    let opening_minor = minor_from_text(&opening_value);
+    let can_open_now = page_ready
+        .as_ref()
+        .map(shift_can_open)
+        .unwrap_or(false)
+        && effective_register.is_some()
+        && cash_count_ok(opening_minor);
+    let selected = page_ready.as_ref().and_then(|page| {
+        want.as_ref()
+            .and_then(|id| page.items.iter().find(|shift| shift.id == *id).cloned())
+    });
+    let selected_movements = page_ready.as_ref().and_then(|page| {
+        selected
+            .as_ref()
+            .map(|shift| shift_movements(page, &shift.id))
+    });
+    let counted_value = counted_text.read().clone();
+    let counted_minor = minor_from_text(&counted_value);
+    let can_close_now = page_ready.as_ref().zip(selected.as_ref()).is_some_and(|(page, shift)| {
+        shift_can_close(page, shift) && cash_count_ok(counted_minor)
+    });
+    let move_amount_value = move_amount_text.read().clone();
+    let move_amount_minor = minor_from_text(&move_amount_value);
+    let move_reason_value = move_reason_text.read().clone();
+    let can_move_now = page_ready.as_ref().zip(selected.as_ref()).is_some_and(|(page, shift)| {
+        shift_can_move(page, shift)
+            && cash_amount_ok(move_amount_minor)
+            && shift_reason_ok(&move_reason_value)
+    });
+    let review_reason_value = review_reason_text.read().clone();
+    let can_review_now = page_ready.as_ref().zip(selected.as_ref()).is_some_and(|(page, shift)| {
+        shift_can_review(page, shift) && shift_reason_ok(&review_reason_value)
+    });
+    let view_only = page_ready
+        .as_ref()
+        .map(|page| !page.can_sell && !page.can_approve)
+        .unwrap_or(false);
+    let recovered_text = recovered.read().clone();
+    let done_text = if approve_done {
+        shift_done_text("approve").to_owned()
+    } else if move_done_id.is_some() {
+        shift_done_text("move").to_owned()
+    } else if review_done {
+        shift_done_text("review").to_owned()
+    } else if close_done {
+        shift_done_text("close").to_owned()
+    } else if open_done_id.is_some() {
+        shift_done_text("open").to_owned()
+    } else {
+        recovered_text.clone().unwrap_or_default()
+    };
+    let show_done = approve_done
+        || move_done_id.is_some()
+        || review_done
+        || close_done
+        || open_done_id.is_some()
+        || recovered_text.is_some();
+    let movements_view: Vec<(CashMovement, bool, String)> = page_ready
+        .as_ref()
+        .zip(selected.as_ref())
+        .zip(selected_movements.as_ref())
+        .map(|((page, shift), movements)| {
+            movements
+                .iter()
+                .map(|movement| {
+                    (
+                        movement.clone(),
+                        movement_can_approve(page, shift, movement),
+                        shift.id.clone(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let selected_id = selected.as_ref().map(|shift| shift.id.clone());
+    let close_shift_id = selected_id.clone();
+    let move_shift_id = selected_id.clone();
+    let review_shift_id = selected_id.clone();
+    let selected_version = selected.as_ref().map(|shift| shift.version).unwrap_or(0);
+    let close_held_id = close_act.read().clone().map(|(held, _)| held.0);
+    let review_held_id = review_act.read().clone().map(|(held, _)| held.0);
+    let move_held_id = move_act.read().clone().map(|held| held.0);
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
     });
-    let retry_record = Callback::new(move |_: ()| {
-        let mut r = record;
+    let retry_open = Callback::new(move |_: ()| {
+        let mut r = opened;
         r.restart();
+    });
+    let retry_close = Callback::new(move |_: ()| {
+        let mut r = closed;
+        r.restart();
+    });
+    let retry_review = Callback::new(move |_: ()| {
+        let mut r = reviewed;
+        r.restart();
+    });
+    let retry_move = Callback::new(move |_: ()| {
+        let mut r = moved;
+        r.restart();
+    });
+    let retry_approve = Callback::new(move |_: ()| {
+        let mut r = approved;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        if !open_uncertain_now {
+            open_act.set(None);
+        }
+        if !close_uncertain_now {
+            close_act.set(None);
+        }
+        if !review_uncertain_now {
+            review_act.set(None);
+        }
+        if !move_uncertain_now {
+            move_act.set(None);
+        }
+        if !approve_uncertain_now {
+            approve_act.set(None);
+        }
+        recovered.set(None);
+        let mut r = list;
+        r.restart();
+    });
+    use_effect(move || {
+        let fresh = match (*list.read()).as_ref() {
+            Some(Ok(page)) => page.clone(),
+            _ => return,
+        };
+        let close_held = (*close_act.read()).clone();
+        if let Some((held, _counted)) = close_held {
+            if shift_act_landed(&fresh, &held) {
+                close_act.set(None);
+                counted_text.set(String::new());
+                recovered.set(Some(shift_done_text("close").to_owned()));
+            }
+        }
+        let review_held = (*review_act.read()).clone();
+        if let Some(((id, version), _)) = review_held {
+            if shift_act_landed(&fresh, &(id, version)) {
+                review_act.set(None);
+                review_reason_text.set(String::new());
+                recovered.set(Some(shift_done_text("review").to_owned()));
+            }
+        }
+        let approve_held = (*approve_act.read()).clone();
+        if let Some((_, _, movement)) = approve_held {
+            if movement_approved(&fresh, &movement) {
+                approve_act.set(None);
+                recovered.set(Some(shift_done_text("approve").to_owned()));
+            }
+        }
+        let move_held = (*move_act.read()).clone();
+        if let Some(held) = move_held {
+            if movement_recorded(&fresh, &held) {
+                move_act.set(None);
+                move_amount_text.set(String::new());
+                move_reason_text.set(String::new());
+                recovered.set(Some(shift_done_text("move").to_owned()));
+            }
+        }
+        let open_held = (*open_act.read()).clone();
+        if let Some((register, opening)) = open_held {
+            if open_recorded(&fresh, &register, opening) {
+                open_act.set(None);
+                recovered.set(Some(shift_done_text("open").to_owned()));
+            }
+        }
     });
     rsx! {
         div { class: "pos-root",
@@ -2155,6 +3116,18 @@ pub fn ShiftList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                 }
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
+                }
+                if page_ready.is_some() {
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: waiting,
+                        onclick: move |_| refresh.call(()),
+                        "Refresh shifts"
+                    }
+                }
+                if view_only {
+                    p { class: "pos-muted", "Your role can view cash sessions but cannot change them." }
                 }
                 if !waiting && list_error.is_none() && rows.is_empty() {
                     div { class: "pos-empty",
@@ -2178,14 +3151,251 @@ pub fn ShiftList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                     }
                 }
             }
+            if page_ready.is_some() {
+                section { class: "pos-card", aria_label: "Open cash session",
+                    h2 { class: "pos-h2", "Open cash session" }
+                    if active_registers.is_empty() {
+                        p { class: "pos-muted", "No active register is available. Ask an administrator to configure a register." }
+                    } else {
+                        div { class: "pos-rows", role: "group", aria_label: "Register",
+                            for (register_id, register_name) in active_registers.clone() {
+                                button {
+                                    key: "register-{register_id}",
+                                    class: if effective_register.as_ref() == Some(&register_id) { "pos-row pos-row-active" } else { "pos-row" },
+                                    aria_pressed: if effective_register.as_ref() == Some(&register_id) { "true" } else { "false" },
+                                    disabled: busy_any || open_uncertain_now,
+                                    onclick: move |_| register_pick.set(Some(register_id.clone())),
+                                    span {
+                                        span { class: "pos-row-title", "{register_name}" }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "pos-field",
+                            span { "Opening float" }
+                            input {
+                                class: "pos-input",
+                                type: "text",
+                                value: "{opening_value}",
+                                placeholder: "0.00",
+                                aria_label: "Opening float",
+                                disabled: busy_any || open_uncertain_now,
+                                oninput: move |evt| opening_text.set(evt.value()),
+                            }
+                        }
+                        if opening_minor.is_none() {
+                            p { class: "pos-muted", "Enter an amount with at most two decimal places." }
+                        }
+                        button {
+                            class: "pos-btn",
+                            type: "button",
+                            disabled: !can_open_now || busy_any || open_uncertain_now,
+                            onclick: move |_| {
+                                if let Some(register) = effective_register.clone() {
+                                    if let Some(opening) = opening_minor {
+                                        recovered.set(None);
+                                        open_act.set(Some((register, opening)));
+                                    }
+                                }
+                            },
+                            "Open cash session"
+                        }
+                    }
+                    if let Some(error) = &open_error {
+                        {fail_block(error, retry_open)}
+                    }
+                    if open_uncertain_now {
+                        p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same opening once — it will not open a second session. Refresh the shifts to check whether it landed; opening stays locked until the outcome is known." }
+                    }
+                }
+            }
             if let Some(id) = &want {
                 section { class: "pos-card", aria_label: "Shift record",
                     h2 { class: "pos-h2", "Shift {id}" }
-                    match view((*got_record).as_ref()) {
-                        View::Wait => rsx! { p { class: "pos-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(shift)) => shift_detail(shift),
-                        View::Ready(None) => not_found("Shift not found"),
+                    if waiting && selected.is_none() {
+                        p { class: "pos-muted", "Loading…" }
+                    }
+                    if !waiting && selected.is_none() {
+                        {not_found("Shift not found")}
+                    }
+                    if let Some(shift) = &selected {
+                        {shift_detail(shift)}
+                    }
+                    if let Some(shift) = &selected {
+                        if shift_can_close(page_ready.as_ref().unwrap(), shift) {
+                            div { class: "pos-field",
+                                span { "Counted cash" }
+                                input {
+                                    class: "pos-input",
+                                    type: "text",
+                                    value: "{counted_value}",
+                                    placeholder: "0.00",
+                                    aria_label: "Counted cash",
+                                    disabled: busy_any || close_uncertain_now,
+                                    oninput: move |evt| counted_text.set(evt.value()),
+                                }
+                            }
+                            if counted_minor.is_none() && !counted_value.trim().is_empty() {
+                                p { class: "pos-muted", "Enter an amount with at most two decimal places." }
+                            }
+                            button {
+                                class: "pos-btn",
+                                type: "button",
+                                disabled: !can_close_now || busy_any || close_uncertain_now,
+                                aria_label: "Close cash session {id}",
+                                onclick: move |_| {
+                                    if let (Some(shift_id), Some(counted)) = (close_shift_id.clone(), counted_minor) {
+                                        recovered.set(None);
+                                        close_act.set(Some(((shift_id, selected_version), counted)));
+                                    }
+                                },
+                                "Close cash session"
+                            }
+                        }
+                        if shift_can_move(page_ready.as_ref().unwrap(), shift) {
+                            h3 { class: "pos-h3", "Cash drawer movement" }
+                            div { class: "pos-field",
+                                span { "Amount (+in / −out)" }
+                                input {
+                                    class: "pos-input",
+                                    type: "text",
+                                    value: "{move_amount_value}",
+                                    placeholder: "0.00",
+                                    aria_label: "Cash movement amount",
+                                    disabled: busy_any || move_uncertain_now,
+                                    oninput: move |evt| move_amount_text.set(evt.value()),
+                                }
+                            }
+                            div { class: "pos-field",
+                                span { "Reason" }
+                                input {
+                                    class: "pos-input",
+                                    type: "text",
+                                    value: "{move_reason_value}",
+                                    placeholder: "Why is cash moving?",
+                                    aria_label: "Cash movement reason",
+                                    disabled: busy_any || move_uncertain_now,
+                                    oninput: move |evt| move_reason_text.set(evt.value()),
+                                }
+                            }
+                            if !shift_reason_ok(&move_reason_value) {
+                                p { class: "pos-muted", "Enter a reason between 3 and 1000 characters." }
+                            }
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                disabled: !can_move_now || busy_any || move_uncertain_now,
+                                aria_label: "Request cash movement approval for {id}",
+                                onclick: move |_| {
+                                    if let (Some(shift_id), Some(amount)) = (move_shift_id.clone(), move_amount_minor) {
+                                        recovered.set(None);
+                                        move_act.set(Some((shift_id, selected_version, amount, move_reason_value.trim().to_owned())));
+                                    }
+                                },
+                                "Request approval"
+                            }
+                        }
+                        if !movements_view.is_empty() {
+                            h3 { class: "pos-h3", "Cash movements" }
+                            div { class: "pos-lines",
+                                for (movement, can_approve, row_shift_id) in movements_view.clone() {
+                                    article { class: "pos-line", key: "{movement.id}",
+                                        div { class: "pos-line-main",
+                                            span { class: "pos-row-title", "{money(movement.amount_minor, \"\")}" }
+                                            span { class: "pos-row-sub", "{movement.reason}" }
+                                            if movement.approved {
+                                                span { class: "pos-row-sub", "Approved" }
+                                            }
+                                        }
+                                        if can_approve {
+                                            button {
+                                                class: "pos-btn pos-btn-ghost",
+                                                type: "button",
+                                                disabled: busy_any || approve_uncertain_now,
+                                                aria_label: "Approve cash movement {money(movement.amount_minor, \"\")}",
+                                                onclick: move |_| {
+                                                    recovered.set(None);
+                                                    approve_act.set(Some((row_shift_id.clone(), selected_version, movement.id.clone())));
+                                                },
+                                                "Approve"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if shift_can_review(page_ready.as_ref().unwrap(), shift) {
+                            h3 { class: "pos-h3", "Cash variance review" }
+                            div { class: "pos-field",
+                                span { "Review result" }
+                                input {
+                                    class: "pos-input",
+                                    type: "text",
+                                    value: "{review_reason_value}",
+                                    placeholder: "What did the count show?",
+                                    aria_label: "Review result",
+                                    disabled: busy_any || review_uncertain_now,
+                                    oninput: move |evt| review_reason_text.set(evt.value()),
+                                }
+                            }
+                            if !shift_reason_ok(&review_reason_value) {
+                                p { class: "pos-muted", "Enter a reason between 3 and 1000 characters." }
+                            }
+                            button {
+                                class: "pos-btn",
+                                type: "button",
+                                disabled: !can_review_now || busy_any || review_uncertain_now,
+                                aria_label: "Review cash variance for {id}",
+                                onclick: move |_| {
+                                    if let Some(shift_id) = review_shift_id.clone() {
+                                        recovered.set(None);
+                                        review_act.set(Some(((shift_id, selected_version), review_reason_value.trim().to_owned())));
+                                    }
+                                },
+                                "Review and record variance"
+                            }
+                        }
+                    }
+                    if let Some(error) = &close_error {
+                        if close_held_id.as_ref() == Some(id) || close_held_id.is_none() {
+                            {fail_block(error, retry_close)}
+                        }
+                    }
+                    if close_uncertain_now && close_held_id.as_ref() == Some(id) {
+                        p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same closing once — it will not close the session twice. Refresh the shifts to check whether it landed; this session stays locked until the outcome is known." }
+                    }
+                    if let Some(error) = &review_error {
+                        if review_held_id.as_ref() == Some(id) || review_held_id.is_none() {
+                            {fail_block(error, retry_review)}
+                        }
+                    }
+                    if review_uncertain_now && review_held_id.as_ref() == Some(id) {
+                        p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same review once — it will not record the variance twice. Refresh the shifts to check whether it landed; this session stays locked until the outcome is known." }
+                    }
+                    if let Some(error) = &move_error {
+                        if move_held_id.as_ref() == Some(id) || move_held_id.is_none() {
+                            {fail_block(error, retry_move)}
+                        }
+                    }
+                    if move_uncertain_now && move_held_id.as_ref() == Some(id) {
+                        p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same cash request once — it will not request the movement twice. Refresh the shifts to check whether it landed; this session stays locked until the outcome is known." }
+                    }
+                    if let Some(error) = &approve_error {
+                        {fail_block(error, retry_approve)}
+                    }
+                    if approve_uncertain_now {
+                        p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same approval once — it will not approve the movement twice. Refresh the shifts to check whether it landed; approvals stay locked until the outcome is known." }
+                    }
+                    if show_done {
+                        div { class: "pos-done", role: "status",
+                            p { class: "pos-muted", "{done_text}" }
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh.call(()),
+                                "Refresh shifts"
+                            }
+                        }
                     }
                 }
             }

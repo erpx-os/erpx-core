@@ -4,9 +4,9 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_sales_product_ui::port::{
-    Doc, DocPage, FuAct, FuChange, FuCreate, FuEvent, FuItem, FuRecipient, FuSource, FuView,
-    Fut, HttpSalesPort, PriceAct, PriceInput, PriceItem, PriceItemIn, PriceList, PriceWorkspace,
-    ReserveAction, SalesError, SalesPort, SvcInput, SvcProduct, SvcView,
+    Action, Doc, DocPage, FuAct, FuChange, FuCreate, FuEvent, FuItem, FuRecipient, FuSource,
+    FuView, Fut, HttpSalesPort, PriceAct, PriceInput, PriceItem, PriceItemIn, PriceList,
+    PriceWorkspace, ReserveAction, SalesError, SalesPort, SvcInput, SvcProduct, SvcView,
 };
 use erpx_sales_product_ui::screens::{
     DraftItem, approve_reason_ok, bps_text, doc_rows, draft_items_of, error_line, fu_actions,
@@ -2148,4 +2148,793 @@ fn mock_has_no_followups() {
         .expect_err("mock has no change"),
         SalesError::Unavailable(_)
     ));
+}
+
+#[test]
+fn http_transition_shape_and_receipts() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"q1","state":"submitted","version":3,"salesId":null},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.transition(
+        "q1",
+        Action::Submit,
+        2,
+        None,
+        "sales-transition-submit-1",
+    ))
+    .expect("submit");
+    assert_eq!(receipt.id, "q1");
+    assert_eq!(receipt.state, "submitted");
+    assert_eq!(receipt.version, 3);
+    assert_eq!(receipt.sales_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders/q1/transition"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("sales-transition-submit-1")
+    );
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let body = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(body.contains("\"action\":\"submit\""));
+    assert!(body.contains("\"expectedVersion\":2"));
+    assert!(!body.contains("\"reason\""));
+    let rec = PostRec::new(
+        200,
+        r##"{"data":{"id":"q1","state":"converted","version":4,"salesId":"o9"},"context":{}}"##,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.transition(
+        "q1",
+        Action::Convert,
+        3,
+        Some("  Customer accepted  "),
+        "sales-transition-convert-1",
+    ))
+    .expect("convert");
+    assert_eq!(receipt.state, "converted");
+    assert_eq!(receipt.version, 4);
+    assert_eq!(receipt.sales_id.as_deref(), Some("o9"));
+    let calls = rec.calls();
+    let body = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(body.contains("\"action\":\"convert\""));
+    assert!(body.contains("\"reason\":\"Customer accepted\""));
+}
+
+#[test]
+fn http_transition_validation_stays_local() {
+    let rec = PostRec::new(200, "{}");
+    let port = http_post(rec.clone());
+    assert_eq!(
+        run(port.transition("", Action::Submit, 1, None, "sales-transition-submit-1"))
+            .expect_err("empty id"),
+        SalesError::Invalid("sales order id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.transition(
+            "a/b",
+            Action::Submit,
+            1,
+            None,
+            "sales-transition-submit-1"
+        ))
+        .expect_err("bad id"),
+        SalesError::Invalid("invalid sales order id".to_owned())
+    );
+    assert_eq!(
+        run(port.transition(
+            "q1",
+            Action::Submit,
+            0,
+            None,
+            "sales-transition-submit-1"
+        ))
+        .expect_err("zero version"),
+        SalesError::Invalid("expected version is required".to_owned())
+    );
+    assert_eq!(
+        run(port.transition("q1", Action::Submit, 1, None, "short")).expect_err("short key"),
+        SalesError::Invalid("idempotency key is required".to_owned())
+    );
+    let long_reason = "a".repeat(1001);
+    assert_eq!(
+        run(port.transition(
+            "q1",
+            Action::Cancel,
+            1,
+            Some(&long_reason),
+            "sales-transition-cancel-1"
+        ))
+        .expect_err("long reason"),
+        SalesError::Invalid("reason is too long".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_transition_forbidden_and_unknown_lock() {
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"SALES_ORDER_PERMISSION_REQUIRED","message":"No transition access"}}"#,
+    ));
+    let err = run(port.transition(
+        "q1",
+        Action::Approve,
+        2,
+        Some("Looks correct"),
+        "sales-transition-approve-1",
+    ))
+    .expect_err("403");
+    assert_eq!(err, SalesError::Forbidden);
+    assert!(!held_retry(&err));
+    assert!(error_line(&err).contains("permission"));
+    let port = http_post(PostRec::new(
+        503,
+        r#"{"error":{"code":"COMMERCE_UNAVAILABLE","message":"The Commerce workspace is unavailable."}}"#,
+    ));
+    let err = run(port.transition(
+        "q1",
+        Action::Approve,
+        2,
+        Some("Looks correct"),
+        "sales-transition-approve-1",
+    ))
+    .expect_err("503");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("The Commerce workspace is unavailable.".to_owned())
+    );
+    assert!(held_retry(&err));
+    let port = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"q9","state":"submitted","version":3,"salesId":null},"context":{}}"#,
+    ));
+    let err = run(port.transition(
+        "q1",
+        Action::Approve,
+        2,
+        Some("Looks correct"),
+        "sales-transition-approve-1",
+    ))
+    .expect_err("receipt mismatch");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("transition receipt id mismatch".to_owned())
+    );
+    assert!(held_retry(&err));
+    let port = http(Rec::new(200, "{}"));
+    let err = run(port.transition(
+        "q1",
+        Action::Submit,
+        2,
+        None,
+        "sales-transition-submit-1",
+    ))
+    .expect_err("transport down");
+    assert!(matches!(err, SalesError::Unavailable(_)));
+    assert!(held_retry(&err));
+}
+
+#[test]
+fn http_complete_service_shape_and_receipt() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"o1","fulfillmentId":"f1","version":4,"state":"fulfilled"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let lines = vec![("l1".to_owned(), 1500), ("l2".to_owned(), 2000)];
+    let receipt = run(port.complete_service(
+        "o1",
+        3,
+        "2026-01-10",
+        "  Delivered and confirmed by customer  ",
+        &lines,
+        "sales-service-complete-1",
+    ))
+    .expect("complete");
+    assert_eq!(receipt.id, "o1");
+    assert_eq!(receipt.fulfillment_id, "f1");
+    assert_eq!(receipt.version, 4);
+    assert_eq!(receipt.state, "fulfilled");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders/o1/fulfill"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("sales-service-complete-1")
+    );
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let body = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(body.contains("\"completionMode\":\"service\""));
+    assert!(body.contains("\"expectedVersion\":3"));
+    assert!(body.contains("\"date\":\"2026-01-10\""));
+    assert!(body.contains("\"evidenceNote\":\"Delivered and confirmed by customer\""));
+    assert!(body.contains("\"lineId\":\"l1\""));
+    assert!(body.contains("\"quantity\":\"1.5\""));
+    assert!(body.contains("\"quantity\":\"2\""));
+}
+
+#[test]
+fn http_complete_service_validation_stays_local() {
+    let rec = PostRec::new(200, "{}");
+    let port = http_post(rec.clone());
+    let lines = vec![("l1".to_owned(), 1000)];
+    assert_eq!(
+        run(port.complete_service(
+            "o1",
+            3,
+            "2026-02-30",
+            "Delivered and confirmed",
+            &lines,
+            "sales-service-complete-1"
+        ))
+        .expect_err("bad date"),
+        SalesError::Invalid("Use a completion date (YYYY-MM-DD).".to_owned())
+    );
+    assert_eq!(
+        run(port.complete_service(
+            "o1",
+            3,
+            "2026-01-10",
+            "ab",
+            &lines,
+            "sales-service-complete-1"
+        ))
+        .expect_err("short note"),
+        SalesError::Invalid(
+            "Describe the service completed and who confirmed it (3 to 1,000 characters)."
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        run(port.complete_service(
+            "o1",
+            3,
+            "2026-01-10",
+            "Delivered and confirmed",
+            &[],
+            "sales-service-complete-1"
+        ))
+        .expect_err("no lines"),
+        SalesError::Invalid("complete at least one service line".to_owned())
+    );
+    let zero = vec![("l1".to_owned(), 0)];
+    assert_eq!(
+        run(port.complete_service(
+            "o1",
+            3,
+            "2026-01-10",
+            "Delivered and confirmed",
+            &zero,
+            "sales-service-complete-1"
+        ))
+        .expect_err("zero quantity"),
+        SalesError::Invalid("invalid service line quantity".to_owned())
+    );
+    assert_eq!(
+        run(port.complete_service(
+            "o1",
+            0,
+            "2026-01-10",
+            "Delivered and confirmed",
+            &lines,
+            "sales-service-complete-1"
+        ))
+        .expect_err("zero version"),
+        SalesError::Invalid("expected version is required".to_owned())
+    );
+    assert_eq!(
+        run(port.complete_service(
+            "o1",
+            3,
+            "2026-01-10",
+            "Delivered and confirmed",
+            &lines,
+            "short"
+        ))
+        .expect_err("short key"),
+        SalesError::Invalid("idempotency key is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_complete_service_forbidden_and_unknown_lock() {
+    let lines = vec![("l1".to_owned(), 1000)];
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"SALES_FULFILLMENT_PERMISSION_REQUIRED","message":"No completion access"}}"#,
+    ));
+    let err = run(port.complete_service(
+        "o1",
+        3,
+        "2026-01-10",
+        "Delivered and confirmed",
+        &lines,
+        "sales-service-complete-1",
+    ))
+    .expect_err("403");
+    assert_eq!(err, SalesError::Forbidden);
+    assert!(!held_retry(&err));
+    let port = http_post(PostRec::new(
+        503,
+        r#"{"error":{"code":"COMMERCE_UNAVAILABLE","message":"The Commerce workspace is unavailable."}}"#,
+    ));
+    let err = run(port.complete_service(
+        "o1",
+        3,
+        "2026-01-10",
+        "Delivered and confirmed",
+        &lines,
+        "sales-service-complete-1",
+    ))
+    .expect_err("503");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("The Commerce workspace is unavailable.".to_owned())
+    );
+    assert!(held_retry(&err));
+    let port = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"o1","fulfillmentId":"f1","version":9,"state":"fulfilled"},"context":{}}"#,
+    ));
+    let err = run(port.complete_service(
+        "o1",
+        3,
+        "2026-01-10",
+        "Delivered and confirmed",
+        &lines,
+        "sales-service-complete-1",
+    ))
+    .expect_err("receipt mismatch");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("fulfillment receipt version mismatch".to_owned())
+    );
+    assert!(held_retry(&err));
+}
+
+#[test]
+fn http_invoice_fulfillment_shape_and_receipt() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"inv1","invoiceId":"invoice-sales-invoice-test-1"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.invoice_fulfillment(
+        "ful1",
+        2,
+        "2026-01-10",
+        "2026-02-10",
+        "sales-invoice-test-1",
+    ))
+    .expect("invoice");
+    assert_eq!(receipt.id, "inv1");
+    assert_eq!(receipt.invoice_id, "invoice-sales-invoice-test-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/fulfillments/ful1/invoice"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("sales-invoice-test-1")
+    );
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let body = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(body.contains("\"expectedVersion\":2"));
+    assert!(body.contains("\"date\":\"2026-01-10\""));
+    assert!(body.contains("\"dueDate\":\"2026-02-10\""));
+}
+
+#[test]
+fn http_invoice_fulfillment_validation_stays_local() {
+    let rec = PostRec::new(200, "{}");
+    let port = http_post(rec.clone());
+    assert_eq!(
+        run(port.invoice_fulfillment("", 1, "2026-01-10", "2026-02-10", "sales-invoice-test-1"))
+            .expect_err("empty id"),
+        SalesError::Invalid("fulfillment id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.invoice_fulfillment(
+            "a/b",
+            1,
+            "2026-01-10",
+            "2026-02-10",
+            "sales-invoice-test-1"
+        ))
+        .expect_err("bad id"),
+        SalesError::Invalid("invalid fulfillment id".to_owned())
+    );
+    assert_eq!(
+        run(port.invoice_fulfillment(
+            "ful1",
+            0,
+            "2026-01-10",
+            "2026-02-10",
+            "sales-invoice-test-1"
+        ))
+        .expect_err("zero version"),
+        SalesError::Invalid("expected version is required".to_owned())
+    );
+    assert_eq!(
+        run(port.invoice_fulfillment("ful1", 1, "2026-01-10", "2026-02-10", "short"))
+            .expect_err("short key"),
+        SalesError::Invalid("idempotency key is required".to_owned())
+    );
+    assert_eq!(
+        run(port.invoice_fulfillment(
+            "ful1",
+            1,
+            "2026-02-30",
+            "2026-03-10",
+            "sales-invoice-test-1"
+        ))
+        .expect_err("bad date"),
+        SalesError::Invalid("Use an invoice date (YYYY-MM-DD).".to_owned())
+    );
+    assert_eq!(
+        run(port.invoice_fulfillment(
+            "ful1",
+            1,
+            "2026-02-01",
+            "2026-01-01",
+            "sales-invoice-test-1"
+        ))
+        .expect_err("due before date"),
+        SalesError::Invalid("Use a due date on or after the invoice date.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_invoice_fulfillment_forbidden_and_unknown_lock() {
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"SALES_INVOICE_PERMISSION_REQUIRED","message":"No invoice access"}}"#,
+    ));
+    let err = run(port.invoice_fulfillment(
+        "ful1",
+        2,
+        "2026-01-10",
+        "2026-02-10",
+        "sales-invoice-test-1",
+    ))
+    .expect_err("403");
+    assert_eq!(err, SalesError::Forbidden);
+    assert!(!held_retry(&err));
+    let port = http_post(PostRec::new(
+        503,
+        r#"{"error":{"code":"COMMERCE_UNAVAILABLE","message":"The Commerce workspace is unavailable."}}"#,
+    ));
+    let err = run(port.invoice_fulfillment(
+        "ful1",
+        2,
+        "2026-01-10",
+        "2026-02-10",
+        "sales-invoice-test-1",
+    ))
+    .expect_err("503");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("The Commerce workspace is unavailable.".to_owned())
+    );
+    assert!(held_retry(&err));
+    let port = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"inv1","invoiceId":"invoice-other"},"context":{}}"#,
+    ));
+    let err = run(port.invoice_fulfillment(
+        "ful1",
+        2,
+        "2026-01-10",
+        "2026-02-10",
+        "sales-invoice-test-1",
+    ))
+    .expect_err("receipt mismatch");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("invoice receipt id mismatch".to_owned())
+    );
+    assert!(held_retry(&err));
+}
+
+#[test]
+fn http_reservation_release_forbidden_and_unknown_lock() {
+    let rec = PostRec::new(200, r#"{"data":{"id":"o1","version":3},"context":{}}"#);
+    let port = http_post(rec.clone());
+    let receipt = run(port.change_reservation(
+        "o1",
+        ReserveAction::Release,
+        2,
+        "l1",
+        1000,
+        None,
+        "Customer cancelled the hold",
+        "sales-stock-o1-release-v2-abcdef0123456789",
+    ))
+    .expect("release");
+    assert_eq!(receipt.id, "o1");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders/o1/reservations"
+    );
+    let body = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(body.contains("\"action\":\"release\""));
+    assert!(body.contains("\"quantity\":\"1\""));
+    assert!(!body.contains("\"expiresAt\""));
+    let rec = PostRec::new(200, "{}");
+    let port = http_post(rec.clone());
+    assert_eq!(
+        run(port.change_reservation(
+            "o1",
+            ReserveAction::Reserve,
+            2,
+            "l1",
+            1000,
+            None,
+            "Hold stock for delivery",
+            "sales-stock-o1-reserve-v2-abcdef0123456789",
+        ))
+        .expect_err("reserve needs expiry"),
+        SalesError::Invalid("reservation expiry is required".to_owned())
+    );
+    assert_eq!(
+        run(port.change_reservation(
+            "o1",
+            ReserveAction::Reserve,
+            2,
+            "l1",
+            0,
+            Some(1_767_225_600_000),
+            "Hold stock for delivery",
+            "sales-stock-o1-reserve-v2-abcdef0123456789",
+        ))
+        .expect_err("zero quantity"),
+        SalesError::Invalid("quantity is required".to_owned())
+    );
+    assert_eq!(
+        run(port.change_reservation(
+            "o1",
+            ReserveAction::Reserve,
+            2,
+            "",
+            1000,
+            Some(1_767_225_600_000),
+            "Hold stock for delivery",
+            "sales-stock-o1-reserve-v2-abcdef0123456789",
+        ))
+        .expect_err("empty line"),
+        SalesError::Invalid("order line is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"SALES_RESERVATION_PERMISSION_REQUIRED","message":"No reservation access"}}"#,
+    ));
+    let err = run(port.change_reservation(
+        "o1",
+        ReserveAction::Reserve,
+        2,
+        "l1",
+        1000,
+        Some(1_767_225_600_000),
+        "Hold stock for delivery",
+        "sales-stock-o1-reserve-v2-abcdef0123456789",
+    ))
+    .expect_err("403");
+    assert_eq!(err, SalesError::Forbidden);
+    assert!(!held_retry(&err));
+    let port = http_post(PostRec::new(
+        503,
+        r#"{"error":{"code":"COMMERCE_UNAVAILABLE","message":"The Commerce workspace is unavailable."}}"#,
+    ));
+    let err = run(port.change_reservation(
+        "o1",
+        ReserveAction::Reserve,
+        2,
+        "l1",
+        1000,
+        Some(1_767_225_600_000),
+        "Hold stock for delivery",
+        "sales-stock-o1-reserve-v2-abcdef0123456789",
+    ))
+    .expect_err("503");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("The Commerce workspace is unavailable.".to_owned())
+    );
+    assert!(held_retry(&err));
+}
+
+#[test]
+fn http_create_price_list_unknown_lock() {
+    let port = http_post(PostRec::new(
+        503,
+        r#"{"error":{"code":"SALES_PRICE_LIST_UNAVAILABLE","message":"The price-list workspace is unavailable."}}"#,
+    ));
+    let err = run(port.create_price_list(&price_input(), "test-key-1")).expect_err("503");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("The price-list workspace is unavailable.".to_owned())
+    );
+    assert!(held_retry(&err));
+    let port = http_post(PostRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.create_price_list(&price_input(), "test-key-1")).expect_err("401");
+    assert_eq!(err, SalesError::Unauthorized);
+    assert!(held_retry(&err));
+}
+
+#[test]
+fn http_update_price_list_forbidden_and_unknown_lock() {
+    let rec = PostRec::new(200, "{}");
+    let port = http_post(rec.clone());
+    assert_eq!(
+        run(port.update_price_list("", &price_input(), 2, "test-key-2")).expect_err("empty id"),
+        SalesError::Invalid("price list id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"SALES_PRICING_PERMISSION_REQUIRED","message":"No pricing access"}}"#,
+    ));
+    let err = run(port.update_price_list("pl1", &price_input(), 2, "test-key-2")).expect_err("403");
+    assert_eq!(err, SalesError::Forbidden);
+    assert!(!held_retry(&err));
+    let port = http_post(PostRec::new(
+        503,
+        r#"{"error":{"code":"SALES_PRICE_LIST_UNAVAILABLE","message":"The price-list workspace is unavailable."}}"#,
+    ));
+    let err = run(port.update_price_list("pl1", &price_input(), 2, "test-key-2")).expect_err("503");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("The price-list workspace is unavailable.".to_owned())
+    );
+    assert!(held_retry(&err));
+}
+
+#[test]
+fn http_decide_price_list_forbidden_and_unknown_lock() {
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"SALES_PRICING_PERMISSION_REQUIRED","message":"No pricing access"}}"#,
+    ));
+    let err = run(port.decide_price_list(
+        "pl1",
+        PriceAct::Activate,
+        2,
+        "Approved pricing",
+        "test-key-3",
+    ))
+    .expect_err("403");
+    assert_eq!(err, SalesError::Forbidden);
+    assert!(!held_retry(&err));
+    let port = http_post(PostRec::new(
+        503,
+        r#"{"error":{"code":"SALES_PRICE_LIST_UNAVAILABLE","message":"The price-list workspace is unavailable."}}"#,
+    ));
+    let err = run(port.decide_price_list(
+        "pl1",
+        PriceAct::Activate,
+        2,
+        "Approved pricing",
+        "test-key-3",
+    ))
+    .expect_err("503");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("The price-list workspace is unavailable.".to_owned())
+    );
+    assert!(held_retry(&err));
+}
+
+#[test]
+fn http_create_service_product_unknown_lock() {
+    let port = http_post(PostRec::new(
+        503,
+        r#"{"error":{"code":"COMMERCE_UNAVAILABLE","message":"The Commerce workspace is unavailable."}}"#,
+    ));
+    let err = run(port.create_service_product(&svc_input(), "test-key-1")).expect_err("503");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("The Commerce workspace is unavailable.".to_owned())
+    );
+    assert!(held_retry(&err));
+    let port = http_post(PostRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.create_service_product(&svc_input(), "test-key-1")).expect_err("401");
+    assert_eq!(err, SalesError::Unauthorized);
+    assert!(held_retry(&err));
+}
+
+#[test]
+fn http_create_followup_forbidden_and_unknown_lock() {
+    let key = fu_create_key("o1", "abcdef0123456789abcdef0123456789");
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"CUSTOMER_FOLLOWUP_PERMISSION_REQUIRED","message":"No follow-up access"}}"#,
+    ));
+    let err = run(port.create_followup(&fu_create(), &key)).expect_err("403");
+    assert_eq!(err, SalesError::Forbidden);
+    assert!(!held_retry(&err));
+    let port = http_post(PostRec::new(
+        503,
+        r#"{"error":{"code":"CUSTOMER_FOLLOWUP_UNAVAILABLE","message":"The follow-up workspace is unavailable."}}"#,
+    ));
+    let err = run(port.create_followup(&fu_create(), &key)).expect_err("503");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("The follow-up workspace is unavailable.".to_owned())
+    );
+    assert!(held_retry(&err));
+}
+
+#[test]
+fn http_change_followup_forbidden_and_unknown_lock() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"f1","version":3,"status":"cancelled"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let key = fu_change_key("f1", FuAct::Cancel, 2, "abcdef0123456789abcdef0123456789");
+    let cancel = FuChange {
+        action: FuAct::Cancel,
+        owner_id: None,
+        due_date: None,
+        reason: "Customer asked".to_owned(),
+    };
+    let receipt = run(port.change_followup("f1", 2, &cancel, &key)).expect("cancel");
+    assert_eq!(receipt.id, "f1");
+    assert_eq!(receipt.status, "cancelled");
+    assert_eq!(receipt.version, 3);
+    let body = rec.calls()[0]
+        .0
+        .strip_prefix("POST ")
+        .expect("post body")
+        .to_owned();
+    assert!(body.contains("\"action\":\"cancel\""));
+    let complete = FuChange {
+        action: FuAct::Complete,
+        owner_id: None,
+        due_date: None,
+        reason: "Customer confirmed".to_owned(),
+    };
+    let key = fu_change_key("f1", FuAct::Complete, 2, "abcdef0123456789abcdef0123456789");
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"CUSTOMER_FOLLOWUP_PERMISSION_REQUIRED","message":"No follow-up access"}}"#,
+    ));
+    let err = run(port.change_followup("f1", 2, &complete, &key)).expect_err("403");
+    assert_eq!(err, SalesError::Forbidden);
+    assert!(!held_retry(&err));
+    let port = http_post(PostRec::new(
+        503,
+        r#"{"error":{"code":"CUSTOMER_FOLLOWUP_UNAVAILABLE","message":"The follow-up workspace is unavailable."}}"#,
+    ));
+    let err = run(port.change_followup("f1", 2, &complete, &key)).expect_err("503");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("The follow-up workspace is unavailable.".to_owned())
+    );
+    assert!(held_retry(&err));
 }

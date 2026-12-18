@@ -5,14 +5,15 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_booking_product_ui::port::{
     BookingError, BookingPort, ChangeItem, ChangeKind, ChangeQuote, ChangeReceipt, DocumentEntry,
     DocumentRow, EditRoom, Fut, Guest, GuestDocument, Hotel, HotelImage, HotelRecord,
-    HttpBookingPort, ManageRate, ManagedBooking, ManagedRoom, Night, PaymentStatus, Purchases,
-    RECOVERY_MESSAGE, Quote, QuoteGrant, QuoteLine, Receipt, RefundRow, ReserveIn, RoomChoice,
-    RoomContent, SearchInput, reserve_key, uuid_key, valid_checkout_url,
+    HistoryRow, HttpBookingPort, ManageRate, ManagedBooking, ManagedRoom, Night, PaymentStatus,
+    PendingChange, Purchases, RECOVERY_MESSAGE, Quote, QuoteGrant, QuoteLine, Receipt, RefundRow,
+    ReserveIn, RoomChoice, RoomContent, SearchInput, reserve_key, uuid_key, valid_checkout_url,
 };
 use erpx_booking_product_ui::screens::{
     Pick, Sel, add_sel, child_ages_of, drop_sel, edit_of, entry_row, error_line, find_hotel,
-    guest_of, hotel_rows, manage_href, money, offer_row, pick_hotel, purchase_label, recover_of,
-    retryable, room_of, room_row, search_of, sel_label, sel_qty, sel_rooms,
+    guest_of, history_row, hotel_line, hotel_rows, manage_href, money, nights_total, offer_row,
+    pending_attempt, pick_hotel, policy_line, purchase_label, recover_of, retryable, room_of,
+    room_row, search_of, sel_label, sel_qty, sel_rooms, show_history,
 };
 use erpx_client::{Transport, TransportResponse};
 use serde_json::{Value, json};
@@ -539,7 +540,8 @@ fn managed_json() -> Value {
         "paymentState": "received",
         "currency": "THB",
         "total": 300000,
-        "rooms": [{"id": "room-1", "typeId": "deluxe", "rateId": "flex", "roomName": "Deluxe Sea View", "arrival": "2026-11-01", "departure": "2026-11-03", "adults": 2, "childAges": [7], "state": "reserved"}],
+        "history": [{"at": 1793200000, "actor": "guest:self-service", "action": "created"}, {"at": 1793300000, "actor": "system:stripe", "action": "payment_received"}],
+        "rooms": [{"id": "room-1", "typeId": "deluxe", "rateId": "flex", "roomName": "Deluxe Sea View", "arrival": "2026-11-01", "departure": "2026-11-03", "adults": 2, "childAges": [7], "state": "reserved", "nights": [{"date": "2026-11-01", "net": 100000, "service": 5000, "tax": 7000, "total": 112000}, {"date": "2026-11-02", "net": 100000, "service": 5000, "tax": 7000, "total": 112000}], "policy": {"text": "Free cancellation until 2026-10-25 12:00 (Asia/Bangkok). After this deadline, contact the hotel. Pay at the hotel."}}],
         "purchases": {"newWork": true, "settleExisting": false, "history": true},
         "editableRates": [{"id": "flex", "typeId": "deluxe", "name": "Flexible", "roomName": "Deluxe Sea View"}],
         "refundState": null,
@@ -597,6 +599,152 @@ fn http_manage_pending_change_parses() {
     let pending = found.pending_change.expect("pending change");
     assert_eq!(pending.attempt_token, "change-1.sig");
     assert_eq!(pending.expires_at, 1793500000);
+}
+
+#[test]
+fn http_manage_history_room_nights_policy_and_hotel_parse() {
+    let rec = Rec::new(200, &data_body(managed_json()));
+    let found = run(port(rec).manage("mgmt-1")).expect("manage read");
+    assert_eq!(found.hotel_address, "1 Beach Road");
+    assert_eq!(found.hotel_email, "stay@hotel.example");
+    assert_eq!(found.hotel_phone, "+66 2 000 0000");
+    assert_eq!(hotel_line(&found), "1 Beach Road · +66 2 000 0000");
+    assert_eq!(found.history.len(), 2);
+    assert_eq!(found.history[0].at, 1793200000);
+    assert_eq!(found.history[0].action, "created");
+    assert_eq!(found.history[1].action, "payment_received");
+    let row = history_row(&found.history[1]);
+    assert_eq!(row.title, "payment_received");
+    assert_eq!(row.sub, "1793300000");
+    assert_eq!(found.rooms[0].nights.len(), 2);
+    assert_eq!(found.rooms[0].nights[0].total, 112000);
+    assert_eq!(nights_total(&found.rooms[0]), 224000);
+    assert_eq!(
+        found.rooms[0].policy_text.as_deref(),
+        Some(
+            "Free cancellation until 2026-10-25 12:00 (Asia/Bangkok). After this deadline, contact the hotel. Pay at the hotel."
+        )
+    );
+    assert!(policy_line(&found.rooms[0]).starts_with("Free cancellation"));
+    assert!(show_history(&found));
+}
+
+#[test]
+fn http_manage_malformed_history_nights_policy_are_unavailable() {
+    let bad_response = BookingError::Unavailable("invalid booking response".to_owned());
+    let mut no_history = managed_json();
+    no_history
+        .as_object_mut()
+        .expect("object")
+        .remove("history");
+    let mut blank_action = managed_json();
+    blank_action["history"][0]["action"] = json!("");
+    let mut no_nights = managed_json();
+    no_nights["rooms"][0]
+        .as_object_mut()
+        .expect("room")
+        .remove("nights");
+    let mut negative_night = managed_json();
+    negative_night["rooms"][0]["nights"][0]["total"] = json!(-1);
+    let mut string_policy = managed_json();
+    string_policy["rooms"][0]["policy"] = json!("terms");
+    let mut no_hotel_email = managed_json();
+    no_hotel_email["hotel"]
+        .as_object_mut()
+        .expect("hotel")
+        .remove("contactEmail");
+    for data in [
+        no_history,
+        blank_action,
+        no_nights,
+        negative_night,
+        string_policy,
+        no_hotel_email,
+    ] {
+        let rec = Rec::new(200, &data_body(data));
+        assert_eq!(run(port(rec).manage("mgmt-1")), Err(bad_response.clone()));
+    }
+}
+
+#[test]
+fn manage_gate_helpers_follow_flags() {
+    let mut booking = Mock::sample().managed;
+    assert!(show_history(&booking));
+    booking.purchases.history = false;
+    assert!(!show_history(&booking));
+    booking.purchases.history = true;
+    booking.history.clear();
+    assert!(!show_history(&booking));
+    assert_eq!(pending_attempt(&booking), None);
+    booking.pending_change = Some(PendingChange {
+        attempt_token: "pay-1.sig".to_owned(),
+        expires_at: 1793500000,
+    });
+    assert_eq!(pending_attempt(&booking), Some("pay-1.sig"));
+    booking.pending_change = Some(PendingChange {
+        attempt_token: String::new(),
+        expires_at: 1793500000,
+    });
+    assert_eq!(pending_attempt(&booking), None);
+    let mut room = Mock::sample().managed.rooms[0].clone();
+    assert_eq!(nights_total(&room), 224000);
+    room.nights.clear();
+    assert_eq!(nights_total(&room), 0);
+    assert_eq!(policy_line(&room), "Pay at the hotel.");
+    room.policy_text = Some("  ".to_owned());
+    assert_eq!(policy_line(&room), "Contact the hotel for booking terms");
+    room.policy_text = None;
+    assert_eq!(policy_line(&room), "Contact the hotel for booking terms");
+    let mut bare = Mock::sample().managed;
+    bare.hotel_address.clear();
+    bare.hotel_phone.clear();
+    assert_eq!(hotel_line(&bare), "");
+    assert_eq!(bare.hotel_email, "stay@hotel.example");
+}
+
+#[test]
+fn http_manage_then_pending_payment_poll_sequence() {
+    let mut managed = managed_json();
+    managed["pendingChange"] = json!({"attemptToken": "pay-1.sig", "expiresAt": 1793500000});
+    let seq = Seq::new(vec![
+        (200, data_body(managed)),
+        (
+            200,
+            data_body(payment_json(
+                json!("https://checkout.stripe.com/c/pay/cs_1"),
+                Value::Null,
+            )),
+        ),
+    ]);
+    let p = HttpBookingPort::new(
+        "https://acme.example",
+        "acme",
+        "https://acme.example",
+        stale_headers(),
+        seq.clone(),
+    )
+    .expect("port");
+    let found = run(p.manage("mgmt-1")).expect("manage read");
+    assert_eq!(pending_attempt(&found), Some("pay-1.sig"));
+    let attempt = pending_attempt(&found).expect("pending attempt").to_owned();
+    let status = run(p.payment_status(&attempt, Some(&found.hotel_id)))
+        .expect("payment poll")
+        .expect("payment record");
+    assert_eq!(status.state, "paid");
+    assert_eq!(
+        status.checkout_url.as_deref(),
+        Some("https://checkout.stripe.com/c/pay/cs_1")
+    );
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "POST");
+    assert!(calls[0].1.ends_with("/manage"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "https://acme.example/api/public/booking/acme/reservations?attempt=pay-1.sig"
+    );
+    assert_eq!(header(&calls[1].2, "authorization"), None);
 }
 
 #[test]
@@ -838,11 +986,18 @@ impl Mock {
                 state: "confirmed".to_owned(),
                 hotel_id: "hotel-1".to_owned(),
                 hotel_name: "Hotel One".to_owned(),
+                hotel_address: "1 Beach Road".to_owned(),
+                hotel_email: "stay@hotel.example".to_owned(),
+                hotel_phone: "+66 2 000 0000".to_owned(),
                 guest_name: "Ada".to_owned(),
                 guest_email: "ada@example.com".to_owned(),
                 currency: "THB".to_owned(),
                 total: 300000,
                 payment_state: "received".to_owned(),
+                history: vec![HistoryRow {
+                    at: 1793200000,
+                    action: "created".to_owned(),
+                }],
                 rooms: vec![ManagedRoom {
                     id: "room-1".to_owned(),
                     type_id: "deluxe".to_owned(),
@@ -853,6 +1008,23 @@ impl Mock {
                     adults: 2,
                     child_ages: vec![7],
                     state: "reserved".to_owned(),
+                    nights: vec![
+                        Night {
+                            date: "2026-11-01".to_owned(),
+                            net: 100000,
+                            service: 5000,
+                            tax: 7000,
+                            total: 112000,
+                        },
+                        Night {
+                            date: "2026-11-02".to_owned(),
+                            net: 100000,
+                            service: 5000,
+                            tax: 7000,
+                            total: 112000,
+                        },
+                    ],
+                    policy_text: Some("Pay at the hotel.".to_owned()),
                 }],
                 purchases: Purchases {
                     new_work: true,

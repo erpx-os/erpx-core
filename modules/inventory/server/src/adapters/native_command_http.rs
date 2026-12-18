@@ -253,8 +253,12 @@ fn target<'a>(
     }
     Ok(t)
 }
+fn bounded_command(raw: &Value) -> Result<NativeCommand, BusinessError> {
+    crate::domain::native_command::NativeCommand::parse(raw)?;
+    serde_json::from_value(raw.clone()).map_err(|_| invalid())
+}
 fn decode(raw: Value) -> Result<NativeCommand, BusinessError> {
-    let c: NativeCommand = serde_json::from_value(raw).map_err(|_| invalid())?;
+    let c = bounded_command(&raw)?;
     if c.kind.is_empty()
         || c.kind.chars().count() > 120
         || c.values.len() > 64
@@ -362,34 +366,34 @@ async fn plan_read(
         let body = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| invalid())?;
-        let command: NativeCommand = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let command = bounded_command(&raw)?;
         let statement = crate::adapters::native_command_sql::read_statement(&command.kind)
             .or_else(|| crate::adapters::native_command_sql::write_statement(&command.kind))
             .ok_or_else(invalid)?;
         if command.values.len() != statement.bind_count {
             return Err(invalid());
         }
-        let executor = state
-            .plan_executor
-            .as_ref()
-            .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
-        if !crate::adapters::inventory_plan_execute::executes_plan(&command.kind) {
-            return Err(crate::adapters::inventory_plan_execute::unavailable());
-        }
         let mut data = serde_json::json!({
             "statements": [{ "sql": statement.sql, "values": command.values }]
         });
-        let executed = executor
-            .execute_plan(InventoryPlanExecuteRequest {
-                host: &t.host,
-                holding_slug: &t.holding_slug,
-                company_id: "",
-                headers: &headers,
-                kind: &command.kind,
-                values: &command.values,
-            })
-            .await?;
-        data = with_executed(data, executed)?;
+        if crate::adapters::inventory_plan_execute::executes_read(&command.kind) {
+            let executor = state
+                .plan_executor
+                .as_ref()
+                .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
+            let executed = executor
+                .execute_plan(InventoryPlanExecuteRequest {
+                    host: &t.host,
+                    holding_slug: &t.holding_slug,
+                    company_id: "",
+                    headers: &headers,
+                    kind: &command.kind,
+                    values: &command.values,
+                })
+                .await?;
+            data = with_executed(data, executed)?;
+        }
         Ok(data)
     }
     .await;
@@ -415,34 +419,34 @@ async fn company_plan_read(
         let body = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| invalid())?;
-        let command: NativeCommand = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let command = bounded_command(&raw)?;
         let statement = crate::adapters::native_command_sql::read_statement(&command.kind)
             .or_else(|| crate::adapters::native_command_sql::write_statement(&command.kind))
             .ok_or_else(invalid)?;
         if command.values.len() != statement.bind_count {
             return Err(invalid());
         }
-        let executor = state
-            .plan_executor
-            .as_ref()
-            .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
-        if !crate::adapters::inventory_plan_execute::executes_plan(&command.kind) {
-            return Err(crate::adapters::inventory_plan_execute::unavailable());
-        }
         let mut data = serde_json::json!({
             "statements": [{ "sql": statement.sql, "values": command.values }]
         });
-        let executed = executor
-            .execute_plan(InventoryPlanExecuteRequest {
-                host: "",
-                holding_slug: "",
-                company_id: &company_id,
-                headers: &headers,
-                kind: &command.kind,
-                values: &command.values,
-            })
-            .await?;
-        data = with_executed(data, executed)?;
+        if crate::adapters::inventory_plan_execute::executes_read(&command.kind) {
+            let executor = state
+                .plan_executor
+                .as_ref()
+                .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
+            let executed = executor
+                .execute_plan(InventoryPlanExecuteRequest {
+                    host: "",
+                    holding_slug: "",
+                    company_id: &company_id,
+                    headers: &headers,
+                    kind: &command.kind,
+                    values: &command.values,
+                })
+                .await?;
+            data = with_executed(data, executed)?;
+        }
         Ok(data)
     }
     .await;
@@ -479,7 +483,8 @@ async fn plan_guard(
         let body = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| invalid())?;
-        let command: NativeCommand = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let command = bounded_command(&raw)?;
         if !command.kind.starts_with("inventory_guard_") {
             return Err(invalid());
         }
@@ -554,7 +559,8 @@ async fn plan_lock(
         let body = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| invalid())?;
-        let command: NativeCommand = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let command = bounded_command(&raw)?;
         if !command.kind.starts_with("inventory_lock_") {
             return Err(invalid());
         }
@@ -575,6 +581,136 @@ async fn plan_lock(
                 host: &t.host,
                 holding_slug: &t.holding_slug,
                 company_id: "",
+                headers: &headers,
+                kind: &command.kind,
+                values: &command.values,
+            })
+            .await?;
+        data = with_executed(data, executed)?;
+        Ok(data)
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(serde_json::json!({"data": data})),
+        Err(e) => error_response(e),
+    }
+}
+
+async fn company_plan_guard(
+    State(state): State<Arc<AppState>>,
+    Path(company_id): Path<String>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async {
+        if !state.companies.contains_key(&company_id) {
+            return Err(missing());
+        }
+        let key = unique(&headers, KEY_HEADER)?
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| {
+                BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key.")
+            })
+            .and_then(CommandKey::new)?;
+        if request.uri().query().is_some() {
+            return Err(invalid());
+        }
+        let body = to_bytes(request.into_body(), BODY_LIMIT)
+            .await
+            .map_err(|_| invalid())?;
+        let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let command = bounded_command(&raw)?;
+        if !command.kind.starts_with("inventory_guard_") {
+            return Err(invalid());
+        }
+        let guard = crate::adapters::native_command_sql::guard_statement(&command.kind)
+            .ok_or_else(invalid)?;
+        if command.values.len() != guard.bind_count {
+            return Err(invalid());
+        }
+        let step = command
+            .operation
+            .as_deref()
+            .filter(|value| !value.is_empty() && value.chars().count() <= 180)
+            .filter(|value| {
+                value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+            })
+            .ok_or_else(invalid)?;
+        let sql = format!(
+            "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)",
+            guard.condition
+        );
+        let mut values = Vec::with_capacity(command.values.len() + 2);
+        values.push(Value::String(key.as_str().to_owned()));
+        values.push(Value::String(step.to_owned()));
+        values.extend(command.values.iter().cloned());
+        let executor = state
+            .plan_executor
+            .as_ref()
+            .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
+        let mut data = serde_json::json!({
+            "statements": [{ "sql": sql, "values": values }]
+        });
+        let executed = executor
+            .execute_plan(InventoryPlanExecuteRequest {
+                host: "",
+                holding_slug: "",
+                company_id: &company_id,
+                headers: &headers,
+                kind: &command.kind,
+                values: &command.values,
+            })
+            .await?;
+        data = with_executed(data, executed)?;
+        Ok(data)
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(serde_json::json!({"data": data})),
+        Err(e) => error_response(e),
+    }
+}
+
+async fn company_plan_lock(
+    State(state): State<Arc<AppState>>,
+    Path(company_id): Path<String>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async {
+        if !state.companies.contains_key(&company_id) {
+            return Err(missing());
+        }
+        if request.uri().query().is_some() {
+            return Err(invalid());
+        }
+        let body = to_bytes(request.into_body(), BODY_LIMIT)
+            .await
+            .map_err(|_| invalid())?;
+        let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let command = bounded_command(&raw)?;
+        if !command.kind.starts_with("inventory_lock_") {
+            return Err(invalid());
+        }
+        let lock = crate::adapters::native_command_sql::lock_statement(&command.kind)
+            .ok_or_else(invalid)?;
+        if command.values.len() != lock.bind_count {
+            return Err(invalid());
+        }
+        let executor = state
+            .plan_executor
+            .as_ref()
+            .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
+        let mut data = serde_json::json!({
+            "statements": [{ "sql": lock.sql, "values": command.values }]
+        });
+        let executed = executor
+            .execute_plan(InventoryPlanExecuteRequest {
+                host: "",
+                holding_slug: "",
+                company_id: &company_id,
                 headers: &headers,
                 kind: &command.kind,
                 values: &command.values,
@@ -620,6 +756,14 @@ pub fn native_company_command_router_with_plan_executor(
         .route(
             "/api/v1/companies/{company_id}/inventory/command-plan",
             post(company_plan_read),
+        )
+        .route(
+            "/api/v1/companies/{company_id}/inventory/guard-plan",
+            post(company_plan_guard),
+        )
+        .route(
+            "/api/v1/companies/{company_id}/inventory/lock-plan",
+            post(company_plan_lock),
         )
         .with_state(Arc::new(AppState {
             targets: BTreeMap::new(),
@@ -815,6 +959,20 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
+    async fn company_guarded_with(state: Arc<AppState>, company_id: &str, request: Request) -> (u16, Value) {
+        let response = company_plan_guard(State(state), Path(company_id.to_owned()), request).await;
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn company_locked_with(state: Arc<AppState>, company_id: &str, request: Request) -> (u16, Value) {
+        let response = company_plan_lock(State(state), Path(company_id.to_owned()), request).await;
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
     #[tokio::test]
     async fn executed_read_returns_rows_with_full_payload() {
         let (executor, seen) = make_executor(json!({"rows": [{"status": "draft"}]}), false);
@@ -841,7 +999,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn executed_write_kinds_return_affected_with_full_payload() {
+    async fn write_kinds_return_caller_unit_plan_without_executor_execution() {
         let (executor, seen) = make_executor(json!({"affected": 1}), false);
         let (state, _) = plan_state(Some(executor));
         let body = r#"{"kind":"inventory_stmt_9","values":[5,10,"warehouse-1","product-1"]}"#;
@@ -852,9 +1010,13 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200, "{payload}");
-        assert_eq!(payload["data"]["affected"], 1);
+        assert!(payload["data"].get("affected").is_none(), "{payload}");
+        assert_eq!(
+            payload["data"]["statements"][0]["sql"],
+            "UPDATE commerce_stock SET quantity_milli=quantity_milli+$1,value_minor=value_minor+$2,version=version+1 WHERE warehouse_id=$3 AND product_id=$4"
+        );
         assert_eq!(payload["data"]["statements"][0]["values"], json!([5, 10, "warehouse-1", "product-1"]));
-        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(seen.lock().unwrap().is_empty());
         let (executor, seen_attach) = make_executor(json!({"affected": 1}), false);
         let (state, _) = plan_state(Some(executor));
         let attach_body = r#"{"kind":"inventory_write_attachment_version_counts","values":[1700000000000,"count-1",1]}"#;
@@ -865,8 +1027,8 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200, "{payload}");
-        assert_eq!(payload["data"]["affected"], 1);
-        assert_eq!(seen_attach.lock().unwrap().len(), 1);
+        assert!(payload["data"].get("affected").is_none(), "{payload}");
+        assert!(seen_attach.lock().unwrap().is_empty());
         let (executor, seen_stmt) = make_executor(json!({"affected": 1}), false);
         let (state, _) = plan_state(Some(executor));
         let stmt_body = r#"{"kind":"inventory_stmt_1","values":["res-1","line-1","warehouse-1","product-1",500,1700003600000,"maker","fixture",1700000000000]}"#;
@@ -877,8 +1039,17 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200, "{payload}");
-        assert_eq!(payload["data"]["affected"], 1);
-        assert_eq!(seen_stmt.lock().unwrap().len(), 1);
+        assert!(payload["data"].get("affected").is_none(), "{payload}");
+        assert!(seen_stmt.lock().unwrap().is_empty());
+        let (state, _) = plan_state(None);
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), body, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["statements"][0]["values"], json!([5, 10, "warehouse-1", "product-1"]));
     }
 
     #[tokio::test]
@@ -969,6 +1140,110 @@ mod tests {
         .await;
         assert_eq!(status, 404);
         assert!(seen_missing.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn executed_company_guard_and_lock_carry_company_id() {
+        let (executor, seen) = make_executor(json!({"rows": [{"allowed": true}]}), false);
+        let (state, _) = plan_state(Some(executor));
+        let guard_body = r#"{"kind":"inventory_guard_no_lot_balance","values":["lot-1","warehouse-1"],"operation":"count.post"}"#;
+        let (status, payload) = company_guarded_with(
+            state.clone(),
+            "company-1",
+            post_plan("acme.example.test", None, guard_body, Some("guard-key-1")),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["allowed"], true);
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            json!(["guard-key-1", "count.post", "lot-1", "warehouse-1"])
+        );
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["||company-1|inventory_guard_no_lot_balance|[\"lot-1\",\"warehouse-1\"]"]
+        );
+        let (status, payload) = company_guarded_with(
+            state.clone(),
+            "company-1",
+            post_plan("acme.example.test", None, guard_body, None),
+        )
+        .await;
+        assert_eq!(status, 422, "{payload}");
+        assert_eq!(payload["error"]["code"], "COMMAND_KEY_REQUIRED");
+        let (status, _) = company_guarded_with(
+            state.clone(),
+            "company-unknown",
+            post_plan("acme.example.test", None, guard_body, Some("guard-key-1")),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let (executor, seen_lock) = make_executor(json!({"rows": [{"id": "count-1"}]}), false);
+        let (state, _) = plan_state(Some(executor));
+        let lock_body = r#"{"kind":"inventory_lock_count_attachment_count","values":["count-1","company-1"]}"#;
+        let (status, payload) = company_locked_with(
+            state.clone(),
+            "company-1",
+            post_plan("acme.example.test", None, lock_body, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["id"], "count-1");
+        assert_eq!(
+            seen_lock.lock().unwrap().as_slice(),
+            ["||company-1|inventory_lock_count_attachment_count|[\"count-1\",\"company-1\"]"]
+        );
+        let (status, _) = company_locked_with(
+            state,
+            "company-unknown",
+            post_plan("acme.example.test", None, lock_body, None),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(seen_lock.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn text_bounds_count_unicode_scalars_at_http_entry() {
+        let (executor, seen) = make_executor(json!({"rows": [{"status": "draft"}]}), false);
+        let (state, _) = plan_state(Some(executor));
+        let at_limit = "\u{1f600}".repeat(crate::domain::native_command::MAX_VALUE_BYTES - 2);
+        let body = format!(
+            r#"{{"kind":"inventory_rd_count_status","values":["{at_limit}","company-1"]}}"#
+        );
+        let (status, payload) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), &body, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let over_limit = "\u{00e9}".repeat(crate::domain::native_command::MAX_VALUE_BYTES - 1);
+        let body = format!(
+            r#"{{"kind":"inventory_rd_count_status","values":["{over_limit}","company-1"]}}"#
+        );
+        let (status, payload) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), &body, None),
+        )
+        .await;
+        assert_eq!(status, 422, "{payload}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let write_body = format!(
+            r#"{{"kind":"inventory_stmt_9","values":[5,10,"{over_limit}","product-1"]}}"#
+        );
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), &write_body, None),
+        )
+        .await;
+        assert_eq!(status, 422, "{payload}");
+        assert!(decode(json!({"kind": "inventory_stmt_9", "values": [5, 10, over_limit, "product-1"]})).is_err());
+        assert!(decode(json!({"kind": "inventory_stmt_9", "values": [5, 10, at_limit, "product-1"]})).is_ok());
     }
 
     #[tokio::test]
@@ -1101,9 +1376,25 @@ mod tests {
         assert_eq!(payload["error"]["code"], "INVENTORY_PLAN_EXECUTE_UNAVAILABLE");
         let lock_body = r#"{"kind":"inventory_lock_company_package_grants","values":[]}"#;
         let (status, payload) = locked_with(
-            state,
+            state.clone(),
             "acme",
             post_plan("acme.example.test", Some("https://acme.example.test"), lock_body, None),
+        )
+        .await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "INVENTORY_PLAN_EXECUTE_UNAVAILABLE");
+        let (status, payload) = company_guarded_with(
+            state.clone(),
+            "company-1",
+            post_plan("acme.example.test", None, guard_body, Some("guard-key-1")),
+        )
+        .await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "INVENTORY_PLAN_EXECUTE_UNAVAILABLE");
+        let (status, payload) = company_locked_with(
+            state.clone(),
+            "company-1",
+            post_plan("acme.example.test", None, lock_body, None),
         )
         .await;
         assert_eq!(status, 503, "{payload}");

@@ -443,6 +443,73 @@ pub struct TransferTransitionReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferSaveAllocation {
+    pub lot_id: String,
+    pub quantity: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferSaveLine {
+    pub product_id: String,
+    pub quantity: String,
+    pub allocations: Vec<TransferSaveAllocation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferSaveInput {
+    pub source_warehouse_id: String,
+    pub target_warehouse_id: String,
+    pub transfer_date: String,
+    pub delivery_mode: String,
+    pub arrival_due_date: Option<String>,
+    pub reason: String,
+    pub lines: Vec<TransferSaveLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferSaveReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferStockOption {
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub quantity_milli: i64,
+    pub available_milli: i64,
+    pub value_minor: i64,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferLotOption {
+    pub id: String,
+    pub product_id: String,
+    pub warehouse_id: String,
+    pub tracking_mode: String,
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub expiry_date: Option<String>,
+    pub quantity_milli: i64,
+    pub value_minor: i64,
+    pub quality_held: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferOptions {
+    pub warehouses: Vec<CountWarehouseOption>,
+    pub sources: Vec<CountWarehouseOption>,
+    pub stock: Vec<TransferStockOption>,
+    pub lots: Vec<TransferLotOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromiseReceipt {
     pub id: String,
     pub promise_id: String,
@@ -642,6 +709,24 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "acting on warehouse transfers is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_transfer_options<'a>(&'a self) -> Fut<'a, TransferOptions> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "warehouse transfer options are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn create_transfer<'a>(
+        &'a self,
+        _input: &'a TransferSaveInput,
+        _key: &'a str,
+    ) -> Fut<'a, TransferSaveReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "preparing warehouse transfers is not supported by this port".to_owned(),
             ))
         })
     }
@@ -1815,6 +1900,246 @@ fn transfer_receipt_of(
     })
 }
 
+fn transfer_stock_of(row: &Value) -> Option<TransferStockOption> {
+    let item = TransferStockOption {
+        warehouse_id: req_text(row, "warehouse_id")?,
+        product_id: req_text(row, "product_id")?,
+        sku: req_text(row, "sku")?,
+        name: req_text(row, "name")?,
+        unit: req_text(row, "unit")?,
+        tracking_mode: req_text(row, "tracking_mode")?,
+        quantity_milli: req_minor(row, "quantity_milli")?,
+        available_milli: req_minor(row, "available_milli")?,
+        value_minor: req_minor(row, "value_minor")?,
+        version: req_minor(row, "version")?,
+    };
+    if !valid_stock_id(&item.warehouse_id)
+        || !valid_stock_id(&item.product_id)
+        || item.sku.len() > 200
+        || item.name.trim().is_empty()
+        || item.name.len() > 1000
+        || item.unit.len() > 100
+        || !matches!(item.tracking_mode.as_str(), "none" | "lot" | "serial")
+        || !bounded_at_least_zero(item.quantity_milli)
+        || !bounded_at_least_zero(item.available_milli)
+        || item.available_milli > item.quantity_milli
+        || !bounded_at_least_zero(item.value_minor)
+        || !bounded_at_least_zero(item.version)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn transfer_lot_of(row: &Value) -> Option<TransferLotOption> {
+    let quality_held = match row.get("quality_held") {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Number(value)) if value.as_i64() == Some(0) => false,
+        Some(Value::Number(value)) if value.as_i64() == Some(1) => true,
+        _ => return None,
+    };
+    let item = TransferLotOption {
+        id: req_text(row, "id")?,
+        product_id: req_text(row, "product_id")?,
+        warehouse_id: req_text(row, "warehouse_id")?,
+        tracking_mode: req_text(row, "tracking_mode")?,
+        lot_code: opt_text(row, "lot_code")?,
+        serial_number: opt_text(row, "serial_number")?,
+        expiry_date: opt_text(row, "expiry_date")?,
+        quantity_milli: req_minor(row, "quantity_milli")?,
+        value_minor: req_minor(row, "value_minor")?,
+        quality_held,
+    };
+    if !valid_stock_id(&item.id)
+        || !valid_stock_id(&item.product_id)
+        || !valid_stock_id(&item.warehouse_id)
+        || !matches!(item.tracking_mode.as_str(), "lot" | "serial")
+        || item
+            .lot_code
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty() || value.len() > 200)
+        || item
+            .serial_number
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty() || value.len() > 200)
+        || item
+            .expiry_date
+            .as_ref()
+            .is_some_and(|value| !valid_date(value))
+        || !bounded_at_least_zero(item.quantity_milli)
+        || !bounded_at_least_zero(item.value_minor)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn transfer_options_of(data: &Value) -> Result<TransferOptions, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed warehouse transfer options".into());
+    for key in ["warehouses", "sources", "stock", "lots"] {
+        array_of(data, key, key)?;
+    }
+    let pick = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(bad)
+            .map(|rows| rows.to_vec())
+    };
+    let warehouses = pick("warehouses")?
+        .iter()
+        .map(|row| warehouse_option_of(row).ok_or_else(bad))
+        .collect::<Result<Vec<CountWarehouseOption>, SupplyError>>()?;
+    let sources = pick("sources")?
+        .iter()
+        .map(|row| warehouse_option_of(row).ok_or_else(bad))
+        .collect::<Result<Vec<CountWarehouseOption>, SupplyError>>()?;
+    let stock = pick("stock")?
+        .iter()
+        .map(|row| transfer_stock_of(row).ok_or_else(bad))
+        .collect::<Result<Vec<TransferStockOption>, SupplyError>>()?;
+    let lots = pick("lots")?
+        .iter()
+        .map(|row| transfer_lot_of(row).ok_or_else(bad))
+        .collect::<Result<Vec<TransferLotOption>, SupplyError>>()?;
+    Ok(TransferOptions {
+        warehouses,
+        sources,
+        stock,
+        lots,
+    })
+}
+
+fn positive_quantity_text(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if valid_quantity_shape(trimmed)
+        && trimmed.bytes().any(|byte| (b'1'..=b'9').contains(&byte))
+    {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn transfer_save_body(input: &TransferSaveInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !valid_stock_id(&input.source_warehouse_id) {
+        return Err(invalid("Choose a source warehouse."));
+    }
+    if !valid_stock_id(&input.target_warehouse_id) {
+        return Err(invalid("Choose a receiving warehouse."));
+    }
+    if input.source_warehouse_id == input.target_warehouse_id {
+        return Err(invalid(
+            "Choose different source and receiving warehouses.",
+        ));
+    }
+    if !valid_date(&input.transfer_date) {
+        return Err(invalid("Choose a valid transfer date."));
+    }
+    let mode = input.delivery_mode.trim();
+    if !matches!(mode, "direct" | "transit") {
+        return Err(invalid("Choose a delivery mode."));
+    }
+    let due = input
+        .arrival_due_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if due.is_some_and(|value| !valid_date(value)) {
+        return Err(invalid("Choose a valid arrival date."));
+    }
+    if mode == "transit" {
+        let value = due.ok_or_else(|| {
+            invalid("Choose an arrival date on or after the transfer date.")
+        })?;
+        if value < input.transfer_date.as_str() {
+            return Err(invalid(
+                "Choose an arrival date on or after the transfer date.",
+            ));
+        }
+    }
+    let reason = input.reason.trim();
+    if !(5..=2000).contains(&reason.chars().count()) {
+        return Err(invalid("Reason needs between 5 and 2000 characters."));
+    }
+    if !(1..=20).contains(&input.lines.len()) {
+        return Err(invalid("Transfer between one and twenty product lines."));
+    }
+    let mut seen: Vec<&str> = Vec::with_capacity(input.lines.len());
+    let mut lines = Vec::with_capacity(input.lines.len());
+    for line in &input.lines {
+        if !valid_stock_id(&line.product_id) {
+            return Err(invalid("Each line needs a product."));
+        }
+        if seen.contains(&line.product_id.as_str()) {
+            return Err(invalid("Use one line per product."));
+        }
+        seen.push(line.product_id.as_str());
+        let quantity = positive_quantity_text(&line.quantity).ok_or_else(|| {
+            invalid("Quantity must be a positive number with up to 3 decimal places.")
+        })?;
+        if line.allocations.len() > 200 {
+            return Err(invalid("Use at most 200 lot allocations per product."));
+        }
+        let mut lot_seen: Vec<&str> = Vec::with_capacity(line.allocations.len());
+        let mut allocations = Vec::with_capacity(line.allocations.len());
+        for allocation in &line.allocations {
+            if !valid_stock_id(&allocation.lot_id) {
+                return Err(invalid("Choose a lot or serial for each allocation."));
+            }
+            if lot_seen.contains(&allocation.lot_id.as_str()) {
+                return Err(invalid("Use each lot or serial once per transfer line."));
+            }
+            lot_seen.push(allocation.lot_id.as_str());
+            let allocated = positive_quantity_text(&allocation.quantity).ok_or_else(|| {
+                invalid("Allocation quantity must be positive with up to 3 decimal places.")
+            })?;
+            allocations.push(serde_json::json!({
+                "lotId": allocation.lot_id,
+                "quantity": allocated,
+            }));
+        }
+        lines.push(serde_json::json!({
+            "productId": line.product_id,
+            "quantity": quantity,
+            "allocations": allocations,
+        }));
+    }
+    let mut body = serde_json::json!({
+        "sourceWarehouseId": input.source_warehouse_id,
+        "targetWarehouseId": input.target_warehouse_id,
+        "transferDate": input.transfer_date,
+        "deliveryMode": mode,
+        "reason": reason,
+        "lines": lines,
+    });
+    if let Some(value) = due {
+        body["arrivalDueDate"] = Value::String(value.to_owned());
+    }
+    Ok(body.to_string())
+}
+
+fn transfer_create_receipt_of(
+    data: &Value,
+    key: &str,
+) -> Result<TransferSaveReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed warehouse transfer receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let status = req_text(data, "status").ok_or_else(bad)?;
+    if rid != format!("transfer-{key}") || version != 1 || status != "draft" {
+        return Err(bad());
+    }
+    Ok(TransferSaveReceipt {
+        id: rid,
+        status,
+        version,
+    })
+}
+
 fn opt_text(row: &Value, key: &str) -> Option<Option<String>> {
     match row.get(key) {
         None | Some(Value::Null) => Some(None),
@@ -2966,6 +3291,29 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let reply = self.post(&suffix, &body, &key)?;
             let data = data_of(&reply.body)?;
             transfer_receipt_of(&data, &id, &input)
+        })
+    }
+
+    fn list_transfer_options<'a>(&'a self) -> Fut<'a, TransferOptions> {
+        Box::pin(async move {
+            let reply = self.get("/stock-transfers/options")?;
+            let data = data_of(&reply.body)?;
+            transfer_options_of(&data)
+        })
+    }
+
+    fn create_transfer<'a>(
+        &'a self,
+        input: &'a TransferSaveInput,
+        key: &'a str,
+    ) -> Fut<'a, TransferSaveReceipt> {
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let body = transfer_save_body(&input, &key)?;
+            let reply = self.post("/stock-transfers", &body, &key)?;
+            let data = data_of(&reply.body)?;
+            transfer_create_receipt_of(&data, &key)
         })
     }
 }

@@ -1,6 +1,6 @@
-#[path = "../../../tests/support/quality/quality-facts.rs"]
+#[path = "../../../../tests/support/quality/quality-facts.rs"]
 mod facts;
-#[path = "../../../tests/support/rust-postgres.rs"]
+#[path = "../../../../tests/support/rust-postgres.rs"]
 mod fixture;
 use erpx_quality_server::public::quality_plan_execute::{
     PgQualityPlanExecutor, execute_lock_plan_on,

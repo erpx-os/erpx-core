@@ -430,4 +430,64 @@ mod tests {
         };
         assert!(super::project_worker_startup_router(vec![duplicate(target()), target()]).is_err());
     }
+
+    fn pg_pool() -> DatabasePool {
+        erpx_platform_runtime_server::public::postgres::connect_pool_lazy(
+            &erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+                "postgres://127.0.0.1:1/erpx",
+            )
+            .unwrap(),
+            erpx_platform_runtime_server::public::postgres::PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    fn pg_target(host: &str) -> ProjectWorkerStartupPgTarget {
+        ProjectWorkerStartupPgTarget {
+            host: host.into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.test".into(),
+            pool: pg_pool(),
+            control_pool: pg_pool(),
+            catalogue: erpx_commercial_server::public::purchases::current_package_catalogue()
+                .unwrap(),
+            holding_id: "holding-1".into(),
+        }
+    }
+
+    fn pg_router() -> Router {
+        super::project_worker_startup_router_for_holdings_without_people(vec![pg_target(
+            "acme.test",
+        )])
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn pg_routers_reject_empty_and_duplicate_targets() {
+        assert!(
+            super::project_worker_startup_router_for_holdings_without_people(vec![]).is_err()
+        );
+        assert!(
+            super::project_worker_startup_router_for_holdings(vec![
+                pg_target("acme.test"),
+                pg_target("acme.test"),
+            ])
+            .is_err()
+        );
+        assert!(
+            super::project_worker_startup_router_for_holdings(vec![pg_target("acme.test")]).is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn pg_router_without_people_binds_exact_holding_only() {
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+        let wrong_host = format!(
+            "GET {base} HTTP/1.1\r\nHost: other.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nConnection: close\r\n\r\n"
+        );
+        let (code, _) = serve(pg_router(), wrong_host).await;
+        assert_eq!(code, 404);
+        let (code, _) = serve(pg_router(), get(&format!("{base}/people?query=Ada"), "")).await;
+        assert_eq!(code, 404);
+    }
 }

@@ -28,6 +28,7 @@ pub struct EvidencePrepare<'a> {
     pub purpose: &'a str,
     pub binding_id: &'a str,
     pub key: &'a str,
+    pub now: i64,
 }
 
 /// One owner transaction's ports. `&mut self` keeps lock, prepare/commit and
@@ -172,6 +173,7 @@ pub async fn bind_system_evidence<P: SystemEvidencePorts + ?Sized>(
             purpose: target.purpose(),
             binding_id: &binding_id,
             key,
+            now,
         })
         .await?;
     ports.commit_prepared(&binding_id).await?;

@@ -430,8 +430,8 @@ mod tests {
     #[tokio::test]
     async fn platform_my_access_uses_platform_actor() {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let backend = backend(Ok(actor(None)), seen.clone());
-        let response = backend
+        let base = backend(Ok(actor(None)), seen.clone());
+        let response = base
             .execute_platform(platform_request(IamConsoleHttpCommand::MyAccess))
             .await
             .unwrap();
@@ -455,13 +455,13 @@ mod tests {
             iam_platform_console_http_router,
         };
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let backend: Arc<dyn IamConsoleHttpBackend> =
+        let holding_backend: Arc<dyn IamConsoleHttpBackend> =
             Arc::new(backend(Ok(actor(Some("h-1"))), seen.clone()));
         let router = iam_console_http_router(vec![IamConsoleHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
-            backend,
+            backend: holding_backend,
         }])
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

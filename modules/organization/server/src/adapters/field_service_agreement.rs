@@ -9,7 +9,7 @@ pub const BRANCH_IMAGE_SQL: &str = "SELECT encode(sha256(convert_to(to_jsonb(n):
 pub const DEPARTMENT_IMAGE_SQL: &str = "SELECT encode(sha256(convert_to(to_jsonb(n)::text,'UTF8')),'hex') FROM organization_nodes n WHERE n.id=$1 AND n.company_id=$2 AND n.kind='department' AND n.branch_id=$3 AND n.status='active' FOR SHARE OF n";
 pub const ISOLATION_SQL: &str = "SHOW transaction_isolation";
 pub const UNIT_SQL: &str = "SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text";
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct Image {
     branch: String,
     department: Option<String>,

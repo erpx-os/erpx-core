@@ -7,13 +7,25 @@ use crate::application::portal_binding::{
     PortalBindingFuture, PortalBindingSource, portal_attachment_withdraw_proof,
     read_portal_binding_facts, read_portal_binding_scope,
 };
+use crate::adapters::portal_enrollment_http::session_cookie;
+use crate::adapters::portal_session::PgPortalEnrollment;
+use crate::application::portal_session::{
+    PortalSessionFuture, PortalSessionVerifier, resolve_portal_customer,
+};
 use crate::domain::portal_binding::{
     BindingFactsQuery, BindingScopeQuery, PortalBindingFacts, PortalBindingScope,
-    PortalPurchaseMode, WithdrawActor, WithdrawLink, unavailable,
+    PortalPurchaseMode, WithdrawActor, WithdrawLink, link_not_found, unavailable,
 };
-use erpx_platform_runtime_server::public::postgres::DatabasePool;
-use erpx_platform_shared_server::public::{BusinessError, Clock};
-use sqlx::{Postgres, Transaction};
+use crate::domain::portal_session::{
+    PortalCustomerProof, PortalCustomerRequest, PortalSessionEvidence, normalize_email,
+    session_required,
+};
+use erpx_identity_access_server::public::portal_session::{
+    PortalSessionReadRequest, verify_portal_session,
+};
+use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
+use sqlx::{PgConnection, Postgres, Row, Transaction};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -243,10 +255,329 @@ impl PortalBindingSource for PgPortalBindingSource {
     }
 }
 
+struct BindingSessionVerifier<'c> {
+    connection: &'c mut PgConnection,
+}
+
+impl PortalSessionVerifier for BindingSessionVerifier<'_> {
+    type Error = PgTransactionError<BusinessError>;
+
+    fn verify_session<'a>(
+        &'a mut self,
+        request: &'a PortalCustomerRequest<'_>,
+        now: i64,
+    ) -> PortalSessionFuture<'a, Option<PortalSessionEvidence>, Self::Error> {
+        Box::pin(async move {
+            let read = PortalSessionReadRequest {
+                token: request.token,
+                audience: request.audience,
+                environment: request.environment,
+            };
+            let proof = verify_portal_session(&mut *self.connection, &read, now).await?;
+            Ok(proof.map(|proof| PortalSessionEvidence {
+                session_id: proof.session_id,
+                user_id: proof.user_id,
+                email: proof.email,
+                email_verified: proof.email_verified,
+                authenticated_at: proof.authenticated_at,
+                expires_at: proof.expires_at,
+            }))
+        })
+    }
+}
+
+fn binding_error(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+fn staff_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "CUSTOMER_PORTAL_BINDING_FORBIDDEN",
+        "This sign-in cannot read this customer binding.",
+    )
+}
+
+fn external_actor(
+    proof: &PortalCustomerProof,
+    company_id: Option<String>,
+    binding_id: Option<&str>,
+) -> PortalBindingActor {
+    PortalBindingActor {
+        user_id: proof.user_id.clone(),
+        email: proof.email.clone(),
+        holding_id: proof.holding_id.clone().unwrap_or_default(),
+        company_id: company_id.unwrap_or_default(),
+        assignment_id: binding_id.map_or_else(String::new, |binding_id| {
+            format!("customer-portal:{binding_id}")
+        }),
+        role: "external_customer".into(),
+    }
+}
+
+fn staff_actor(
+    user_id: String,
+    email: String,
+    holding_id: String,
+    company_id: String,
+    assignment_id: String,
+    role: String,
+) -> PortalBindingActor {
+    PortalBindingActor {
+        user_id,
+        email,
+        holding_id,
+        company_id,
+        assignment_id,
+        role,
+    }
+}
+
+async fn external_company(
+    connection: &mut PgConnection,
+    proof: &PortalCustomerProof,
+    binding_id: &str,
+) -> Result<Option<String>, BusinessError> {
+    let email = normalize_email(&proof.email).ok_or_else(unavailable)?;
+    sqlx::query_scalar(
+        "SELECT b.company_id FROM customer_access_bindings b \
+         JOIN customer_access_identities i ON i.binding_id=b.id AND i.user_id=$1 AND i.email=$2 \
+         WHERE b.id=$3 AND b.email=$2",
+    )
+    .bind(&proof.user_id)
+    .bind(email)
+    .bind(binding_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| unavailable())
+}
+
+async fn withdraw_scope(
+    connection: &mut PgConnection,
+    link_id: &str,
+) -> Result<(String, String), BusinessError> {
+    let row = sqlx::query(
+        "SELECT s.company_id,s.target_id binding_id FROM attachment_links l \
+         JOIN attachment_sets s ON s.id=l.set_id \
+         WHERE l.id=$1 AND s.target_type='customer_access_binding'",
+    )
+    .bind(link_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    row.map(|row| {
+        Ok((
+            row.try_get("company_id").map_err(|_| unavailable())?,
+            row.try_get("binding_id").map_err(|_| unavailable())?,
+        ))
+    })
+    .transpose()?
+    .ok_or_else(link_not_found)
+}
+
+pub struct PgPortalBindingActors {
+    control: DatabasePool,
+    holdings: BTreeMap<String, DatabasePool>,
+    audiences: BTreeMap<String, String>,
+    environment: String,
+    clock: Arc<dyn Clock + Send + Sync>,
+}
+
+impl PgPortalBindingActors {
+    pub fn new(
+        control: DatabasePool,
+        holdings: BTreeMap<String, DatabasePool>,
+        audiences: BTreeMap<String, String>,
+        environment: String,
+        clock: Arc<dyn Clock + Send + Sync>,
+    ) -> Self {
+        Self {
+            control,
+            holdings,
+            audiences,
+            environment,
+            clock,
+        }
+    }
+
+    async fn staff_actor(
+        &self,
+        control: &mut PgConnection,
+        holding: &mut PgConnection,
+        customer: &PortalCustomerRequest<'_>,
+        holding_id: &str,
+        binding_id: &str,
+        now: i64,
+    ) -> Result<PortalBindingActor, BusinessError> {
+        let evidence = {
+            let mut verifier = BindingSessionVerifier {
+                connection: control,
+            };
+            verifier
+                .verify_session(customer, now)
+                .await
+                .map_err(binding_error)?
+        }
+        .ok_or_else(session_required)?;
+        if evidence.expires_at <= now
+            || evidence.authenticated_at > now
+            || evidence.session_id.is_empty()
+            || evidence.user_id.is_empty()
+        {
+            return Err(session_required());
+        }
+        let company_id: Option<String> =
+            sqlx::query_scalar("SELECT company_id FROM customer_access_bindings WHERE id=$1")
+                .bind(binding_id)
+                .fetch_optional(&mut *holding)
+                .await
+                .map_err(|_| unavailable())?;
+        let Some(company_id) = company_id else {
+            return Ok(staff_actor(
+                evidence.user_id,
+                evidence.email,
+                holding_id.to_owned(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ));
+        };
+        let row = sqlx::query(
+            "SELECT a.id,a.role FROM assignments a \
+             WHERE a.user_id=$1 AND a.company_id=$2 \
+             AND iam_assignment_active(a.id,$3) \
+             AND iam_principal_active(a.user_id,a.company_id,$3) \
+             ORDER BY a.id LIMIT 1",
+        )
+        .bind(&evidence.user_id)
+        .bind(&company_id)
+        .bind(now)
+        .fetch_optional(&mut *holding)
+        .await
+        .map_err(|_| unavailable())?;
+        let Some(row) = row else {
+            return Err(staff_forbidden());
+        };
+        Ok(staff_actor(
+            evidence.user_id,
+            evidence.email,
+            holding_id.to_owned(),
+            company_id,
+            row.try_get("id").map_err(|_| unavailable())?,
+            row.try_get("role").map_err(|_| unavailable())?,
+        ))
+    }
+}
+
+impl PortalBindingActorPort for PgPortalBindingActors {
+    fn resolve<'a>(
+        &'a self,
+        request: &'a PortalBindingRequest<'a>,
+    ) -> PortalBindingHttpFuture<'a, PortalBindingActor> {
+        Box::pin(async move {
+            let now = self.clock.now().get();
+            let token = session_cookie(request.headers)?;
+            let holding = self
+                .holdings
+                .get(request.holding_slug)
+                .ok_or_else(unavailable)?;
+            let audience = self.audiences.get(request.host).map(String::as_str);
+            let mut control = self
+                .control
+                .raw()
+                .acquire()
+                .await
+                .map_err(|_| unavailable())?;
+            let holding_id: Option<String> = sqlx::query_scalar(
+                "SELECT holding_id FROM holding_bindings WHERE slug=$1 AND status='active'",
+            )
+            .bind(request.holding_slug)
+            .fetch_optional(&mut *control)
+            .await
+            .map_err(|_| unavailable())?;
+            let holding_id = holding_id
+                .filter(|value| !value.is_empty() && value.chars().count() <= 200)
+                .ok_or_else(unavailable)?;
+            let mut holding_conn = holding
+                .raw()
+                .acquire()
+                .await
+                .map_err(|_| unavailable())?;
+            let customer = PortalCustomerRequest {
+                token: &token,
+                audience,
+                environment: &self.environment,
+                holding_id: &holding_id,
+                holding_slug: request.holding_slug,
+            };
+            match &request.command {
+                PortalBindingCommand::BindingFacts {
+                    binding_id,
+                    external: false,
+                } => {
+                    self.staff_actor(
+                        &mut control,
+                        &mut holding_conn,
+                        &customer,
+                        &holding_id,
+                        binding_id,
+                        now,
+                    )
+                    .await
+                }
+                command => {
+                    let proof = {
+                        let mut verifier = BindingSessionVerifier {
+                            connection: &mut control,
+                        };
+                        let mut enrollment = PgPortalEnrollment::new(&mut holding_conn);
+                        resolve_portal_customer(&mut verifier, &mut enrollment, &customer, now)
+                            .await
+                            .map_err(binding_error)?
+                    };
+                    match command {
+                        PortalBindingCommand::BindingScope { binding_id } => {
+                            let company =
+                                external_company(&mut holding_conn, &proof, binding_id).await?;
+                            Ok(external_actor(&proof, company, Some(binding_id.as_str())))
+                        }
+                        PortalBindingCommand::BindingFacts {
+                            binding_id,
+                            external: true,
+                        } => {
+                            let company =
+                                external_company(&mut holding_conn, &proof, binding_id).await?;
+                            Ok(external_actor(&proof, company, Some(binding_id.as_str())))
+                        }
+                        PortalBindingCommand::WithdrawProof { link_id } => {
+                            let (company, binding_id) =
+                                withdraw_scope(&mut holding_conn, link_id).await?;
+                            Ok(external_actor(
+                                &proof,
+                                Some(company),
+                                Some(binding_id.as_str()),
+                            ))
+                        }
+                        PortalBindingCommand::BindingFacts {
+                            external: false, ..
+                        } => Err(unavailable()),
+                    }
+                }
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use erpx_platform_runtime_server::public::http_support::HeaderMap;
+    use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderValue};
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PoolLimits, connect_pool_lazy,
+    };
     use erpx_platform_shared_server::public::{FailureKind, TimestampMillis};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -448,7 +779,7 @@ mod tests {
         }
     }
 
-    fn backend(
+    fn new_backend(
         resolver: FixtureResolver,
         source: FixtureSource,
         mode: PortalPurchaseMode,
@@ -494,7 +825,7 @@ mod tests {
     #[tokio::test]
     async fn scope_allows_only_the_verified_identity_under_every_gate() {
         let headers = HeaderMap::new();
-        let (backend, _) = backend(ok_resolver(), source(), PortalPurchaseMode::Enforced);
+        let (backend, _) = new_backend(ok_resolver(), source(), PortalPurchaseMode::Enforced);
         let reply = run(
             &backend,
             &headers,
@@ -511,7 +842,7 @@ mod tests {
 
         let mut denied_fixture = source();
         denied_fixture.purchase = false;
-        let (backend, _) = backend(ok_resolver(), denied_fixture, PortalPurchaseMode::Enforced);
+        let (backend, _) = new_backend(ok_resolver(), denied_fixture, PortalPurchaseMode::Enforced);
         let reply = run(
             &backend,
             &headers,
@@ -525,7 +856,7 @@ mod tests {
 
         let mut foreign = ok_resolver();
         foreign.actor.user_id = "foreign-1".into();
-        let (backend, _) = backend(foreign, source(), PortalPurchaseMode::Disabled);
+        let (backend, _) = new_backend(foreign, source(), PortalPurchaseMode::Disabled);
         let reply = run(
             &backend,
             &headers,
@@ -541,7 +872,7 @@ mod tests {
     #[tokio::test]
     async fn facts_bind_the_resolved_company_for_staff_and_external() {
         let headers = HeaderMap::new();
-        let (backend, _) = backend(ok_resolver(), source(), PortalPurchaseMode::Disabled);
+        let (backend, _) = new_backend(ok_resolver(), source(), PortalPurchaseMode::Disabled);
         let reply = run(
             &backend,
             &headers,
@@ -559,7 +890,7 @@ mod tests {
 
         let mut foreign_staff = ok_resolver();
         foreign_staff.actor.company_id = "company-2".into();
-        let (backend, _) = backend(foreign_staff, source(), PortalPurchaseMode::Disabled);
+        let (backend, _) = new_backend(foreign_staff, source(), PortalPurchaseMode::Disabled);
         let reply = run(
             &backend,
             &headers,
@@ -572,7 +903,7 @@ mod tests {
         .unwrap();
         assert!(matches!(reply, PortalBindingReply::Facts(None)));
 
-        let (backend, _) = backend(ok_resolver(), source(), PortalPurchaseMode::Disabled);
+        let (backend, _) = new_backend(ok_resolver(), source(), PortalPurchaseMode::Disabled);
         let reply = run(
             &backend,
             &headers,
@@ -595,7 +926,7 @@ mod tests {
         let proof_command = || PortalBindingCommand::WithdrawProof {
             link_id: "link-1".into(),
         };
-        let (backend, _) = backend(ok_resolver(), source(), PortalPurchaseMode::Enforced);
+        let (backend, _) = new_backend(ok_resolver(), source(), PortalPurchaseMode::Enforced);
         let reply = run(&backend, &headers, proof_command()).await.unwrap();
         match reply {
             PortalBindingReply::WithdrawProof(proof) => {
@@ -609,7 +940,7 @@ mod tests {
 
         let mut foreign = ok_resolver();
         foreign.actor.company_id = "company-2".into();
-        let (backend, _) = backend(foreign, source(), PortalPurchaseMode::Enforced);
+        let (backend, _) = new_backend(foreign, source(), PortalPurchaseMode::Enforced);
         assert_eq!(
             run(&backend, &headers, proof_command())
                 .await
@@ -620,7 +951,7 @@ mod tests {
 
         let mut stale_source = source();
         stale_source.identity = false;
-        let (backend, _) = backend(ok_resolver(), stale_source, PortalPurchaseMode::Enforced);
+        let (backend, _) = new_backend(ok_resolver(), stale_source, PortalPurchaseMode::Enforced);
         assert_eq!(
             run(&backend, &headers, proof_command())
                 .await
@@ -631,7 +962,7 @@ mod tests {
 
         let mut wrong_assignment = ok_resolver();
         wrong_assignment.actor.assignment_id = "customer-portal:binding-2".into();
-        let (backend, _) = backend(wrong_assignment, source(), PortalPurchaseMode::Enforced);
+        let (backend, _) = new_backend(wrong_assignment, source(), PortalPurchaseMode::Enforced);
         assert_eq!(
             run(&backend, &headers, proof_command())
                 .await
@@ -648,7 +979,7 @@ mod tests {
             actor: actor(),
             deny_code: Some("CUSTOMER_PORTAL_SESSION_REQUIRED"),
         };
-        let (backend, begins) = backend(denied, source(), PortalPurchaseMode::Enforced);
+        let (backend, begins) = new_backend(denied, source(), PortalPurchaseMode::Enforced);
         assert_eq!(
             run(
                 &backend,
@@ -668,9 +999,108 @@ mod tests {
     #[tokio::test]
     async fn pg_factory_refuses_an_unregistered_holding() {
         let factory = PgPortalBindingSources::new(BTreeMap::new());
-        assert_eq!(
-            factory.begin("acme").await.unwrap_err().code,
-            "CUSTOMER_PORTAL_BINDING_UNAVAILABLE"
+        let err = match factory.begin("acme").await {
+            Ok(_) => panic!("unregistered holding must fail"),
+            Err(e) => e,
+        };
+        assert_eq!(err.code, "CUSTOMER_PORTAL_BINDING_UNAVAILABLE");
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://127.0.0.1:1/erpx_test").unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    fn pg_actors() -> PgPortalBindingActors {
+        PgPortalBindingActors::new(
+            lazy_pool(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            "development".into(),
+            Arc::new(FixtureClock(1000)),
+        )
+    }
+
+    fn binding_request<'a>(
+        headers: &'a HeaderMap,
+        command: PortalBindingCommand,
+    ) -> PortalBindingRequest<'a> {
+        PortalBindingRequest {
+            host: "acme.example.test",
+            holding_slug: "acme",
+            headers,
+            command,
+        }
+    }
+
+    #[test]
+    fn external_actor_pins_company_and_assignment() {
+        let proof = PortalCustomerProof {
+            user_id: "customer-1".into(),
+            email: "customer@example.invalid".into(),
+            holding_id: Some("holding-1".into()),
+        };
+        let actor = external_actor(&proof, Some("company-1".into()), Some("binding-1"));
+        assert_eq!(actor.user_id, "customer-1");
+        assert_eq!(actor.holding_id, "holding-1");
+        assert_eq!(actor.company_id, "company-1");
+        assert_eq!(actor.assignment_id, "customer-portal:binding-1");
+        assert_eq!(actor.role, "external_customer");
+        let unscoped = external_actor(&proof, None, None);
+        assert_eq!(unscoped.company_id, "");
+        assert_eq!(unscoped.assignment_id, "");
+    }
+
+    #[test]
+    fn staff_actor_carries_the_resolved_assignment() {
+        let actor = staff_actor(
+            "staff-1".into(),
+            "staff@example.invalid".into(),
+            "holding-1".into(),
+            "company-1".into(),
+            "assignment-1".into(),
+            "sales_manager".into(),
         );
+        assert_eq!(actor.company_id, "company-1");
+        assert_eq!(actor.assignment_id, "assignment-1");
+        assert_eq!(actor.role, "sales_manager");
+    }
+
+    #[tokio::test]
+    async fn pg_actors_require_a_session_cookie_before_any_pool() {
+        let headers = HeaderMap::new();
+        let error = pg_actors()
+            .resolve(&binding_request(
+                &headers,
+                PortalBindingCommand::BindingScope {
+                    binding_id: "binding-1".into(),
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_PORTAL_SESSION_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+    }
+
+    #[tokio::test]
+    async fn pg_actors_refuse_an_unregistered_holding() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "cookie",
+            HeaderValue::from_static("erpx-account.session_token=token-1"),
+        );
+        let error = pg_actors()
+            .resolve(&binding_request(
+                &headers,
+                PortalBindingCommand::WithdrawProof {
+                    link_id: "link-1".into(),
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_PORTAL_BINDING_UNAVAILABLE");
     }
 }

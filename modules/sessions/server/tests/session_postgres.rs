@@ -116,6 +116,22 @@ async fn insert_invalid_row_never_reaches_store() {
     assert_eq!(error.code, "SESSION_INVALID");
 }
 
+#[tokio::test]
+async fn revoke_others_duplicate_ids_never_reach_store() {
+    let store = store();
+    let plan = RevokePlan {
+        id: "s-1".to_owned(),
+        user_id: "user-1".to_owned(),
+        version: 2,
+        revoked_at: NOW,
+    };
+    let error = store
+        .save_revoke_others(&[plan.clone(), plan])
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "SESSION_CHANGED");
+}
+
 #[test]
 fn schema_sql_is_public_and_owned() {
     assert!(SCHEMA_SQL.contains("CREATE TABLE IF NOT EXISTS sessions"));

@@ -7,13 +7,15 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_people_product_ui::port::{
     BenefitDependent, BenefitDetail, BenefitDetailElection, BenefitElection, BenefitEvent,
     BenefitPayrollInput, BenefitPlan, BenefitPurchase, BenefitWindow, BenefitWorkspace, Fut,
-    HttpPeoplePort, LeaveCancel, LeaveCommand, LeaveCreate, LeavePreviewRequest,
+    HttpPeoplePort, LeaveCancel, LeaveCommand, LeaveCreate, LeaveDay, LeaveDetail,
+    LeavePreview, LeavePreviewRequest,
     OvertimeCommand, OvertimeDetails, OvertimePreviewRequest, PayslipComponent, PayslipDetail,
     PayslipItem, PayslipPage, PeopleError, PeoplePort, Person, PersonPage, Run, RunPage,
     valid_local_time,
 };
 use erpx_people_product_ui::screens::{
-    OvertimeForm, benefit_action_label, benefit_purchase_allows, benefit_purchase_note,
+    LeaveForm, OvertimeForm, benefit_action_label, benefit_purchase_allows,
+    benefit_purchase_note,
     can_benefit_dependent, can_benefit_election, can_benefit_plan, can_benefit_window,
     can_decide_overtime, can_export, can_leave_decide, can_overtime, component_rows,
     dependent_actions, dependent_row, dependent_rows, election_actions, election_row,
@@ -21,7 +23,8 @@ use erpx_people_product_ui::screens::{
     election_statuses_of, employees_of, error_line, filter_elections, filter_overtime,
     filter_payslips, leave_decide_actions, money, net_text, overtime_row, overtime_rows,
     payment_text, payslip_period, payslip_row, payslip_rows, person_rows, plan_actions,
-    plan_leave_decide, plan_overtime_command, plan_overtime_create, plan_row, plan_rows,
+    plan_cancel, plan_leave, plan_leave_decide, plan_overtime_command,
+    plan_overtime_create, plan_row, plan_rows,
     retryable, run_range, run_rows, run_title, selected_benefit, selected_payslip,
     statutory_text, window_actions, window_row, window_rows,
 };
@@ -2988,5 +2991,586 @@ fn mock_benefits_workspace_detail_and_gates() {
         created_at: 1769900000000,
     });
     assert_eq!(with_payroll.payroll.expect("payroll").status, "released");
+}
+
+fn leave_form() -> LeaveForm {
+    LeaveForm {
+        leave_type_id: "type-1".to_owned(),
+        start_date: "2026-12-20".to_owned(),
+        end_date: "2026-12-22".to_owned(),
+        start_segment: "full".to_owned(),
+        end_segment: "full".to_owned(),
+        handover_note: "handoff done".to_owned(),
+    }
+}
+
+fn leave_preview() -> LeavePreview {
+    LeavePreview {
+        units: 3.0,
+        days: vec![
+            LeaveDay {
+                date: "2026-12-20".to_owned(),
+                segment: "full".to_owned(),
+                units: 1.0,
+                source: "workday".to_owned(),
+            },
+            LeaveDay {
+                date: "2026-12-21".to_owned(),
+                segment: "full".to_owned(),
+                units: 1.0,
+                source: "workday".to_owned(),
+            },
+            LeaveDay {
+                date: "2026-12-22".to_owned(),
+                segment: "full".to_owned(),
+                units: 1.0,
+                source: "workday".to_owned(),
+            },
+        ],
+        accounts: Vec::new(),
+        balance_before: Some(10.0),
+        balance_after: Some(7.0),
+        can_submit: true,
+        blockers: Vec::new(),
+        evidence_required: false,
+        evidence_due_stage: String::new(),
+        evidence_note: String::new(),
+        evidence: serde_json::json!({"required": false}),
+        policy_id: "polver-1".to_owned(),
+        policy_name: "Annual Policy".to_owned(),
+        policy_version: 4,
+        leave_type_id: "type-1".to_owned(),
+        leave_type_name: "Annual leave".to_owned(),
+        tracked: true,
+        approvers: Vec::new(),
+    }
+}
+
+fn leave_detail(state: &str, permitted: Vec<&str>) -> LeaveDetail {
+    LeaveDetail {
+        id: "leave-1".to_owned(),
+        number: "LV-1".to_owned(),
+        start_date: "2026-12-20".to_owned(),
+        end_date: Some("2026-12-22".to_owned()),
+        units: Some(3.0),
+        days: 3,
+        state: state.to_owned(),
+        cancellation_state: None,
+        decision_note: None,
+        version: 2,
+        permitted_actions: permitted.iter().map(|action| action.to_string()).collect(),
+    }
+}
+
+#[test]
+fn http_create_leave_forbidden_and_server_validation() {
+    for status in [401, 403] {
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+        ));
+        assert_eq!(
+            run(port.create_leave(&create_request(true), "cmd-key-1"))
+                .expect_err("forbidden create"),
+            PeopleError::Unauthorized
+        );
+    }
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"LEAVE_DATE_RANGE","message":"End date must be on or after the start date."}}"#,
+    ));
+    assert_eq!(
+        run(port.create_leave(&create_request(true), "cmd-key-1"))
+            .expect_err("server invalid create"),
+        PeopleError::Invalid("End date must be on or after the start date.".to_owned())
+    );
+    let port = http(Rec::new(
+        400,
+        r#"{"error":{"code":"BAD_REQUEST","message":"Leave type is unavailable."}}"#,
+    ));
+    assert_eq!(
+        run(port.create_leave(&create_request(true), "cmd-key-1"))
+            .expect_err("server bad create"),
+        PeopleError::Invalid("Leave type is unavailable.".to_owned())
+    );
+}
+
+#[test]
+fn http_create_leave_local_validation_stays_local() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let mut cases = Vec::new();
+    let mut req = create_request(true);
+    req.leave_type_id = " ".to_owned();
+    cases.push(req);
+    let mut req = create_request(true);
+    req.end_date = "2026-12-19".to_owned();
+    cases.push(req);
+    let mut req = create_request(true);
+    req.start_segment = "half".to_owned();
+    cases.push(req);
+    let mut req = create_request(true);
+    req.days = 0;
+    cases.push(req);
+    let mut req = create_request(true);
+    req.days = 366;
+    cases.push(req);
+    let mut req = create_request(true);
+    req.calculated_units = 0.0;
+    cases.push(req);
+    let mut req = create_request(true);
+    req.calculated_units = f64::NAN;
+    cases.push(req);
+    let mut req = create_request(true);
+    req.policy_version_id = " ".to_owned();
+    cases.push(req);
+    let mut req = create_request(true);
+    req.evidence = serde_json::json!([]);
+    cases.push(req);
+    let mut req = create_request(true);
+    req.handover_note = "x".repeat(2049);
+    cases.push(req);
+    for req in &cases {
+        let err = run(port.create_leave(req, "cmd-key-1")).expect_err("local invalid create");
+        assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_create_leave_result_unknown_lock_reuses_key() {
+    let form = leave_form();
+    let preview = leave_preview();
+    let draft = plan_leave(&None, &form, &preview, true).expect("create plan");
+    assert_eq!(draft.create, create_request(true));
+    assert!(erpx_people_product_ui::port::key_ok(&draft.key));
+    let rec = Rec::queued(vec![
+        Err("connection refused".to_owned()),
+        ok(r#"{"data":{"id":"leave-9","state":"pending_approval","version":1}}"#.to_owned()),
+    ]);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.create_leave(&draft.create, &draft.key)).expect_err("transport create"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    let held = plan_leave(&Some(draft.clone()), &form, &preview, true).expect("held create");
+    assert_eq!(held, draft);
+    let created = run(port.create_leave(&held.create, &held.key)).expect("retried create");
+    assert_eq!(created.id, "leave-9");
+    assert_eq!(created.state, "pending_approval");
+    assert_eq!(created.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some(draft.key.as_str()));
+    assert_eq!(header_on(&calls[1], "idempotency-key"), Some(draft.key.as_str()));
+    assert_eq!(calls[0].1, calls[1].1);
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"UNAVAILABLE","message":"Leave service unavailable."}}"#,
+    ));
+    assert_eq!(
+        run(port.create_leave(&draft.create, &draft.key)).expect_err("server create"),
+        PeopleError::Unavailable("Leave service unavailable.".to_owned())
+    );
+}
+
+#[test]
+fn leave_plan_gates_and_lock() {
+    let form = leave_form();
+    let preview = leave_preview();
+    let draft = plan_leave(&None, &form, &preview, true).expect("create plan");
+    assert_eq!(
+        plan_leave(&Some(draft.clone()), &form, &preview, true),
+        Some(draft.clone())
+    );
+    let mut stale = draft.clone();
+    stale.key = "bad key".to_owned();
+    let reminted = plan_leave(&Some(stale), &form, &preview, true).expect("reminted plan");
+    assert!(erpx_people_product_ui::port::key_ok(&reminted.key));
+    assert_ne!(reminted.key, "bad key");
+    let mut blocked = preview.clone();
+    blocked.can_submit = false;
+    assert_eq!(plan_leave(&None, &form, &blocked, true), None);
+    let mut evidence_first = preview.clone();
+    evidence_first.evidence_required = true;
+    evidence_first.evidence_due_stage = "before_submit".to_owned();
+    assert_eq!(plan_leave(&None, &form, &evidence_first, true), None);
+    assert!(plan_leave(&None, &form, &evidence_first, false).is_some());
+    let mut other_form = form.clone();
+    other_form.leave_type_id = "type-9".to_owned();
+    assert_eq!(plan_leave(&None, &other_form, &preview, true), None);
+    let mut empty_days = preview.clone();
+    empty_days.days = Vec::new();
+    assert_eq!(plan_leave(&None, &form, &empty_days, true), None);
+    let mut no_units = preview.clone();
+    no_units.units = 0.0;
+    assert_eq!(plan_leave(&None, &form, &no_units, true), None);
+    let mut no_policy = preview.clone();
+    no_policy.policy_id = " ".to_owned();
+    assert_eq!(plan_leave(&None, &form, &no_policy, true), None);
+    let mut bad_evidence = preview.clone();
+    bad_evidence.evidence = serde_json::json!([]);
+    assert_eq!(plan_leave(&None, &form, &bad_evidence, true), None);
+    let draft_only = plan_leave(&None, &form, &preview, false).expect("draft plan");
+    assert!(!draft_only.create.submit);
+    assert_ne!(draft_only.key, draft.key);
+}
+
+#[test]
+fn http_cancel_leave_forbidden_and_server_validation() {
+    let req = LeaveCancel {
+        id: "leave-1".to_owned(),
+        reason: "plans changed".to_owned(),
+        expected_version: 2,
+    };
+    for status in [401, 403] {
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+        ));
+        assert_eq!(
+            run(port.cancel_leave(&req, "cmd-key-9")).expect_err("forbidden cancel"),
+            PeopleError::Unauthorized
+        );
+    }
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"LEAVE_VERSION_CONFLICT","message":"Reload this request before cancelling."}}"#,
+    ));
+    assert_eq!(
+        run(port.cancel_leave(&req, "cmd-key-9")).expect_err("server invalid cancel"),
+        PeopleError::Invalid("Reload this request before cancelling.".to_owned())
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let missing = LeaveCancel {
+        id: String::new(),
+        ..req.clone()
+    };
+    assert_eq!(
+        run(port.cancel_leave(&missing, "cmd-key-9")).expect_err("empty cancel id"),
+        PeopleError::Invalid("leave id is required".to_owned())
+    );
+    let long_reason = LeaveCancel {
+        reason: "x".repeat(2049),
+        ..req
+    };
+    let err = run(port.cancel_leave(&long_reason, "cmd-key-9")).expect_err("long cancel reason");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn cancel_plan_gates_and_result_unknown_lock() {
+    let detail = leave_detail("approved", vec!["cancel"]);
+    let draft = plan_cancel(&None, &detail, "leave-1", " plans changed ").expect("cancel plan");
+    assert_eq!(draft.req.id, "leave-1");
+    assert_eq!(draft.req.reason, "plans changed");
+    assert_eq!(draft.req.expected_version, 2);
+    assert!(erpx_people_product_ui::port::key_ok(&draft.key));
+    assert_eq!(
+        plan_cancel(&Some(draft.clone()), &detail, "leave-1", "plans changed"),
+        Some(draft.clone())
+    );
+    assert_eq!(plan_cancel(&None, &detail, "leave-1", "  "), None);
+    assert_eq!(plan_cancel(&None, &detail, "leave-2", "plans changed"), None);
+    assert_eq!(
+        plan_cancel(&None, &detail, "leave-1", &"x".repeat(2049)),
+        None
+    );
+    let unpermitted = leave_detail("pending_approval", vec!["approve"]);
+    assert_eq!(
+        plan_cancel(&None, &unpermitted, "leave-1", "plans changed"),
+        None
+    );
+    let mut stale = detail.clone();
+    stale.version = 0;
+    assert_eq!(plan_cancel(&None, &stale, "leave-1", "plans changed"), None);
+    let rec = Rec::queued(vec![
+        Err("connection refused".to_owned()),
+        ok(r#"{"data":{"id":"leave-1","state":"cancelled","version":3,"cancellationState":"approved"}}"#.to_owned()),
+    ]);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.cancel_leave(&draft.req, &draft.key)).expect_err("transport cancel"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    let held =
+        plan_cancel(&Some(draft.clone()), &detail, "leave-1", "plans changed").expect("held cancel");
+    assert_eq!(held, draft);
+    let cancelled = run(port.cancel_leave(&held.req, &held.key)).expect("retried cancel");
+    assert_eq!(cancelled.state, "cancelled");
+    assert_eq!(cancelled.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some(draft.key.as_str()));
+    assert_eq!(header_on(&calls[1], "idempotency-key"), Some(draft.key.as_str()));
+}
+
+#[test]
+fn http_decide_leave_server_validation_and_local() {
+    let req = LeaveCommand {
+        id: "leave-1".to_owned(),
+        action: "approve".to_owned(),
+        expected_version: 2,
+        note: String::new(),
+    };
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.decide_leave(&req, "cmd-key-9")).expect_err("unauthenticated decision"),
+        PeopleError::Unauthorized
+    );
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"LEAVE_VERSION_CONFLICT","message":"Reload this request before acting."}}"#,
+    ));
+    assert_eq!(
+        run(port.decide_leave(&req, "cmd-key-9")).expect_err("server invalid decision"),
+        PeopleError::Invalid("Reload this request before acting.".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"UNAVAILABLE","message":"Leave service unavailable."}}"#,
+    ));
+    assert_eq!(
+        run(port.decide_leave(&req, "cmd-key-9")).expect_err("server decision"),
+        PeopleError::Unavailable("Leave service unavailable.".to_owned())
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let missing = LeaveCommand {
+        id: String::new(),
+        ..req.clone()
+    };
+    assert_eq!(
+        run(port.decide_leave(&missing, "cmd-key-9")).expect_err("empty decision id"),
+        PeopleError::Invalid("leave id is required".to_owned())
+    );
+    let long_note = LeaveCommand {
+        note: "x".repeat(2049),
+        ..req
+    };
+    let err = run(port.decide_leave(&long_note, "cmd-key-9")).expect_err("long decision note");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn leave_decide_plan_changed_input_remints_key() {
+    let detail = leave_detail("pending_approval", vec!["approve", "reject"]);
+    let draft =
+        plan_leave_decide(&None, &detail, "leave-1", "approve", "Go").expect("approve plan");
+    let changed_note =
+        plan_leave_decide(&Some(draft.clone()), &detail, "leave-1", "approve", "Go again")
+            .expect("changed note plan");
+    assert_eq!(changed_note.req.note, "Go again");
+    assert_ne!(changed_note.key, draft.key);
+    assert!(erpx_people_product_ui::port::key_ok(&changed_note.key));
+    let changed_action =
+        plan_leave_decide(&Some(draft.clone()), &detail, "leave-1", "reject", "Go")
+            .expect("changed action plan");
+    assert_eq!(changed_action.req.action, "reject");
+    assert_ne!(changed_action.key, draft.key);
+}
+
+#[test]
+fn http_create_overtime_forbidden_unknown_and_validation() {
+    for status in [401, 403] {
+        let port = http_ot(Rec::new(
+            status,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+        ));
+        assert_eq!(
+            run(port.create_overtime(&overtime_details(), "cmd-key-1"))
+                .expect_err("forbidden overtime create"),
+            PeopleError::Unauthorized
+        );
+    }
+    let port = http_ot(Rec::new(
+        422,
+        r#"{"error":{"code":"OVERTIME_OVERLAP","message":"This overtime overlaps an existing request."}}"#,
+    ));
+    assert_eq!(
+        run(port.create_overtime(&overtime_details(), "cmd-key-1"))
+            .expect_err("server invalid overtime create"),
+        PeopleError::Invalid("This overtime overlaps an existing request.".to_owned())
+    );
+    let port = http_ot(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.create_overtime(&overtime_details(), "cmd-key-1"))
+            .expect_err("transport overtime create"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    let port = http_ot(Rec::new(
+        503,
+        r#"{"error":{"code":"UNAVAILABLE","message":"Overtime service unavailable."}}"#,
+    ));
+    assert_eq!(
+        run(port.create_overtime(&overtime_details(), "cmd-key-1"))
+            .expect_err("server overtime create"),
+        PeopleError::Unavailable("Overtime service unavailable.".to_owned())
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http_ot(rec.clone());
+    let mut cases = Vec::new();
+    let mut bad = overtime_details();
+    bad.mode = "later".to_owned();
+    cases.push(bad);
+    let mut bad = overtime_details();
+    bad.start_local = "2026-11-28 08:00".to_owned();
+    cases.push(bad);
+    let mut bad = overtime_details();
+    bad.end_local = bad.start_local.clone();
+    cases.push(bad);
+    let mut bad = overtime_details();
+    bad.timezone = " ".to_owned();
+    cases.push(bad);
+    let mut bad = overtime_details();
+    bad.reason = "ab".to_owned();
+    cases.push(bad);
+    let mut bad = overtime_details();
+    bad.break_minutes = 1440;
+    cases.push(bad);
+    for details in &cases {
+        let err = run(port.create_overtime(details, "cmd-key-1"))
+            .expect_err("local invalid overtime create");
+        assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn overtime_create_plan_changed_details_remints_key() {
+    let details = overtime_details();
+    let preview = erpx_people_product_ui::port::OvertimePreview {
+        details: details.clone(),
+        starts_at: 1796457600000,
+        ends_at: 1796464800000,
+        minutes: 90,
+        hours: 1.5,
+        blockers: Vec::new(),
+        can_submit: true,
+        reviewers: Vec::new(),
+    };
+    let draft = plan_overtime_create(&None, &details, &preview).expect("create plan");
+    let mut shifted = details.clone();
+    shifted.reason = "Other work".to_owned();
+    let mut shifted_preview = preview.clone();
+    shifted_preview.details = shifted.clone();
+    let changed =
+        plan_overtime_create(&Some(draft.clone()), &shifted, &shifted_preview)
+            .expect("changed create plan");
+    assert_eq!(changed.details, shifted);
+    assert_ne!(changed.key, draft.key);
+    assert!(erpx_people_product_ui::port::key_ok(&changed.key));
+}
+
+#[test]
+fn http_command_overtime_server_validation_and_local() {
+    let req = OvertimeCommand {
+        id: "ot-1".to_owned(),
+        action: "submit".to_owned(),
+        expected_version: 1,
+        note: String::new(),
+        override_decision: false,
+        details: None,
+    };
+    let port = http_ot(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.command_overtime(&req, "cmd-key-9")).expect_err("unauthenticated command"),
+        PeopleError::Unauthorized
+    );
+    let port = http_ot(Rec::new(
+        422,
+        r#"{"error":{"code":"OVERTIME_VERSION_CONFLICT","message":"Reload this request before acting."}}"#,
+    ));
+    assert_eq!(
+        run(port.command_overtime(&req, "cmd-key-9")).expect_err("server invalid command"),
+        PeopleError::Invalid("Reload this request before acting.".to_owned())
+    );
+    let port = http_ot(Rec::new(
+        503,
+        r#"{"error":{"code":"UNAVAILABLE","message":"Overtime service unavailable."}}"#,
+    ));
+    assert_eq!(
+        run(port.command_overtime(&req, "cmd-key-9")).expect_err("server command"),
+        PeopleError::Unavailable("Overtime service unavailable.".to_owned())
+    );
+    let port = http_ot(Rec::new(
+        200,
+        r#"{"data":{"id":"ot-9","state":"pending_authorization","version":2}}"#,
+    ));
+    let err = run(port.command_overtime(&req, "cmd-key-9")).expect_err("mismatched command");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let rec = Rec::new(200, "{}");
+    let port = http_ot(rec.clone());
+    let missing = OvertimeCommand {
+        id: String::new(),
+        ..req.clone()
+    };
+    assert_eq!(
+        run(port.command_overtime(&missing, "cmd-key-9")).expect_err("empty command id"),
+        PeopleError::Invalid("overtime id is required".to_owned())
+    );
+    let stale = OvertimeCommand {
+        expected_version: 0,
+        ..req.clone()
+    };
+    let err = run(port.command_overtime(&stale, "cmd-key-9")).expect_err("stale command");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    let long_note = OvertimeCommand {
+        note: "x".repeat(2049),
+        ..req.clone()
+    };
+    let err = run(port.command_overtime(&long_note, "cmd-key-9")).expect_err("long command note");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    let mut bad_details = overtime_details();
+    bad_details.reason = "ab".to_owned();
+    let bad_saved = OvertimeCommand {
+        details: Some(bad_details),
+        ..req
+    };
+    let err = run(port.command_overtime(&bad_saved, "cmd-key-9")).expect_err("bad command details");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn overtime_command_plan_lock_and_changed_input() {
+    let item = erpx_people_product_ui::port::OvertimeItem {
+        id: "ot-1".to_owned(),
+        state: "draft".to_owned(),
+        minutes: 90,
+        version: 2,
+        details: overtime_details(),
+        decision_note: String::new(),
+        permitted_actions: vec!["submit".to_owned()],
+        can_decide: false,
+        can_override: false,
+    };
+    let draft = plan_overtime_command(&None, &item, "submit", "Go", false).expect("command plan");
+    assert_eq!(
+        plan_overtime_command(&Some(draft.clone()), &item, "submit", "Go", false),
+        Some(draft.clone())
+    );
+    let changed =
+        plan_overtime_command(&Some(draft.clone()), &item, "submit", "Go again", false)
+            .expect("changed command plan");
+    assert_eq!(changed.req.note, "Go again");
+    assert_ne!(changed.key, draft.key);
+    assert!(erpx_people_product_ui::port::key_ok(&changed.key));
+    assert_eq!(
+        plan_overtime_command(&None, &item, "submit", &"x".repeat(2049), false),
+        None
+    );
+    let mut stale_item = item.clone();
+    stale_item.version = 0;
+    assert_eq!(plan_overtime_command(&None, &stale_item, "submit", "", false), None);
 }
 

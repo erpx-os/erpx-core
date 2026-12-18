@@ -566,6 +566,7 @@ pub struct DimensionValueOption {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FinancialPrerequisites {
     pub available: bool,
+    pub context_key: Option<String>,
     pub unavailable_reason: Option<String>,
     pub can_create_chart: bool,
     pub can_create_account: bool,
@@ -580,6 +581,7 @@ pub struct FinancialPrerequisites {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FinancialPage {
     pub available: bool,
+    pub context_key: Option<String>,
     pub unavailable_reason: Option<String>,
     pub can_create: bool,
     pub can_read_physical_register: bool,
@@ -595,11 +597,213 @@ pub struct FinancialPage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FinancialDetailView {
     pub detail: FinancialDetail,
+    pub context_key: Option<String>,
     pub disposals: Vec<FinancialDisposal>,
     pub events: Vec<FinancialEvent>,
     pub depreciations: Vec<FinancialDepreciation>,
     pub physical_links: Vec<FinancialLink>,
+    pub accounts: Vec<AccountOption>,
+    pub periods: Vec<PeriodOption>,
+    pub dimensions: Vec<DimensionOption>,
+    pub dimension_values: Vec<DimensionValueOption>,
     pub prerequisites: FinancialPrerequisites,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialCreateRequest {
+    pub asset_number: String,
+    pub name: String,
+    pub account_id: String,
+    pub depreciation_account_id: Option<String>,
+    pub depreciation_expense_account_id: Option<String>,
+    pub currency: String,
+    pub cost: String,
+    pub residual: String,
+    pub useful_life_months: i64,
+    pub in_service_date: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialEditRequest {
+    pub asset_number: String,
+    pub name: String,
+    pub account_id: String,
+    pub depreciation_account_id: Option<String>,
+    pub depreciation_expense_account_id: Option<String>,
+    pub currency: String,
+    pub cost: String,
+    pub residual: String,
+    pub useful_life_months: i64,
+    pub in_service_date: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialDecisionRequest {
+    pub expected_version: i64,
+    pub reason: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialRecognizeRequest {
+    pub expected_version: i64,
+    pub period_id: String,
+    pub entry_date: String,
+    pub offset_account_id: String,
+    pub evidence_ref: String,
+    pub dimensions: std::collections::BTreeMap<String, String>,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialDisposalRequest {
+    pub expected_version: i64,
+    pub period_id: String,
+    pub entry_date: String,
+    pub proceeds: String,
+    pub proceeds_account_id: Option<String>,
+    pub gain_account_id: String,
+    pub loss_account_id: String,
+    pub evidence_ref: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialDecideRequest {
+    pub asset_id: String,
+    pub asset_version: i64,
+    pub expected_version: i64,
+    pub reason: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialChartRequest {
+    pub context_key: String,
+    pub name: String,
+    pub base_currency: String,
+    pub accounting_basis: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialAccountRequest {
+    pub context_key: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: Option<String>,
+    pub control_kind: String,
+    pub is_control: bool,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialPeriodRequest {
+    pub context_key: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialRateRequest {
+    pub context_key: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub note: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialAssetOutcome {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub cost: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialCancelOutcome {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialRecognizeOutcome {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub journal_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialPrepareOutcome {
+    pub id: String,
+    pub asset_id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialDecideOutcome {
+    pub id: String,
+    pub asset_id: String,
+    pub status: String,
+    pub version: i64,
+    pub journal_id: Option<String>,
+    pub asset_version: i64,
+    pub secondary_journal_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialChartOutcome {
+    pub id: String,
+    pub name: String,
+    pub base_currency: String,
+    pub accounting_basis: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialAccountOutcome {
+    pub id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+    pub is_control: bool,
+    pub control_kind: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialPeriodOutcome {
+    pub id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub state: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialRateOutcome {
+    pub id: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub confirmed_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -936,6 +1140,122 @@ pub trait AssetsPort: Send + Sync {
             ))
         })
     }
+
+    fn create_financial<'a>(
+        &'a self,
+        _request: &'a FinancialCreateRequest,
+    ) -> Fut<'a, FinancialAssetOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Preparing financial assets is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn edit_financial<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a FinancialEditRequest,
+    ) -> Fut<'a, FinancialAssetOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Editing financial assets is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn cancel_financial<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a FinancialDecisionRequest,
+    ) -> Fut<'a, FinancialCancelOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Cancelling financial assets is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn recognize_financial<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a FinancialRecognizeRequest,
+    ) -> Fut<'a, FinancialRecognizeOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Recognising financial assets is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn prepare_financial_disposal<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a FinancialDisposalRequest,
+    ) -> Fut<'a, FinancialPrepareOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Preparing disposals is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn decide_financial_disposal<'a>(
+        &'a self,
+        _id: &'a str,
+        _post: bool,
+        _request: &'a FinancialDecideRequest,
+    ) -> Fut<'a, FinancialDecideOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Deciding disposals is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn create_financial_chart<'a>(
+        &'a self,
+        _request: &'a FinancialChartRequest,
+    ) -> Fut<'a, FinancialChartOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Creating charts is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn create_financial_account<'a>(
+        &'a self,
+        _request: &'a FinancialAccountRequest,
+    ) -> Fut<'a, FinancialAccountOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Creating accounts is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn create_financial_period<'a>(
+        &'a self,
+        _request: &'a FinancialPeriodRequest,
+    ) -> Fut<'a, FinancialPeriodOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Creating periods is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn confirm_financial_rate<'a>(
+        &'a self,
+        _request: &'a FinancialRateRequest,
+    ) -> Fut<'a, FinancialRateOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Confirming rates is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 9] = [
@@ -1079,6 +1399,845 @@ impl<T: Transport> HttpAssetsPort<T> {
             return Ok(reply);
         }
         Err(command_error(reply.status, &reply.body))
+    }
+
+    fn financial_post(
+        &self,
+        suffix: &str,
+        idempotency_key: &str,
+        body: &str,
+    ) -> Result<TransportResponse, AssetsError> {
+        if self.slug.is_empty() {
+            return Err(AssetsError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), idempotency_key.to_owned()));
+        if !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("origin"))
+            && let Some(origin) = self.origin_header()
+        {
+            headers.push(("origin".to_owned(), origin));
+        }
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, body)
+            .map_err(|message| AssetsError::Unavailable(message))?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(command_error(reply.status, &reply.body))
+    }
+
+    fn origin_header(&self) -> Option<String> {
+        self.headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("host"))
+            .map(|(_, value)| value.trim())
+            .filter(|value| {
+                !value.is_empty()
+                    && !value
+                        .bytes()
+                        .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@') || byte <= b' ')
+            })
+            .map(|value| format!("https://{value}"))
+    }
+
+    fn fin_company_ok(&self, data: &Value) -> bool {
+        match req_text(data, "companyId", "financial command") {
+            Ok(company) if !company.is_empty() => match &self.context {
+                Some(context) => company == context.company(),
+                None => true,
+            },
+            _ => false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fin_asset_fields(
+        asset_number: &str,
+        name: &str,
+        account_id: &str,
+        depreciation_account_id: &Option<String>,
+        depreciation_expense_account_id: &Option<String>,
+        currency: &str,
+        cost: &str,
+        residual: &str,
+        useful_life_months: i64,
+        in_service_date: &str,
+    ) -> Result<String, AssetsError> {
+        let asset_number = asset_number.trim();
+        if !(1..=64).contains(&asset_number.chars().count()) {
+            return Err(AssetsError::Invalid(
+                "Enter an asset number between 1 and 64 characters.".into(),
+            ));
+        }
+        let name = name.trim();
+        if !(1..=200).contains(&name.chars().count()) {
+            return Err(AssetsError::Invalid(
+                "Enter a name between 1 and 200 characters.".into(),
+            ));
+        }
+        if account_id.trim().is_empty() {
+            return Err(AssetsError::Invalid("Choose an account.".into()));
+        }
+        let opt_id = |value: &Option<String>| -> Result<Option<String>, AssetsError> {
+            match value {
+                None => Ok(None),
+                Some(id) if id.trim().is_empty() => {
+                    Err(AssetsError::Invalid("Choose a valid account.".into()))
+                }
+                Some(id) => Ok(Some(id.trim().to_owned())),
+            }
+        };
+        let depreciation = opt_id(depreciation_account_id)?;
+        let depreciation_expense = opt_id(depreciation_expense_account_id)?;
+        let currency = currency.trim();
+        if currency.chars().count() != 3 {
+            return Err(AssetsError::Invalid(
+                "Enter a three-letter currency code.".into(),
+            ));
+        }
+        let cost = cost.trim();
+        let residual = residual.trim();
+        if !valid_money(cost) || !valid_money(residual) {
+            return Err(AssetsError::Invalid(
+                "Enter decimal money amounts.".into(),
+            ));
+        }
+        if !(1..=1200).contains(&useful_life_months) {
+            return Err(AssetsError::Invalid(
+                "Enter a useful life between 1 and 1200 months.".into(),
+            ));
+        }
+        let in_service_date = in_service_date.trim();
+        if !valid_date(in_service_date) {
+            return Err(AssetsError::Invalid(
+                "Enter a valid in-service date.".into(),
+            ));
+        }
+        let mut body = format!(
+            "\"assetNumber\":{},\"name\":{},\"accountId\":{}",
+            quoted(asset_number),
+            quoted(name),
+            quoted(account_id.trim()),
+        );
+        if let Some(id) = depreciation {
+            body.push_str(&format!(",\"depreciationAccountId\":{}", quoted(&id)));
+        }
+        if let Some(id) = depreciation_expense {
+            body.push_str(&format!(
+                ",\"depreciationExpenseAccountId\":{}",
+                quoted(&id)
+            ));
+        }
+        body.push_str(&format!(
+            ",\"currency\":{},\"cost\":{},\"residual\":{},\"usefulLifeMonths\":{},\"inServiceDate\":{}",
+            quoted(&currency.to_uppercase()),
+            quoted(cost),
+            quoted(residual),
+            useful_life_months,
+            quoted(in_service_date),
+        ));
+        Ok(body)
+    }
+
+    fn fin_asset_outcome(
+        data: &Value,
+        want_id: &str,
+        want_version: i64,
+        want_cost: &str,
+    ) -> Result<FinancialAssetOutcome, AssetsError> {
+        let outcome = FinancialAssetOutcome {
+            id: req_text(data, "id", "financial asset command")?,
+            status: req_text(data, "status", "financial asset command")?,
+            version: req_minor(data, "version", "financial asset command")?,
+            cost: req_text(data, "cost", "financial asset command")?,
+        };
+        let cost_ok = decimal_minor_exact(want_cost.trim())
+            .zip(decimal_minor_exact(&outcome.cost))
+            .is_some_and(|(want, got)| want == got);
+        if outcome.id != want_id || outcome.status != "draft" || outcome.version != want_version || !cost_ok {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        Ok(outcome)
+    }
+
+    fn fin_reason_ok(reason: &str) -> Result<String, AssetsError> {
+        let reason = reason.trim();
+        if !(3..=2000).contains(&reason.chars().count()) {
+            return Err(AssetsError::Invalid(
+                "Enter a reason between 3 and 2000 characters.".into(),
+            ));
+        }
+        Ok(reason.to_owned())
+    }
+
+    fn fin_key_ok(key: &str) -> Result<(), AssetsError> {
+        if !valid_command_key(key) {
+            return Err(AssetsError::Invalid(
+                "Use a valid command key for this action.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn fin_version_ok(expected_version: i64) -> Result<(), AssetsError> {
+        if expected_version < 1 {
+            return Err(AssetsError::Invalid(
+                "Refresh to load the current asset version.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn create_financial_post(
+        &self,
+        request: &FinancialCreateRequest,
+    ) -> Result<FinancialAssetOutcome, AssetsError> {
+        Self::fin_key_ok(&request.idempotency_key)?;
+        let fields = Self::fin_asset_fields(
+            &request.asset_number,
+            &request.name,
+            &request.account_id,
+            &request.depreciation_account_id,
+            &request.depreciation_expense_account_id,
+            &request.currency,
+            &request.cost,
+            &request.residual,
+            request.useful_life_months,
+            &request.in_service_date,
+        )?;
+        let body = format!("{{{fields}}}");
+        let reply = self.financial_post(
+            "/assets/financial-assets",
+            &request.idempotency_key,
+            &body,
+        )?;
+        let data = data_of(&reply.body)?;
+        let want_id = format!("asset-{}", request.idempotency_key);
+        Self::fin_asset_outcome(&data, &want_id, 1, &request.cost)
+    }
+
+    fn edit_financial_post(
+        &self,
+        id: &str,
+        request: &FinancialEditRequest,
+    ) -> Result<FinancialAssetOutcome, AssetsError> {
+        if id.is_empty() {
+            return Err(AssetsError::Invalid("financial asset id is required".into()));
+        }
+        Self::fin_version_ok(request.expected_version)?;
+        let reason = Self::fin_reason_ok(&request.reason)?;
+        Self::fin_key_ok(&request.idempotency_key)?;
+        let fields = Self::fin_asset_fields(
+            &request.asset_number,
+            &request.name,
+            &request.account_id,
+            &request.depreciation_account_id,
+            &request.depreciation_expense_account_id,
+            &request.currency,
+            &request.cost,
+            &request.residual,
+            request.useful_life_months,
+            &request.in_service_date,
+        )?;
+        let body = format!(
+            "{{{fields},\"expectedVersion\":{},\"reason\":{}}}",
+            request.expected_version,
+            quoted(&reason),
+        );
+        let suffix = format!("/assets/financial-assets/{}/edit", escape(id));
+        let reply = self.financial_post(&suffix, &request.idempotency_key, &body)?;
+        let data = data_of(&reply.body)?;
+        let next = request
+            .expected_version
+            .checked_add(1)
+            .ok_or_else(|| AssetsError::Unavailable("financial asset command receipt mismatch".into()))?;
+        Self::fin_asset_outcome(&data, id, next, &request.cost)
+    }
+
+    fn cancel_financial_post(
+        &self,
+        id: &str,
+        request: &FinancialDecisionRequest,
+    ) -> Result<FinancialCancelOutcome, AssetsError> {
+        if id.is_empty() {
+            return Err(AssetsError::Invalid("financial asset id is required".into()));
+        }
+        Self::fin_version_ok(request.expected_version)?;
+        let reason = Self::fin_reason_ok(&request.reason)?;
+        Self::fin_key_ok(&request.idempotency_key)?;
+        let body = format!(
+            "{{\"expectedVersion\":{},\"reason\":{}}}",
+            request.expected_version,
+            quoted(&reason),
+        );
+        let suffix = format!("/assets/financial-assets/{}/cancel", escape(id));
+        let reply = self.financial_post(&suffix, &request.idempotency_key, &body)?;
+        let data = data_of(&reply.body)?;
+        let outcome = FinancialCancelOutcome {
+            id: req_text(&data, "id", "financial asset command")?,
+            status: req_text(&data, "status", "financial asset command")?,
+            version: req_minor(&data, "version", "financial asset command")?,
+            cancelled: data
+                .get("cancelled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| malformed("financial asset command"))?,
+        };
+        let next = request
+            .expected_version
+            .checked_add(1)
+            .ok_or_else(|| AssetsError::Unavailable("financial asset command receipt mismatch".into()))?;
+        if outcome.id != id || outcome.status != "retired" || outcome.version != next || !outcome.cancelled {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        Ok(outcome)
+    }
+
+    fn recognize_financial_post(
+        &self,
+        id: &str,
+        request: &FinancialRecognizeRequest,
+    ) -> Result<FinancialRecognizeOutcome, AssetsError> {
+        if id.is_empty() {
+            return Err(AssetsError::Invalid("financial asset id is required".into()));
+        }
+        Self::fin_version_ok(request.expected_version)?;
+        if request.period_id.trim().is_empty() {
+            return Err(AssetsError::Invalid("Choose an open period.".into()));
+        }
+        let entry_date = request.entry_date.trim();
+        if !valid_date(entry_date) {
+            return Err(AssetsError::Invalid("Enter a valid entry date.".into()));
+        }
+        if request.offset_account_id.trim().is_empty() {
+            return Err(AssetsError::Invalid("Choose an offset account.".into()));
+        }
+        let evidence = Self::fin_reason_ok(&request.evidence_ref)?;
+        for (key, value) in &request.dimensions {
+            if key.chars().count() > 80 || value.chars().count() > 160 {
+                return Err(AssetsError::Invalid(
+                    "Dimension values are too long.".into(),
+                ));
+            }
+        }
+        Self::fin_key_ok(&request.idempotency_key)?;
+        let mut body = serde_json::json!({
+            "expectedVersion": request.expected_version,
+            "periodId": request.period_id.trim(),
+            "entryDate": entry_date,
+            "offsetAccountId": request.offset_account_id.trim(),
+            "evidenceRef": evidence,
+        });
+        if !request.dimensions.is_empty() {
+            body["dimensions"] = serde_json::to_value(&request.dimensions)
+                .map_err(|_| AssetsError::Invalid("Dimension values are invalid.".into()))?;
+        }
+        let body = body.to_string();
+        let suffix = format!("/assets/financial-assets/{}/recognize", escape(id));
+        let reply = self.financial_post(&suffix, &request.idempotency_key, &body)?;
+        let data = data_of(&reply.body)?;
+        let outcome = FinancialRecognizeOutcome {
+            id: req_text(&data, "id", "financial asset command")?,
+            status: req_text(&data, "status", "financial asset command")?,
+            version: req_minor(&data, "version", "financial asset command")?,
+            journal_id: req_text(&data, "journalId", "financial asset command")?,
+        };
+        let next = request
+            .expected_version
+            .checked_add(1)
+            .ok_or_else(|| AssetsError::Unavailable("financial asset command receipt mismatch".into()))?;
+        if outcome.id != id
+            || outcome.status != "in_service"
+            || outcome.version != next
+            || outcome.journal_id.is_empty()
+        {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        Ok(outcome)
+    }
+
+    fn prepare_financial_disposal_post(
+        &self,
+        id: &str,
+        request: &FinancialDisposalRequest,
+    ) -> Result<FinancialPrepareOutcome, AssetsError> {
+        if id.is_empty() {
+            return Err(AssetsError::Invalid("financial asset id is required".into()));
+        }
+        Self::fin_version_ok(request.expected_version)?;
+        if request.period_id.trim().is_empty() {
+            return Err(AssetsError::Invalid("Choose an open period.".into()));
+        }
+        let entry_date = request.entry_date.trim();
+        if !valid_date(entry_date) {
+            return Err(AssetsError::Invalid("Enter a valid entry date.".into()));
+        }
+        let proceeds = request.proceeds.trim();
+        if !valid_money(proceeds) {
+            return Err(AssetsError::Invalid("Enter decimal money amounts.".into()));
+        }
+        let proceeds_minor = decimal_minor_exact(proceeds).ok_or_else(|| {
+            AssetsError::Invalid("Enter proceeds with at most two decimal places.".into())
+        })?;
+        if proceeds_minor < 0 {
+            return Err(AssetsError::Invalid(
+                "Enter disposal proceeds of zero or more.".into(),
+            ));
+        }
+        let proceeds_account = match &request.proceeds_account_id {
+            None => None,
+            Some(value) if value.trim().is_empty() => {
+                return Err(AssetsError::Invalid("Choose a valid account.".into()));
+            }
+            Some(value) => Some(value.trim().to_owned()),
+        };
+        if proceeds_minor > 0 && proceeds_account.is_none() {
+            return Err(AssetsError::Invalid(
+                "Choose a proceeds account for positive proceeds.".into(),
+            ));
+        }
+        if request.gain_account_id.trim().is_empty() {
+            return Err(AssetsError::Invalid("Choose a gain account.".into()));
+        }
+        if request.loss_account_id.trim().is_empty() {
+            return Err(AssetsError::Invalid("Choose a loss account.".into()));
+        }
+        let evidence = Self::fin_reason_ok(&request.evidence_ref)?;
+        Self::fin_key_ok(&request.idempotency_key)?;
+        let mut body = serde_json::json!({
+            "expectedVersion": request.expected_version,
+            "periodId": request.period_id.trim(),
+            "entryDate": entry_date,
+            "proceeds": proceeds,
+            "gainAccountId": request.gain_account_id.trim(),
+            "lossAccountId": request.loss_account_id.trim(),
+            "evidenceRef": evidence,
+        });
+        if let Some(account) = proceeds_account {
+            body["proceedsAccountId"] = serde_json::Value::String(account);
+        }
+        let body = body.to_string();
+        let suffix = format!("/assets/financial-assets/{}/disposals", escape(id));
+        let reply = self.financial_post(&suffix, &request.idempotency_key, &body)?;
+        let data = data_of(&reply.body)?;
+        let outcome = FinancialPrepareOutcome {
+            id: req_text(&data, "id", "financial asset command")?,
+            asset_id: req_text(&data, "assetId", "financial asset command")?,
+            status: req_text(&data, "status", "financial asset command")?,
+            version: req_minor(&data, "version", "financial asset command")?,
+        };
+        let want_id = format!("asset-disposal-{}", request.idempotency_key);
+        if outcome.id != want_id
+            || outcome.asset_id != id
+            || outcome.status != "draft"
+            || outcome.version != 1
+        {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        Ok(outcome)
+    }
+
+    fn decide_financial_disposal_post(
+        &self,
+        id: &str,
+        post: bool,
+        request: &FinancialDecideRequest,
+    ) -> Result<FinancialDecideOutcome, AssetsError> {
+        if id.is_empty() {
+            return Err(AssetsError::Invalid("disposal id is required".into()));
+        }
+        if request.asset_id.trim().is_empty() || request.asset_version < 1 {
+            return Err(AssetsError::Invalid(
+                "Refresh to load the current disposal.".into(),
+            ));
+        }
+        Self::fin_version_ok(request.expected_version)?;
+        let reason = Self::fin_reason_ok(&request.reason)?;
+        Self::fin_key_ok(&request.idempotency_key)?;
+        let body = format!(
+            "{{\"expectedVersion\":{},\"reason\":{}}}",
+            request.expected_version,
+            quoted(&reason),
+        );
+        let verb = if post { "post" } else { "cancel" };
+        let suffix = format!(
+            "/assets/financial-assets/disposals/{}/{verb}",
+            escape(id)
+        );
+        let reply = self.financial_post(&suffix, &request.idempotency_key, &body)?;
+        let data = data_of(&reply.body)?;
+        let journal_id = match (post, data.get("journalId")) {
+            (true, Some(Value::String(value))) => {
+                if value.is_empty() {
+                    return Err(malformed("financial asset command"));
+                }
+                Some(value.clone())
+            }
+            (false, Some(Value::Null)) => None,
+            _ => return Err(malformed("financial asset command")),
+        };
+        let secondary_raw = data
+            .get("secondaryJournalIds")
+            .and_then(Value::as_array)
+            .ok_or_else(|| malformed("financial asset command"))?;
+        let mut secondary = Vec::with_capacity(secondary_raw.len());
+        for item in secondary_raw {
+            match item.as_str() {
+                Some(value) if !value.is_empty() => secondary.push(value.to_owned()),
+                _ => return Err(malformed("financial asset command")),
+            }
+        }
+        let outcome = FinancialDecideOutcome {
+            id: req_text(&data, "id", "financial asset command")?,
+            asset_id: req_text(&data, "assetId", "financial asset command")?,
+            status: req_text(&data, "status", "financial asset command")?,
+            version: req_minor(&data, "version", "financial asset command")?,
+            journal_id,
+            asset_version: req_minor(&data, "assetVersion", "financial asset command")?,
+            secondary_journal_ids: secondary,
+        };
+        let next = request
+            .expected_version
+            .checked_add(1)
+            .ok_or_else(|| AssetsError::Unavailable("financial asset command receipt mismatch".into()))?;
+        let want_asset_version = request
+            .asset_version
+            .checked_add(i64::from(post))
+            .ok_or_else(|| AssetsError::Unavailable("financial asset command receipt mismatch".into()))?;
+        let want_status = if post { "posted" } else { "cancelled" };
+        if outcome.id != id
+            || outcome.asset_id != request.asset_id.trim()
+            || outcome.status != want_status
+            || outcome.version != next
+            || outcome.asset_version != want_asset_version
+        {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        Ok(outcome)
+    }
+
+    fn fin_setup_context_ok(context_key: &str) -> Result<(), AssetsError> {
+        if !valid_context_key(context_key.trim()) {
+            return Err(AssetsError::Invalid(
+                "Review current posting references, then try again.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn create_financial_chart_post(
+        &self,
+        request: &FinancialChartRequest,
+    ) -> Result<FinancialChartOutcome, AssetsError> {
+        Self::fin_setup_context_ok(&request.context_key)?;
+        Self::fin_key_ok(&request.idempotency_key)?;
+        let name = request.name.trim();
+        if !(1..=160).contains(&name.chars().count()) {
+            return Err(AssetsError::Invalid(
+                "Enter a chart name between 1 and 160 characters.".into(),
+            ));
+        }
+        let base = request.base_currency.trim();
+        if base.chars().count() != 3 {
+            return Err(AssetsError::Invalid(
+                "Enter a three-letter currency code.".into(),
+            ));
+        }
+        let basis = request.accounting_basis.trim();
+        if basis.chars().count() > 40 {
+            return Err(AssetsError::Invalid(
+                "Enter an accounting basis of at most 40 characters.".into(),
+            ));
+        }
+        let body = serde_json::json!({
+            "expectedVersion": 0,
+            "contextKey": request.context_key.trim(),
+            "input": {
+                "name": name,
+                "baseCurrency": base.to_uppercase(),
+                "accountingBasis": basis,
+            },
+        })
+        .to_string();
+        let reply = self.financial_post(
+            "/assets/financial-assets/charts",
+            &request.idempotency_key,
+            &body,
+        )?;
+        let data = data_of(&reply.body)?;
+        if !self.fin_company_ok(&data) {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        let outcome = FinancialChartOutcome {
+            id: req_text(&data, "id", "financial command")?,
+            name: req_text(&data, "name", "financial command")?,
+            base_currency: req_text(&data, "baseCurrency", "financial command")?,
+            accounting_basis: req_text(&data, "accountingBasis", "financial command")?,
+            version: req_minor(&data, "version", "financial command")?,
+        };
+        let want_id = format!("chart-{}", request.idempotency_key);
+        if outcome.id != want_id
+            || outcome.version != 1
+            || outcome.name != name
+            || outcome.base_currency != base.to_uppercase()
+            || outcome.accounting_basis != basis
+        {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        Ok(outcome)
+    }
+
+    fn create_financial_account_post(
+        &self,
+        request: &FinancialAccountRequest,
+    ) -> Result<FinancialAccountOutcome, AssetsError> {
+        Self::fin_setup_context_ok(&request.context_key)?;
+        Self::fin_key_ok(&request.idempotency_key)?;
+        if request.chart_id.trim().is_empty() {
+            return Err(AssetsError::Invalid("Choose a chart.".into()));
+        }
+        let code = request.code.trim();
+        if !(1..=40).contains(&code.chars().count()) {
+            return Err(AssetsError::Invalid(
+                "Enter an account code between 1 and 40 characters.".into(),
+            ));
+        }
+        let name = request.name.trim();
+        if !(1..=160).contains(&name.chars().count()) {
+            return Err(AssetsError::Invalid(
+                "Enter an account name between 1 and 160 characters.".into(),
+            ));
+        }
+        if !matches!(
+            request.category.as_str(),
+            "asset" | "liability" | "equity" | "revenue" | "expense" | "other_income"
+                | "other_expense"
+        ) {
+            return Err(AssetsError::Invalid("Choose an account category.".into()));
+        }
+        let currency = match &request.currency {
+            None => None,
+            Some(value) if value.trim().is_empty() => None,
+            Some(value) if value.trim().chars().count() == 3 => {
+                Some(value.trim().to_uppercase())
+            }
+            Some(_) => {
+                return Err(AssetsError::Invalid(
+                    "Enter a three-letter currency code.".into(),
+                ));
+            }
+        };
+        let control = request.control_kind.trim();
+        let control = if control.is_empty() { "none" } else { control };
+        if !matches!(control, "none" | "receivable" | "payable" | "bank") {
+            return Err(AssetsError::Invalid("Choose a control role.".into()));
+        }
+        let mut input = serde_json::json!({
+            "chartId": request.chart_id.trim(),
+            "code": code,
+            "name": name,
+            "category": request.category,
+            "controlKind": control,
+            "isControl": request.is_control,
+        });
+        if let Some(value) = &currency {
+            input["currency"] = serde_json::Value::String(value.clone());
+        }
+        let body = serde_json::json!({
+            "expectedVersion": 0,
+            "contextKey": request.context_key.trim(),
+            "input": input,
+        })
+        .to_string();
+        let reply = self.financial_post(
+            "/assets/financial-assets/accounts",
+            &request.idempotency_key,
+            &body,
+        )?;
+        let data = data_of(&reply.body)?;
+        if !self.fin_company_ok(&data) {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        let outcome = FinancialAccountOutcome {
+            id: req_text(&data, "id", "financial command")?,
+            chart_id: req_text(&data, "chartId", "financial command")?,
+            code: req_text(&data, "code", "financial command")?,
+            name: req_text(&data, "name", "financial command")?,
+            category: req_text(&data, "category", "financial command")?,
+            currency: req_text(&data, "currency", "financial command")?,
+            is_control: data
+                .get("isControl")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| malformed("financial command"))?,
+            control_kind: req_text(&data, "controlKind", "financial command")?,
+            version: req_minor(&data, "version", "financial command")?,
+        };
+        let want_id = format!("acct-{}", request.idempotency_key);
+        let want_control = request.is_control || control != "none";
+        let currency_ok = match &currency {
+            Some(value) => outcome.currency == *value,
+            None => !outcome.currency.is_empty(),
+        };
+        if outcome.id != want_id
+            || outcome.version != 1
+            || outcome.chart_id != request.chart_id.trim()
+            || outcome.code != code
+            || outcome.name != name
+            || outcome.category != request.category
+            || !currency_ok
+            || outcome.control_kind != control
+            || outcome.is_control != want_control
+        {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        Ok(outcome)
+    }
+
+    fn create_financial_period_post(
+        &self,
+        request: &FinancialPeriodRequest,
+    ) -> Result<FinancialPeriodOutcome, AssetsError> {
+        Self::fin_setup_context_ok(&request.context_key)?;
+        Self::fin_key_ok(&request.idempotency_key)?;
+        let name = request.name.trim();
+        if !(1..=100).contains(&name.chars().count()) {
+            return Err(AssetsError::Invalid(
+                "Enter a period name between 1 and 100 characters.".into(),
+            ));
+        }
+        let start = request.start_date.trim();
+        let end = request.end_date.trim();
+        if !valid_date(start) || !valid_date(end) {
+            return Err(AssetsError::Invalid("Enter valid period dates.".into()));
+        }
+        let body = serde_json::json!({
+            "expectedVersion": 0,
+            "contextKey": request.context_key.trim(),
+            "input": {"name": name, "startDate": start, "endDate": end},
+        })
+        .to_string();
+        let reply = self.financial_post(
+            "/assets/financial-assets/periods",
+            &request.idempotency_key,
+            &body,
+        )?;
+        let data = data_of(&reply.body)?;
+        if !self.fin_company_ok(&data) {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        let outcome = FinancialPeriodOutcome {
+            id: req_text(&data, "id", "financial command")?,
+            name: req_text(&data, "name", "financial command")?,
+            start_date: req_text(&data, "startDate", "financial command")?,
+            end_date: req_text(&data, "endDate", "financial command")?,
+            state: req_text(&data, "state", "financial command")?,
+            version: req_minor(&data, "version", "financial command")?,
+        };
+        let want_id = format!("period-{}", request.idempotency_key);
+        if outcome.id != want_id
+            || outcome.version != 0
+            || outcome.state != "open"
+            || outcome.name != name
+            || outcome.start_date != start
+            || outcome.end_date != end
+        {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        Ok(outcome)
+    }
+
+    fn confirm_financial_rate_post(
+        &self,
+        request: &FinancialRateRequest,
+    ) -> Result<FinancialRateOutcome, AssetsError> {
+        Self::fin_setup_context_ok(&request.context_key)?;
+        Self::fin_key_ok(&request.idempotency_key)?;
+        let currency = request.currency.trim().to_uppercase();
+        if currency.chars().count() != 3
+            || !currency.bytes().all(|byte| byte.is_ascii_uppercase())
+            || currency == "USD"
+        {
+            return Err(AssetsError::Invalid(
+                "Enter a non-USD three-letter currency code.".into(),
+            ));
+        }
+        let effective = request.effective_date.trim();
+        if !valid_date(effective) {
+            return Err(AssetsError::Invalid(
+                "Enter a valid effective date.".into(),
+            ));
+        }
+        let quote = request.currency_per_usd.trim();
+        if !valid_rate_quote(quote) {
+            return Err(AssetsError::Invalid(
+                "Enter a positive decimal rate.".into(),
+            ));
+        }
+        let note = request.note.trim();
+        if note.chars().count() > 500 {
+            return Err(AssetsError::Invalid(
+                "Enter a note of at most 500 characters.".into(),
+            ));
+        }
+        let body = serde_json::json!({
+            "expectedVersion": 0,
+            "contextKey": request.context_key.trim(),
+            "input": {
+                "currency": currency,
+                "effectiveDate": effective,
+                "currencyPerUsd": quote,
+                "note": note,
+            },
+        })
+        .to_string();
+        let reply = self.financial_post(
+            "/assets/financial-assets/rates",
+            &request.idempotency_key,
+            &body,
+        )?;
+        let data = data_of(&reply.body)?;
+        let outcome = FinancialRateOutcome {
+            id: req_text(&data, "id", "financial command")?,
+            currency: req_text(&data, "currency", "financial command")?,
+            effective_date: req_text(&data, "effectiveDate", "financial command")?,
+            currency_per_usd: req_text(&data, "currencyPerUsd", "financial command")?,
+            confirmed_at: req_minor(&data, "confirmedAt", "financial command")?,
+        };
+        if outcome.id.is_empty()
+            || outcome.currency != currency
+            || outcome.effective_date != effective
+            || outcome.currency_per_usd != quote
+        {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        Ok(outcome)
     }
 
     fn retire_post(
@@ -1647,6 +2806,92 @@ pub(crate) fn valid_date(value: &str) -> bool {
     (1..=days).contains(&day)
 }
 
+pub(crate) fn valid_money(value: &str) -> bool {
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    if digits.is_empty() {
+        return false;
+    }
+    let (whole, fraction) = match digits.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (digits, None),
+    };
+    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    match fraction {
+        None => true,
+        Some(fraction) => {
+            (1..=6).contains(&fraction.chars().count())
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        }
+    }
+}
+
+pub(crate) fn valid_rate_quote(value: &str) -> bool {
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (value, None),
+    };
+    (1..=20).contains(&whole.chars().count())
+        && !whole.is_empty()
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && match fraction {
+            None => true,
+            Some(fraction) => {
+                (1..=18).contains(&fraction.chars().count())
+                    && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            }
+        }
+}
+
+pub(crate) fn valid_context_key(value: &str) -> bool {
+    value.chars().count() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+pub(crate) fn decimal_minor_exact(value: &str) -> Option<i64> {
+    if !valid_money(value) {
+        return None;
+    }
+    let (negative, digits) = match value.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, value),
+    };
+    let (whole, fraction) = match digits.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (digits, ""),
+    };
+    let mut frac2 = String::with_capacity(2);
+    for (index, ch) in fraction.chars().enumerate() {
+        if index < 2 {
+            frac2.push(ch);
+        } else if ch != '0' {
+            return None;
+        }
+    }
+    while frac2.len() < 2 {
+        frac2.push('0');
+    }
+    let whole_minor: i128 = whole.parse().ok()?;
+    let frac_minor: i128 = frac2.parse().ok()?;
+    let minor = whole_minor.checked_mul(100)?.checked_add(frac_minor)?;
+    let signed = if negative { -minor } else { minor };
+    if !(-9_007_199_254_740_991..=9_007_199_254_740_991).contains(&signed) {
+        return None;
+    }
+    i64::try_from(signed).ok()
+}
+
+fn context_key_of(row: &Value, kind: &str) -> Result<Option<String>, AssetsError> {
+    match row.get("contextKey") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) if valid_context_key(value) => Ok(Some(value.clone())),
+        _ => Err(malformed(kind)),
+    }
+}
+
 pub(crate) fn decimal_cost_ok(value: &str) -> bool {
     let mut parts = value.split('.');
     let whole = parts.next().unwrap_or_default();
@@ -2059,6 +3304,7 @@ fn dimension_value_of(row: &Value) -> Result<DimensionValueOption, AssetsError> 
 fn prerequisites_of(data: &Value) -> Result<FinancialPrerequisites, AssetsError> {
     Ok(FinancialPrerequisites {
         available: bool_of(data, "available", "prerequisites")?,
+        context_key: context_key_of(data, "prerequisites")?,
         unavailable_reason: opt_reason(data, "unavailableReason", "prerequisites")?,
         can_create_chart: bool_of(data, "canCreateChart", "prerequisites")?,
         can_create_account: bool_of(data, "canCreateAccount", "prerequisites")?,
@@ -2089,6 +3335,7 @@ fn financial_page_of(
 ) -> Result<FinancialPage, AssetsError> {
     Ok(FinancialPage {
         available: bool_of(workspace, "available", "financial workspace")?,
+        context_key: context_key_of(workspace, "financial workspace")?,
         unavailable_reason: opt_reason(
             workspace,
             "unavailableReason",
@@ -2137,6 +3384,7 @@ fn financial_detail_view_of(
     let asset = financial_detail_of(row_of(detail, "asset", "financial detail")?)?;
     Ok(FinancialDetailView {
         detail: asset,
+        context_key: context_key_of(workspace, "financial workspace")?,
         disposals: fin_rows(detail, "disposals", "disposal")?
             .iter()
             .map(disposal_of)
@@ -2153,6 +3401,22 @@ fn financial_detail_view_of(
             .iter()
             .map(financial_link_of)
             .collect::<Result<Vec<FinancialLink>, AssetsError>>()?,
+        accounts: fin_rows(workspace, "accounts", "account")?
+            .iter()
+            .map(account_of)
+            .collect::<Result<Vec<AccountOption>, AssetsError>>()?,
+        periods: fin_rows(workspace, "periods", "period")?
+            .iter()
+            .map(|row| period_of(row, false))
+            .collect::<Result<Vec<PeriodOption>, AssetsError>>()?,
+        dimensions: fin_rows(workspace, "dimensions", "dimension")?
+            .iter()
+            .map(dimension_of)
+            .collect::<Result<Vec<DimensionOption>, AssetsError>>()?,
+        dimension_values: fin_rows(workspace, "dimensionValues", "dimension value")?
+            .iter()
+            .map(dimension_value_of)
+            .collect::<Result<Vec<DimensionValueOption>, AssetsError>>()?,
         prerequisites: prerequisites_of(prerequisites)?,
     })
 }
@@ -3176,5 +4440,81 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
             }
             Ok(Some(view))
         })
+    }
+
+    fn create_financial<'a>(
+        &'a self,
+        request: &'a FinancialCreateRequest,
+    ) -> Fut<'a, FinancialAssetOutcome> {
+        Box::pin(async move { self.create_financial_post(request) })
+    }
+
+    fn edit_financial<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a FinancialEditRequest,
+    ) -> Fut<'a, FinancialAssetOutcome> {
+        Box::pin(async move { self.edit_financial_post(id, request) })
+    }
+
+    fn cancel_financial<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a FinancialDecisionRequest,
+    ) -> Fut<'a, FinancialCancelOutcome> {
+        Box::pin(async move { self.cancel_financial_post(id, request) })
+    }
+
+    fn recognize_financial<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a FinancialRecognizeRequest,
+    ) -> Fut<'a, FinancialRecognizeOutcome> {
+        Box::pin(async move { self.recognize_financial_post(id, request) })
+    }
+
+    fn prepare_financial_disposal<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a FinancialDisposalRequest,
+    ) -> Fut<'a, FinancialPrepareOutcome> {
+        Box::pin(async move { self.prepare_financial_disposal_post(id, request) })
+    }
+
+    fn decide_financial_disposal<'a>(
+        &'a self,
+        id: &'a str,
+        post: bool,
+        request: &'a FinancialDecideRequest,
+    ) -> Fut<'a, FinancialDecideOutcome> {
+        Box::pin(async move { self.decide_financial_disposal_post(id, post, request) })
+    }
+
+    fn create_financial_chart<'a>(
+        &'a self,
+        request: &'a FinancialChartRequest,
+    ) -> Fut<'a, FinancialChartOutcome> {
+        Box::pin(async move { self.create_financial_chart_post(request) })
+    }
+
+    fn create_financial_account<'a>(
+        &'a self,
+        request: &'a FinancialAccountRequest,
+    ) -> Fut<'a, FinancialAccountOutcome> {
+        Box::pin(async move { self.create_financial_account_post(request) })
+    }
+
+    fn create_financial_period<'a>(
+        &'a self,
+        request: &'a FinancialPeriodRequest,
+    ) -> Fut<'a, FinancialPeriodOutcome> {
+        Box::pin(async move { self.create_financial_period_post(request) })
+    }
+
+    fn confirm_financial_rate<'a>(
+        &'a self,
+        request: &'a FinancialRateRequest,
+    ) -> Fut<'a, FinancialRateOutcome> {
+        Box::pin(async move { self.confirm_financial_rate_post(request) })
     }
 }

@@ -167,6 +167,7 @@ pub mod account_entry_http;
 pub mod native_r3_account_work_context;
 pub mod directory_runtime;
 pub mod iam_console;
+pub mod iam_console_backend;
 pub mod iam_console_http;
 pub mod iam_my_access_backend;
 pub mod iam_mutation_guards;

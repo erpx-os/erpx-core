@@ -51,6 +51,19 @@ pub struct Assignment {
     pub source: String,
     pub version: i64,
     pub active: bool,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub scope_node_id: Option<String>,
+    pub valid_from: i64,
+    pub valid_until: i64,
+    pub revoked_at: Option<i64>,
+    pub person_id: Option<String>,
+    pub connection_id: Option<String>,
+    pub identity_status: Option<String>,
+    pub login_policy: Option<String>,
+    pub group_name: Option<String>,
+    pub connection_status: Option<String>,
+    pub directory_enabled: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1011,6 +1024,11 @@ fn bool_of(row: &Value, keys: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+fn opt_bool_of(row: &Value, keys: &[&str]) -> Option<bool> {
+    keys.iter()
+        .find_map(|key| row.get(*key).and_then(Value::as_bool))
+}
+
 fn entry_of(row: &Value) -> Option<Entry> {
     let id = row.get("id")?.as_str()?.to_owned();
     let label = {
@@ -1048,6 +1066,19 @@ fn assignment_of(row: &Value) -> Option<Assignment> {
         source: text_of(row, &["source"]),
         version: num_of(row, &["version"]),
         active: bool_of(row, &["active"]),
+        company_id: text_of(row, &["company_id", "companyId"]),
+        branch_id: opt_text_of(row, &["branch_id", "branchId"]),
+        scope_node_id: opt_text_of(row, &["scope_node_id", "scopeNodeId"]),
+        valid_from: num_of(row, &["valid_from", "validFrom"]),
+        valid_until: num_of(row, &["valid_until", "validUntil"]),
+        revoked_at: opt_num_of(row, &["revoked_at", "revokedAt"]),
+        person_id: opt_text_of(row, &["person_id", "personId"]),
+        connection_id: opt_text_of(row, &["connection_id", "connectionId"]),
+        identity_status: opt_text_of(row, &["identity_status", "identityStatus"]),
+        login_policy: opt_text_of(row, &["login_policy", "loginPolicy"]),
+        group_name: opt_text_of(row, &["group_name", "groupName"]),
+        connection_status: opt_text_of(row, &["connection_status", "connectionStatus"]),
+        directory_enabled: opt_bool_of(row, &["directory_enabled", "directoryEnabled"]),
     })
 }
 
@@ -1844,6 +1875,11 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
                     "assignment version is out of range; reload the assignment".into(),
                 ));
             }
+            if assignment.revoked_at.is_some() {
+                return Err(ItError::Invalid(
+                    "assignment is already revoked; reload the assignment".into(),
+                ));
+            }
             if !revoke_reason_ok(reason) {
                 return Err(ItError::Invalid(
                     "reason must be 3 to 1,000 characters without control characters".into(),
@@ -2578,6 +2614,19 @@ mod revoke_tests {
             source: "manual".to_owned(),
             version: 3,
             active: true,
+            company_id: "co-1".to_owned(),
+            branch_id: None,
+            scope_node_id: None,
+            valid_from: 10,
+            valid_until: 20,
+            revoked_at: None,
+            person_id: Some("p-1".to_owned()),
+            connection_id: None,
+            identity_status: Some("active".to_owned()),
+            login_policy: Some("local".to_owned()),
+            group_name: None,
+            connection_status: None,
+            directory_enabled: None,
         }
     }
 
@@ -2649,6 +2698,19 @@ mod revoke_tests {
                 source: "manual".to_owned(),
                 version: 3,
                 active: true,
+                company_id: "co-1".to_owned(),
+                branch_id: None,
+                scope_node_id: None,
+                valid_from: 10,
+                valid_until: 20,
+                revoked_at: None,
+                person_id: None,
+                connection_id: None,
+                identity_status: None,
+                login_policy: None,
+                group_name: None,
+                connection_status: None,
+                directory_enabled: None,
             },
             "No longer needed",
         ));
@@ -3521,5 +3583,90 @@ mod agent_tests {
             run(port.get_assignment("as-1")),
             Err(ItError::Unavailable("duplicate assignment".to_owned()))
         );
+    }
+
+    fn assignment_body() -> String {
+        serde_json::json!({
+            "data": {
+                "assignments": [
+                    {"id": "as-1", "user_id": "u-1", "role": "role-admin", "modules_json": "SECRET_MODULES", "company_id": "co-1", "branch_id": "br-1", "valid_from": 10, "valid_until": 99000, "revoked_at": null, "version": 3, "scope_kind": "branch", "scope_node_id": "node-1", "source": "directory", "identity_status": "active", "login_policy": "directory", "person_id": "p-1", "connection_id": "conn-1", "group_name": "Ops directory", "directory_enabled": true, "connection_status": "connected", "active": true},
+                    {"id": "as-2", "user_id": "u-2", "role": "role-viewer", "modules_json": "SECRET_MODULES", "company_id": "co-1", "branch_id": null, "valid_from": 10, "valid_until": 99000, "revoked_at": 55, "version": 2, "scope_kind": "holding", "scope_node_id": null, "source": "manual", "identity_status": "suspended", "login_policy": "local", "person_id": null, "connection_id": null, "group_name": null, "directory_enabled": null, "connection_status": null, "active": false}
+                ]
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn assignment_row_parses_full_wire() {
+        let rec = rec_at(200, &assignment_body(), "");
+        let port = http(rec.clone());
+        let page = run(port.list_assignments()).expect("assignments page");
+        assert_eq!(page.items.len(), 2);
+        let first = &page.items[0];
+        assert_eq!(first.company_id, "co-1");
+        assert_eq!(first.branch_id.as_deref(), Some("br-1"));
+        assert_eq!(first.scope_node_id.as_deref(), Some("node-1"));
+        assert_eq!(first.valid_from, 10);
+        assert_eq!(first.valid_until, 99000);
+        assert_eq!(first.revoked_at, None);
+        assert_eq!(first.person_id.as_deref(), Some("p-1"));
+        assert_eq!(first.connection_id.as_deref(), Some("conn-1"));
+        assert_eq!(first.identity_status.as_deref(), Some("active"));
+        assert_eq!(first.login_policy.as_deref(), Some("directory"));
+        assert_eq!(first.group_name.as_deref(), Some("Ops directory"));
+        assert_eq!(first.connection_status.as_deref(), Some("connected"));
+        assert_eq!(first.directory_enabled, Some(true));
+        let second = run(port.get_assignment("as-2"))
+            .expect("assignment read")
+            .expect("some assignment");
+        assert_eq!(second.revoked_at, Some(55));
+        assert_eq!(second.branch_id, None);
+        assert_eq!(second.person_id, None);
+        assert_eq!(second.directory_enabled, None);
+        assert!(!format!("{page:?}").contains("SECRET_MODULES"));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/iam/assignments"
+        );
+    }
+
+    #[test]
+    fn revoke_assignment_rejects_revoked_row_without_sending() {
+        let receipt = r#"{"data":{"id":"as-2","status":"revoked","version":3}}"#;
+        let rec = Rec::new("", receipt);
+        let port = http(rec.clone());
+        let revoked = Assignment {
+            id: "as-2".to_owned(),
+            user_id: "u-2".to_owned(),
+            role: "role-viewer".to_owned(),
+            scope_kind: "holding".to_owned(),
+            source: "manual".to_owned(),
+            version: 2,
+            active: false,
+            company_id: "co-1".to_owned(),
+            branch_id: None,
+            scope_node_id: None,
+            valid_from: 10,
+            valid_until: 99000,
+            revoked_at: Some(55),
+            person_id: None,
+            connection_id: None,
+            identity_status: Some("suspended".to_owned()),
+            login_policy: Some("local".to_owned()),
+            group_name: None,
+            connection_status: None,
+            directory_enabled: None,
+        };
+        assert_eq!(
+            run(port.revoke_assignment(&revoked, "Left the company", "valid-key-123")),
+            Err(ItError::Invalid(
+                "assignment is already revoked; reload the assignment".to_owned()
+            ))
+        );
+        assert_eq!(rec.calls().len(), 0);
     }
 }

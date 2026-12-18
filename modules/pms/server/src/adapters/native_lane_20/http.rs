@@ -645,7 +645,7 @@ mod room_summary_tests {
     fn room_summary_oracles() {
         assert_eq!(
             sha(ROOM_SUMMARY_SQL),
-            "676661c61ace9c3fd137bcce3be879776266906ce20d45199c00d918c4ee613e"
+            "5846ac18e8d2a9bd4ef656e47d162ff114070689f3457e80621647183d47b60d"
         );
         let result = serde_json::json!({
             "total": 4,

@@ -555,8 +555,11 @@ mod tests {
     #[test]
     fn every_registered_kind_resolves_with_exact_arity() {
         for kind in KINDS {
-            if *kind == COMMAND_RECEIPT
-                || *kind == ATTACHMENT_OWNER_VERSION_STEP
+            if *kind == COMMAND_RECEIPT {
+                assert!(!resolves(kind), "{kind}");
+                continue;
+            }
+            if *kind == ATTACHMENT_OWNER_VERSION_STEP
                 || *kind == crate::adapters::organization_owner_write::FRONT_ACTIVE_COMPANIES
                 || *kind == crate::adapters::organization_owner_write::WORKSPACE_CHOICE_NODES
                 || *kind == crate::adapters::organization_owner_write::ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_BUILT

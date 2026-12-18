@@ -2,7 +2,7 @@
 
 | Route family | Methods | Rust owner | Status |
 | --- | --- | --- | --- |
-| `/api/v1/holdings/{holding_slug}/branding` | GET, POST | `branding_http.rs` + `PgBranding` (`branding.rs`) | Covered; router now rejects empty targets fail-closed like sibling routers (pinned by owner-local `branding_http_local`) |
+| `/api/v1/holdings/{holding_slug}/branding` | GET, POST | `branding_http.rs` + `PgBranding` (`branding.rs`) | Covered; router now rejects empty targets fail-closed like sibling routers (pinned by owner-local `branding_http_local`); publication-only media binds now derive and validate the source attachment in `attach_brand_media` instead of failing before commit |
 | `/api/v1/holdings/{holding_slug}/branding/presentation` | GET (kind=workspace/document/profiles/storefront/evidence/record-branch) | `branding_http.rs` + `PgBranding` | Covered |
 | `/api/v1/holdings/{holding_slug}/branding-browser[/{*path}]` | GET, PATCH (storefront/holding/branches/{id}) | `branding_http.rs` browser patch + composition backend | Covered |
 | `/api/v1/holdings/{holding_slug}/branding/executive-metric` | POST | `native_brand_metric` | Covered |

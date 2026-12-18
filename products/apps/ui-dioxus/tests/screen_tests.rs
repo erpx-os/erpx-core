@@ -4,18 +4,26 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_apps_product_ui::calendar::{CalendarPage, Milestone};
+use erpx_apps_product_ui::compose::{
+    POST_UNCERTAIN_LINE, PostIntent, audience_label, default_audience, post_draft, post_locked,
+    same_post_intent,
+};
 use erpx_apps_product_ui::port::{
-    AppsError, AppsPort, CommentPage, Fut, HttpAppsPort, Notice, NoticeAudience, NoticePage,
-    Notification, NotificationCategory, NotificationPage, NotificationStateReceipt,
-    NotificationView, Post, PostAudience, PostPage, PostStateReceipt, PostedComment, PostedNotice,
-    PostedPost, PublishedMenu, PublishedMenuPage, SubmittedMenu,
+    AppsError, AppsPort, CommentPage, Fut, HttpAppsPort, MenuFieldDef, MenuFieldKind, Notice,
+    NoticeAudience, NoticePage, Notification, NotificationCategory, NotificationPage,
+    NotificationStateReceipt, NotificationView, Post, PostAudience, PostPage, PostStateReceipt,
+    PostedComment, PostedNotice, PostedPost, PublishedMenu, PublishedMenuPage, SubmittedMenu,
 };
 use erpx_apps_product_ui::screens::{
-    NoticeIntent, NotificationStateIntent, PostActionIntent, PostActionKind, action_locked,
-    action_notice, bump_notice_revision, count_after, default_notice_audience, error_line,
-    follow_label, join_notifications, notice_audience_label, notice_draft, notice_locked,
-    notice_revision_of, notice_rows, notification_rows, notification_state_line, notifications_cursor,
-    post_rows, reaction_label, retryable, same_action_intent, same_notice_intent,
+    ACTION_UNCERTAIN_LINE, COMMENT_UNCERTAIN_LINE, CommentIntent, FIELD_BLOCKED, MenuIntent,
+    NOTICE_UNCERTAIN_LINE, NOTIFICATION_UNCERTAIN_LINE, NoticeIntent, NotificationStateIntent,
+    PostActionIntent, PostActionKind, UNCERTAIN_LINE, action_locked, action_notice,
+    build_values, bump_notice_revision, comment_draft, comment_locked, count_after,
+    default_notice_audience, error_line, field_errors, follow_label, held_uncertain,
+    join_notifications, latch_after, notice_audience_label, notice_draft, notice_locked,
+    notice_revision_of, notice_rows, notification_rows, notification_state_line,
+    notifications_cursor, parse_field, post_rows, reaction_label, reply_escape_clears, retryable,
+    same_action_intent, same_comment_intent, same_menu_intent, same_notice_intent,
     same_notification_intent, state_locked,
 };
 use erpx_client::{Context, Transport, TransportResponse};
@@ -1616,4 +1624,1373 @@ fn http_notification_list_and_state_use_recording_transport() {
             .count(),
         1
     );
+}
+
+fn failing_mock(error: AppsError) -> Mock {
+    let mut mock = Mock::sample();
+    mock.fail = Some(error);
+    mock
+}
+
+fn menu_field(name: &str, kind: MenuFieldKind) -> MenuFieldDef {
+    MenuFieldDef {
+        name: name.to_owned(),
+        label: name.to_owned(),
+        kind,
+        required: false,
+        min_length: None,
+        max_length: None,
+        min_value: None,
+        max_value: None,
+        default: None,
+        audience: Vec::new(),
+    }
+}
+
+fn menu_form() -> PublishedMenu {
+    let mut note = menu_field("note", MenuFieldKind::Text);
+    note.required = true;
+    note.min_length = Some(2);
+    note.max_length = Some(9);
+    let mut hours = menu_field("hours", MenuFieldKind::Number);
+    hours.min_value = Some(0);
+    hours.max_value = Some(24);
+    hours.default = Some(Value::from(4));
+    let mut amount = menu_field("amount", MenuFieldKind::Money);
+    amount.default = Some(Value::from(150));
+    let mut reviewed = menu_field("reviewed", MenuFieldKind::Boolean);
+    reviewed.default = Some(Value::Bool(true));
+    let mut starts = menu_field("starts_on", MenuFieldKind::Date);
+    starts.required = true;
+    PublishedMenu {
+        id: "shift-record".to_owned(),
+        title: "Shift record".to_owned(),
+        version: 2,
+        collection: "ext_shift_records".to_owned(),
+        fields: vec![note, hours, amount, reviewed, starts],
+    }
+}
+
+fn menu_values() -> BTreeMap<String, Value> {
+    let mut values = BTreeMap::new();
+    values.insert("note".to_owned(), Value::String("ok".to_owned()));
+    values
+}
+
+#[test]
+fn write_post_draft_lock_and_intent_matrix() {
+    assert_eq!(post_draft("  hello  "), Ok("hello".to_owned()));
+    assert_eq!(post_draft("   "), Err("Write a post first.".to_owned()));
+    assert_eq!(post_draft(""), Err("Write a post first.".to_owned()));
+    assert_eq!(
+        post_draft(&"x".repeat(3001)),
+        Err("Keep posts under 3,000 characters.".to_owned())
+    );
+    assert!(post_draft(&"\u{1f600}".repeat(3000)).is_ok());
+    assert!(post_draft(&"\u{1f600}".repeat(3001)).is_err());
+    assert_eq!(default_audience(true), PostAudience::Branch);
+    assert_eq!(default_audience(false), PostAudience::Holding);
+    assert_eq!(audience_label(PostAudience::Holding), "the whole company");
+    assert_eq!(audience_label(PostAudience::Branch), "your branch");
+    let held = PostIntent {
+        body: "hello".to_owned(),
+        audience: PostAudience::Branch,
+    };
+    assert!(same_post_intent(&held, "hello", PostAudience::Branch));
+    assert!(!same_post_intent(&held, "hello", PostAudience::Holding));
+    assert!(!same_post_intent(&held, "changed", PostAudience::Branch));
+    let down = AppsError::Unavailable("down".to_owned());
+    assert!(post_locked(Some(&held), "key-0001", Some(&down), false));
+    assert!(post_locked(Some(&held), "key-0001", None, true));
+    assert!(!post_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+    assert!(!post_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Invalid("bad".to_owned())),
+        false
+    ));
+    assert!(!post_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Conflict("wait".to_owned())),
+        false
+    ));
+    assert!(!post_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::NotFound),
+        false
+    ));
+    assert!(!post_locked(Some(&held), "", Some(&down), true));
+    assert!(!post_locked(None, "key-0001", Some(&down), true));
+    assert!(POST_UNCERTAIN_LINE.contains("Result unknown"));
+    assert!(POST_UNCERTAIN_LINE.contains("same reference"));
+    assert!(POST_UNCERTAIN_LINE.contains("locked"));
+}
+
+#[test]
+fn write_post_http_validation_forbidden_and_unavailable() {
+    let rec = Rec::postable(200, r#"{"data":{"id":"p1","version":1,"status":"published"}}"#);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.publish_post(&"x".repeat(3001), PostAudience::Branch, "key-00000001")),
+        Err(AppsError::Invalid("post text is too long".to_owned()))
+    );
+    assert_eq!(
+        run(port.publish_post("Hello", PostAudience::Branch, "short")),
+        Err(AppsError::Invalid(
+            "a valid posting key is required".to_owned()
+        ))
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::postable(200, "{}");
+    let port = HttpAppsPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    assert_eq!(
+        run(port.publish_post("Hello", PostAudience::Holding, "key-00000001")),
+        Err(AppsError::Invalid("holding slug is required".to_owned()))
+    );
+    assert!(rec.calls().is_empty());
+    let held = PostIntent {
+        body: "Hello".to_owned(),
+        audience: PostAudience::Holding,
+    };
+    let forbidden = AppsError::Forbidden("role denied".to_owned());
+    assert!(!post_locked(Some(&held), "key-0001", Some(&forbidden), false));
+    assert!(!latch_after(false, Some(&forbidden), false));
+    assert!(!latch_after(true, Some(&forbidden), false));
+    assert_eq!(error_line(&forbidden), "role denied");
+    let port = http(Rec::post_unavailable("connection refused"));
+    let err = run(port.publish_post("Hello", PostAudience::Holding, "key-00000001"))
+        .expect_err("transport must fail");
+    assert_eq!(err, AppsError::Unavailable("connection refused".to_owned()));
+    assert!(post_locked(Some(&held), "key-0001", Some(&err), false));
+    assert!(latch_after(false, Some(&err), false));
+    let port = http(Rec::postable(
+        200,
+        r#"{"data":{"id":"post-1","version":1,"status":"draft"}}"#,
+    ));
+    assert_eq!(
+        run(port.publish_post("Hello", PostAudience::Branch, "key-00000001")),
+        Err(AppsError::Unavailable("malformed post receipt".to_owned()))
+    );
+    let failing = failing_mock(AppsError::Unavailable("down".to_owned()));
+    assert_eq!(
+        run(failing.publish_post("Hi", PostAudience::Branch, "key-00000001")),
+        Err(AppsError::Unavailable("down".to_owned()))
+    );
+}
+
+#[test]
+fn write_comment_draft_lock_and_reply_intent_matrix() {
+    assert_eq!(comment_draft("  hello  "), Ok("hello".to_owned()));
+    assert_eq!(
+        comment_draft("   "),
+        Err("Write a comment first.".to_owned())
+    );
+    assert_eq!(comment_draft(""), Err("Write a comment first.".to_owned()));
+    assert_eq!(
+        comment_draft(&"x".repeat(24_001)),
+        Err("Keep comments shorter than that.".to_owned())
+    );
+    assert!(comment_draft(&"x".repeat(24_000)).is_ok());
+    let held = CommentIntent {
+        post_id: "post1".to_owned(),
+        body: "hello".to_owned(),
+        parent_comment_id: None,
+    };
+    assert!(same_comment_intent(&held, "post1", "hello", None));
+    assert!(!same_comment_intent(&held, "post2", "hello", None));
+    assert!(!same_comment_intent(&held, "post1", "changed", None));
+    assert!(!same_comment_intent(&held, "post1", "hello", Some("c1")));
+    let reply = CommentIntent {
+        post_id: "post1".to_owned(),
+        body: "hello".to_owned(),
+        parent_comment_id: Some("c1".to_owned()),
+    };
+    assert!(same_comment_intent(&reply, "post1", "hello", Some("c1")));
+    assert!(!same_comment_intent(&reply, "post1", "hello", None));
+    assert!(!same_comment_intent(&reply, "post1", "hello", Some("c2")));
+    let down = AppsError::Unavailable("down".to_owned());
+    assert!(comment_locked(Some(&held), "key-0001", Some(&down), false));
+    assert!(comment_locked(Some(&reply), "key-0001", None, true));
+    assert!(!comment_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+    assert!(!comment_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Invalid("bad".to_owned())),
+        false
+    ));
+    assert!(!comment_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Conflict("wait".to_owned())),
+        false
+    ));
+    assert!(!comment_locked(Some(&held), "", Some(&down), true));
+    assert!(!comment_locked(None, "key-0001", Some(&down), true));
+    assert!(reply_escape_clears(true, false, false));
+    assert!(!reply_escape_clears(false, false, false));
+    assert!(!reply_escape_clears(true, true, false));
+    assert!(!reply_escape_clears(true, false, true));
+    assert!(COMMENT_UNCERTAIN_LINE.contains("Result unknown"));
+    assert!(COMMENT_UNCERTAIN_LINE.contains("same reference"));
+    assert!(COMMENT_UNCERTAIN_LINE.contains("locked"));
+}
+
+#[test]
+fn write_comment_http_success_validation_forbidden_and_unavailable() {
+    let rec = Rec::postable(
+        201,
+        r#"{"data":{"id":"c9","version":1,"status":"published"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.publish_comment("post1", "  Hello there  ", "key-00000001"))
+        .expect("posted comment");
+    assert_eq!(done.id, "c9");
+    assert_eq!(done.version, 1);
+    assert_eq!(done.status, "published");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/posts/post1/comments"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-00000001"));
+    let sent = sent_body(&calls);
+    assert_eq!(sent["body"], "Hello there");
+    assert!(sent.get("parentCommentId").is_none());
+    let rec = Rec::postable(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.publish_comment("post1", "   ", "key-00000001")),
+        Err(AppsError::Invalid("comment text is required".to_owned()))
+    );
+    assert_eq!(
+        run(port.publish_comment("post1", &"x".repeat(24_001), "key-00000001")),
+        Err(AppsError::Invalid("comment text is too long".to_owned()))
+    );
+    assert_eq!(
+        run(port.publish_comment("post1", "Hi", "short")),
+        Err(AppsError::Invalid(
+            "a valid posting key is required".to_owned()
+        ))
+    );
+    assert_eq!(
+        run(port.publish_comment("", "Hi", "key-00000001")),
+        Err(AppsError::Invalid("post id is required".to_owned()))
+    );
+    assert!(rec.calls().is_empty());
+    let held = CommentIntent {
+        post_id: "post1".to_owned(),
+        body: "Hi".to_owned(),
+        parent_comment_id: None,
+    };
+    let port = http(Rec::postable(
+        403,
+        r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your role cannot comment here."}}"#,
+    ));
+    let err = run(port.publish_comment("post1", "Hi", "key-00000001"))
+        .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        AppsError::Forbidden("Your role cannot comment here.".to_owned())
+    );
+    assert!(!comment_locked(Some(&held), "key-0001", Some(&err), false));
+    let port = http(Rec::post_unavailable("connection refused"));
+    let err = run(port.publish_comment("post1", "Hi", "key-00000001"))
+        .expect_err("transport must fail");
+    assert_eq!(err, AppsError::Unavailable("connection refused".to_owned()));
+    assert!(comment_locked(Some(&held), "key-0001", Some(&err), false));
+    let port = http(Rec::postable(
+        200,
+        r#"{"data":{"id":"c9","version":1,"status":"draft"}}"#,
+    ));
+    assert_eq!(
+        run(port.publish_comment("post1", "Hi", "key-00000001")),
+        Err(AppsError::Unavailable("malformed comment receipt".to_owned()))
+    );
+    let failing = failing_mock(AppsError::Forbidden("role denied".to_owned()));
+    assert_eq!(
+        run(failing.publish_comment("post1", "Hi", "key-00000001")),
+        Err(AppsError::Forbidden("role denied".to_owned()))
+    );
+}
+
+#[test]
+fn write_comment_reply_http_validation_forbidden_and_unavailable() {
+    let rec = Rec::postable(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.publish_comment_reply("post1", "", "Thanks", "key-00000001")),
+        Err(AppsError::Invalid(
+            "a valid parent comment is required".to_owned()
+        ))
+    );
+    assert_eq!(
+        run(port.publish_comment_reply("post1", &"x".repeat(181), "Thanks", "key-00000001")),
+        Err(AppsError::Invalid(
+            "a valid parent comment is required".to_owned()
+        ))
+    );
+    assert_eq!(
+        run(port.publish_comment_reply("post1", "c1", "   ", "key-00000001")),
+        Err(AppsError::Invalid("comment text is required".to_owned()))
+    );
+    assert_eq!(
+        run(port.publish_comment_reply("", "c1", "Thanks", "key-00000001")),
+        Err(AppsError::Invalid("post id is required".to_owned()))
+    );
+    assert!(rec.calls().is_empty());
+    let held = CommentIntent {
+        post_id: "post1".to_owned(),
+        body: "Thanks".to_owned(),
+        parent_comment_id: Some("c1".to_owned()),
+    };
+    let port = http(Rec::postable(
+        403,
+        r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your role cannot reply here."}}"#,
+    ));
+    let err = run(port.publish_comment_reply("post1", "c1", "Thanks", "key-00000001"))
+        .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        AppsError::Forbidden("Your role cannot reply here.".to_owned())
+    );
+    assert!(!comment_locked(Some(&held), "key-0001", Some(&err), false));
+    let port = http(Rec::post_unavailable("connection refused"));
+    let err = run(port.publish_comment_reply("post1", "c1", "Thanks", "key-00000001"))
+        .expect_err("transport must fail");
+    assert_eq!(err, AppsError::Unavailable("connection refused".to_owned()));
+    assert!(comment_locked(Some(&held), "key-0001", Some(&err), false));
+    let port = http(Rec::postable(
+        201,
+        r#"{"data":{"id":"c9","version":0,"status":"published"}}"#,
+    ));
+    assert_eq!(
+        run(port.publish_comment_reply("post1", "c1", "Thanks", "key-00000001")),
+        Err(AppsError::Unavailable("malformed comment receipt".to_owned()))
+    );
+    let failing = failing_mock(AppsError::Unavailable("down".to_owned()));
+    assert_eq!(
+        run(failing.publish_comment_reply("post1", "c1", "Thanks", "key-00000001")),
+        Err(AppsError::Unavailable("down".to_owned()))
+    );
+}
+
+#[test]
+fn write_post_action_follow_intent_and_lock_matrix() {
+    let held = PostActionIntent {
+        post_id: "post1".to_owned(),
+        kind: PostActionKind::Follow,
+        active: false,
+    };
+    assert!(same_action_intent(
+        &held,
+        "post1",
+        PostActionKind::Follow,
+        false
+    ));
+    assert!(!same_action_intent(
+        &held,
+        "post1",
+        PostActionKind::Follow,
+        true
+    ));
+    assert!(!same_action_intent(
+        &held,
+        "post1",
+        PostActionKind::Appreciate,
+        false
+    ));
+    assert!(!same_action_intent(
+        &held,
+        "post2",
+        PostActionKind::Follow,
+        false
+    ));
+    let down = AppsError::Unavailable("down".to_owned());
+    assert!(action_locked(Some(&held), "key-0001", Some(&down), false));
+    assert!(action_locked(Some(&held), "key-0001", None, true));
+    assert!(!action_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+    assert!(!action_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Conflict("wait".to_owned())),
+        false
+    ));
+    assert!(!action_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::NotFound),
+        false
+    ));
+    assert!(!action_locked(Some(&held), "", Some(&down), true));
+    assert!(!action_locked(None, "key-0001", Some(&down), true));
+    assert!(ACTION_UNCERTAIN_LINE.contains("Result unknown"));
+    assert!(ACTION_UNCERTAIN_LINE.contains("same reference"));
+    assert!(ACTION_UNCERTAIN_LINE.contains("locked"));
+}
+
+#[test]
+fn write_reaction_http_off_validation_forbidden_and_unavailable() {
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"post1","version":2,"status":"inactive"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.set_post_reaction("post1", false, "key-00000001"))
+        .expect("reaction off receipt");
+    assert_eq!(done.id, "post1");
+    assert_eq!(done.status, "inactive");
+    assert_eq!(done.version, 2);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/feed/post1/reactions"
+    );
+    assert_eq!(sent_body(&calls)["active"], false);
+    let rec = Rec::postable(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.set_post_reaction("", true, "key-00000001")),
+        Err(AppsError::Invalid("post id is required".to_owned()))
+    );
+    assert_eq!(
+        run(port.set_post_reaction("post1", true, "short")),
+        Err(AppsError::Invalid(
+            "a valid posting key is required".to_owned()
+        ))
+    );
+    assert!(rec.calls().is_empty());
+    let held = PostActionIntent {
+        post_id: "post1".to_owned(),
+        kind: PostActionKind::Appreciate,
+        active: true,
+    };
+    let port = http(Rec::postable(
+        403,
+        r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your role cannot change this post."}}"#,
+    ));
+    let err = run(port.set_post_reaction("post1", true, "key-00000001"))
+        .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        AppsError::Forbidden("Your role cannot change this post.".to_owned())
+    );
+    assert!(!action_locked(Some(&held), "key-0001", Some(&err), false));
+    let port = http(Rec::post_unavailable("connection refused"));
+    let err = run(port.set_post_reaction("post1", true, "key-00000001"))
+        .expect_err("transport must fail");
+    assert_eq!(err, AppsError::Unavailable("connection refused".to_owned()));
+    assert!(action_locked(Some(&held), "key-0001", Some(&err), false));
+    let port = http(Rec::postable(
+        200,
+        r#"{"data":{"id":"post1","version":2,"status":"inactive"}}"#,
+    ));
+    assert_eq!(
+        run(port.set_post_reaction("post1", true, "key-00000001")),
+        Err(AppsError::Unavailable("malformed post state receipt".to_owned()))
+    );
+    let port = http(Rec::postable(
+        200,
+        r#"{"data":{"id":"other","version":2,"status":"active"}}"#,
+    ));
+    assert_eq!(
+        run(port.set_post_reaction("post1", true, "key-00000001")),
+        Err(AppsError::Unavailable("malformed post state receipt".to_owned()))
+    );
+    let failing = failing_mock(AppsError::Unavailable("down".to_owned()));
+    assert_eq!(
+        run(failing.set_post_reaction("post1", true, "key-00000001")),
+        Err(AppsError::Unavailable("down".to_owned()))
+    );
+}
+
+#[test]
+fn write_follow_http_on_validation_forbidden_and_unavailable() {
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"post1","version":2,"status":"followed"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.set_post_follow("post1", true, "key-00000001")).expect("follow receipt");
+    assert_eq!(done.status, "followed");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/feed/post1/follows"
+    );
+    assert_eq!(sent_body(&calls)["active"], true);
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.set_post_follow("post1", false, "key-00000001"))
+            .expect("mock unfollow")
+            .status,
+        "unfollowed"
+    );
+    let rec = Rec::postable(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.set_post_follow("", true, "key-00000001")),
+        Err(AppsError::Invalid("post id is required".to_owned()))
+    );
+    assert_eq!(
+        run(port.set_post_follow("post1", true, "short")),
+        Err(AppsError::Invalid(
+            "a valid posting key is required".to_owned()
+        ))
+    );
+    assert!(rec.calls().is_empty());
+    let held = PostActionIntent {
+        post_id: "post1".to_owned(),
+        kind: PostActionKind::Follow,
+        active: true,
+    };
+    let port = http(Rec::postable(
+        403,
+        r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your role cannot follow this post."}}"#,
+    ));
+    let err = run(port.set_post_follow("post1", true, "key-00000001"))
+        .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        AppsError::Forbidden("Your role cannot follow this post.".to_owned())
+    );
+    assert!(!action_locked(Some(&held), "key-0001", Some(&err), false));
+    let port = http(Rec::post_unavailable("connection refused"));
+    let err = run(port.set_post_follow("post1", true, "key-00000001"))
+        .expect_err("transport must fail");
+    assert_eq!(err, AppsError::Unavailable("connection refused".to_owned()));
+    assert!(action_locked(Some(&held), "key-0001", Some(&err), false));
+    let port = http(Rec::postable(
+        200,
+        r#"{"data":{"id":"other","version":2,"status":"followed"}}"#,
+    ));
+    assert_eq!(
+        run(port.set_post_follow("post1", true, "key-00000001")),
+        Err(AppsError::Unavailable("malformed post state receipt".to_owned()))
+    );
+    let failing = failing_mock(AppsError::Forbidden("role denied".to_owned()));
+    assert_eq!(
+        run(failing.set_post_follow("post1", true, "key-00000001")),
+        Err(AppsError::Forbidden("role denied".to_owned()))
+    );
+}
+
+#[test]
+fn write_notice_local_validation_and_lock_matrix() {
+    assert_eq!(
+        notice_draft("  ", "Body"),
+        Err("Write a notice title first.".to_owned())
+    );
+    assert_eq!(
+        notice_draft("Title", "  "),
+        Err("Write a notice body first.".to_owned())
+    );
+    assert_eq!(
+        notice_draft(&"x".repeat(161), "Body"),
+        Err("Keep notice titles under 160 characters.".to_owned())
+    );
+    assert_eq!(
+        notice_draft("Title", &"x".repeat(5001)),
+        Err("Keep notice bodies under 5,000 characters.".to_owned())
+    );
+    assert_eq!(
+        notice_audience_label(NoticeAudience::Company),
+        "the whole company"
+    );
+    assert_eq!(notice_audience_label(NoticeAudience::Branch), "your branch");
+    let held = NoticeIntent {
+        title: "Hi".to_owned(),
+        body: "Body".to_owned(),
+        audience: NoticeAudience::Branch,
+        audience_id: "b-1".to_owned(),
+    };
+    assert!(!same_notice_intent(
+        &held,
+        "Changed title",
+        "Body",
+        NoticeAudience::Branch,
+        "b-1"
+    ));
+    assert!(!notice_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+    assert!(!notice_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::NotFound),
+        false
+    ));
+    assert!(!notice_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Unauthorized),
+        false
+    ));
+    assert!(NOTICE_UNCERTAIN_LINE.contains("Result unknown"));
+    assert!(NOTICE_UNCERTAIN_LINE.contains("same reference"));
+    assert!(NOTICE_UNCERTAIN_LINE.contains("locked"));
+}
+
+#[test]
+fn write_notice_http_validation_forbidden_and_unavailable() {
+    let rec = Rec::postable(201, r#"{"data":{"id":"notice-1","recipientCount":3}}"#);
+    let port = http(rec.clone());
+    let done = run(port.publish_notice(
+        "  Road closure  ",
+        "  Gate B closed  ",
+        NoticeAudience::Branch,
+        "bkk",
+        "key-00000001",
+    ))
+    .expect("posted branch notice");
+    assert_eq!(done.id, "notice-1");
+    assert_eq!(done.recipient_count, 3);
+    let calls = rec.calls();
+    let sent = sent_body(&calls);
+    assert_eq!(sent["title"], "Road closure");
+    assert_eq!(sent["body"], "Gate B closed");
+    assert_eq!(sent["audience"]["kind"], "branch");
+    assert_eq!(sent["audience"]["id"], "bkk");
+    let rec = Rec::postable(200, "{}");
+    let port = http(rec.clone());
+    let bad_title = "x".repeat(161);
+    let bad_body = "x".repeat(5001);
+    let bad_audience = "x".repeat(161);
+    assert_eq!(
+        run(port.publish_notice("  ", "Body", NoticeAudience::Company, "co1", "key-00000001")),
+        Err(AppsError::Invalid("notice title is required".to_owned()))
+    );
+    assert_eq!(
+        run(port.publish_notice(&bad_title, "Body", NoticeAudience::Company, "co1", "key-00000001")),
+        Err(AppsError::Invalid("notice title is too long".to_owned()))
+    );
+    assert_eq!(
+        run(port.publish_notice("Title", "  ", NoticeAudience::Company, "co1", "key-00000001")),
+        Err(AppsError::Invalid("notice body is required".to_owned()))
+    );
+    assert_eq!(
+        run(port.publish_notice("Title", &bad_body, NoticeAudience::Company, "co1", "key-00000001")),
+        Err(AppsError::Invalid("notice body is too long".to_owned()))
+    );
+    assert_eq!(
+        run(port.publish_notice("Title", "Body", NoticeAudience::Company, "", "key-00000001")),
+        Err(AppsError::Invalid("notice audience is required".to_owned()))
+    );
+    assert_eq!(
+        run(port.publish_notice("Title", "Body", NoticeAudience::Company, &bad_audience, "key-00000001")),
+        Err(AppsError::Invalid("notice audience is required".to_owned()))
+    );
+    assert_eq!(
+        run(port.publish_notice("Title", "Body", NoticeAudience::Department, "ops", "short")),
+        Err(AppsError::Invalid(
+            "a valid posting key is required".to_owned()
+        ))
+    );
+    assert!(rec.calls().is_empty());
+    let held = NoticeIntent {
+        title: "Title".to_owned(),
+        body: "Body".to_owned(),
+        audience: NoticeAudience::Company,
+        audience_id: "co1".to_owned(),
+    };
+    let port = http(Rec::postable(
+        403,
+        r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your role cannot send company notices."}}"#,
+    ));
+    let err = run(port.publish_notice(
+        "Title",
+        "Body",
+        NoticeAudience::Company,
+        "co1",
+        "key-00000001",
+    ))
+    .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        AppsError::Forbidden("Your role cannot send company notices.".to_owned())
+    );
+    assert!(!notice_locked(Some(&held), "key-0001", Some(&err), false));
+    let port = http(Rec::post_unavailable("connection refused"));
+    let err = run(port.publish_notice(
+        "Title",
+        "Body",
+        NoticeAudience::Company,
+        "co1",
+        "key-00000001",
+    ))
+    .expect_err("transport must fail");
+    assert_eq!(err, AppsError::Unavailable("connection refused".to_owned()));
+    assert!(notice_locked(Some(&held), "key-0001", Some(&err), false));
+    let port = http(Rec::postable(
+        201,
+        r#"{"data":{"id":"notice-1","recipientCount":-1}}"#,
+    ));
+    assert_eq!(
+        run(port.publish_notice(
+            "Title",
+            "Body",
+            NoticeAudience::Company,
+            "co1",
+            "key-00000001",
+        )),
+        Err(AppsError::Unavailable("malformed notice receipt".to_owned()))
+    );
+    let failing = failing_mock(AppsError::Forbidden("role denied".to_owned()));
+    assert_eq!(
+        run(failing.publish_notice(
+            "Title",
+            "Body",
+            NoticeAudience::Company,
+            "co1",
+            "key-00000001",
+        )),
+        Err(AppsError::Forbidden("role denied".to_owned()))
+    );
+}
+
+#[test]
+fn write_notification_state_lock_and_intent_matrix() {
+    let held = NotificationStateIntent {
+        id: "n1".to_owned(),
+        read: Some(true),
+        archived: None,
+    };
+    assert!(same_notification_intent(&held, "n1", Some(true), None));
+    assert!(!same_notification_intent(&held, "n2", Some(true), None));
+    assert!(!same_notification_intent(&held, "n1", Some(false), None));
+    assert!(!same_notification_intent(&held, "n1", None, Some(true)));
+    assert!(!same_notification_intent(&held, "n1", Some(true), Some(true)));
+    let archived = NotificationStateIntent {
+        id: "n1".to_owned(),
+        read: None,
+        archived: Some(true),
+    };
+    assert!(same_notification_intent(&archived, "n1", None, Some(true)));
+    let down = AppsError::Unavailable("down".to_owned());
+    assert!(state_locked(Some(&held), "key-0001", Some(&down), false));
+    assert!(state_locked(Some(&archived), "key-0001", None, true));
+    assert!(!state_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+    assert!(!state_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Invalid("bad".to_owned())),
+        false
+    ));
+    assert!(!state_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Conflict("wait".to_owned())),
+        false
+    ));
+    assert!(!state_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::NotFound),
+        false
+    ));
+    assert!(!state_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Unauthorized),
+        false
+    ));
+    assert!(!state_locked(Some(&held), "", Some(&down), true));
+    assert!(!state_locked(None, "key-0001", Some(&down), true));
+    assert_eq!(
+        notification_state_line(Some(true), Some(true)),
+        "Notification archived."
+    );
+    assert_eq!(
+        notification_state_line(Some(false), None),
+        "Notification updated."
+    );
+    assert_eq!(
+        notification_state_line(None, None),
+        "Notification updated."
+    );
+    assert_eq!(
+        notification_state_line(Some(false), Some(false)),
+        "Notification updated."
+    );
+    assert!(NOTIFICATION_UNCERTAIN_LINE.contains("Result unknown"));
+    assert!(NOTIFICATION_UNCERTAIN_LINE.contains("same reference"));
+    assert!(NOTIFICATION_UNCERTAIN_LINE.contains("locked"));
+}
+
+#[test]
+fn write_notification_state_http_archive_validation_forbidden_and_unavailable() {
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"n1","readAt":null,"archivedAt":222}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.set_notification_state("n1", None, Some(true), "key-00000001"))
+        .expect("archive receipt");
+    assert_eq!(receipt.read_at, None);
+    assert_eq!(receipt.archived_at, Some(222));
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/inbox/notifications/n1/state"
+    );
+    let sent = sent_body(&calls);
+    assert_eq!(sent["archived"], true);
+    assert!(sent.get("read").is_none());
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"n1","readAt":111,"archivedAt":222}}"#,
+    );
+    let port = http(rec);
+    let receipt = run(port.set_notification_state(
+        "n1",
+        Some(true),
+        Some(true),
+        "key-00000001",
+    ))
+    .expect("read and archive receipt");
+    assert_eq!(receipt.read_at, Some(111));
+    assert_eq!(receipt.archived_at, Some(222));
+    let rec = Rec::postable(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.set_notification_state("", Some(true), None, "key-00000001")),
+        Err(AppsError::Invalid("notification id is required".to_owned()))
+    );
+    assert_eq!(
+        run(port.set_notification_state(&"x".repeat(181), Some(true), None, "key-00000001")),
+        Err(AppsError::Invalid(
+            "a valid notification is required".to_owned()
+        ))
+    );
+    assert_eq!(
+        run(port.set_notification_state("n1", None, None, "key-00000001")),
+        Err(AppsError::Invalid("notification state is required".to_owned()))
+    );
+    assert_eq!(
+        run(port.set_notification_state("n1", Some(true), None, "short")),
+        Err(AppsError::Invalid(
+            "a valid posting key is required".to_owned()
+        ))
+    );
+    assert!(rec.calls().is_empty());
+    let held = NotificationStateIntent {
+        id: "n1".to_owned(),
+        read: Some(true),
+        archived: None,
+    };
+    let port = http(Rec::postable(
+        403,
+        r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your role cannot change this notification."}}"#,
+    ));
+    let err = run(port.set_notification_state("n1", Some(true), None, "key-00000001"))
+        .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        AppsError::Forbidden("Your role cannot change this notification.".to_owned())
+    );
+    assert!(!state_locked(Some(&held), "key-0001", Some(&err), false));
+    let port = http(Rec::post_unavailable("connection refused"));
+    let err = run(port.set_notification_state("n1", Some(true), None, "key-00000001"))
+        .expect_err("transport must fail");
+    assert_eq!(err, AppsError::Unavailable("connection refused".to_owned()));
+    assert!(state_locked(Some(&held), "key-0001", Some(&err), false));
+    let port = http(Rec::postable(
+        200,
+        r#"{"data":{"id":"other","readAt":111,"archivedAt":null}}"#,
+    ));
+    assert_eq!(
+        run(port.set_notification_state("n1", Some(true), None, "key-00000001")),
+        Err(AppsError::Unavailable(
+            "malformed notification receipt".to_owned()
+        ))
+    );
+    let failing = failing_mock(AppsError::Unavailable("down".to_owned()));
+    assert_eq!(
+        run(failing.set_notification_state("n1", Some(true), None, "key-00000001")),
+        Err(AppsError::Unavailable("down".to_owned()))
+    );
+}
+
+#[test]
+fn write_menu_form_local_validation() {
+    let form = menu_form();
+    assert!(!form.submit_blocked());
+    assert_eq!(form.visible_fields().len(), 5);
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    texts.insert("note".to_owned(), "night".to_owned());
+    texts.insert("hours".to_owned(), String::new());
+    texts.insert("amount".to_owned(), "250".to_owned());
+    texts.insert("starts_on".to_owned(), "2028-03-01".to_owned());
+    let mut flags: BTreeMap<String, bool> = BTreeMap::new();
+    flags.insert("reviewed".to_owned(), false);
+    let values = build_values(&form, &texts, &flags).expect("valid values");
+    assert_eq!(values["note"], Value::String("night".to_owned()));
+    assert_eq!(values["amount"], Value::from(250));
+    assert_eq!(values["reviewed"], Value::Bool(false));
+    assert_eq!(values["starts_on"], Value::String("2028-03-01".to_owned()));
+    assert!(!values.contains_key("hours"));
+    assert_eq!(values.len(), 4);
+    let mut seeded: BTreeMap<String, String> = BTreeMap::new();
+    seeded.insert("note".to_owned(), "day".to_owned());
+    seeded.insert("starts_on".to_owned(), "2028-03-01".to_owned());
+    let values = build_values(&form, &seeded, &BTreeMap::new()).expect("seeded values");
+    assert_eq!(values["hours"], Value::from(4));
+    assert_eq!(values["amount"], Value::from(150));
+    assert_eq!(values["reviewed"], Value::Bool(true));
+    let empty: BTreeMap<String, String> = BTreeMap::new();
+    let errors = build_values(&form, &empty, &BTreeMap::new()).expect_err("required missing");
+    assert_eq!(errors.len(), 2);
+    assert!(errors.iter().any(|message| message == "note is required."));
+    assert!(errors
+        .iter()
+        .any(|message| message == "starts_on is required."));
+    let mapped = field_errors(&form, &empty, &BTreeMap::new());
+    assert_eq!(mapped["note"], "note is required.");
+    assert_eq!(mapped["starts_on"], "starts_on is required.");
+    let hours = &form.fields[1];
+    assert_eq!(parse_field(hours, "7"), Ok(Some(Value::from(7))));
+    assert_eq!(
+        parse_field(hours, "7.5"),
+        Err("hours needs a whole number.".to_owned())
+    );
+    assert_eq!(
+        parse_field(hours, "-1"),
+        Err("hours must be at least 0.".to_owned())
+    );
+    assert_eq!(
+        parse_field(hours, "25"),
+        Err("hours must be at most 24.".to_owned())
+    );
+    assert_eq!(parse_field(hours, ""), Ok(None));
+    let note = &form.fields[0];
+    assert_eq!(
+        parse_field(note, "x"),
+        Err("note needs at least 2 characters.".to_owned())
+    );
+    assert!(parse_field(note, "bad\u{1}text").is_err());
+    let starts = &form.fields[4];
+    assert_eq!(
+        parse_field(starts, "2028-02-29"),
+        Ok(Some(Value::String("2028-02-29".to_owned())))
+    );
+    assert_eq!(
+        parse_field(starts, "2027-02-29"),
+        Err("starts_on needs a valid date as YYYY-MM-DD.".to_owned())
+    );
+    assert!(parse_field(starts, "01/02/2028").is_err());
+    let reviewed = &form.fields[3];
+    assert_eq!(
+        parse_field(reviewed, "true"),
+        Err("reviewed is a yes-or-no field.".to_owned())
+    );
+    let mut with_ghost = seeded.clone();
+    with_ghost.insert("ghost".to_owned(), "boo".to_owned());
+    let errors = build_values(&form, &with_ghost, &BTreeMap::new()).expect_err("unknown field");
+    assert!(errors
+        .iter()
+        .any(|message| message == "Unknown field ghost."));
+    let mut bad: BTreeMap<String, String> = BTreeMap::new();
+    bad.insert("hours".to_owned(), "25".to_owned());
+    bad.insert("starts_on".to_owned(), "2028-03-01".to_owned());
+    let mapped = field_errors(&form, &bad, &BTreeMap::new());
+    assert_eq!(mapped.len(), 2);
+    assert_eq!(mapped["note"], "note is required.");
+    assert_eq!(mapped["hours"], "hours must be at most 24.");
+    assert!(!mapped.contains_key("starts_on"));
+}
+
+#[test]
+fn write_menu_form_gated_field_blocks_without_leaking() {
+    let mut form = menu_form();
+    let mut gated = menu_field("pay_band", MenuFieldKind::Money);
+    gated.label = "Secret pay band".to_owned();
+    gated.required = true;
+    gated.audience = vec!["managers".to_owned()];
+    form.fields.push(gated);
+    assert!(form.submit_blocked());
+    assert_eq!(form.visible_fields().len(), 5);
+    assert!(form.visible_fields().iter().all(|field| field.visible()));
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    texts.insert("note".to_owned(), "night".to_owned());
+    texts.insert("starts_on".to_owned(), "2028-03-01".to_owned());
+    texts.insert("pay_band".to_owned(), "900".to_owned());
+    let errors = build_values(&form, &texts, &BTreeMap::new()).expect_err("blocked");
+    assert_eq!(errors, vec![FIELD_BLOCKED.to_owned()]);
+    assert!(!errors[0].contains("Secret pay band"));
+    assert!(!errors[0].contains("pay_band"));
+    assert!(field_errors(&form, &texts, &BTreeMap::new()).is_empty());
+}
+
+#[test]
+fn write_menu_submit_http_validation_forbidden_and_unavailable() {
+    let rec = Rec::postable(200, "{}");
+    let port = http(rec.clone());
+    let values = menu_values();
+    assert_eq!(
+        run(port.submit_menu("", 2, &values, "key-00000001")),
+        Err(AppsError::Invalid("menu reference is required".to_owned()))
+    );
+    assert_eq!(
+        run(port.submit_menu("shift-record", -1, &values, "key-00000001")),
+        Err(AppsError::Invalid(
+            "published menu version is required".to_owned()
+        ))
+    );
+    assert_eq!(
+        run(port.submit_menu("shift-record", 2, &values, "short")),
+        Err(AppsError::Invalid(
+            "a valid submission key is required".to_owned()
+        ))
+    );
+    let mut many: BTreeMap<String, Value> = BTreeMap::new();
+    for index in 0..101 {
+        many.insert(format!("f{index}"), Value::String("x".to_owned()));
+    }
+    assert_eq!(
+        run(port.submit_menu("shift-record", 2, &many, "key-00000001")),
+        Err(AppsError::Invalid("too many submitted fields".to_owned()))
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::postable(200, "{}");
+    let port = HttpAppsPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    assert_eq!(
+        run(port.submit_menu("shift-record", 2, &values, "key-00000001")),
+        Err(AppsError::Invalid("holding slug is required".to_owned()))
+    );
+    assert!(rec.calls().is_empty());
+    let held = MenuIntent {
+        menu_id: "shift-record".to_owned(),
+        version: 2,
+        values: menu_values(),
+    };
+    let port = http(Rec::postable(
+        403,
+        r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your role cannot submit this form."}}"#,
+    ));
+    let err = run(port.submit_menu("shift-record", 2, &values, "key-00000001"))
+        .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        AppsError::Forbidden("Your role cannot submit this form.".to_owned())
+    );
+    assert!(!held_uncertain(Some(&held), "key-0001", Some(&err), false));
+    assert!(!latch_after(false, Some(&err), false));
+    let port = http(Rec::post_unavailable("connection refused"));
+    let err = run(port.submit_menu("shift-record", 2, &values, "key-00000001"))
+        .expect_err("transport must fail");
+    assert_eq!(err, AppsError::Unavailable("connection refused".to_owned()));
+    assert!(held_uncertain(Some(&held), "key-0001", Some(&err), false));
+    assert!(latch_after(false, Some(&err), false));
+    let port = http(Rec::postable(
+        200,
+        r#"{"data":{"menuId":"shift-record","companyId":"company","version":3,"collection":"ext_shift_records"}}"#,
+    ));
+    assert_eq!(
+        run(port.submit_menu("shift-record", 2, &values, "key-00000001")),
+        Err(AppsError::Unavailable(
+            "malformed submission receipt".to_owned()
+        ))
+    );
+    let failing = failing_mock(AppsError::Forbidden("role denied".to_owned()));
+    assert_eq!(
+        run(failing.submit_menu("shift-record", 2, &values, "key-00000001")),
+        Err(AppsError::Forbidden("role denied".to_owned()))
+    );
+}
+
+#[test]
+fn write_menu_lock_and_latch_matrix() {
+    let held = MenuIntent {
+        menu_id: "shift-record".to_owned(),
+        version: 2,
+        values: menu_values(),
+    };
+    assert!(same_menu_intent(
+        &held,
+        "shift-record",
+        2,
+        &menu_values()
+    ));
+    assert!(!same_menu_intent(
+        &held,
+        "leave-record",
+        2,
+        &menu_values()
+    ));
+    assert!(!same_menu_intent(
+        &held,
+        "shift-record",
+        3,
+        &menu_values()
+    ));
+    assert!(!same_menu_intent(
+        &held,
+        "shift-record",
+        2,
+        &BTreeMap::new()
+    ));
+    let down = AppsError::Unavailable("lost response".to_owned());
+    assert!(held_uncertain(Some(&held), "key-0001", Some(&down), false));
+    assert!(held_uncertain(Some(&held), "key-0001", None, true));
+    assert!(!held_uncertain(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Invalid("bad".to_owned())),
+        false
+    ));
+    assert!(!held_uncertain(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+    assert!(!held_uncertain(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Conflict("wait".to_owned())),
+        false
+    ));
+    assert!(!held_uncertain(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::NotFound),
+        false
+    ));
+    assert!(!held_uncertain(Some(&held), "", Some(&down), true));
+    assert!(!held_uncertain(None, "key-0001", Some(&down), true));
+    assert!(latch_after(false, Some(&down), false));
+    assert!(latch_after(true, Some(&down), false));
+    assert!(!latch_after(true, Some(&down), true));
+    assert!(!latch_after(false, None, true));
+    assert!(!latch_after(
+        true,
+        Some(&AppsError::Invalid("bad".to_owned())),
+        false
+    ));
+    assert!(!latch_after(
+        true,
+        Some(&AppsError::Conflict("wait".to_owned())),
+        false
+    ));
+    assert!(!latch_after(
+        true,
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+    assert!(!latch_after(true, Some(&AppsError::NotFound), false));
+    assert!(latch_after(true, Some(&AppsError::Unauthorized), false));
+    assert!(!latch_after(false, Some(&AppsError::Unauthorized), false));
+    assert!(latch_after(true, None, false));
+    assert!(!latch_after(false, None, false));
+    for line in [
+        UNCERTAIN_LINE,
+        POST_UNCERTAIN_LINE,
+        COMMENT_UNCERTAIN_LINE,
+        ACTION_UNCERTAIN_LINE,
+        NOTICE_UNCERTAIN_LINE,
+        NOTIFICATION_UNCERTAIN_LINE,
+    ] {
+        assert!(line.contains("Result unknown"), "{line}");
+        assert!(line.contains("same reference"), "{line}");
+        assert!(line.contains("locked"), "{line}");
+    }
+}
+
+#[test]
+fn write_mock_forbidden_and_unavailable_for_every_write() {
+    for error in [
+        AppsError::Forbidden("role denied".to_owned()),
+        AppsError::Unavailable("down".to_owned()),
+    ] {
+        let mock = failing_mock(error.clone());
+        assert_eq!(
+            run(mock.publish_post("Hi", PostAudience::Holding, "key-00000001")),
+            Err(error.clone())
+        );
+        assert_eq!(
+            run(mock.publish_comment("post1", "Hi", "key-00000001")),
+            Err(error.clone())
+        );
+        assert_eq!(
+            run(mock.publish_comment_reply("post1", "c1", "Thanks", "key-00000001")),
+            Err(error.clone())
+        );
+        assert_eq!(
+            run(mock.set_post_reaction("post1", true, "key-00000001")),
+            Err(error.clone())
+        );
+        assert_eq!(
+            run(mock.set_post_follow("post1", true, "key-00000001")),
+            Err(error.clone())
+        );
+        assert_eq!(
+            run(mock.publish_notice(
+                "Title",
+                "Body",
+                NoticeAudience::Company,
+                "co1",
+                "key-00000001",
+            )),
+            Err(error.clone())
+        );
+        assert_eq!(
+            run(mock.set_notification_state("n1", Some(true), None, "key-00000001")),
+            Err(error.clone())
+        );
+        let values = menu_values();
+        assert_eq!(
+            run(mock.submit_menu("shift-record", 2, &values, "key-00000001")),
+            Err(error.clone())
+        );
+    }
+}
+
+#[test]
+fn write_http_transport_unavailable_for_every_write() {
+    let down = AppsError::Unavailable("connection refused".to_owned());
+    let port = http(Rec::post_unavailable("connection refused"));
+    assert_eq!(
+        run(port.publish_post("Hi", PostAudience::Holding, "key-00000001")),
+        Err(down.clone())
+    );
+    let held_post = PostIntent {
+        body: "Hi".to_owned(),
+        audience: PostAudience::Holding,
+    };
+    assert!(post_locked(Some(&held_post), "key-0001", Some(&down), false));
+    let port = http(Rec::post_unavailable("connection refused"));
+    assert_eq!(
+        run(port.publish_comment("post1", "Hi", "key-00000001")),
+        Err(down.clone())
+    );
+    let held_comment = CommentIntent {
+        post_id: "post1".to_owned(),
+        body: "Hi".to_owned(),
+        parent_comment_id: None,
+    };
+    assert!(comment_locked(
+        Some(&held_comment),
+        "key-0001",
+        Some(&down),
+        false
+    ));
+    let port = http(Rec::post_unavailable("connection refused"));
+    assert_eq!(
+        run(port.publish_comment_reply("post1", "c1", "Thanks", "key-00000001")),
+        Err(down.clone())
+    );
+    let held_reply = CommentIntent {
+        post_id: "post1".to_owned(),
+        body: "Thanks".to_owned(),
+        parent_comment_id: Some("c1".to_owned()),
+    };
+    assert!(comment_locked(Some(&held_reply), "key-0001", Some(&down), false));
+    let port = http(Rec::post_unavailable("connection refused"));
+    assert_eq!(
+        run(port.set_post_reaction("post1", true, "key-00000001")),
+        Err(down.clone())
+    );
+    let held_action = PostActionIntent {
+        post_id: "post1".to_owned(),
+        kind: PostActionKind::Appreciate,
+        active: true,
+    };
+    assert!(action_locked(
+        Some(&held_action),
+        "key-0001",
+        Some(&down),
+        false
+    ));
+    let port = http(Rec::post_unavailable("connection refused"));
+    assert_eq!(
+        run(port.set_post_follow("post1", true, "key-00000001")),
+        Err(down.clone())
+    );
+    let held_follow = PostActionIntent {
+        post_id: "post1".to_owned(),
+        kind: PostActionKind::Follow,
+        active: true,
+    };
+    assert!(action_locked(
+        Some(&held_follow),
+        "key-0001",
+        Some(&down),
+        false
+    ));
+    let port = http(Rec::post_unavailable("connection refused"));
+    assert_eq!(
+        run(port.publish_notice(
+            "Title",
+            "Body",
+            NoticeAudience::Company,
+            "co1",
+            "key-00000001",
+        )),
+        Err(down.clone())
+    );
+    let held_notice = NoticeIntent {
+        title: "Title".to_owned(),
+        body: "Body".to_owned(),
+        audience: NoticeAudience::Company,
+        audience_id: "co1".to_owned(),
+    };
+    assert!(notice_locked(
+        Some(&held_notice),
+        "key-0001",
+        Some(&down),
+        false
+    ));
+    let port = http(Rec::post_unavailable("connection refused"));
+    assert_eq!(
+        run(port.set_notification_state("n1", Some(true), None, "key-00000001")),
+        Err(down.clone())
+    );
+    let held_state = NotificationStateIntent {
+        id: "n1".to_owned(),
+        read: Some(true),
+        archived: None,
+    };
+    assert!(state_locked(Some(&held_state), "key-0001", Some(&down), false));
+    let port = http(Rec::post_unavailable("connection refused"));
+    let values = menu_values();
+    assert_eq!(
+        run(port.submit_menu("shift-record", 2, &values, "key-00000001")),
+        Err(down.clone())
+    );
+    let held_menu = MenuIntent {
+        menu_id: "shift-record".to_owned(),
+        version: 2,
+        values: menu_values(),
+    };
+    assert!(held_uncertain(
+        Some(&held_menu),
+        "key-0001",
+        Some(&down),
+        false
+    ));
 }

@@ -516,6 +516,9 @@ mod tests {
 
     #[tokio::test]
     async fn pool_backend_authority_and_purchase_gates_on_postgres() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
         use crate::adapters::followup_work_db_fixture;
         use erpx_platform_runtime_server::public::postgres::{
             MigrationTrack, load_migrations, migrate_database,

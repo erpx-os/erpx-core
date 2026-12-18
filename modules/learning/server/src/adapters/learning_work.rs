@@ -8,11 +8,14 @@
 //! and the same eligibility witness. Results-history columns are redacted here
 //! when the caller has not purchased `learn.results` history; no raw result
 //! leaves the owner without that admission. No commit is performed.
+use crate::adapters::learning::PgLearning;
 use crate::application::learning::{LearningReadRepository, workspace_value};
 use crate::domain::learning::{AssignmentRow, LearningActor};
 use crate::domain::purchase_controls::{LearningPurchaseControls, LearningPurchaseHistory};
+use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 
 const RESULT_HISTORY_FIELDS: [&str; 4] = [
     "attendance",
@@ -156,6 +159,51 @@ pub fn project_work_items(
         .collect()
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct LearningWorkRows {
+    pub rows: Vec<AssignmentRow>,
+    pub purchases: Option<LearningPurchaseControls>,
+}
+
+impl LearningWorkRows {
+    pub fn empty(purchases: Option<LearningPurchaseControls>) -> Self {
+        Self {
+            rows: Vec::new(),
+            purchases,
+        }
+    }
+}
+
+pub async fn learning_work_rows<R: LearningReadRepository>(
+    repository: &mut R,
+    actor: &LearningActor,
+    now: i64,
+) -> Result<LearningWorkRows, R::Error>
+where
+    R::Error: From<BusinessError>,
+{
+    if !actor.has("records.read") || !actor.has_module() {
+        return Ok(LearningWorkRows::empty(None));
+    }
+    let purchases = repository.purchases(actor, now).await?;
+    if purchases
+        .as_ref()
+        .is_some_and(|controls| !controls.history("learn.assignments"))
+    {
+        return Ok(LearningWorkRows::empty(purchases));
+    }
+    let rows = repository.assignments(actor, false).await?;
+    Ok(LearningWorkRows { rows, purchases })
+}
+
+pub async fn read_learning_work_rows_pg(
+    connection: &mut PgConnection,
+    actor: &LearningActor,
+    now: i64,
+) -> Result<LearningWorkRows, PgTransactionError<BusinessError>> {
+    learning_work_rows(&mut PgLearning::new(connection), actor, now).await
+}
+
 pub async fn learning_work_items<R: LearningReadRepository>(
     repository: &mut R,
     actor: &LearningActor,
@@ -164,18 +212,8 @@ pub async fn learning_work_items<R: LearningReadRepository>(
 where
     R::Error: From<BusinessError>,
 {
-    if !actor.has("records.read") || !actor.has_module() {
-        return Ok(Vec::new());
-    }
-    let purchases = repository.purchases(actor, now).await?;
-    if purchases
-        .as_ref()
-        .is_some_and(|controls| !controls.history("learn.assignments"))
-    {
-        return Ok(Vec::new());
-    }
-    let rows = repository.assignments(actor, false).await?;
-    Ok(project_work_items(actor, &rows, purchases.as_ref()))
+    let work = learning_work_rows(repository, actor, now).await?;
+    Ok(project_work_items(actor, &work.rows, work.purchases.as_ref()))
 }
 
 #[cfg(test)]
@@ -468,5 +506,62 @@ mod tests {
         assert_eq!(items[0]["canAct"], true);
         assert_eq!(items[0]["queue"], "todo");
         assert_eq!(fixture.calls, 4);
+    }
+
+    #[tokio::test]
+    async fn work_rows_gate_never_reads_without_access() {
+        let mut fixture = Fixture {
+            rows: vec![row("assigned")],
+            purchases: Some(controls((true, true), true, true)),
+            calls: 0,
+        };
+        let denied = make_actor(&["records.write"]);
+        let work = learning_work_rows(&mut fixture, &denied, NOW).await.unwrap();
+        assert!(work.rows.is_empty());
+        assert_eq!(work.purchases, None);
+        let mut unmoduled = make_actor(&["records.read"]);
+        unmoduled.modules = vec![];
+        let work = learning_work_rows(&mut fixture, &unmoduled, NOW)
+            .await
+            .unwrap();
+        assert!(work.rows.is_empty());
+        assert_eq!(work.purchases, None);
+        assert_eq!(fixture.calls, 0);
+    }
+
+    #[tokio::test]
+    async fn work_rows_history_gate_keeps_facts_without_read() {
+        let purchases = controls((true, false), true, true);
+        let mut fixture = Fixture {
+            rows: vec![row("assigned")],
+            purchases: Some(purchases.clone()),
+            calls: 0,
+        };
+        let actor = make_actor(&["records.read", "records.write"]);
+        let work = learning_work_rows(&mut fixture, &actor, NOW).await.unwrap();
+        assert!(work.rows.is_empty());
+        assert_eq!(work.purchases, Some(purchases));
+        assert_eq!(fixture.calls, 0);
+    }
+
+    #[tokio::test]
+    async fn work_rows_admit_carries_rows_and_purchases() {
+        let actor = make_actor(&["records.read", "records.write"]);
+        let mut fixture = Fixture {
+            rows: vec![row("assigned"), row("completed")],
+            purchases: None,
+            calls: 0,
+        };
+        let work = learning_work_rows(&mut fixture, &actor, NOW).await.unwrap();
+        assert_eq!(work.rows.len(), 2);
+        assert_eq!(work.rows[0].id, "assignment-1");
+        assert_eq!(work.purchases, None);
+        assert_eq!(fixture.calls, 1);
+        let purchases = controls((false, true), false, false);
+        fixture.purchases = Some(purchases.clone());
+        let work = learning_work_rows(&mut fixture, &actor, NOW).await.unwrap();
+        assert_eq!(work.rows.len(), 2);
+        assert_eq!(work.purchases, Some(purchases));
+        assert_eq!(fixture.calls, 2);
     }
 }

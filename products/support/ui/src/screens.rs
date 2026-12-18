@@ -5,13 +5,14 @@ use dioxus::prelude::*;
 use crate::port::{
     BindEvidence, CreateIncident, CreatePortalBinding, CreateSession, CreateSlaPolicy,
     CreateTicket, EvidenceItem, EvidenceWorkspace, Incident, IncidentChangeInput,
-    IncidentDetail, IncidentPage, IncidentTicketSource, IncidentWorkspace, OrderSource,
+    IncidentDetail, IncidentEvent, IncidentPage, IncidentTicketSource, IncidentWorkspace,
+    OrderSource,
     PortalBinding, PortalDecisionInput, PortalRespond, PortalWorkspace, RevokeEvidence,
     ServiceTeam, ServiceTeamInput, ServiceTeamOptions, SessionChangeInput, SessionDetail,
     SessionTicketSource, SessionWorkspace, SlaAcknowledge, SlaAlert, SlaAttach, SlaCalendar,
     SlaClockItem, SlaPolicyChangeInput, SlaPolicyRecord, SlaPolicySpec, SlaWorkspace,
     SupportError, SupportPort, SupportSession, TeamCoverageRow, TeamHandler, Ticket,
-    TicketChangeInput, TicketDetail, TicketPage, TicketResult, TicketWorkspace,
+    TicketChangeInput, TicketDetail, TicketEvent, TicketPage, TicketResult, TicketWorkspace,
 };
 
 const CSS: &str = include_str!("support.css");
@@ -441,6 +442,36 @@ pub fn incident_row(incident: &Incident) -> Row {
         title: incident.title.clone(),
         sub: join_bits(&[&incident.severity, &incident.status]),
         tag: incident.due_date.clone(),
+    }
+}
+
+pub fn ticket_event_row(event: &TicketEvent) -> Row {
+    let created = expiry_label(event.created_at);
+    let evidence = if event.has_evidence {
+        "Evidence recorded"
+    } else {
+        ""
+    };
+    Row {
+        id: event.id.clone(),
+        title: join_bits(&[&event.action, &event.status]),
+        sub: join_bits(&[&event.reason, &event.actor_id, &created, evidence]),
+        tag: format!("v{}", event.version),
+    }
+}
+
+pub fn incident_event_row(event: &IncidentEvent) -> Row {
+    let created = expiry_label(event.created_at);
+    let evidence = if event.has_evidence {
+        "Evidence recorded"
+    } else {
+        ""
+    };
+    Row {
+        id: event.id.clone(),
+        title: event.action.clone(),
+        sub: join_bits(&[&event.reason, &event.actor_id, &created, evidence]),
+        tag: format!("v{}", event.version),
     }
 }
 
@@ -2137,26 +2168,100 @@ fn ticket_detail(ticket: &Ticket) -> Element {
     }
 }
 
-fn ticket_history(detail: &TicketDetail) -> Element {
-    if detail.history.is_empty() {
-        rsx! {
-            p { class: "sup-muted", "No recorded events yet." }
-        }
-    } else {
-        rsx! {
-            div { class: "sup-rows",
-                for event in detail.history.clone() {
-                    div {
-                        key: "{event.id}-v{event.version}",
-                        class: "sup-row",
-                        span {
-                            span { class: "sup-row-title", "{event.action} · {event.status}" }
-                            span { class: "sup-row-sub", "{event.reason}" }
+#[component]
+fn TicketHistoryPanel(port: TicketPort, ticket_id: String) -> Element {
+    ticket_history_panel(port.0, ticket_id)
+}
+
+fn ticket_history_panel(port: Arc<dyn SupportPort>, ticket_id: String) -> Element {
+    let first = port.clone();
+    let load_id = ticket_id.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        let load_id = load_id.clone();
+        async move { p.ticket_history(&load_id).await }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    let got = load.read();
+    let rows: Vec<Row> = match view((*got).as_ref()) {
+        View::Ready(events) => events.iter().map(ticket_event_row).collect(),
+        _ => Vec::new(),
+    };
+    rsx! {
+        p { class: "sup-empty-title", "Ticket history" }
+        match view((*got).as_ref()) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(_) if rows.is_empty() => rsx! {
+                p { class: "sup-muted", "No recorded events yet." }
+            },
+            View::Ready(_) => rsx! {
+                div { class: "sup-rows",
+                    for row in rows.clone() {
+                        div {
+                            key: "{row.id}",
+                            class: "sup-row",
+                            span {
+                                span { class: "sup-row-title", "{row.title}" }
+                                span { class: "sup-row-sub", "{row.sub}" }
+                            }
+                            span { class: "sup-row-tag", "{row.tag}" }
                         }
-                        span { class: "sup-row-tag", "v{event.version}" }
                     }
                 }
-            }
+            },
+        }
+    }
+}
+
+#[component]
+fn IncidentHistoryPanel(port: TicketPort, incident_id: String) -> Element {
+    incident_history_panel(port.0, incident_id)
+}
+
+fn incident_history_panel(port: Arc<dyn SupportPort>, incident_id: String) -> Element {
+    let first = port.clone();
+    let load_id = incident_id.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        let load_id = load_id.clone();
+        async move { p.incident_history(&load_id).await }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    let got = load.read();
+    let rows: Vec<Row> = match view((*got).as_ref()) {
+        View::Ready(events) => events.iter().map(incident_event_row).collect(),
+        _ => Vec::new(),
+    };
+    rsx! {
+        p { class: "sup-empty-title", "Incident history" }
+        match view((*got).as_ref()) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(_) if rows.is_empty() => rsx! {
+                p { class: "sup-muted", "No recorded events yet." }
+            },
+            View::Ready(_) => rsx! {
+                div { class: "sup-rows",
+                    for row in rows.clone() {
+                        div {
+                            key: "{row.id}",
+                            class: "sup-row",
+                            span {
+                                span { class: "sup-row-title", "{row.title}" }
+                                span { class: "sup-row-sub", "{row.sub}" }
+                            }
+                            span { class: "sup-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+            },
         }
     }
 }
@@ -2174,7 +2279,10 @@ impl PartialEq for TicketPort {
 fn TicketDetailBlock(port: TicketPort, detail: TicketDetail, on_refresh: Callback<()>) -> Element {
     rsx! {
         {ticket_detail(&detail.ticket)}
-        {ticket_history(&detail)}
+        TicketHistoryPanel {
+            port: port.clone(),
+            ticket_id: detail.ticket.id.clone(),
+        }
         EvidencePanel {
             port: port.clone(),
             detail: detail.clone(),
@@ -2494,24 +2602,6 @@ fn incident_extra(detail: &IncidentDetail) -> Element {
                 }
             }
         }
-        p { class: "sup-empty-title", "Incident history" }
-        if detail.history.is_empty() {
-            p { class: "sup-muted", "No recorded events yet." }
-        } else {
-            div { class: "sup-rows",
-                for event in detail.history.clone() {
-                    div {
-                        key: "{event.id}-v{event.version}",
-                        class: "sup-row",
-                        span {
-                            span { class: "sup-row-title", "{event.action}" }
-                            span { class: "sup-row-sub", "{event.reason}" }
-                        }
-                        span { class: "sup-row-tag", "v{event.version}" }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -2524,6 +2614,10 @@ fn IncidentDetailBlock(
     rsx! {
         {incident_detail(&detail.incident)}
         {incident_extra(&detail)}
+        IncidentHistoryPanel {
+            port: port.clone(),
+            incident_id: detail.incident.id.clone(),
+        }
         IncidentActionPanel {
             port: port,
             detail: detail,

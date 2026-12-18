@@ -5,14 +5,17 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_account_product_ui::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, FirstAdminInput,
     HttpAccountPort, Invitation, Profile, ProfileSave, ProviderChoice, ProviderContext,
-    RevokeInput, RevokeScope, Revoked, RoleSelected, RoleSelection, RoleVersion,
-    SwitcherContext, SwitcherRole, SwitcherUser, SwitcherWorkspace,
+    QuickAccess, QuickArea, QuickSave, RevokeInput, RevokeScope, Revoked, RoleSelected,
+    RoleSelection, RoleVersion, SwitcherContext, SwitcherRole, SwitcherUser,
+    SwitcherWorkspace, quick_from_ok,
 };
 use erpx_account_product_ui::screens::{
-    assignment_row, assignment_rows, can_revoke, decision_line, error_line, family_row,
-    first_admin_created_line, first_admin_issue, mint_key, password_issue, profile_issue,
-    profile_saved_line, provider_row, provider_selection, reason_issue, retryable, revoked_line,
-    role_row, role_selected_line, security_rows, view, visible_decisions, workspace_row,
+    QuickItem, assignment_row, assignment_rows, can_revoke, decision_line, error_line,
+    family_row, first_admin_created_line, first_admin_issue, mint_key, password_issue,
+    profile_issue, profile_saved_line, provider_row, provider_selection, quick_dirty,
+    quick_issue, quick_items, quick_pins, quick_row, quick_saved_line, reason_issue,
+    retryable, revoked_line, role_row, role_selected_line, security_rows, toggle_pin, view,
+    visible_decisions, workspace_row,
 };
 use erpx_client::{Transport, TransportResponse};
 
@@ -1661,4 +1664,422 @@ fn profile_screen_helpers_mirror_save_rules() {
         }),
         "Profile saved. Preferences version 1."
     );
+}
+
+const QUICK_KEY: &str = "quick-test-key-0001";
+
+fn quick_save(pins: Option<Vec<String>>) -> QuickSave {
+    QuickSave {
+        area: QuickArea::MyAccess,
+        from: None,
+        pinned_ids: pins,
+        expected_version: 1,
+        key: QUICK_KEY.to_owned(),
+    }
+}
+
+fn item_ids(items: &[QuickItem]) -> Vec<&str> {
+    items.iter().map(|item| item.id).collect()
+}
+
+#[test]
+fn quick_reads_exact_routes_per_area() {
+    let rec = Rec::new(200, r#"{"data":{"pinnedIds":["roles"],"version":2}}"#);
+    let got = run(port(rec.clone()).get_quick_access(QuickArea::MyAccess, None));
+    assert_eq!(
+        got,
+        Ok(QuickAccess {
+            pinned_ids: Some(vec!["roles".to_owned()]),
+            version: 2,
+        })
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/quick-access/my-access"
+    );
+    assert_eq!(header(&calls[0].2, "cookie"), Some("session=abc"));
+    assert_eq!(header(&calls[0].2, "x-custom"), Some("keep"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), None);
+    let rec = Rec::new(200, r#"{"data":{"pinnedIds":null,"version":0}}"#);
+    let got = run(port(rec.clone()).get_quick_access(QuickArea::Security, None));
+    assert_eq!(
+        got,
+        Ok(QuickAccess {
+            pinned_ids: None,
+            version: 0,
+        })
+    );
+    assert_eq!(
+        rec.calls()[0].1,
+        "https://account.example.test/api/v1/account/quick-access/security"
+    );
+    let rec = Rec::new(200, r#"{"data":{"pinnedIds":["access"],"version":1}}"#);
+    let got = run(port(rec.clone()).get_quick_access(
+        QuickArea::WorkRole,
+        Some("/holdings/acme/branches/east?tab=roles"),
+    ));
+    assert!(got.is_ok());
+    assert_eq!(
+        rec.calls()[0].1,
+        "https://account.example.test/api/v1/account/quick-access/work-role?from=%2Fholdings%2Facme%2Fbranches%2Feast%3Ftab%3Droles"
+    );
+    let rec = Rec::new(200, r#"{"data":{"pinnedIds":[],"version":0}}"#);
+    assert!(
+        run(port(rec.clone()).get_quick_access(QuickArea::MyAccess, Some("/holdings/acme")))
+            .is_ok()
+    );
+    assert_eq!(
+        rec.calls()[0].1,
+        "https://account.example.test/api/v1/account/quick-access/my-access"
+    );
+}
+
+#[test]
+fn quick_read_rejects_malformed_bodies_without_fabricating_pins() {
+    let long_pin = "p".repeat(201);
+    let bodies = [
+        "not json".to_owned(),
+        r#"{"result":{}}"#.to_owned(),
+        r#"{"data":{"pinnedIds":["roles"]}}"#.to_owned(),
+        r#"{"data":{"pinnedIds":["roles"],"version":1,"extra":true}}"#.to_owned(),
+        r#"{"data":{"pinnedIds":["roles"],"version":-1}}"#.to_owned(),
+        r#"{"data":{"pinnedIds":["roles"],"version":1.5}}"#.to_owned(),
+        r#"{"data":{"pinnedIds":["roles"],"version":"1"}}"#.to_owned(),
+        r#"{"data":{"pinnedIds":"roles","version":1}}"#.to_owned(),
+        r#"{"data":{"pinnedIds":[1],"version":1}}"#.to_owned(),
+        r#"{"data":{"pinnedIds":[""],"version":1}}"#.to_owned(),
+        r#"{"data":{"pinnedIds":["roles","roles"],"version":1}}"#.to_owned(),
+        r#"{"data":{"pinnedIds":["a","b","c","d","e","f","g"],"version":1}}"#.to_owned(),
+        format!(r#"{{"data":{{"pinnedIds":["{long_pin}"],"version":1}}}}"#),
+    ];
+    for body in bodies {
+        let rec = Rec::new(200, &body);
+        let got = run(port(rec).get_quick_access(QuickArea::MyAccess, None));
+        assert!(
+            matches!(got, Err(AccountError::Unavailable(_))),
+            "{body}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn quick_read_preserves_denied_not_found_and_transport_semantics() {
+    for status in [401, 403] {
+        let denied = Rec::new(
+            status,
+            r#"{"error":{"code":"SIGN_IN_REQUIRED","message":"Sign in required."}}"#,
+        );
+        assert_eq!(
+            run(port(denied).get_quick_access(QuickArea::Security, None)),
+            Err(AccountError::Unauthorized)
+        );
+    }
+    let missing = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Unknown account area."}}"#,
+    );
+    assert_eq!(
+        run(port(missing).get_quick_access(QuickArea::MyAccess, None)),
+        Err(AccountError::NotFound)
+    );
+    let down = Rec::down("connection refused");
+    assert_eq!(
+        run(port(down).get_quick_access(QuickArea::MyAccess, None)),
+        Err(AccountError::Unavailable("connection refused".to_owned()))
+    );
+}
+
+#[test]
+fn quick_save_posts_exact_body_key_and_route() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"pinnedIds":["roles","security"],"version":2}}"#,
+    );
+    let input = quick_save(Some(vec!["roles".to_owned(), "security".to_owned()]));
+    let got = run(port(rec.clone()).save_quick_access(&input));
+    assert_eq!(
+        got,
+        Ok(QuickAccess {
+            pinned_ids: Some(vec!["roles".to_owned(), "security".to_owned()]),
+            version: 2,
+        })
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].0.starts_with("POST "),
+        "method: {}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/quick-access/my-access"
+    );
+    for fragment in [
+        "\"pinnedIds\":[\"roles\",\"security\"]",
+        "\"expectedVersion\":1",
+    ] {
+        assert!(calls[0].0.contains(fragment), "{}: {fragment}", calls[0].0);
+    }
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("quick-test-key-0001")
+    );
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+}
+
+#[test]
+fn quick_save_null_pins_round_trip_and_reply_mismatch_fails_closed() {
+    let rec = Rec::new(200, r#"{"data":{"pinnedIds":null,"version":2}}"#);
+    let got = run(port(rec.clone()).save_quick_access(&quick_save(None)));
+    assert_eq!(
+        got,
+        Ok(QuickAccess {
+            pinned_ids: None,
+            version: 2,
+        })
+    );
+    assert!(rec.calls()[0].0.contains("\"pinnedIds\":null"), "{}", rec.calls()[0].0);
+    let rec = Rec::new(200, r#"{"data":{"pinnedIds":["security"],"version":2}}"#);
+    let input = quick_save(Some(vec!["roles".to_owned()]));
+    assert!(matches!(
+        run(port(rec).save_quick_access(&input)),
+        Err(AccountError::Unavailable(_))
+    ));
+    let rec = Rec::new(
+        409,
+        r#"{"error":{"code":"VERSION_CONFLICT","message":"Refresh quick access."}}"#,
+    );
+    match run(port(rec).save_quick_access(&quick_save(None))) {
+        Err(AccountError::Conflict(message)) => assert_eq!(message, "Refresh quick access."),
+        other => panic!("expected conflict, got {other:?}"),
+    }
+}
+
+#[test]
+fn quick_save_work_role_sends_from_and_gates_without_transport() {
+    let rec = Rec::new(200, r#"{"data":{"pinnedIds":["access"],"version":2}}"#);
+    let mut input = quick_save(Some(vec!["access".to_owned()]));
+    input.area = QuickArea::WorkRole;
+    input.from = Some("/holdings/acme".to_owned());
+    assert!(run(port(rec.clone()).save_quick_access(&input)).is_ok());
+    assert_eq!(
+        rec.calls()[0].1,
+        "https://account.example.test/api/v1/account/quick-access/work-role?from=%2Fholdings%2Facme"
+    );
+    for from in [None, Some(""), Some("/my-access"), Some("/holdings/"), Some("/holdings//x"), Some("/holdings/ac me")] {
+        let rec = Rec::new(200, r#"{"data":{"pinnedIds":[],"version":0}}"#);
+        let mut input = quick_save(Some(Vec::new()));
+        input.area = QuickArea::WorkRole;
+        input.from = from.map(str::to_owned);
+        assert_eq!(
+            run(port(rec.clone()).save_quick_access(&input)),
+            Err(AccountError::Invalid(
+                "Select a current workspace to save your shortcuts.".to_owned()
+            )),
+            "from={from:?}"
+        );
+        assert_eq!(
+            run(port(rec.clone()).get_quick_access(QuickArea::WorkRole, from)),
+            Err(AccountError::Invalid(
+                "Select a current workspace to save your shortcuts.".to_owned()
+            )),
+            "from={from:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "from={from:?}");
+    }
+}
+
+#[test]
+fn quick_save_rejects_invalid_inputs_without_a_transport_call() {
+    let mut cases = Vec::new();
+    let mut bad_key = quick_save(None);
+    bad_key.key = "short".to_owned();
+    cases.push(bad_key);
+    let mut spaced_key = quick_save(None);
+    spaced_key.key = "has space key".to_owned();
+    cases.push(spaced_key);
+    let mut negative = quick_save(None);
+    negative.expected_version = -1;
+    cases.push(negative);
+    let mut huge = quick_save(None);
+    huge.expected_version = 9_007_199_254_740_992;
+    cases.push(huge);
+    cases.push(quick_save(Some(
+        (0..7).map(|index| format!("pin-{index}")).collect(),
+    )));
+    cases.push(quick_save(Some(vec![
+        "roles".to_owned(),
+        "roles".to_owned(),
+    ])));
+    cases.push(quick_save(Some(vec![String::new()])));
+    cases.push(quick_save(Some(vec!["p".repeat(201)])));
+    for input in cases {
+        let rec = Rec::new(200, r#"{"data":{"pinnedIds":null,"version":2}}"#);
+        let got = run(port(rec.clone()).save_quick_access(&input));
+        assert!(
+            matches!(got, Err(AccountError::Invalid(_))),
+            "{input:?}: {got:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "{input:?}");
+    }
+}
+
+#[test]
+fn quick_from_gate_matches_work_role_scope_only() {
+    for from in [
+        "/holdings/acme",
+        "/holdings/acme/branches/east",
+        "/holdings/acme?tab=roles",
+        "/holdings/acme#roles",
+    ] {
+        assert!(quick_from_ok(QuickArea::WorkRole, Some(from)), "{from}");
+    }
+    for from in [
+        "",
+        "/my-access",
+        "holdings/acme",
+        "/Holdings/acme",
+        "/holdings/",
+        "/holdings/?tab=roles",
+        "/holdings//branches/east",
+        "/holdings/ac me",
+        "/holdings/acme\t",
+        "/holdings\\acme",
+        "/holdings/acme\\x",
+        "/holdings/acme%2f..%2fsecret",
+        "/holdings/acme%5cevil",
+        "/holdings/acme%01",
+    ] {
+        assert!(
+            !quick_from_ok(QuickArea::WorkRole, Some(from)),
+            "{from:?}"
+        );
+    }
+    assert!(!quick_from_ok(QuickArea::WorkRole, None));
+    assert!(quick_from_ok(QuickArea::MyAccess, None));
+    assert!(quick_from_ok(QuickArea::Security, Some("anything")));
+}
+
+#[test]
+fn quick_catalogue_matches_account_areas_and_facts() {
+    assert_eq!(
+        item_ids(&quick_items(QuickArea::MyAccess, false, false)),
+        vec!["roles", "security"]
+    );
+    assert_eq!(
+        item_ids(&quick_items(QuickArea::MyAccess, true, true)),
+        vec!["roles", "security", "workspace"]
+    );
+    assert_eq!(
+        item_ids(&quick_items(QuickArea::Security, false, true)),
+        vec!["authenticator", "access"]
+    );
+    assert_eq!(
+        item_ids(&quick_items(QuickArea::Security, true, false)),
+        vec!["authenticator", "access", "workspace"]
+    );
+    assert_eq!(
+        item_ids(&quick_items(QuickArea::WorkRole, false, false)),
+        vec!["access", "security"]
+    );
+    assert_eq!(
+        item_ids(&quick_items(QuickArea::WorkRole, false, true)),
+        vec!["choose-role", "access", "security"]
+    );
+    assert_eq!(
+        item_ids(&quick_items(QuickArea::WorkRole, true, false)),
+        vec!["workspaces", "access", "security"]
+    );
+    assert_eq!(
+        item_ids(&quick_items(QuickArea::WorkRole, true, true)),
+        vec!["choose-role", "workspaces", "access", "security"]
+    );
+    let roles = quick_items(QuickArea::MyAccess, true, false);
+    assert_eq!(roles[0].title, "Roles & permissions");
+    assert_eq!(roles[0].desc, Some("Review your current assignments"));
+    assert_eq!(roles[0].href, "/my-access?widget=account-roles");
+    assert_eq!(roles[2].title, "Open workspace");
+    assert_eq!(roles[2].desc, None);
+    assert_eq!(roles[2].href, "/");
+    let work_role = quick_items(QuickArea::WorkRole, true, true);
+    assert_eq!(work_role[0].href, "#role-picker");
+    assert_eq!(work_role[1].desc, None);
+    assert_eq!(work_role[3].desc, None);
+}
+
+#[test]
+fn quick_screen_helpers_toggle_validate_and_report() {
+    let none: Vec<String> = Vec::new();
+    assert_eq!(toggle_pin(&none, "roles"), vec!["roles".to_owned()]);
+    assert_eq!(
+        toggle_pin(&["roles".to_owned()], "roles"),
+        Vec::<String>::new()
+    );
+    let full: Vec<String> = (0..6).map(|index| format!("pin-{index}")).collect();
+    assert_eq!(toggle_pin(&full, "extra"), full);
+    let mut five = full.clone();
+    five.remove(0);
+    assert_eq!(toggle_pin(&five, "extra").len(), 6);
+    assert!(!quick_dirty(&full, &full));
+    let mut reordered = full.clone();
+    reordered.reverse();
+    assert!(quick_dirty(&full, &reordered));
+    let items = quick_items(QuickArea::MyAccess, true, false);
+    assert_eq!(quick_issue(&["roles".to_owned()], &items), None);
+    assert_eq!(quick_issue(&none, &items), None);
+    assert_eq!(
+        quick_issue(&["missing".to_owned()], &items),
+        Some("Review your selected shortcuts.".to_owned())
+    );
+    assert_eq!(
+        quick_issue(&["roles".to_owned(), "roles".to_owned()], &items),
+        Some("Review your selected shortcuts.".to_owned())
+    );
+    assert_eq!(
+        quick_issue(&[String::new()], &items),
+        Some("Review your selected shortcuts.".to_owned())
+    );
+    assert_eq!(
+        quick_issue(
+            &(0..7).map(|index| format!("pin-{index}")).collect::<Vec<_>>(),
+            &items
+        ),
+        Some("Choose at most 6 shortcuts.".to_owned())
+    );
+    assert_eq!(
+        quick_pins(&QuickAccess {
+            pinned_ids: None,
+            version: 0,
+        }),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        quick_pins(&QuickAccess {
+            pinned_ids: Some(vec!["roles".to_owned()]),
+            version: 1,
+        }),
+        vec!["roles".to_owned()]
+    );
+    assert_eq!(
+        quick_saved_line(&QuickAccess {
+            pinned_ids: None,
+            version: 3,
+        }),
+        "Shortcuts saved. Version 3."
+    );
+    let roles_row = quick_row(&items[0]);
+    assert_eq!(roles_row.id, "roles");
+    assert_eq!(roles_row.title, "Roles & permissions");
+    assert_eq!(roles_row.sub, "Review your current assignments");
+    assert_eq!(roles_row.amount, "/my-access?widget=account-roles");
+    let workspace_row = quick_row(&items[2]);
+    assert_eq!(workspace_row.sub, "/");
+    assert_eq!(workspace_row.amount, "/");
 }

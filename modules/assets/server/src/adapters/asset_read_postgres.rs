@@ -1,12 +1,18 @@
 use crate::adapters::native_read_http::{
-    NativeReadPlanBackend, NativeReadPlanFuture, NativeReadPlanRequest, plan,
+    AssetsPlanExecuteFuture, AssetsPlanExecutePort, AssetsPlanExecuteRequest,
+    NativeReadPlanBackend, NativeReadPlanFuture, NativeReadPlanRequest, NativeReadPlanTarget,
+    native_assets_read_router_with_plan_executor, plan,
 };
-use crate::adapters::plan_execute::{execute_plan_statement, resolve_plan, unavailable};
-use crate::public::native_read::{invalid, is_owner_read};
+use crate::adapters::plan_execute::{
+    PgAssetsPlanExecutor, execute_plan_statement, resolve_plan, unavailable,
+};
+use crate::public::native_read::{invalid, is_owner_guard, is_owner_lock, is_owner_read};
+use erpx_platform_runtime_server::public::http_support::Router;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::BusinessError;
+use std::sync::Arc;
 
 pub struct PgAssetsReadBackend {
     pool: DatabasePool,
@@ -19,6 +25,10 @@ impl PgAssetsReadBackend {
 
     pub fn executes_read(kind: &str) -> bool {
         is_owner_read(kind)
+    }
+
+    pub fn executes_plan(kind: &str) -> bool {
+        is_owner_read(kind) || is_owner_guard(kind) || is_owner_lock(kind)
     }
 }
 
@@ -64,16 +74,81 @@ impl NativeReadPlanBackend for PgAssetsReadBackend {
     }
 }
 
+impl AssetsPlanExecutePort for PgAssetsReadBackend {
+    fn execute_plan<'a>(
+        &'a self,
+        request: AssetsPlanExecuteRequest<'a>,
+    ) -> AssetsPlanExecuteFuture<'a> {
+        Box::pin(async move {
+            let executor = PgAssetsPlanExecutor::new(self.pool.clone());
+            executor.execute_plan(request).await
+        })
+    }
+}
+
+struct RoutedAssetsPlanExecutor {
+    targets: std::collections::BTreeMap<(String, String), Arc<PgAssetsReadBackend>>,
+}
+
+impl AssetsPlanExecutePort for RoutedAssetsPlanExecutor {
+    fn execute_plan<'a>(
+        &'a self,
+        request: AssetsPlanExecuteRequest<'a>,
+    ) -> AssetsPlanExecuteFuture<'a> {
+        Box::pin(async move {
+            let backend = self
+                .targets
+                .get(&(request.host.to_owned(), request.holding_slug.to_owned()))
+                .ok_or_else(unavailable)?;
+            backend.execute_plan(request).await
+        })
+    }
+}
+
+pub fn assets_read_postgres_router(
+    host: impl Into<String>,
+    holding_slug: impl Into<String>,
+    origin: impl Into<String>,
+    pool: DatabasePool,
+) -> Result<Router, BusinessError> {
+    assets_read_postgres_all_router(vec![(host.into(), holding_slug.into(), origin.into(), pool)])
+}
+
+pub fn assets_read_postgres_all_router(
+    targets: Vec<(String, String, String, DatabasePool)>,
+) -> Result<Router, BusinessError> {
+    let mut configured = Vec::with_capacity(targets.len());
+    let mut executors = std::collections::BTreeMap::new();
+    for (host, holding_slug, origin, pool) in targets {
+        let backend = Arc::new(PgAssetsReadBackend::new(pool));
+        executors.insert((host.clone(), holding_slug.clone()), backend.clone());
+        let plan_backend: Arc<dyn NativeReadPlanBackend> = backend;
+        configured.push(NativeReadPlanTarget {
+            host,
+            holding_slug,
+            origin,
+            backend: plan_backend,
+        });
+    }
+    let executor: Arc<dyn AssetsPlanExecutePort> = Arc::new(RoutedAssetsPlanExecutor {
+        targets: executors,
+    });
+    native_assets_read_router_with_plan_executor(configured, Some(executor))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::adapters::native_read_http::NativeReadPlanScope;
     use crate::public::native_read as kinds;
-    use erpx_platform_runtime_server::public::http_support::HeaderMap;
+    use erpx_platform_runtime_server::public::http_support::{
+        HeaderMap, StatusCode, body::Body, header,
+    };
     use erpx_platform_runtime_server::public::postgres::{
         DatabaseConfig, PoolLimits, connect_pool_lazy,
     };
     use std::time::Duration;
+    use tower::ServiceExt;
 
     fn lazy_pool() -> DatabasePool {
         let config = DatabaseConfig::from_url("postgres://unused.invalid/erpx").unwrap();
@@ -212,5 +287,198 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "ASSETS_READ_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn executes_plan_covers_reads_guards_and_locks_only() {
+        for kind in kinds::kinds()
+            .chain(kinds::guard_kinds())
+            .chain(kinds::lock_kinds())
+        {
+            assert!(PgAssetsReadBackend::executes_plan(kind), "{kind}");
+        }
+        for kind in kinds::predicate_kinds() {
+            assert!(!PgAssetsReadBackend::executes_plan(kind), "{kind}");
+        }
+        for kind in ["bogus.read", "", "SELECT * FROM operational_assets"] {
+            assert!(!PgAssetsReadBackend::executes_plan(kind), "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn executor_rejects_forged_predicate_and_unscoped_kinds_before_pool() {
+        let backend = backend();
+        let headers = HeaderMap::new();
+        let scope = full_scope();
+        let empty = NativeReadPlanScope::default();
+        for (kind, bound_scope, code) in [
+            ("bogus.read", &scope, "ASSETS_READ_PLAN_INVALID"),
+            (kinds::PD_NATIVE_ASSET, &scope, "ASSETS_READ_PLAN_INVALID"),
+            (
+                kinds::RD_FS_ASSET_ATTACHMENT_IMAGE,
+                &empty,
+                "ASSETS_READ_SCOPE_REQUIRED",
+            ),
+        ] {
+            let error = backend
+                .execute_plan(AssetsPlanExecuteRequest {
+                    host: "acme.example.test",
+                    holding_slug: "acme",
+                    headers: &headers,
+                    kind,
+                    scope: bound_scope,
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, code, "{kind}");
+        }
+        let mut company_only = NativeReadPlanScope::default();
+        company_only.company_id = Some("company-1".into());
+        let error = backend
+            .execute_plan(AssetsPlanExecuteRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                kind: kinds::RD_METRIC_SOURCE_ENFORCED_ASSETS,
+                scope: &company_only,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "ASSETS_READ_SCOPE_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn router_helpers_build_and_reject_invalid_targets() {
+        assert!(assets_read_postgres_router(
+            "acme.example.test",
+            "acme",
+            "https://acme.example.test",
+            lazy_pool(),
+        )
+        .is_ok());
+        assert!(assets_read_postgres_all_router(vec![(
+            "acme.example.test".to_owned(),
+            "acme".to_owned(),
+            "https://acme.example.test".to_owned(),
+            lazy_pool(),
+        )])
+        .is_ok());
+        assert!(assets_read_postgres_all_router(Vec::new()).is_err());
+        assert!(assets_read_postgres_all_router(vec![
+            (
+                "acme.example.test".to_owned(),
+                "acme".to_owned(),
+                "https://acme.example.test".to_owned(),
+                lazy_pool(),
+            ),
+            (
+                "acme.example.test".to_owned(),
+                "acme".to_owned(),
+                "https://acme.example.test".to_owned(),
+                lazy_pool(),
+            ),
+        ])
+        .is_err());
+        assert!(assets_read_postgres_router(
+            "acme.example.test",
+            "acme",
+            "http://acme.example.test",
+            lazy_pool(),
+        )
+        .is_err());
+    }
+
+    fn scope_json() -> serde_json::Value {
+        serde_json::json!({
+            "assetId": "asset-1",
+            "companyId": "company-1",
+            "isBase": true,
+            "targetId": "target-1",
+            "assignmentId": "assignment-1",
+            "userId": "user-1",
+            "role": "owner",
+            "departmentId": "department-1",
+            "financeAssetId": "finance-1",
+            "witness": "witness-1",
+            "fromMs": 1704067200000_i64,
+            "toMs": 1735689600000_i64,
+            "assignmentVersion": 7,
+            "roleRevision": 3,
+            "sessionId": "session-1",
+            "identityVersion": 2,
+            "emergencyUntil": 9999999999999_i64,
+            "revision": 5,
+            "hrAppointmentVersion": 11
+        })
+    }
+
+    #[tokio::test]
+    async fn predicate_route_plans_without_touching_the_pool() {
+        let router = assets_read_postgres_router(
+            "acme.example.test",
+            "acme",
+            "https://acme.example.test",
+            lazy_pool(),
+        )
+        .unwrap();
+        let body = serde_json::json!({"kind": kinds::PD_NATIVE_ASSET, "scope": scope_json()});
+        let request = axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri("/api/v1/holdings/acme/assets/predicate-plan")
+            .header(header::HOST, "acme.example.test")
+            .header(header::ORIGIN, "https://acme.example.test")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(
+            response.into_body(),
+            usize::MAX,
+        )
+        .await
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["data"]["kind"], kinds::PD_NATIVE_ASSET);
+        let entry = kinds::plan(kinds::PD_NATIVE_ASSET).unwrap();
+        assert_eq!(parsed["data"]["statement"]["sql"], entry.sql);
+        assert_eq!(
+            parsed["data"]["statement"]["values"]
+                .as_array()
+                .unwrap()
+                .len(),
+            entry.binds.len()
+        );
+        assert!(parsed["data"].get("rows").is_none());
+    }
+
+    #[tokio::test]
+    async fn forged_read_route_fails_invalid_without_touching_the_pool() {
+        let router = assets_read_postgres_router(
+            "acme.example.test",
+            "acme",
+            "https://acme.example.test",
+            lazy_pool(),
+        )
+        .unwrap();
+        let body = serde_json::json!({"kind": "bogus.read", "scope": {}});
+        let request = axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri("/api/v1/holdings/acme/assets/read-plan")
+            .header(header::HOST, "acme.example.test")
+            .header(header::ORIGIN, "https://acme.example.test")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(
+            response.into_body(),
+            usize::MAX,
+        )
+        .await
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["error"]["code"], "ASSETS_READ_PLAN_INVALID");
     }
 }

@@ -52,7 +52,7 @@ fn parse_work_selection(
         } else {
             s[key]
                 .as_str()
-                .filter(|v| !v.is_empty() && v.chars().count() <= MAX_ASSIGNMENT_ID_BYTES)
+                .filter(|v| !v.is_empty() && v.len() <= MAX_ASSIGNMENT_ID_BYTES)
                 .map(|v| Some(v.into()))
                 .ok_or_else(changed)
         }

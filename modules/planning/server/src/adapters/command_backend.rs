@@ -432,6 +432,8 @@ mod tests {
                 .unwrap()
                 .push((kind.into(), key.into(), now));
             let company = actor.company_id.as_str().to_owned();
+            let kind = kind.to_owned();
+            let key = key.to_owned();
             Box::pin(async move { Ok(json!({"kind": kind, "key": key, "companyId": company})) })
         }
     }

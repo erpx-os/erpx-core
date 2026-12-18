@@ -3,19 +3,20 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    ACCOUNT_STATUSES, AccountFilter, CashierPage, Folio, GuestAccount, GuestAccountDetail,
-    GuestAccountPage, GuestOption, HousekeepingPage, MaintenanceBlock, Night, NightAuditPage,
-    PmsError, PmsPort, RateOption, Reservation, ReservationDetail, ReservationFilter,
-    ReservationGuestInput, ReservationLineInput, ReservationPage, ROOM_STATUSES, Room, RoomFilter,
-    RoomPage, SectionAction, SectionIntent, Shift, StaffOption, STAY_STATUSES, Stay, StayAction,
-    StayFilter, StayIntent, StayPage, Task, TodayView, can_approve, can_assign_room, can_audit,
-    can_cancel, can_cashier, can_charge_add, can_check_in, can_change_guest, can_checkout,
-    can_financial, can_frontdesk, can_housekeeping, can_inspect, can_maintenance,
+    ACCOUNT_STATUSES, AccountFilter, CashierPage, Folio, Guest, GuestAccount, GuestAccountDetail,
+    GuestAccountPage, GuestFilter, GuestOption, GuestPage, HousekeepingPage, MaintenanceBlock,
+    Night, NightAuditPage, PmsError, PmsPort, RateOption, Reservation, ReservationDetail,
+    ReservationFilter, ReservationGuestInput, ReservationLineInput, ReservationPage,
+    ROOM_STATUSES, Room, RoomFilter, RoomPage, SERVICE_STATES, SectionAction, SectionIntent,
+    ServiceRequest, Shift, StaffOption, STAY_STATUSES, Stay, StayAction, StayFilter, StayIntent,
+    StayPage, Task, TodayView, can_approve, can_assign_room, can_audit, can_cancel, can_cashier,
+    can_charge_add, can_check_in, can_change_guest, can_checkout, can_edit_request, can_financial,
+    can_frontdesk, can_guest_save, can_guests_view, can_housekeeping, can_inspect, can_maintenance,
     can_maintenance_close, can_move_room, can_night_resume, can_no_show,
     can_reservation_cancel, can_reservation_no_show, can_reservations,
-    can_route_guest_account, can_shift_close, can_shift_review, can_task_assign,
-    can_task_complete, can_task_inspect, can_task_start, nights_between, page_no, parse_minor,
-    parse_signed_minor, prev_cursor, MAX_CASH_MOVE_MINOR,
+    can_route_guest_account, can_service_request, can_shift_close, can_shift_review,
+    can_task_assign, can_task_complete, can_task_inspect, can_task_start, nights_between, page_no,
+    parse_minor, parse_signed_minor, prev_cursor, valid_email_ui, MAX_CASH_MOVE_MINOR,
 };
 
 const CSS: &str = include_str!("pms.css");
@@ -482,6 +483,55 @@ pub fn pick_account(page: &crate::port::GuestAccountPage, id: &str) -> Pick {
     }
 }
 
+pub fn guest_row(guest: &Guest) -> Row {
+    let open = guest.requests.iter().filter(|item| item.state == "open").count();
+    Row {
+        id: guest.id.clone(),
+        title: guest.name.clone(),
+        sub: join_bits(&[&guest.nationality, &guest.phone, &guest.preferred_language]),
+        amount: if open == 1 {
+            "1 open request".to_owned()
+        } else if open > 1 {
+            format!("{open} open requests")
+        } else {
+            String::new()
+        },
+    }
+}
+
+pub fn guest_rows(page: &GuestPage) -> Vec<Row> {
+    page.items.iter().map(guest_row).collect()
+}
+
+pub fn find_guest<'a>(page: &'a GuestPage, id: &str) -> Option<&'a Guest> {
+    page.items.iter().find(|guest| guest.id == id)
+}
+
+pub fn pick_guest(page: &GuestPage, id: &str) -> Pick {
+    match find_guest(page, id) {
+        Some(guest) => Pick::Show(guest.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn open_requests(guest: &Guest) -> Vec<ServiceRequest> {
+    guest
+        .requests
+        .iter()
+        .filter(|item| can_edit_request(&item.state))
+        .cloned()
+        .collect()
+}
+
+pub fn request_state_label(state: &str) -> &str {
+    match state {
+        "open" => "Open",
+        "completed" => "Done",
+        "cancelled" => "Cancelled",
+        other => other,
+    }
+}
+
 pub fn account_due_line(account: &GuestAccount) -> String {
     let (Some(due), Some(advance), Some(deposit)) =
         (account.due_minor, account.advance_minor, account.deposit_minor)
@@ -677,6 +727,23 @@ fn held_section_line(action: &SectionAction) -> String {
         SectionAction::ShiftReview { shift_id } => {
             format!("the original review of shift {shift_id}")
         }
+        SectionAction::GuestSave { id, name, .. } => match id {
+            Some(id) => format!(
+                "the original save of guest {id} ({})",
+                name.trim()
+            ),
+            None => format!("the original creation of guest '{}'", name.trim()),
+        },
+        SectionAction::ServiceRequest {
+            guest_id,
+            request_id,
+            ..
+        } => match request_id {
+            Some(request_id) => {
+                format!("the original service request update {request_id} for guest {guest_id}")
+            }
+            None => format!("the original new service request for guest {guest_id}"),
+        },
     }
 }
 
@@ -879,6 +946,35 @@ fn account_fields(account: &GuestAccount) -> Element {
             }
             if let Some(deposit) = account.deposit_minor {
                 div { class: "pms-field", dt { "Deposit held" } dd { "{money(deposit, &account.currency)}" } }
+            }
+        }
+    }
+}
+
+fn guest_fields(guest: &Guest) -> Element {
+    rsx! {
+        dl { class: "pms-fields",
+            div { class: "pms-field", dt { "Guest name" } dd { "{guest.name}" } }
+            if !guest.email.trim().is_empty() {
+                div { class: "pms-field", dt { "Email" } dd { "{guest.email}" } }
+            }
+            if !guest.phone.trim().is_empty() {
+                div { class: "pms-field", dt { "Phone" } dd { "{guest.phone}" } }
+            }
+            if !guest.nationality.trim().is_empty() {
+                div { class: "pms-field", dt { "Nationality" } dd { "{guest.nationality}" } }
+            }
+            if !guest.document_ref.trim().is_empty() {
+                div { class: "pms-field", dt { "Document reference" } dd { "{guest.document_ref}" } }
+            }
+            if !guest.preferred_language.trim().is_empty() {
+                div { class: "pms-field", dt { "Preferred language" } dd { "{guest.preferred_language}" } }
+            }
+            if !guest.room_preference.trim().is_empty() {
+                div { class: "pms-field", dt { "Room preference" } dd { "{guest.room_preference}" } }
+            }
+            if !guest.notes.trim().is_empty() {
+                div { class: "pms-field", dt { "Notes" } dd { "{guest.notes}" } }
             }
         }
     }
@@ -4273,6 +4369,443 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                             p { class: "pms-muted", "No guest account is linked to this record in the current workspace view." }
                         },
                     }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn GuestSaveForm(
+    port: Arc<dyn PmsPort>,
+    guest: Option<Guest>,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let init_name = guest.as_ref().map(|item| item.name.clone()).unwrap_or_default();
+    let init_email = guest.as_ref().map(|item| item.email.clone()).unwrap_or_default();
+    let init_phone = guest.as_ref().map(|item| item.phone.clone()).unwrap_or_default();
+    let init_nat = guest.as_ref().map(|item| item.nationality.clone()).unwrap_or_default();
+    let init_doc = guest.as_ref().map(|item| item.document_ref.clone()).unwrap_or_default();
+    let init_lang = guest.as_ref().map(|item| item.preferred_language.clone()).unwrap_or_default();
+    let init_room = guest.as_ref().map(|item| item.room_preference.clone()).unwrap_or_default();
+    let init_notes = guest.as_ref().map(|item| item.notes.clone()).unwrap_or_default();
+    let guest_id = guest.as_ref().map(|item| item.id.clone());
+    let mut d_name = use_signal(|| init_name);
+    let mut d_email = use_signal(|| init_email);
+    let mut d_phone = use_signal(|| init_phone);
+    let mut d_nat = use_signal(|| init_nat);
+    let mut d_doc = use_signal(|| init_doc);
+    let mut d_lang = use_signal(|| init_lang);
+    let mut d_room = use_signal(|| init_room);
+    let mut d_notes = use_signal(|| init_notes);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let name_now = d_name.read().clone();
+    let email_now = d_email.read().clone();
+    let phone_now = d_phone.read().clone();
+    let nat_now = d_nat.read().clone();
+    let doc_now = d_doc.read().clone();
+    let lang_now = d_lang.read().clone();
+    let room_now = d_room.read().clone();
+    let notes_now = d_notes.read().clone();
+    let locked = state.locked || !allowed;
+    let editing = guest_id.is_some();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", if editing { "Edit guest" } else { "New guest" } }
+            if !allowed {
+                p { class: "pms-muted", "Guest details need the reservations permission while the hotel day is open or in setup." }
+            }
+            div { class: "pms-form",
+                label { class: "pms-form-field", for: "pms-guest-name",
+                    "Guest name"
+                    input { id: "pms-guest-name", class: "pms-input", r#type: "text", value: "{name_now}", disabled: locked, oninput: move |event| d_name.set(event.value()) }
+                }
+                label { class: "pms-form-field", for: "pms-guest-email",
+                    "Email"
+                    input { id: "pms-guest-email", class: "pms-input", r#type: "email", value: "{email_now}", disabled: locked, oninput: move |event| d_email.set(event.value()) }
+                }
+                label { class: "pms-form-field", for: "pms-guest-phone",
+                    "Phone"
+                    input { id: "pms-guest-phone", class: "pms-input", r#type: "tel", value: "{phone_now}", disabled: locked, oninput: move |event| d_phone.set(event.value()) }
+                }
+                label { class: "pms-form-field", for: "pms-guest-nationality",
+                    "Nationality"
+                    input { id: "pms-guest-nationality", class: "pms-input", r#type: "text", value: "{nat_now}", disabled: locked, oninput: move |event| d_nat.set(event.value()) }
+                }
+                label { class: "pms-form-field", for: "pms-guest-doc",
+                    "Document reference"
+                    input { id: "pms-guest-doc", class: "pms-input", r#type: "text", value: "{doc_now}", disabled: locked, oninput: move |event| d_doc.set(event.value()) }
+                }
+                label { class: "pms-form-field", for: "pms-guest-lang",
+                    "Preferred language"
+                    input { id: "pms-guest-lang", class: "pms-input", r#type: "text", value: "{lang_now}", disabled: locked, oninput: move |event| d_lang.set(event.value()) }
+                }
+                label { class: "pms-form-field", for: "pms-guest-room",
+                    "Room preference"
+                    input { id: "pms-guest-room", class: "pms-input", r#type: "text", value: "{room_now}", disabled: locked, oninput: move |event| d_room.set(event.value()) }
+                }
+                label { class: "pms-form-field", for: "pms-guest-notes",
+                    "Notes"
+                    input { id: "pms-guest-notes", class: "pms-input", r#type: "text", value: "{notes_now}", disabled: locked, oninput: move |event| d_notes.set(event.value()) }
+                }
+            }
+            button {
+                class: "pms-btn",
+                disabled: state.submitting || state.uncertain || !allowed,
+                onclick: move |_| {
+                    let name = d_name.read().trim().to_owned();
+                    let email = d_email.read().trim().to_owned();
+                    if name.is_empty() || name.chars().count() > 2000 {
+                        sub.validation.set(Some("Enter the guest name (up to 2000 characters).".to_owned()));
+                    } else if !email.is_empty() && (email.chars().count() > 254 || !valid_email_ui(&email)) {
+                        sub.validation.set(Some("Enter a valid email or leave it empty.".to_owned()));
+                    } else {
+                        let target = guest_id.clone().unwrap_or_default();
+                        sub.queue.call((target, SectionAction::GuestSave {
+                            id: guest_id.clone(),
+                            name,
+                            email,
+                            phone: d_phone.read().trim().to_owned(),
+                            nationality: d_nat.read().trim().to_owned(),
+                            document_ref: d_doc.read().trim().to_owned(),
+                            notes: d_notes.read().trim().to_owned(),
+                            preferred_language: opt_text(&d_lang.read()),
+                            room_preference: opt_text(&d_room.read()),
+                        }));
+                    }
+                },
+                if state.submitting { "Working…" } else if editing { "Save guest" } else { "Create guest" }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn ServiceRequestForm(
+    port: Arc<dyn PmsPort>,
+    guest: Guest,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_text = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let text_now = d_text.read().clone();
+    let guest_id = guest.id.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "New service request" }
+            if !allowed {
+                p { class: "pms-muted", "Service requests need the front desk permission while the hotel day is open." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-req-new-text",
+                    "Request"
+                    input { id: "pms-req-new-text", class: "pms-input", r#type: "text", value: "{text_now}", disabled: state.locked || !allowed, oninput: move |event| d_text.set(event.value()) }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !allowed,
+                    onclick: move |_| {
+                        let text = d_text.read().trim().to_owned();
+                        if text.is_empty() || text.chars().count() > 500 {
+                            sub.validation.set(Some("Enter a service request (up to 500 characters).".to_owned()));
+                        } else {
+                            sub.queue.call((guest_id.clone(), SectionAction::ServiceRequest {
+                                guest_id: guest_id.clone(),
+                                request_id: None,
+                                text,
+                                state: "open".to_owned(),
+                            }));
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Add request" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn ServiceRequestEdit(
+    port: Arc<dyn PmsPort>,
+    guest_id: String,
+    request: ServiceRequest,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let init_text = request.text.clone();
+    let init_state = request.state.clone();
+    let rid = request.id.clone();
+    let mut d_text = use_signal(|| init_text);
+    let mut d_state = use_signal(|| init_state);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let text_now = d_text.read().clone();
+    let state_now = d_state.read().clone();
+    let locked = state.locked || !allowed;
+    rsx! {
+        div { class: "pms-actions",
+            if !allowed {
+                p { class: "pms-muted", "Open requests can be updated only with the front desk permission while the hotel day is open." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-req-{rid}-text",
+                    "Request"
+                    input { id: "pms-req-{rid}-text", class: "pms-input", r#type: "text", value: "{text_now}", disabled: locked, oninput: move |event| d_text.set(event.value()) }
+                }
+                label { class: "pms-form-field", for: "pms-req-{rid}-state",
+                    "State"
+                    select { id: "pms-req-{rid}-state", class: "pms-input", value: "{state_now}", disabled: locked, onchange: move |event| d_state.set(event.value()),
+                        for item in SERVICE_STATES {
+                            option { key: "{item}", value: "{item}", "{request_state_label(item)}" }
+                        }
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !allowed,
+                    onclick: move |_| {
+                        let text = d_text.read().trim().to_owned();
+                        if text.is_empty() || text.chars().count() > 500 {
+                            sub.validation.set(Some("Enter a service request (up to 500 characters).".to_owned()));
+                        } else {
+                            sub.queue.call((guest_id.clone(), SectionAction::ServiceRequest {
+                                guest_id: guest_id.clone(),
+                                request_id: Some(rid.clone()),
+                                text,
+                                state: d_state.read().clone(),
+                            }));
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Save request" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn Guests(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let mut d_q = use_signal(String::new);
+    let mut applied = use_signal(GuestFilter::default);
+    let mut form_error = use_signal(|| None::<String>);
+    let mut cursor = use_signal(|| None::<String>);
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let filter = applied.read().clone();
+            let cur = cursor.read().clone();
+            p.list_guests_in(&filter, cur.as_deref()).await
+        }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_guest(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (page_data, list_error): (Option<GuestPage>, Option<PmsError>) =
+        match view((*got).as_ref()) {
+            View::Ready(page) => (Some((*page).clone()), None),
+            View::Fail(error) => (None, Some(error.clone())),
+            View::Wait => (None, None),
+        };
+    let waiting = (*got).is_none();
+    let is_filtered = !applied.read().is_default();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let form_message = form_error.read().clone();
+    let q_now = d_q.read().clone();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh_all = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
+    let cursor_now = cursor.read().clone();
+    let page_now = page_no(cursor_now.as_deref());
+    let next_cursor = page_data.as_ref().and_then(|page| page.next_cursor.clone());
+    let has_next = next_cursor.is_some();
+    let permissions_now: Vec<String> = page_data
+        .as_ref()
+        .map(|page| page.permissions.clone())
+        .unwrap_or_default();
+    let property_now = page_data
+        .as_ref()
+        .map(|page| page.property_state.clone())
+        .unwrap_or_default();
+    let view_ok = can_guests_view(&permissions_now);
+    let save_ok = can_guest_save(&permissions_now, &property_now);
+    let svc_ok = can_service_request(&permissions_now, &property_now);
+    let rows: Vec<Row> = page_data
+        .as_ref()
+        .map(|page| page.items.iter().map(guest_row).collect())
+        .unwrap_or_default();
+    rsx! {
+        div { class: "pms-root",
+            style { "{CSS}" }
+            {head("Guests", &holding_slug)}
+            section { class: "pms-card", aria_label: "Find a guest",
+                h2 { class: "pms-h2", "Find a guest" }
+                div { class: "pms-form",
+                    label { class: "pms-form-field", for: "pms-guest-q",
+                        "Search"
+                        input { id: "pms-guest-q", class: "pms-input", r#type: "search", placeholder: "Guest name, email or phone", value: "{q_now}", oninput: move |event| d_q.set(event.value()) }
+                    }
+                }
+                if let Some(message) = &form_message {
+                    p { class: "pms-error", role: "alert", "{message}" }
+                }
+                div { class: "pms-form-actions",
+                    button {
+                        class: "pms-btn",
+                        onclick: move |_| {
+                            match GuestFilter::new(d_q.read().clone()) {
+                                Ok(filter) => {
+                                    form_error.set(None);
+                                    picked.set(None);
+                                    cursor.set(None);
+                                    applied.set(filter);
+                                }
+                                Err(error) => form_error.set(Some(error_line(&error))),
+                            }
+                        },
+                        "Show guests"
+                    }
+                    if is_filtered {
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            onclick: move |_| {
+                                d_q.set(String::new());
+                                form_error.set(None);
+                                picked.set(None);
+                                cursor.set(None);
+                                applied.set(GuestFilter::default());
+                            },
+                            "Clear filters"
+                        }
+                    }
+                }
+            }
+            section { class: "pms-card", aria_label: "Guests",
+                h2 { class: "pms-h2", "Guests" }
+                if waiting {
+                    p { class: "pms-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && !view_ok {
+                    p { class: "pms-muted", "Guest profiles are hidden for your role. A reservations, front desk, cashier or reports role can see them." }
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "pms-empty",
+                        p { class: "pms-empty-title", "No guests match" }
+                        p { class: "pms-muted", "Guests are created below, or chosen from a reservation." }
+                    }
+                }
+                div { class: "pms-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "pms-row pms-row-active" } else { "pms-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "pms-row-title", "{row.title}" }
+                                span { class: "pms-row-sub", "{row.sub}" }
+                            }
+                            span { class: "pms-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if !waiting && list_error.is_none() {
+                    nav { class: "pms-pager", aria_label: "Guest pages",
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            disabled: cursor_now.is_none(),
+                            onclick: move |_| {
+                                picked.set(None);
+                                let cur = cursor.read().clone();
+                                cursor.set(prev_cursor(cur.as_deref()));
+                            },
+                            "Previous"
+                        }
+                        span { class: "pms-muted", "Page {page_now}" }
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            disabled: !has_next,
+                            onclick: move |_| {
+                                picked.set(None);
+                                cursor.set(next_cursor.clone());
+                            },
+                            "Next"
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "pms-card", aria_label: "Guest record",
+                    h2 { class: "pms-h2", "Guest {id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(guest)) => rsx! {
+                            {guest_fields(guest)}
+                            div { key: "edit-guest-{guest.id}",
+                                {GuestSaveForm(port.clone(), Some(guest.clone()), save_ok, refresh_all)}
+                            }
+                            h3 { class: "pms-h3", "Service requests" }
+                            if guest.requests.is_empty() {
+                                p { class: "pms-muted", "No service requests for this guest yet." }
+                            }
+                            for req in guest.requests.clone() {
+                                div { key: "{req.id}", class: "pms-field",
+                                    dt { "{req.text}" }
+                                    dd { "{request_state_label(&req.state)}" }
+                                }
+                                if can_edit_request(&req.state) {
+                                    div { key: "edit-{req.id}",
+                                        {ServiceRequestEdit(port.clone(), guest.id.clone(), req.clone(), svc_ok, refresh_all)}
+                                    }
+                                }
+                            }
+                            {ServiceRequestForm(port.clone(), guest.clone(), svc_ok, refresh_all)}
+                        },
+                        View::Ready(None) => rsx! {
+                            p { class: "pms-muted", "No guest is linked to this record in the current workspace view." }
+                        },
+                    }
+                }
+            }
+            if want.is_none() {
+                section { class: "pms-card", aria_label: "New guest",
+                    {GuestSaveForm(port.clone(), None, save_ok, refresh_all)}
                 }
             }
         }

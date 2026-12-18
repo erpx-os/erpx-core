@@ -36,7 +36,8 @@ pub use domain::{
     require_permission, stale_version, valid_company, valid_id, valid_user,
 };
 pub use files::{
-    FilesPrepareRequest, SystemEvidenceFilesPrepare, UnavailableFilesPrepare, unavailable_error,
+    FilesPrepareRequest, PgSystemEvidenceFilesPrepare, SystemEvidenceFilesPrepare,
+    UnavailableFilesPrepare, evidence_binding_request, unavailable_error,
 };
 pub use http::{
     SystemEvidenceBindCommand, SystemEvidenceHttpBackend, SystemEvidenceHttpFuture,

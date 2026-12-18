@@ -620,6 +620,7 @@ fn files_prepare_request_and_fail_closed_port_are_wired() {
         &input,
         4,
         "evidence-bind-key-1",
+        1_700_000_000_123,
     );
     assert_eq!(request.binding_type, "people_provision_operation_evidence");
     assert_eq!(request.component_ref, "people_provision_operation:evidence");

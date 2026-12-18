@@ -339,7 +339,7 @@ pub(crate) fn js_trim(value: &str) -> &str {
 pub(crate) fn text(value: &str, maximum: usize) -> bool {
     let chars = value.chars().count();
     chars >= 1
-        && chars <= maximum
+        && value.len() <= maximum
         && js_trim(value) == value
         && !value.chars().any(char::is_control)
 }
@@ -639,16 +639,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn text_bounds_count_unicode_scalars() {
-        assert!(text(&"ก".repeat(160), 160));
-        assert!(!text(&"ก".repeat(161), 160));
-        assert!(text(&"😀".repeat(64), 64));
-        assert!(!text(&"😀".repeat(65), 64));
+    fn text_bounds_use_chars_min_and_bytes_max() {
+        assert!(text(&"ก".repeat(53), 160));
+        assert!(!text(&"ก".repeat(54), 160));
+        assert!(text(&"😀".repeat(16), 64));
+        assert!(!text(&"😀".repeat(17), 64));
         assert!(!text("", 160));
         assert!(!text("\u{feff}CELL", 160));
         assert!(!text("Assembly cell\u{00a0}", 160));
         assert!(!text("Assembly\u{0007}cell", 160));
-        assert!(text(&"ก".repeat(3_000), 3_000));
+        assert!(text(&"ก".repeat(1_000), 3_000));
+        assert!(!text(&"ก".repeat(1_001), 3_000));
     }
 
     #[test]

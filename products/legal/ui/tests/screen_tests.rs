@@ -1143,14 +1143,21 @@ fn http_context_department_present_and_absent_without_context() {
 #[derive(Clone)]
 struct CmdRec {
     log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
-    reply: Arc<(u16, String)>,
+    reply: Arc<Result<(u16, String), String>>,
 }
 
 impl CmdRec {
     fn new(status: u16, body: &str) -> Self {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
-            reply: Arc::new((status, body.to_owned())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err(message.to_owned())),
         }
     }
 
@@ -1176,10 +1183,13 @@ impl Transport for CmdRec {
             headers.to_vec(),
             body.to_owned(),
         ));
-        Ok(TransportResponse {
-            status: self.reply.0,
-            body: self.reply.1.clone(),
-        })
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
     }
 
     fn patch(
@@ -1194,10 +1204,13 @@ impl Transport for CmdRec {
             headers.to_vec(),
             body.to_owned(),
         ));
-        Ok(TransportResponse {
-            status: self.reply.0,
-            body: self.reply.1.clone(),
-        })
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
     }
 }
 
@@ -2188,4 +2201,915 @@ fn mock_default_hold_fails_closed() {
         err,
         LegalError::Invalid("record holds are unavailable".to_owned())
     );
+}
+
+fn held_transition_key() -> String {
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    transition_key("r1", 2, "review", "ready for review", &nonce).expect("command key")
+}
+
+fn held_assign_key() -> String {
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    assign_key("r1", 2, "u2", "ready for review", &nonce).expect("command key")
+}
+
+fn held_comment_key() -> String {
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    comment_key("r1", 2, "a comment", &nonce).expect("command key")
+}
+
+fn dual_port(get_body: &str, post_body: &str) -> (Dual, HttpLegalPort<Dual>) {
+    let dual = Dual::new(get_body, post_body);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        dual.clone(),
+    )
+    .with_context(ctx());
+    (dual, port)
+}
+
+#[test]
+fn http_transition_kind_facts_then_post_round_trip() {
+    let (dual, port) = dual_port(
+        &det("request", "r1", "draft"),
+        r#"{"data":{"id":"r1","version":3,"state":"review"}}"#,
+    );
+    let done = run(port.transition_kind("request", "r1", "review", "ready for review"))
+        .expect("transition");
+    assert_eq!(done.id, "r1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "review");
+    let calls = dual.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/records/r1"));
+    assert_eq!(calls[1].0, "POST");
+    assert_eq!(calls[1].1, api("/commands"));
+    assert!(header(&calls[1].2, "idempotency-key").is_some());
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co1"));
+    assert!(calls[1].3.contains("\"action\":\"transition\""));
+    assert!(calls[1].3.contains("\"state\":\"review\""));
+    assert!(calls[1].3.contains("\"reason\":\"ready for review\""));
+    assert!(calls[1].3.contains("\"expectedVersion\":2"));
+}
+
+#[test]
+fn http_transition_exact_validation_stays_local() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":3,"state":"review"}}"#);
+    let port = http_cmd(rec.clone());
+    let key = held_transition_key();
+    let err = run(port.transition_exact("bogus", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("bad kind must fail");
+    assert_eq!(err, LegalError::Invalid("unsupported legal kind: bogus".to_owned()));
+    let err = run(port.transition_exact("request", "", "review", "ready for review", 2, "draft", &key))
+        .expect_err("empty id must fail");
+    assert_eq!(err, LegalError::Invalid("record id is required".to_owned()));
+    let err = run(port.transition_exact("request", "r1", "", "ready for review", 2, "draft", &key))
+        .expect_err("empty state must fail");
+    assert_eq!(err, LegalError::Invalid("choose the next state".to_owned()));
+    let err = run(port.transition_exact("request", "r1", "review", "no", 2, "draft", &key))
+        .expect_err("short reason must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record a reason between 3 and 4000 characters".to_owned())
+    );
+    let err = run(port.transition_exact("request", "r1", "active", "ready for review", 2, "draft", &key))
+        .expect_err("illegal transition must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("this record cannot move to active from draft".to_owned())
+    );
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 0, "draft", &key))
+        .expect_err("zero version must fail");
+    assert_eq!(err, LegalError::Invalid("check this record before trying again".to_owned()));
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", ""))
+        .expect_err("empty key must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable(
+            "secure request key is unavailable; reload the page, then try again".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_transition_kind_validation_stays_local() {
+    let (dual, port) = dual_port(
+        &det("request", "r1", "draft"),
+        r#"{"data":{"id":"r1","version":3,"state":"review"}}"#,
+    );
+    let err = run(port.transition_kind("request", "r1", "review", "no"))
+        .expect_err("short reason must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record a reason between 3 and 4000 characters".to_owned())
+    );
+    let err = run(port.transition_kind("bogus", "r1", "review", "ready for review"))
+        .expect_err("bad kind must fail");
+    assert_eq!(err, LegalError::Invalid("unsupported legal kind: bogus".to_owned()));
+    let err = run(port.transition_kind("request", "", "review", "ready for review"))
+        .expect_err("empty id must fail");
+    assert_eq!(err, LegalError::Invalid("record id is required".to_owned()));
+    assert!(dual.calls().is_empty());
+    let (dual, port) = dual_port(
+        &det("request", "r1", "draft"),
+        r#"{"data":{"id":"r1","version":3,"state":"active"}}"#,
+    );
+    let err = run(port.transition_kind("request", "r1", "active", "ready for review"))
+        .expect_err("illegal transition must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("this record cannot move to active from draft".to_owned())
+    );
+    let calls = dual.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+}
+
+#[test]
+fn http_transition_exact_forbidden_and_server_validation() {
+    let key = held_transition_key();
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("forbidden transition must fail");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("permission transition must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Your selected role does not grant this permission.".to_owned())
+    );
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"This origin cannot change Legal records."}}"#,
+    ));
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("origin transition must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("This origin cannot change Legal records.".to_owned())
+    );
+    let port = http_cmd(CmdRec::new(
+        400,
+        r#"{"error":{"code":"LEGAL_INVALID","message":"Transition is not allowed."}}"#,
+    ));
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("invalid transition must fail");
+    assert_eq!(err, LegalError::Invalid("Transition is not allowed.".to_owned()));
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        422,
+        r#"{"error":{"code":"LEGAL_INVALID","message":"Record state is stale."}}"#,
+    ));
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("stale transition must fail");
+    assert_eq!(err, LegalError::Invalid("Record state is stale.".to_owned()));
+    let port = http_cmd(CmdRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("unauthorized transition must fail");
+    assert_eq!(err, LegalError::Unauthorized);
+}
+
+#[test]
+fn http_transition_exact_result_unknown_and_unexpected_lock() {
+    let key = held_transition_key();
+    let rec = CmdRec::down("connection refused");
+    let port = http_cmd(rec.clone());
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("down transition must fail");
+    assert_eq!(err, LegalError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, api("/commands"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let port = http_cmd(CmdRec::new(
+        503,
+        r#"{"error":{"code":"LEGAL_COMMAND_UNAVAILABLE","message":"The Legal register is unavailable."}}"#,
+    ));
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("unavailable transition must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("The Legal register is unavailable.".to_owned())
+    );
+    assert!(retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":9,"state":"review"}}"#,
+    ));
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("wrong version receipt must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal transition response".to_owned())
+    );
+    assert!(retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r2","version":3,"state":"review"}}"#,
+    ));
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("wrong id receipt must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal transition response".to_owned())
+    );
+}
+
+#[test]
+fn mock_default_transition_fails_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.transition_kind("request", "r1", "review", "ready for review"))
+        .expect_err("default transition must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record state changes are unavailable".to_owned())
+    );
+    let err = run(mock.transition_exact("request", "r1", "review", "ready for review", 2, "draft", "held"))
+        .expect_err("default exact transition must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record state changes are unavailable".to_owned())
+    );
+}
+
+#[test]
+fn http_assign_exact_request_and_receipt() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#);
+    let port = http_cmd(rec.clone());
+    let key = held_assign_key();
+    let done = run(port.assign_exact("request", "r1", " u2 ", "ready for review", 2, "draft", &key))
+        .expect("assign");
+    assert_eq!(done.id, "r1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "draft");
+    assert_eq!(done.owner_id, "u2");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, api("/commands"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert!(calls[0].3.contains("\"action\":\"assign\""));
+    assert!(calls[0].3.contains("\"ownerId\":\"u2\""));
+    assert!(calls[0].3.contains("\"reason\":\"ready for review\""));
+    assert!(calls[0].3.contains("\"expectedVersion\":2"));
+}
+
+#[test]
+fn http_assign_kind_facts_then_post_round_trip() {
+    let (dual, port) = dual_port(
+        &det("request", "r1", "draft"),
+        r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#,
+    );
+    let done = run(port.assign_kind("request", "r1", "u2", "ready for review")).expect("assign");
+    assert_eq!(done.id, "r1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "draft");
+    assert_eq!(done.owner_id, "u2");
+    let calls = dual.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/records/r1"));
+    assert_eq!(calls[1].0, "POST");
+    assert_eq!(calls[1].1, api("/commands"));
+    assert!(header(&calls[1].2, "idempotency-key").is_some());
+    assert!(calls[1].3.contains("\"action\":\"assign\""));
+    assert!(calls[1].3.contains("\"ownerId\":\"u2\""));
+    assert!(calls[1].3.contains("\"expectedVersion\":2"));
+}
+
+#[test]
+fn http_assign_exact_validation_stays_local() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#);
+    let port = http_cmd(rec.clone());
+    let key = held_assign_key();
+    let err = run(port.assign_exact("bogus", "r1", "u2", "ready for review", 2, "draft", &key))
+        .expect_err("bad kind must fail");
+    assert_eq!(err, LegalError::Invalid("unsupported legal kind: bogus".to_owned()));
+    let err = run(port.assign_exact("request", "", "u2", "ready for review", 2, "draft", &key))
+        .expect_err("empty id must fail");
+    assert_eq!(err, LegalError::Invalid("record id is required".to_owned()));
+    let err = run(port.assign_exact("request", "r1", "  ", "ready for review", 2, "draft", &key))
+        .expect_err("empty owner must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose an active person to own this record".to_owned())
+    );
+    let err = run(port.assign_exact("request", "r1", "u2", "no", 2, "draft", &key))
+        .expect_err("short reason must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record a reason between 3 and 4000 characters".to_owned())
+    );
+    let err = run(port.assign_exact("request", "r1", "u2", "ready for review", 2, "closed", &key))
+        .expect_err("closed record must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("reopen this record before changing its owner".to_owned())
+    );
+    let err = run(port.assign_exact("request", "r1", "u2", "ready for review", 0, "draft", &key))
+        .expect_err("zero version must fail");
+    assert_eq!(err, LegalError::Invalid("check this record before trying again".to_owned()));
+    let err = run(port.assign_exact("request", "r1", "u2", "ready for review", 2, "draft", ""))
+        .expect_err("empty key must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable(
+            "secure request key is unavailable; reload the page, then try again".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_assign_kind_validation_stays_local() {
+    let (dual, port) = dual_port(
+        &det("request", "r1", "draft"),
+        r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#,
+    );
+    let err = run(port.assign_kind("request", "r1", "", "ready for review"))
+        .expect_err("empty owner must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose an active person to own this record".to_owned())
+    );
+    let err = run(port.assign_kind("request", "r1", "u2", "no"))
+        .expect_err("short reason must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record a reason between 3 and 4000 characters".to_owned())
+    );
+    assert!(dual.calls().is_empty());
+    let (dual, port) = dual_port(
+        &det("request", "r1", "closed"),
+        r#"{"data":{"id":"r1","version":3,"state":"closed"}}"#,
+    );
+    let err = run(port.assign_kind("request", "r1", "u2", "ready for review"))
+        .expect_err("closed record must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("reopen this record before changing its owner".to_owned())
+    );
+    let calls = dual.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+}
+
+#[test]
+fn http_assign_exact_forbidden_and_server_validation() {
+    let key = held_assign_key();
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.assign_exact("request", "r1", "u2", "ready for review", 2, "draft", &key))
+        .expect_err("forbidden assign must fail");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.assign_exact("request", "r1", "u2", "ready for review", 2, "draft", &key))
+        .expect_err("permission assign must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Your selected role does not grant this permission.".to_owned())
+    );
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        422,
+        r#"{"error":{"code":"LEGAL_INVALID","message":"Owner is not active."}}"#,
+    ));
+    let err = run(port.assign_exact("request", "r1", "u2", "ready for review", 2, "draft", &key))
+        .expect_err("invalid assign must fail");
+    assert_eq!(err, LegalError::Invalid("Owner is not active.".to_owned()));
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.assign_exact("request", "r1", "u2", "ready for review", 2, "draft", &key))
+        .expect_err("unauthorized assign must fail");
+    assert_eq!(err, LegalError::Unauthorized);
+}
+
+#[test]
+fn http_assign_exact_result_unknown_and_unexpected_lock() {
+    let key = held_assign_key();
+    let rec = CmdRec::down("connection refused");
+    let port = http_cmd(rec.clone());
+    let err = run(port.assign_exact("request", "r1", "u2", "ready for review", 2, "draft", &key))
+        .expect_err("down assign must fail");
+    assert_eq!(err, LegalError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let port = http_cmd(CmdRec::new(
+        503,
+        r#"{"error":{"code":"LEGAL_COMMAND_UNAVAILABLE","message":"The Legal register is unavailable."}}"#,
+    ));
+    let err = run(port.assign_exact("request", "r1", "u2", "ready for review", 2, "draft", &key))
+        .expect_err("unavailable assign must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("The Legal register is unavailable.".to_owned())
+    );
+    assert!(retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":3,"state":"review"}}"#,
+    ));
+    let err = run(port.assign_exact("request", "r1", "u2", "ready for review", 2, "draft", &key))
+        .expect_err("wrong state receipt must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal owner change response".to_owned())
+    );
+    assert!(retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":9,"state":"draft"}}"#,
+    ));
+    let err = run(port.assign_exact("request", "r1", "u2", "ready for review", 2, "draft", &key))
+        .expect_err("wrong version receipt must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal owner change response".to_owned())
+    );
+}
+
+#[test]
+fn mock_default_assign_fails_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.assign_kind("request", "r1", "u2", "ready for review"))
+        .expect_err("default assign must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record owner changes are unavailable".to_owned())
+    );
+    let err = run(mock.assign_exact("request", "r1", "u2", "ready for review", 2, "draft", "held"))
+        .expect_err("default exact assign must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record owner changes are unavailable".to_owned())
+    );
+}
+
+#[test]
+fn http_comment_exact_request_and_receipt() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#);
+    let port = http_cmd(rec.clone());
+    let key = held_comment_key();
+    let done = run(port.comment_exact("request", "r1", " a comment ", 2, "draft", &key))
+        .expect("comment");
+    assert_eq!(done.id, "r1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "draft");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, api("/commands"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert!(calls[0].3.contains("\"action\":\"comment\""));
+    assert!(calls[0].3.contains("\"body\":\"a comment\""));
+    assert!(calls[0].3.contains("\"visibility\":\"internal\""));
+    assert!(calls[0].3.contains("\"expectedVersion\":2"));
+}
+
+#[test]
+fn http_comment_kind_facts_then_post_round_trip() {
+    let (dual, port) = dual_port(
+        &det("request", "r1", "draft"),
+        r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#,
+    );
+    let done = run(port.comment_kind("request", "r1", "a comment")).expect("comment");
+    assert_eq!(done.id, "r1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "draft");
+    let calls = dual.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/records/r1"));
+    assert_eq!(calls[1].0, "POST");
+    assert_eq!(calls[1].1, api("/commands"));
+    assert!(header(&calls[1].2, "idempotency-key").is_some());
+    assert!(calls[1].3.contains("\"action\":\"comment\""));
+    assert!(calls[1].3.contains("\"expectedVersion\":2"));
+}
+
+#[test]
+fn http_comment_exact_validation_stays_local() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#);
+    let port = http_cmd(rec.clone());
+    let key = held_comment_key();
+    let err = run(port.comment_exact("bogus", "r1", "a comment", 2, "draft", &key))
+        .expect_err("bad kind must fail");
+    assert_eq!(err, LegalError::Invalid("unsupported legal kind: bogus".to_owned()));
+    let err = run(port.comment_exact("request", "", "a comment", 2, "draft", &key))
+        .expect_err("empty id must fail");
+    assert_eq!(err, LegalError::Invalid("record id is required".to_owned()));
+    let err = run(port.comment_exact("request", "r1", "  ", 2, "draft", &key))
+        .expect_err("empty body must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Write a comment of at most 20000 characters".to_owned())
+    );
+    let err = run(port.comment_exact("request", "r1", "a\u{0001}b", 2, "draft", &key))
+        .expect_err("control body must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Write a comment of at most 20000 characters".to_owned())
+    );
+    let err = run(port.comment_exact("request", "r1", &"a".repeat(20_001), 2, "draft", &key))
+        .expect_err("oversized body must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Write a comment of at most 20000 characters".to_owned())
+    );
+    let err = run(port.comment_exact("request", "r1", "a comment", 0, "draft", &key))
+        .expect_err("zero version must fail");
+    assert_eq!(err, LegalError::Invalid("check this record before trying again".to_owned()));
+    let err = run(port.comment_exact("request", "r1", "a comment", 2, "draft", ""))
+        .expect_err("empty key must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable(
+            "secure request key is unavailable; reload the page, then try again".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_comment_kind_validation_stays_local() {
+    let (dual, port) = dual_port(
+        &det("request", "r1", "draft"),
+        r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#,
+    );
+    let err = run(port.comment_kind("request", "r1", "")).expect_err("empty body must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Write a comment of at most 20000 characters".to_owned())
+    );
+    let err = run(port.comment_kind("bogus", "r1", "a comment")).expect_err("bad kind must fail");
+    assert_eq!(err, LegalError::Invalid("unsupported legal kind: bogus".to_owned()));
+    let err = run(port.comment_kind("request", "", "a comment")).expect_err("empty id must fail");
+    assert_eq!(err, LegalError::Invalid("record id is required".to_owned()));
+    assert!(dual.calls().is_empty());
+}
+
+#[test]
+fn http_comment_exact_forbidden_and_server_validation() {
+    let key = held_comment_key();
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.comment_exact("request", "r1", "a comment", 2, "draft", &key))
+        .expect_err("forbidden comment must fail");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.comment_exact("request", "r1", "a comment", 2, "draft", &key))
+        .expect_err("permission comment must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Your selected role does not grant this permission.".to_owned())
+    );
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        400,
+        r#"{"error":{"code":"LEGAL_INVALID","message":"Comment is not allowed."}}"#,
+    ));
+    let err = run(port.comment_exact("request", "r1", "a comment", 2, "draft", &key))
+        .expect_err("invalid comment must fail");
+    assert_eq!(err, LegalError::Invalid("Comment is not allowed.".to_owned()));
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.comment_exact("request", "r1", "a comment", 2, "draft", &key))
+        .expect_err("unauthorized comment must fail");
+    assert_eq!(err, LegalError::Unauthorized);
+}
+
+#[test]
+fn http_comment_exact_result_unknown_and_unexpected_lock() {
+    let key = held_comment_key();
+    let rec = CmdRec::down("connection refused");
+    let port = http_cmd(rec.clone());
+    let err = run(port.comment_exact("request", "r1", "a comment", 2, "draft", &key))
+        .expect_err("down comment must fail");
+    assert_eq!(err, LegalError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let port = http_cmd(CmdRec::new(
+        503,
+        r#"{"error":{"code":"LEGAL_COMMAND_UNAVAILABLE","message":"The Legal register is unavailable."}}"#,
+    ));
+    let err = run(port.comment_exact("request", "r1", "a comment", 2, "draft", &key))
+        .expect_err("unavailable comment must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("The Legal register is unavailable.".to_owned())
+    );
+    assert!(retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":9,"state":"draft"}}"#,
+    ));
+    let err = run(port.comment_exact("request", "r1", "a comment", 2, "draft", &key))
+        .expect_err("wrong version receipt must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal comment response".to_owned())
+    );
+    assert!(retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":3,"state":"review"}}"#,
+    ));
+    let err = run(port.comment_exact("request", "r1", "a comment", 2, "draft", &key))
+        .expect_err("wrong state receipt must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal comment response".to_owned())
+    );
+}
+
+#[test]
+fn mock_default_comment_fails_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.comment_kind("request", "r1", "a comment"))
+        .expect_err("default comment must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record comments are unavailable".to_owned())
+    );
+    let err = run(mock.comment_exact("request", "r1", "a comment", 2, "draft", "held"))
+        .expect_err("default exact comment must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record comments are unavailable".to_owned())
+    );
+}
+
+#[test]
+fn http_link_exact_forbidden_and_server_validation() {
+    let key = held_link_key();
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.link_exact("request", "r1", "m1", "evidence", 2, "draft", &key))
+        .expect_err("forbidden link must fail");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.link_exact("request", "r1", "m1", "evidence", 2, "draft", &key))
+        .expect_err("permission link must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Your selected role does not grant this permission.".to_owned())
+    );
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        422,
+        r#"{"error":{"code":"LEGAL_INVALID","message":"Linked record is unavailable."}}"#,
+    ));
+    let err = run(port.link_exact("request", "r1", "m1", "evidence", 2, "draft", &key))
+        .expect_err("invalid link must fail");
+    assert_eq!(err, LegalError::Invalid("Linked record is unavailable.".to_owned()));
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.link_exact("request", "r1", "m1", "evidence", 2, "draft", &key))
+        .expect_err("unauthorized link must fail");
+    assert_eq!(err, LegalError::Unauthorized);
+}
+
+#[test]
+fn http_link_exact_result_unknown_and_unexpected_lock() {
+    let key = held_link_key();
+    let rec = CmdRec::down("connection refused");
+    let port = http_cmd(rec.clone());
+    let err = run(port.link_exact("request", "r1", "m1", "evidence", 2, "draft", &key))
+        .expect_err("down link must fail");
+    assert_eq!(err, LegalError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let port = http_cmd(CmdRec::new(
+        503,
+        r#"{"error":{"code":"LEGAL_COMMAND_UNAVAILABLE","message":"The Legal register is unavailable."}}"#,
+    ));
+    let err = run(port.link_exact("request", "r1", "m1", "evidence", 2, "draft", &key))
+        .expect_err("unavailable link must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("The Legal register is unavailable.".to_owned())
+    );
+    assert!(retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":9,"state":"draft"}}"#,
+    ));
+    let err = run(port.link_exact("request", "r1", "m1", "evidence", 2, "draft", &key))
+        .expect_err("wrong version receipt must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal link response".to_owned())
+    );
+    assert!(retryable(&err));
+}
+
+#[test]
+fn http_doc_exact_forbidden_and_server_validation() {
+    let key = held_doc_key();
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.doc_exact("request", "r1", "Agreement", "body text", 2, "draft", &key))
+        .expect_err("forbidden document must fail");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.doc_exact("request", "r1", "Agreement", "body text", 2, "draft", &key))
+        .expect_err("permission document must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Your selected role does not grant this permission.".to_owned())
+    );
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        400,
+        r#"{"error":{"code":"LEGAL_INVALID","message":"Document text is not allowed."}}"#,
+    ));
+    let err = run(port.doc_exact("request", "r1", "Agreement", "body text", 2, "draft", &key))
+        .expect_err("invalid document must fail");
+    assert_eq!(err, LegalError::Invalid("Document text is not allowed.".to_owned()));
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.doc_exact("request", "r1", "Agreement", "body text", 2, "draft", &key))
+        .expect_err("unauthorized document must fail");
+    assert_eq!(err, LegalError::Unauthorized);
+}
+
+#[test]
+fn http_doc_exact_result_unknown_and_unexpected_lock() {
+    let key = held_doc_key();
+    let rec = CmdRec::down("connection refused");
+    let port = http_cmd(rec.clone());
+    let err = run(port.doc_exact("request", "r1", "Agreement", "body text", 2, "draft", &key))
+        .expect_err("down document must fail");
+    assert_eq!(err, LegalError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let port = http_cmd(CmdRec::new(
+        503,
+        r#"{"error":{"code":"LEGAL_COMMAND_UNAVAILABLE","message":"The Legal register is unavailable."}}"#,
+    ));
+    let err = run(port.doc_exact("request", "r1", "Agreement", "body text", 2, "draft", &key))
+        .expect_err("unavailable document must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("The Legal register is unavailable.".to_owned())
+    );
+    assert!(retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":9,"state":"draft","documentId":"d1"}}"#,
+    ));
+    let err = run(port.doc_exact("request", "r1", "Agreement", "body text", 2, "draft", &key))
+        .expect_err("wrong version receipt must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal document response".to_owned())
+    );
+    assert!(retryable(&err));
+}
+
+#[test]
+fn http_hold_exact_forbidden_and_server_validation() {
+    let key = held_hold_key();
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.hold_exact("request", "r1", "preserve for review", 2, "active", &key))
+        .expect_err("forbidden hold must fail");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.hold_exact("request", "r1", "preserve for review", 2, "active", &key))
+        .expect_err("permission hold must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Your selected role does not grant this permission.".to_owned())
+    );
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        422,
+        r#"{"error":{"code":"LEGAL_INVALID","message":"Hold is not allowed."}}"#,
+    ));
+    let err = run(port.hold_exact("request", "r1", "preserve for review", 2, "active", &key))
+        .expect_err("invalid hold must fail");
+    assert_eq!(err, LegalError::Invalid("Hold is not allowed.".to_owned()));
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.hold_exact("request", "r1", "preserve for review", 2, "active", &key))
+        .expect_err("unauthorized hold must fail");
+    assert_eq!(err, LegalError::Unauthorized);
+}
+
+#[test]
+fn http_hold_exact_result_unknown_and_unexpected_lock() {
+    let key = held_hold_key();
+    let rec = CmdRec::down("connection refused");
+    let port = http_cmd(rec.clone());
+    let err = run(port.hold_exact("request", "r1", "preserve for review", 2, "active", &key))
+        .expect_err("down hold must fail");
+    assert_eq!(err, LegalError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let port = http_cmd(CmdRec::new(
+        503,
+        r#"{"error":{"code":"LEGAL_COMMAND_UNAVAILABLE","message":"The Legal register is unavailable."}}"#,
+    ));
+    let err = run(port.hold_exact("request", "r1", "preserve for review", 2, "active", &key))
+        .expect_err("unavailable hold must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("The Legal register is unavailable.".to_owned())
+    );
+    assert!(retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":9,"state":"active","holdId":"legal-hold-1"}}"#,
+    ));
+    let err = run(port.hold_exact("request", "r1", "preserve for review", 2, "active", &key))
+        .expect_err("wrong version receipt must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal hold response".to_owned())
+    );
+    assert!(retryable(&err));
 }

@@ -52,6 +52,10 @@ use crate::adapters::marketing_workspace::{
 };
 use crate::adapters::native_command_sql::statement;
 use crate::adapters::native_lane_40::postgres::campaign_summary_sql;
+use crate::adapters::native_public_presentation::{
+    ContentRow, MediaRow, PgUnit, Unit as PresentationUnit, presentation_value,
+};
+use crate::adapters::native_public_submission::domain::refs;
 use crate::adapters::native_read::{ReadScope, bind as bind_read_plan};
 use crate::domain::lead_candidate::{
     MarketingAssetCreateInput, MarketingAssetReviewInput, MarketingCampaignCreateInput,
@@ -1079,11 +1083,46 @@ async fn campaign_rows(
         .collect()
 }
 
+pub fn form_readiness_value(
+    configuration_json: &str,
+    content: Option<&ContentRow>,
+    media: Option<&MediaRow>,
+) -> Result<serde_json::Value, BusinessError> {
+    let parsed = refs(configuration_json)?;
+    presentation_value(&parsed, content, media)
+}
+
+async fn form_readiness_rows(
+    actor: &MarketingLeadActor,
+    c: &mut PgConnection,
+    configuration_json: &str,
+) -> Result<serde_json::Value, BusinessError> {
+    let parsed = refs(configuration_json)?;
+    let mut unit = PgUnit::new(c);
+    let content = match &parsed.content {
+        Some((asset_id, version)) => {
+            unit.content(&actor.company_id, asset_id, *version).await?
+        }
+        None => None,
+    };
+    let media = match &parsed.media {
+        Some(publication_id) => {
+            let (asset_id, _) = parsed
+                .content
+                .as_ref()
+                .ok_or_else(workspace_unavailable)?;
+            unit.media(&actor.company_id, publication_id, asset_id).await?
+        }
+        None => None,
+    };
+    presentation_value(&parsed, content.as_ref(), media.as_ref())
+}
+
 /// Owner-local [`MarketingWorkspacePorts`] preparation for the exact
-/// GET workspace branch: the branches, campaign-summary and campaign
-/// ledger slices run owner-locally on the caller's connection (above);
-/// the cross-owner slices (Finance cost sources, Files form readiness
-/// and publications, commercial purchase envelope) delegate to the
+/// GET workspace branch: the branches, campaign-summary, campaign
+/// ledger and form-readiness slices run owner-locally on the caller's
+/// connection (above); the cross-owner slices (Finance cost sources,
+/// Files publications, commercial purchase envelope) delegate to the
 /// optional composition ports and fail closed while unbound, exactly
 /// like `UnboundWorkspacePorts`. `campaign_summary_enforced` is the
 /// commerce enforcement mode the retained route reads per call;
@@ -1097,7 +1136,7 @@ pub struct NativeR3WorkspacePorts {
 }
 
 impl NativeR3WorkspacePorts {
-    /// Owner-local slices only; every cross-owner slice unbound.
+    /// Owner-local slices run without delegates; cross-owner slices stay unbound.
     pub fn owner_local(campaign_summary_enforced: bool) -> Self {
         Self {
             campaign_summary_enforced,
@@ -1178,7 +1217,11 @@ impl MarketingWorkspacePorts for NativeR3WorkspacePorts {
                 let delegate = delegate.clone();
                 Box::pin(async move { delegate.form_readiness(actor, c, configuration_json).await })
             }
-            None => Box::pin(async { Err(workspace_port_unbound().into()) }),
+            None => Box::pin(async move {
+                form_readiness_rows(actor, c, configuration_json)
+                    .await
+                    .map_err(PgTransactionError::Business)
+            }),
         }
     }
 
@@ -2222,6 +2265,93 @@ mod tests {
         );
     }
 
+    fn readiness_content() -> ContentRow {
+        ContentRow {
+            id: "content-1".into(),
+            version: 2,
+            preview_json: "{\"headline\":\"Hi\",\"summary\":\"Hello\"}".into(),
+        }
+    }
+
+    fn readiness_media() -> MediaRow {
+        MediaRow {
+            id: "publication-1".into(),
+            alt_text: "Acme mark".into(),
+            revision: 1,
+            derivative_media_type: "image/webp".into(),
+        }
+    }
+
+    #[test]
+    fn workspace_form_readiness_fixtures_ready_blocked_and_malformed() {
+        let config = "{\"consentRequired\":true,\"contentAssetId\":\"content-1\",\"contentVersion\":2,\"mediaPublicationId\":\"publication-1\"}";
+        let ready = form_readiness_value(
+            config,
+            Some(&readiness_content()),
+            Some(&readiness_media()),
+        )
+        .unwrap();
+        assert_eq!(ready["ready"], true);
+        assert_eq!(ready["blockers"], json!([]));
+        assert_eq!(ready["content"]["id"], "content-1");
+        assert_eq!(ready["content"]["headline"], "Hi");
+        assert_eq!(ready["content"]["summary"], "Hello");
+        assert_eq!(ready["media"]["altText"], "Acme mark");
+        assert_eq!(ready["media"]["mediaType"], "image/webp");
+        let no_content =
+            form_readiness_value(config, None, Some(&readiness_media())).unwrap();
+        assert_eq!(no_content["ready"], false);
+        assert_eq!(
+            no_content["blockers"],
+            json!(["reviewed_content_unavailable"])
+        );
+        assert_eq!(no_content["content"], serde_json::Value::Null);
+        let no_media =
+            form_readiness_value(config, Some(&readiness_content()), None).unwrap();
+        assert_eq!(
+            no_media["blockers"],
+            json!(["approved_creative_unavailable"])
+        );
+        assert_eq!(no_media["media"], serde_json::Value::Null);
+        let neither = form_readiness_value(config, None, None).unwrap();
+        assert_eq!(
+            neither["blockers"],
+            json!([
+                "reviewed_content_unavailable",
+                "approved_creative_unavailable"
+            ])
+        );
+        let plain = form_readiness_value("{\"consentRequired\":true}", None, None).unwrap();
+        assert_eq!(plain["ready"], true);
+        assert_eq!(plain["blockers"], json!([]));
+        assert_eq!(plain["content"], serde_json::Value::Null);
+        assert_eq!(plain["media"], serde_json::Value::Null);
+        for bad in [
+            "{not-json",
+            "{\"mediaPublicationId\":\"publication-1\"}",
+            "{\"contentAssetId\":\"content-1\"}",
+            "{\"contentAssetId\":\"content-1\",\"contentVersion\":0}",
+        ] {
+            assert_eq!(
+                form_readiness_value(bad, None, None).unwrap_err().code,
+                "MARKETING_PRESENTATION_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_form_readiness_sql_binds_actor_company() {
+        use crate::adapters::native_public_presentation::postgres::{CONTENT_SQL, MEDIA_SQL};
+        assert!(CONTENT_SQL.contains("company_id=$1 AND version=$3"));
+        assert!(CONTENT_SQL.contains("kind='content' AND status='active'"));
+        assert!(MEDIA_SQL.contains("p.company_id=$3"));
+        assert!(MEDIA_SQL.contains("s.company_id=p.company_id"));
+        assert!(MEDIA_SQL.contains("a.company_id=p.company_id"));
+        assert!(MEDIA_SQL.contains("p.state='approved'"));
+        assert!(MEDIA_SQL.contains("p.target_type='marketing_asset'"));
+        assert!(MEDIA_SQL.contains("s.purpose_key='creative'"));
+    }
+
     #[test]
     fn purchase_requests_mirror_the_retained_scopes() {
         let fresh = purchase_admission(&link_cost_scope("k1", "campaign-1"), false);
@@ -2314,8 +2444,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn owner_ports_backend_binds_direct_crm_factory() {
+    #[tokio::test]
+    async fn owner_ports_backend_binds_direct_crm_factory() {
         let actor = marketing_actor(&["records.write"]);
         let backend = owner_bound_backend();
         let (crm, department) = backend

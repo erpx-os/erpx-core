@@ -4,19 +4,23 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_support_product_ui::port::{
-    BindEvidence, CreatePortalBinding, EvidenceItem, EvidenceWorkspace, Fut, HttpSupportPort,
-    Incident, IncidentCandidate, IncidentDetail, IncidentLink, IncidentPage, PortalBinding,
-    PortalDecisionInput, PortalRespond, PortalResponse, PortalTicket, PortalWorkspace,
-    RevokeEvidence, ServiceTeamCategoryChoice, ServiceTeamInput, ServiceTeamMemberChoice,
-    ServiceTeamNodeChoice, ServiceTeamOptions, SupportError, SupportPort, TeamCoverageRow,
-    TeamHandler, Ticket, TicketDetail, TicketPage,
+    BindEvidence, CreateIncident, CreatePortalBinding, CreateSession, CreateSlaPolicy,
+    CreateTicket, EvidenceItem, EvidenceWorkspace, Fut, HttpSupportPort, Incident,
+    IncidentCandidate, IncidentChangeInput, IncidentDetail, IncidentEvent, IncidentLink,
+    IncidentPage, PortalBinding, PortalDecisionInput, PortalRespond, PortalResponse,
+    PortalTicket, PortalWorkspace, RevokeEvidence, ServiceTeamCategoryChoice, ServiceTeamInput,
+    ServiceTeamMemberChoice, ServiceTeamNodeChoice, ServiceTeamOptions, SessionChangeInput,
+    SlaAcknowledge, SlaAttach, SlaCalendar, SlaPolicyChangeInput, SlaPolicySpec, SupportError,
+    SupportPort, TeamCoverageRow, TeamHandler, Ticket, TicketChangeInput, TicketDetail,
+    TicketEvent, TicketPage,
 };
 use erpx_support_product_ui::screens::{
     build_bind_evidence, build_portal_decision, build_portal_prepare, build_portal_respond,
     build_revoke_evidence, build_service_team_input, error_line, evidence_ready,
-    incident_actions, incident_rows, portal_actions, portal_ready, portal_row, retryable,
-    same_portal_decision, same_portal_prepare, same_portal_respond, same_service_team_input,
-    service_team_ready, service_team_row, ticket_actions, ticket_rows,
+    incident_actions, incident_event_row, incident_rows, portal_actions, portal_ready,
+    portal_row, retryable, same_portal_decision, same_portal_prepare, same_portal_respond,
+    same_service_team_input, service_team_ready, service_team_row, ticket_actions,
+    ticket_event_row, ticket_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -714,8 +718,7 @@ fn http_get_ticket_detail_parse_row_and_request() {
     assert_eq!(detail.recipients[0].name, "Mali");
     assert_eq!(detail.notes.len(), 1);
     assert_eq!(detail.notes[0].id, "n1");
-    assert_eq!(detail.history.len(), 1);
-    assert_eq!(detail.history[0].action, "start");
+    assert_eq!(detail.notes[0].body, "Customer called");
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, "GET");
@@ -782,7 +785,6 @@ fn http_get_incident_detail_parse_row_and_request() {
     assert_eq!(detail.recipients.len(), 1);
     assert_eq!(detail.candidates.len(), 1);
     assert_eq!(detail.candidates[0].id, "t2");
-    assert_eq!(detail.history.len(), 1);
     assert!(detail.can_manage);
     assert!(detail.can_work);
     assert!(!detail.can_review);
@@ -1123,7 +1125,6 @@ fn ticket_detail(status: &str) -> TicketDetail {
         sla_policies: Vec::new(),
         recipients: Vec::new(),
         notes: Vec::new(),
-        history: Vec::new(),
     }
 }
 
@@ -1174,7 +1175,6 @@ fn incident_detail(status: &str) -> IncidentDetail {
             title: "Card payments delayed".to_owned(),
             version: 1,
         }],
-        history: Vec::new(),
         can_manage: true,
         can_work: true,
         can_review: true,
@@ -2400,6 +2400,213 @@ fn service_team_defaults_fail_closed_without_http_port() {
     assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
 }
 
+const TICKET_EVENTS_BODY: &str = r#"{"data":[{"id":"t/1:2","ticket_id":"t/1","version":2,"action":"start","actor_id":"u1","reason":"Accepted","owner_id":"u1","due_date":"2026-12-20","status":"in_progress","created_at":1793757000000,"evidence_json":{"kind":"note"}},{"id":"t/1:1","ticket_id":"t/1","version":1,"action":"create","actor_id":"u2","reason":"Reported","owner_id":null,"due_date":null,"status":"open","created_at":1793750000000,"evidence_json":null}]}"#;
+
+const INCIDENT_EVENTS_BODY: &str = r#"{"data":[{"id":"i1:1","incident_id":"i1","version":1,"action":"create","actor_id":"u2","reason":"Reported","created_at":1793750000000,"evidence_json":null}]}"#;
+
+#[test]
+fn http_ticket_history_parse_and_request() {
+    let rec = Rec::new(200, TICKET_EVENTS_BODY);
+    let port = http(rec.clone());
+    let events = run(port.ticket_history("t/1")).expect("ticket events");
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].id, "t/1:2");
+    assert_eq!(events[0].ticket_id, "t/1");
+    assert_eq!(events[0].version, 2);
+    assert_eq!(events[0].action, "start");
+    assert_eq!(events[0].actor_id, "u1");
+    assert_eq!(events[0].reason, "Accepted");
+    assert_eq!(events[0].owner_id.as_deref(), Some("u1"));
+    assert_eq!(events[0].due_date.as_deref(), Some("2026-12-20"));
+    assert_eq!(events[0].status, "in_progress");
+    assert_eq!(events[0].created_at, 1793757000000);
+    assert!(events[0].has_evidence);
+    assert_eq!(events[1].version, 1);
+    assert_eq!(events[1].owner_id, None);
+    assert_eq!(events[1].due_date, None);
+    assert!(!events[1].has_evidence);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/tickets/t%2F1/events"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_incident_history_parse_and_request() {
+    let rec = Rec::new(200, INCIDENT_EVENTS_BODY);
+    let port = http(rec.clone());
+    let events = run(port.incident_history("i1")).expect("incident events");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].incident_id, "i1");
+    assert_eq!(events[0].action, "create");
+    assert_eq!(events[0].actor_id, "u2");
+    assert!(!events[0].has_evidence);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/incidents/i1/events"
+    );
+}
+
+#[test]
+fn http_history_empty_page_is_empty() {
+    let port = http(Rec::new(200, r#"{"data":[]}"#));
+    assert!(run(port.ticket_history("t1"))
+        .expect("empty ticket events")
+        .is_empty());
+    let port = http(Rec::new(200, r#"{"data":[]}"#));
+    assert!(run(port.incident_history("i1"))
+        .expect("empty incident events")
+        .is_empty());
+}
+
+#[test]
+fn http_history_malformed_rows_are_unavailable() {
+    let bodies = [
+        r#"{"data":[{"id":"","ticket_id":"t1","version":1,"action":"create","actor_id":"u1","reason":"r","status":"open","created_at":1,"evidence_json":null}]}"#,
+        r#"{"data":[{"id":"t1:1","ticket_id":"t1","version":0,"action":"create","actor_id":"u1","reason":"r","status":"open","created_at":1,"evidence_json":null}]}"#,
+        r#"{"data":[{"id":"t1:1","ticket_id":"t1","version":1,"action":"","actor_id":"u1","reason":"r","status":"open","created_at":1,"evidence_json":null}]}"#,
+        r#"{"data":[{"id":"t1:1","ticket_id":"other","version":1,"action":"create","actor_id":"u1","reason":"r","status":"open","created_at":1,"evidence_json":null}]}"#,
+        r#"{"data":[{"id":"t1:1","ticket_id":"t1","version":1,"action":"create","actor_id":"u1","reason":"r","status":"open","created_at":1}]}"#,
+        r#"{"data":[{"id":"t1:1","ticket_id":"t1","version":1,"action":"create","actor_id":"u1","reason":"r","owner_id":7,"status":"open","created_at":1,"evidence_json":null}]}"#,
+        r#"{"data":{"items":[]}}"#,
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.ticket_history("t1")).expect_err("malformed ticket events must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?} for {body}");
+    }
+    let port = http(Rec::new(
+        200,
+        r#"{"data":[{"id":"i1:1","incident_id":"","version":1,"action":"create","actor_id":"u1","reason":"r","created_at":1,"evidence_json":null}]}"#,
+    ));
+    let err = run(port.incident_history("i1")).expect_err("malformed incident events must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":[{"id":"i1:1","incident_id":"other","version":1,"action":"create","actor_id":"u1","reason":"r","created_at":1,"evidence_json":null}]}"#,
+    ));
+    let err = run(port.incident_history("i1")).expect_err("foreign incident events must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_history_validation_stays_local() {
+    let rec = Rec::new(200, TICKET_EVENTS_BODY);
+    let port = http(rec.clone());
+    for id in ["", "a\nb", "a\tb"] {
+        let err = run(port.ticket_history(id)).expect_err("bad ticket id must fail");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?} for {id:?}");
+        let err = run(port.incident_history(id)).expect_err("bad incident id must fail");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?} for {id:?}");
+    }
+    let long = "x".repeat(201);
+    let err = run(port.ticket_history(&long)).expect_err("long ticket id must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_history_error_semantics() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.ticket_history("t1")).expect_err("must be unauthorized"),
+        SupportError::Unauthorized
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"A current Support read assignment is required."}}"#,
+    ));
+    assert_eq!(
+        run(port.incident_history("i1")).expect_err("must be denied"),
+        SupportError::Denied("A current Support read assignment is required.".to_owned())
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(
+        run(port.ticket_history("t1")).expect_err("must be not found"),
+        SupportError::NotFound
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.incident_history("i1")).expect_err("must be unavailable"),
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        500,
+        r#"{"error":{"code":"INTERNAL","message":"boom"}}"#,
+    ));
+    assert_eq!(
+        run(port.ticket_history("t1")).expect_err("must be unavailable"),
+        SupportError::Unavailable("boom".to_owned())
+    );
+}
+
+#[test]
+fn history_defaults_fail_closed_without_http_port() {
+    let mock = Mock::sample();
+    let err = run(mock.ticket_history("t1")).expect_err("ticket history must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("ticket event history is unavailable in this port".to_owned())
+    );
+    let err = run(mock.incident_history("i1")).expect_err("incident history must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("incident event history is unavailable in this port".to_owned())
+    );
+}
+
+#[test]
+fn history_rows_follow_event_facts() {
+    let ticket_event = TicketEvent {
+        id: "t1:2".to_owned(),
+        ticket_id: "t1".to_owned(),
+        version: 2,
+        action: "start".to_owned(),
+        actor_id: "u1".to_owned(),
+        reason: "Accepted".to_owned(),
+        owner_id: Some("u1".to_owned()),
+        due_date: Some("2026-12-20".to_owned()),
+        status: "in_progress".to_owned(),
+        created_at: 1793757000000,
+        has_evidence: true,
+    };
+    let row = ticket_event_row(&ticket_event);
+    assert_eq!(row.id, "t1:2");
+    assert_eq!(row.title, "start · in_progress");
+    assert!(row.sub.contains("Accepted"), "{}", row.sub);
+    assert!(row.sub.contains("u1"), "{}", row.sub);
+    assert!(row.sub.contains("Evidence recorded"), "{}", row.sub);
+    assert_eq!(row.tag, "v2");
+    let incident_event = IncidentEvent {
+        id: "i1:1".to_owned(),
+        incident_id: "i1".to_owned(),
+        version: 1,
+        action: "create".to_owned(),
+        actor_id: "u2".to_owned(),
+        reason: "Reported".to_owned(),
+        created_at: 1793750000000,
+        has_evidence: false,
+    };
+    let row = incident_event_row(&incident_event);
+    assert_eq!(row.title, "create");
+    assert!(row.sub.contains("Reported"), "{}", row.sub);
+    assert!(row.sub.contains("u2"), "{}", row.sub);
+    assert!(!row.sub.contains("Evidence recorded"), "{}", row.sub);
+    assert_eq!(row.tag, "v1");
+}
+
 #[test]
 fn screens_source_has_no_mock_rows() {
     let src = include_str!("../src/screens.rs");
@@ -2408,4 +2615,1416 @@ fn screens_source_has_no_mock_rows() {
         assert!(!src.contains(banned), "screens.rs contains {banned}");
         assert!(!port.contains(banned), "port.rs contains {banned}");
     }
+}
+
+const TICKET_CREATE_KEY: &str = "support-ticket-create-001";
+const INCIDENT_CREATE_KEY: &str = "support-incident-create-001";
+const SESSION_CREATE_KEY: &str = "support-session-create-001";
+const SESSION_CHANGE_KEY: &str = "support-session-change-001";
+const SLA_ATTACH_KEY: &str = "support-sla-attach-001";
+const SLA_POLICY_CREATE_KEY: &str = "support-sla-policy-create-001";
+const SLA_POLICY_CHANGE_KEY: &str = "support-sla-policy-change-001";
+const SLA_ACK_KEY: &str = "support-sla-acknowledge-001";
+const DENIED_MESSAGE: &str = "Your selected role does not grant this permission.";
+
+fn general_ticket() -> CreateTicket {
+    CreateTicket::General {
+        title: "Cannot print".to_owned(),
+        issue: "Printer down in branch".to_owned(),
+    }
+}
+
+fn order_ticket() -> CreateTicket {
+    CreateTicket::Order {
+        order_id: "o1".to_owned(),
+        source_version: 3,
+        title: "Delivery damaged".to_owned(),
+        issue: "Box arrived crushed".to_owned(),
+        owner_id: "u1".to_owned(),
+        due_date: "2026-12-20".to_owned(),
+    }
+}
+
+fn ticket_receipt() -> &'static str {
+    r#"{"data":{"id":"t1","status":"open","version":1}}"#
+}
+
+#[test]
+fn http_create_ticket_general_request_and_result() {
+    let rec = Rec::new(201, ticket_receipt());
+    let port = http(rec.clone());
+    let done = run(port.create_ticket(&general_ticket())).expect("create result");
+    assert_eq!(done.id, "t1");
+    assert_eq!(done.status, "open");
+    assert_eq!(done.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST {"), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""kind":"general""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""title":"Cannot print""#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""issue":"Printer down in branch""#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support"
+    );
+    let key = header(&calls[0].2, "idempotency-key").expect("minted key sent");
+    assert!(key.starts_with("support-ticket-"), "{key}");
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_create_ticket_order_with_key_request_and_result() {
+    let rec = Rec::new(201, ticket_receipt());
+    let port = http(rec.clone());
+    let done = run(port.create_ticket_with_key(&order_ticket(), TICKET_CREATE_KEY))
+        .expect("order create result");
+    assert_eq!(done.id, "t1");
+    assert_eq!(done.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].0.contains(r#""orderId":"o1""#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""sourceVersion":3"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""ownerId":"u1""#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""dueDate":"2026-12-20""#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(TICKET_CREATE_KEY)
+    );
+}
+
+#[test]
+fn http_create_ticket_write_validation_stays_local() {
+    let rec = Rec::new(201, ticket_receipt());
+    let port = http(rec.clone());
+    let short_title = CreateTicket::General {
+        title: "No".to_owned(),
+        issue: "Printer down in branch".to_owned(),
+    };
+    let err = run(port.create_ticket(&short_title)).expect_err("short title must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let short_issue = CreateTicket::General {
+        title: "Cannot print".to_owned(),
+        issue: "x".to_owned(),
+    };
+    let err = run(port.create_ticket(&short_issue)).expect_err("short issue must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut no_owner = order_ticket();
+    if let CreateTicket::Order { owner_id, .. } = &mut no_owner {
+        *owner_id = String::new();
+    }
+    let err = run(port.create_ticket_with_key(&no_owner, TICKET_CREATE_KEY))
+        .expect_err("missing owner must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut stale = order_ticket();
+    if let CreateTicket::Order { source_version, .. } = &mut stale {
+        *source_version = 0;
+    }
+    let err = run(port.create_ticket_with_key(&stale, TICKET_CREATE_KEY))
+        .expect_err("stale source version must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut no_due = order_ticket();
+    if let CreateTicket::Order { due_date, .. } = &mut no_due {
+        *due_date = "  ".to_owned();
+    }
+    let err = run(port.create_ticket_with_key(&no_due, TICKET_CREATE_KEY))
+        .expect_err("missing due date must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let err = run(port.create_ticket_with_key(&general_ticket(), "short"))
+        .expect_err("bad key must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty(), "invalid creates must not be sent");
+}
+
+#[test]
+fn http_create_ticket_write_forbidden_and_unknown() {
+    let denied = format!(r#"{{"error":{{"code":"FORBIDDEN","message":"{DENIED_MESSAGE}"}}}}"#);
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.create_ticket(&general_ticket())).expect_err("forbidden create");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.create_ticket_with_key(&order_ticket(), TICKET_CREATE_KEY))
+        .expect_err("forbidden order create");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_ticket(&general_ticket())).expect_err("transport create");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_ticket_with_key(&general_ticket(), TICKET_CREATE_KEY))
+        .expect_err("transport create with key");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(200, r#"{"data":{}}"#));
+    let err = run(port.create_ticket_with_key(&general_ticket(), TICKET_CREATE_KEY))
+        .expect_err("malformed receipt must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_change_ticket_request_and_result() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"t1","status":"in_progress","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    let change = TicketChangeInput::Start {
+        expected_version: 2,
+        reason: "Accepted and starting work".to_owned(),
+    };
+    let done = run(port.change_ticket("t1", &change)).expect("change result");
+    assert_eq!(done.id, "t1");
+    assert_eq!(done.status, "in_progress");
+    assert_eq!(done.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""id":"t1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""action":"start""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""expectedVersion":2"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""reason":"Accepted and starting work""#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support"
+    );
+    let first_key = header(&calls[0].2, "idempotency-key").expect("derived key sent");
+    assert!(first_key.starts_with("erpx-v1-"), "{first_key}");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"t1","status":"in_progress","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    run(port.change_ticket("t1", &change)).expect("resend result");
+    let resent_calls = rec.calls();
+    let resent_key = header(&resent_calls[0].2, "idempotency-key").expect("resent key");
+    assert_eq!(resent_key, first_key, "exact resend must reuse the held key");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"t1","status":"triage","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    let triage = TicketChangeInput::Triage {
+        expected_version: 2,
+        reason: "Branch queue owns printing".to_owned(),
+        owner_id: "u2".to_owned(),
+        due_date: "2026-12-21".to_owned(),
+    };
+    run(port.change_ticket("t1", &triage)).expect("triage result");
+    let body = &rec.calls()[0].0;
+    assert!(body.contains(r#""action":"triage""#), "{body}");
+    assert!(body.contains(r#""ownerId":"u2""#), "{body}");
+    assert!(body.contains(r#""dueDate":"2026-12-21""#), "{body}");
+}
+
+#[test]
+fn http_change_ticket_write_validation_stays_local() {
+    let rec = Rec::new(200, ticket_receipt());
+    let port = http(rec.clone());
+    let change = TicketChangeInput::Start {
+        expected_version: 2,
+        reason: "Accepted and starting work".to_owned(),
+    };
+    let err = run(port.change_ticket("", &change)).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        SupportError::Invalid("ticket id is required".to_owned())
+    );
+    let stale = TicketChangeInput::Start {
+        expected_version: 0,
+        reason: "Accepted and starting work".to_owned(),
+    };
+    let err = run(port.change_ticket("t1", &stale)).expect_err("stale version must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let short_reason = TicketChangeInput::Start {
+        expected_version: 2,
+        reason: "no".to_owned(),
+    };
+    let err = run(port.change_ticket("t1", &short_reason)).expect_err("short reason");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let no_owner = TicketChangeInput::Triage {
+        expected_version: 2,
+        reason: "Branch queue owns printing".to_owned(),
+        owner_id: String::new(),
+        due_date: "2026-12-21".to_owned(),
+    };
+    let err = run(port.change_ticket("t1", &no_owner)).expect_err("missing owner");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let no_note = TicketChangeInput::Confirm {
+        expected_version: 2,
+        reason: "Customer confirmed by phone".to_owned(),
+        note_id: String::new(),
+        note_version: 1,
+    };
+    let err = run(port.change_ticket("t1", &no_note)).expect_err("missing note");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty(), "invalid changes must not be sent");
+}
+
+#[test]
+fn http_change_ticket_write_forbidden_and_unknown() {
+    let denied = format!(r#"{{"error":{{"code":"FORBIDDEN","message":"{DENIED_MESSAGE}"}}}}"#);
+    let change = TicketChangeInput::Resolve {
+        expected_version: 2,
+        reason: "Printer replaced and tested".to_owned(),
+    };
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.change_ticket("t1", &change)).expect_err("forbidden change");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.change_ticket("t1", &change)).expect_err("transport change");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+}
+
+fn incident_create_input() -> CreateIncident {
+    CreateIncident {
+        ticket_id: "t1".to_owned(),
+        ticket_version: 2,
+        title: "Branch outage".to_owned(),
+        impact: "Branch offline during trading".to_owned(),
+        severity: "high".to_owned(),
+        owner_id: "u2".to_owned(),
+        due_date: "2026-12-21".to_owned(),
+    }
+}
+
+fn incident_receipt() -> &'static str {
+    r#"{"data":{"id":"i1","status":"investigating","version":1}}"#
+}
+
+#[test]
+fn http_create_incident_request_and_result() {
+    let rec = Rec::new(201, incident_receipt());
+    let port = http(rec.clone());
+    let done = run(port.create_incident(&incident_create_input())).expect("incident result");
+    assert_eq!(done.id, "i1");
+    assert_eq!(done.status, "investigating");
+    assert_eq!(done.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"create""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""ticketId":"t1""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""ticketVersion":2"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""title":"Branch outage""#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""severity":"high""#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/incidents"
+    );
+    let key = header(&calls[0].2, "idempotency-key").expect("minted key sent");
+    assert!(key.starts_with("support-incident-"), "{key}");
+    let rec = Rec::new(201, incident_receipt());
+    let port = http(rec.clone());
+    let done = run(
+        port.create_incident_with_key(&incident_create_input(), INCIDENT_CREATE_KEY),
+    )
+    .expect("incident result with key");
+    assert_eq!(done.id, "i1");
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(INCIDENT_CREATE_KEY)
+    );
+}
+
+#[test]
+fn http_create_incident_write_validation_stays_local() {
+    let rec = Rec::new(201, incident_receipt());
+    let port = http(rec.clone());
+    let mut no_ticket = incident_create_input();
+    no_ticket.ticket_id = String::new();
+    let err = run(port.create_incident_with_key(&no_ticket, INCIDENT_CREATE_KEY))
+        .expect_err("missing ticket must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut stale = incident_create_input();
+    stale.ticket_version = 0;
+    let err = run(port.create_incident(&stale)).expect_err("stale ticket must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut short_title = incident_create_input();
+    short_title.title = "No".to_owned();
+    let err = run(port.create_incident(&short_title)).expect_err("short title must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut short_impact = incident_create_input();
+    short_impact.impact = "x".to_owned();
+    let err = run(port.create_incident(&short_impact)).expect_err("short impact must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut bad_severity = incident_create_input();
+    bad_severity.severity = "urgent".to_owned();
+    let err = run(port.create_incident(&bad_severity)).expect_err("bad severity must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut no_owner = incident_create_input();
+    no_owner.owner_id = String::new();
+    let err = run(port.create_incident(&no_owner)).expect_err("missing owner must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut no_due = incident_create_input();
+    no_due.due_date = String::new();
+    let err = run(port.create_incident(&no_due)).expect_err("missing due date must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let err = run(port.create_incident_with_key(&incident_create_input(), "short"))
+        .expect_err("bad key must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty(), "invalid incidents must not be sent");
+}
+
+#[test]
+fn http_create_incident_write_forbidden_and_unknown() {
+    let denied = format!(r#"{{"error":{{"code":"FORBIDDEN","message":"{DENIED_MESSAGE}"}}}}"#);
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.create_incident_with_key(&incident_create_input(), INCIDENT_CREATE_KEY))
+        .expect_err("forbidden incident");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_incident(&incident_create_input())).expect_err("transport incident");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_incident_with_key(&incident_create_input(), INCIDENT_CREATE_KEY))
+        .expect_err("transport incident with key");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_change_incident_request_and_result() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"i1","status":"investigating","version":4}}"#,
+    );
+    let port = http(rec.clone());
+    let change = IncidentChangeInput::Start {
+        expected_version: 3,
+        reason: "Investigation started".to_owned(),
+    };
+    let done = run(port.change_incident("i1", &change)).expect("incident change result");
+    assert_eq!(done.id, "i1");
+    assert_eq!(done.version, 4);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""id":"i1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""action":"start""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""expectedVersion":3"#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/incidents"
+    );
+    let key = header(&calls[0].2, "idempotency-key").expect("derived key sent");
+    assert!(key.starts_with("erpx-v1-"), "{key}");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"i1","status":"mitigated","version":4}}"#,
+    );
+    let port = http(rec.clone());
+    let mitigate = IncidentChangeInput::Mitigate {
+        expected_version: 3,
+        reason: "Workaround published".to_owned(),
+        root_cause: "Upstream fibre cut".to_owned(),
+        mitigation: "Failover link enabled".to_owned(),
+    };
+    run(port.change_incident("i1", &mitigate)).expect("mitigate result");
+    let body = &rec.calls()[0].0;
+    assert!(body.contains(r#""action":"mitigate""#), "{body}");
+    assert!(body.contains(r#""rootCause":"Upstream fibre cut""#), "{body}");
+    assert!(body.contains(r#""mitigation":"Failover link enabled""#), "{body}");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"i1","status":"investigating","version":4}}"#,
+    );
+    let port = http(rec.clone());
+    let link = IncidentChangeInput::Link {
+        expected_version: 3,
+        reason: "Same branch outage".to_owned(),
+        ticket_id: "t2".to_owned(),
+        ticket_version: 1,
+    };
+    run(port.change_incident("i1", &link)).expect("link result");
+    let body = &rec.calls()[0].0;
+    assert!(body.contains(r#""action":"link""#), "{body}");
+    assert!(body.contains(r#""ticketId":"t2""#), "{body}");
+    assert!(body.contains(r#""ticketVersion":1"#), "{body}");
+}
+
+#[test]
+fn http_change_incident_write_validation_stays_local() {
+    let rec = Rec::new(200, incident_receipt());
+    let port = http(rec.clone());
+    let change = IncidentChangeInput::Start {
+        expected_version: 3,
+        reason: "Investigation started".to_owned(),
+    };
+    let err = run(port.change_incident("", &change)).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        SupportError::Invalid("incident id is required".to_owned())
+    );
+    let stale = IncidentChangeInput::Start {
+        expected_version: 0,
+        reason: "Investigation started".to_owned(),
+    };
+    let err = run(port.change_incident("i1", &stale)).expect_err("stale version must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let short_reason = IncidentChangeInput::Start {
+        expected_version: 3,
+        reason: "no".to_owned(),
+    };
+    let err = run(port.change_incident("i1", &short_reason)).expect_err("short reason");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let short_root = IncidentChangeInput::Mitigate {
+        expected_version: 3,
+        reason: "Workaround published".to_owned(),
+        root_cause: "x".to_owned(),
+        mitigation: "Failover link enabled".to_owned(),
+    };
+    let err = run(port.change_incident("i1", &short_root)).expect_err("short root cause");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let no_owner = IncidentChangeInput::Reassign {
+        expected_version: 3,
+        reason: "Owner on leave".to_owned(),
+        owner_id: String::new(),
+        due_date: "2026-12-22".to_owned(),
+    };
+    let err = run(port.change_incident("i1", &no_owner)).expect_err("missing owner");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let stale_link = IncidentChangeInput::Link {
+        expected_version: 3,
+        reason: "Same branch outage".to_owned(),
+        ticket_id: "t2".to_owned(),
+        ticket_version: 0,
+    };
+    let err = run(port.change_incident("i1", &stale_link)).expect_err("stale link target");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty(), "invalid changes must not be sent");
+}
+
+#[test]
+fn http_change_incident_write_forbidden_and_unknown() {
+    let denied = format!(r#"{{"error":{{"code":"FORBIDDEN","message":"{DENIED_MESSAGE}"}}}}"#);
+    let change = IncidentChangeInput::Close {
+        expected_version: 3,
+        reason: "Service restored and verified".to_owned(),
+    };
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.change_incident("i1", &change)).expect_err("forbidden change");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.change_incident("i1", &change)).expect_err("transport change");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+}
+
+fn session_create_input() -> CreateSession {
+    CreateSession {
+        ticket_id: "t1".to_owned(),
+        ticket_version: 2,
+        requested_for: "u9".to_owned(),
+        expires_at: 1_800_000_000_000,
+        reason: "Guide the customer by phone".to_owned(),
+    }
+}
+
+#[test]
+fn http_create_session_request_and_result() {
+    let rec = Rec::new(
+        201,
+        r#"{"data":{"id":"s1","status":"pending","version":1}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.create_session_with_key(&session_create_input(), SESSION_CREATE_KEY))
+        .expect("session result");
+    assert_eq!(done.id, "s1");
+    assert_eq!(done.status, "pending");
+    assert_eq!(done.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""ticketId":"t1""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""ticketVersion":2"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""requestedFor":"u9""#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""expiresAt":1800000000000"#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/sessions"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(SESSION_CREATE_KEY)
+    );
+}
+
+#[test]
+fn http_create_session_write_validation_stays_local() {
+    let rec = Rec::new(201, r#"{"data":{"id":"s1","status":"pending","version":1}}"#);
+    let port = http(rec.clone());
+    let mut no_ticket = session_create_input();
+    no_ticket.ticket_id = String::new();
+    let err = run(port.create_session_with_key(&no_ticket, SESSION_CREATE_KEY))
+        .expect_err("missing ticket must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut stale = session_create_input();
+    stale.ticket_version = 0;
+    let err = run(port.create_session_with_key(&stale, SESSION_CREATE_KEY))
+        .expect_err("stale ticket must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut no_requester = session_create_input();
+    no_requester.requested_for = String::new();
+    let err = run(port.create_session_with_key(&no_requester, SESSION_CREATE_KEY))
+        .expect_err("missing requester must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut no_expiry = session_create_input();
+    no_expiry.expires_at = 0;
+    let err = run(port.create_session_with_key(&no_expiry, SESSION_CREATE_KEY))
+        .expect_err("missing expiry must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut short_reason = session_create_input();
+    short_reason.reason = "no".to_owned();
+    let err = run(port.create_session_with_key(&short_reason, SESSION_CREATE_KEY))
+        .expect_err("short reason must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let err = run(port.create_session_with_key(&session_create_input(), "short"))
+        .expect_err("bad key must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty(), "invalid sessions must not be sent");
+}
+
+#[test]
+fn http_create_session_write_forbidden_and_unknown() {
+    let denied = format!(r#"{{"error":{{"code":"FORBIDDEN","message":"{DENIED_MESSAGE}"}}}}"#);
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.create_session_with_key(&session_create_input(), SESSION_CREATE_KEY))
+        .expect_err("forbidden session");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_session_with_key(&session_create_input(), SESSION_CREATE_KEY))
+        .expect_err("transport session");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+}
+
+#[test]
+fn http_change_session_request_and_result() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"s1","status":"approved","version":2}}"#,
+    );
+    let port = http(rec.clone());
+    let change = SessionChangeInput::Approve {
+        expected_version: 1,
+        reason: "Business need confirmed".to_owned(),
+    };
+    let done = run(port.change_session_with_key("s1", &change, SESSION_CHANGE_KEY))
+        .expect("session change result");
+    assert_eq!(done.id, "s1");
+    assert_eq!(done.status, "approved");
+    assert_eq!(done.version, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""id":"s1""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""action":"approve""#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/sessions"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(SESSION_CHANGE_KEY)
+    );
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"s1","status":"approved","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    let issue = SessionChangeInput::IssueCapability {
+        expected_version: 2,
+        reason: "Order context needed".to_owned(),
+        code: "customer_order_context".to_owned(),
+    };
+    run(port.change_session_with_key("s1", &issue, SESSION_CHANGE_KEY))
+        .expect("issue capability result");
+    let body = &rec.calls()[0].0;
+    assert!(body.contains(r#""action":"issue-capability""#), "{body}");
+    assert!(body.contains(r#""code":"customer_order_context""#), "{body}");
+}
+
+#[test]
+fn http_change_session_write_validation_stays_local() {
+    let rec = Rec::new(200, r#"{"data":{"id":"s1","status":"approved","version":2}}"#);
+    let port = http(rec.clone());
+    let change = SessionChangeInput::Approve {
+        expected_version: 1,
+        reason: "Business need confirmed".to_owned(),
+    };
+    let err = run(port.change_session_with_key("", &change, SESSION_CHANGE_KEY))
+        .expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        SupportError::Invalid("session id is required".to_owned())
+    );
+    let stale = SessionChangeInput::Approve {
+        expected_version: 0,
+        reason: "Business need confirmed".to_owned(),
+    };
+    let err = run(port.change_session_with_key("s1", &stale, SESSION_CHANGE_KEY))
+        .expect_err("stale version must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let short_reason = SessionChangeInput::Approve {
+        expected_version: 1,
+        reason: "no".to_owned(),
+    };
+    let err = run(port.change_session_with_key("s1", &short_reason, SESSION_CHANGE_KEY))
+        .expect_err("short reason must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let bad_code = SessionChangeInput::IssueCapability {
+        expected_version: 1,
+        reason: "Order context needed".to_owned(),
+        code: "everything".to_owned(),
+    };
+    let err = run(port.change_session_with_key("s1", &bad_code, SESSION_CHANGE_KEY))
+        .expect_err("unknown capability must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let no_capability = SessionChangeInput::RevokeCapability {
+        expected_version: 1,
+        reason: "No longer needed".to_owned(),
+        capability_id: String::new(),
+        expected_capability_version: 1,
+    };
+    let err = run(port.change_session_with_key("s1", &no_capability, SESSION_CHANGE_KEY))
+        .expect_err("missing capability must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let err = run(port.change_session_with_key("s1", &change, "short"))
+        .expect_err("bad key must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty(), "invalid changes must not be sent");
+}
+
+#[test]
+fn http_change_session_write_forbidden_and_unknown() {
+    let denied = format!(r#"{{"error":{{"code":"FORBIDDEN","message":"{DENIED_MESSAGE}"}}}}"#);
+    let change = SessionChangeInput::Revoke {
+        expected_version: 1,
+        reason: "No longer needed".to_owned(),
+    };
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.change_session_with_key("s1", &change, SESSION_CHANGE_KEY))
+        .expect_err("forbidden change");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.change_session_with_key("s1", &change, SESSION_CHANGE_KEY))
+        .expect_err("transport change");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+}
+
+fn sla_attach_input() -> SlaAttach {
+    SlaAttach {
+        expected_version: 2,
+        policy_id: "p1".to_owned(),
+        policy_version: 3,
+        reason: "Standard target applies".to_owned(),
+    }
+}
+
+#[test]
+fn http_attach_sla_request_and_result() {
+    let rec = Rec::new(200, r#"{"data":{"id":"t1","version":3}}"#);
+    let port = http(rec.clone());
+    let done = run(port.attach_sla_with_key("t1", &sla_attach_input(), SLA_ATTACH_KEY))
+        .expect("attach result");
+    assert_eq!(done.id, "t1");
+    assert_eq!(done.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"attach""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""id":"t1""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""expectedVersion":2"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(calls[0].0.contains(r#""policyId":"p1""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""policyVersion":3"#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/sla"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(SLA_ATTACH_KEY));
+}
+
+#[test]
+fn http_attach_sla_write_validation_stays_local() {
+    let rec = Rec::new(200, r#"{"data":{"id":"t1","version":3}}"#);
+    let port = http(rec.clone());
+    let err = run(port.attach_sla_with_key("", &sla_attach_input(), SLA_ATTACH_KEY))
+        .expect_err("empty ticket id must fail");
+    assert_eq!(
+        err,
+        SupportError::Invalid("ticket id is required".to_owned())
+    );
+    let mut stale = sla_attach_input();
+    stale.expected_version = 0;
+    let err = run(port.attach_sla_with_key("t1", &stale, SLA_ATTACH_KEY))
+        .expect_err("stale version must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut no_policy = sla_attach_input();
+    no_policy.policy_id = String::new();
+    let err = run(port.attach_sla_with_key("t1", &no_policy, SLA_ATTACH_KEY))
+        .expect_err("missing policy must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut stale_policy = sla_attach_input();
+    stale_policy.policy_version = 0;
+    let err = run(port.attach_sla_with_key("t1", &stale_policy, SLA_ATTACH_KEY))
+        .expect_err("stale policy must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut short_reason = sla_attach_input();
+    short_reason.reason = "no".to_owned();
+    let err = run(port.attach_sla_with_key("t1", &short_reason, SLA_ATTACH_KEY))
+        .expect_err("short reason must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let err = run(port.attach_sla_with_key("t1", &sla_attach_input(), "short"))
+        .expect_err("bad key must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty(), "invalid attaches must not be sent");
+}
+
+#[test]
+fn http_attach_sla_write_forbidden_and_unknown() {
+    let denied = format!(r#"{{"error":{{"code":"FORBIDDEN","message":"{DENIED_MESSAGE}"}}}}"#);
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.attach_sla_with_key("t1", &sla_attach_input(), SLA_ATTACH_KEY))
+        .expect_err("forbidden attach");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.attach_sla_with_key("t1", &sla_attach_input(), SLA_ATTACH_KEY))
+        .expect_err("transport attach");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+    let port = http(Rec::new(200, r#"{"data":{"id":"t1","version":9}}"#));
+    let err = run(port.attach_sla_with_key("t1", &sla_attach_input(), SLA_ATTACH_KEY))
+        .expect_err("unbound receipt must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    let port = http(Rec::new(200, r#"{"data":{"id":"t2","version":3}}"#));
+    let err = run(port.attach_sla_with_key("t1", &sla_attach_input(), SLA_ATTACH_KEY))
+        .expect_err("foreign receipt must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+}
+
+fn sla_policy_create_input() -> CreateSlaPolicy {
+    CreateSlaPolicy {
+        name: "Standard support".to_owned(),
+        reason: "Approved operating target".to_owned(),
+        spec: SlaPolicySpec {
+            target_minutes: 480,
+            pause_while_waiting: true,
+            calendar: SlaCalendar {
+                timezone: "Asia/Bangkok".to_owned(),
+                weekdays: vec![1, 2, 3, 4, 5],
+                opens_at_minute: 540,
+                closes_at_minute: 1020,
+                holidays: vec!["2026-12-25".to_owned()],
+            },
+        },
+    }
+}
+
+#[test]
+fn http_create_sla_policy_request_and_result() {
+    let want_id = format!("support-policy-{SLA_POLICY_CREATE_KEY}");
+    let rec = Rec::new(201, &format!(r#"{{"data":{{"id":{want_id:?},"version":1}}}}"#));
+    let port = http(rec.clone());
+    let done = run(port.create_sla_policy_with_key(&sla_policy_create_input(), SLA_POLICY_CREATE_KEY))
+        .expect("policy create result");
+    assert_eq!(done.id, want_id);
+    assert_eq!(done.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].0.contains(r#""action":"create-policy""#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""name":"Standard support""#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""targetMinutes":480"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""pauseWhileWaiting":true"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""timezone":"Asia/Bangkok""#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""weekdays":[1,2,3,4,5]"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""opensAtMinute":540"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""closesAtMinute":1020"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""holidays":["2026-12-25"]"#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/sla"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(SLA_POLICY_CREATE_KEY)
+    );
+}
+
+#[test]
+fn http_create_sla_policy_write_validation_stays_local() {
+    let rec = Rec::new(201, "{}");
+    let port = http(rec.clone());
+    let mut short_name = sla_policy_create_input();
+    short_name.name = "x".to_owned();
+    let err = run(port.create_sla_policy_with_key(&short_name, SLA_POLICY_CREATE_KEY))
+        .expect_err("short name must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut short_reason = sla_policy_create_input();
+    short_reason.reason = "no".to_owned();
+    let err = run(port.create_sla_policy_with_key(&short_reason, SLA_POLICY_CREATE_KEY))
+        .expect_err("short reason must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut no_target = sla_policy_create_input();
+    no_target.spec.target_minutes = 0;
+    let err = run(port.create_sla_policy_with_key(&no_target, SLA_POLICY_CREATE_KEY))
+        .expect_err("zero target must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut spaced_zone = sla_policy_create_input();
+    spaced_zone.spec.calendar.timezone = "Asia Bangkok".to_owned();
+    let err = run(port.create_sla_policy_with_key(&spaced_zone, SLA_POLICY_CREATE_KEY))
+        .expect_err("spaced timezone must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut no_days = sla_policy_create_input();
+    no_days.spec.calendar.weekdays = Vec::new();
+    let err = run(port.create_sla_policy_with_key(&no_days, SLA_POLICY_CREATE_KEY))
+        .expect_err("missing weekdays must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut dup_days = sla_policy_create_input();
+    dup_days.spec.calendar.weekdays = vec![1, 1];
+    let err = run(port.create_sla_policy_with_key(&dup_days, SLA_POLICY_CREATE_KEY))
+        .expect_err("repeated weekday must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut reversed = sla_policy_create_input();
+    reversed.spec.calendar.closes_at_minute = reversed.spec.calendar.opens_at_minute;
+    let err = run(port.create_sla_policy_with_key(&reversed, SLA_POLICY_CREATE_KEY))
+        .expect_err("closing not after opening must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut bad_holiday = sla_policy_create_input();
+    bad_holiday.spec.calendar.holidays = vec!["2026-02-30".to_owned()];
+    let err = run(port.create_sla_policy_with_key(&bad_holiday, SLA_POLICY_CREATE_KEY))
+        .expect_err("impossible holiday must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let err = run(port.create_sla_policy_with_key(&sla_policy_create_input(), "short"))
+        .expect_err("bad key must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty(), "invalid policies must not be sent");
+}
+
+#[test]
+fn http_create_sla_policy_write_forbidden_and_unknown() {
+    let denied = format!(r#"{{"error":{{"code":"FORBIDDEN","message":"{DENIED_MESSAGE}"}}}}"#);
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.create_sla_policy_with_key(&sla_policy_create_input(), SLA_POLICY_CREATE_KEY))
+        .expect_err("forbidden policy create");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.create_sla_policy_with_key(&sla_policy_create_input(), SLA_POLICY_CREATE_KEY))
+        .expect_err("transport policy create");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+    let port = http(Rec::new(201, r#"{"data":{"id":"other-policy","version":1}}"#));
+    let err = run(port.create_sla_policy_with_key(&sla_policy_create_input(), SLA_POLICY_CREATE_KEY))
+        .expect_err("unbound receipt must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_change_sla_policy_request_and_result() {
+    let rec = Rec::new(200, r#"{"data":{"id":"p1","version":2}}"#);
+    let port = http(rec.clone());
+    let change = SlaPolicyChangeInput::Approve {
+        expected_version: 1,
+        reason: "Reviewed and approved".to_owned(),
+    };
+    let done = run(port.change_sla_policy_with_key("p1", &change, SLA_POLICY_CHANGE_KEY))
+        .expect("policy change result");
+    assert_eq!(done.id, "p1");
+    assert_eq!(done.version, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].0.contains(r#""action":"approve""#),
+        "{}",
+        calls[0].0
+    );
+    assert!(calls[0].0.contains(r#""id":"p1""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""expectedVersion":1"#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/sla"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(SLA_POLICY_CHANGE_KEY)
+    );
+    let rec = Rec::new(200, r#"{"data":{"id":"p1","version":2}}"#);
+    let port = http(rec.clone());
+    let retire = SlaPolicyChangeInput::Retire {
+        expected_version: 1,
+        reason: "Superseded by new target".to_owned(),
+    };
+    let done = run(port.change_sla_policy_with_key("p1", &retire, SLA_POLICY_CHANGE_KEY))
+        .expect("policy retire result");
+    assert_eq!(done.version, 2);
+    assert!(
+        rec.calls()[0].0.contains(r#""action":"retire""#),
+        "{}",
+        rec.calls()[0].0
+    );
+}
+
+#[test]
+fn http_change_sla_policy_write_validation_stays_local() {
+    let rec = Rec::new(200, r#"{"data":{"id":"p1","version":2}}"#);
+    let port = http(rec.clone());
+    let change = SlaPolicyChangeInput::Approve {
+        expected_version: 1,
+        reason: "Reviewed and approved".to_owned(),
+    };
+    let err = run(port.change_sla_policy_with_key("", &change, SLA_POLICY_CHANGE_KEY))
+        .expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        SupportError::Invalid("policy id is required".to_owned())
+    );
+    let stale = SlaPolicyChangeInput::Approve {
+        expected_version: 0,
+        reason: "Reviewed and approved".to_owned(),
+    };
+    let err = run(port.change_sla_policy_with_key("p1", &stale, SLA_POLICY_CHANGE_KEY))
+        .expect_err("stale version must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let short_reason = SlaPolicyChangeInput::Retire {
+        expected_version: 1,
+        reason: "no".to_owned(),
+    };
+    let err = run(port.change_sla_policy_with_key("p1", &short_reason, SLA_POLICY_CHANGE_KEY))
+        .expect_err("short reason must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let err = run(port.change_sla_policy_with_key("p1", &change, "short"))
+        .expect_err("bad key must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty(), "invalid changes must not be sent");
+}
+
+#[test]
+fn http_change_sla_policy_write_forbidden_and_unknown() {
+    let denied = format!(r#"{{"error":{{"code":"FORBIDDEN","message":"{DENIED_MESSAGE}"}}}}"#);
+    let change = SlaPolicyChangeInput::Approve {
+        expected_version: 1,
+        reason: "Reviewed and approved".to_owned(),
+    };
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.change_sla_policy_with_key("p1", &change, SLA_POLICY_CHANGE_KEY))
+        .expect_err("forbidden change");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.change_sla_policy_with_key("p1", &change, SLA_POLICY_CHANGE_KEY))
+        .expect_err("transport change");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+    let port = http(Rec::new(200, r#"{"data":{"id":"p1","version":7}}"#));
+    let err = run(port.change_sla_policy_with_key("p1", &change, SLA_POLICY_CHANGE_KEY))
+        .expect_err("unbound receipt must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_acknowledge_sla_request_and_result() {
+    let rec = Rec::new(200, r#"{"data":{"id":"a1","version":5}}"#);
+    let port = http(rec.clone());
+    let input = SlaAcknowledge {
+        expected_version: 4,
+        reason: "Escalation accepted by on-call".to_owned(),
+    };
+    let done = run(port.acknowledge_sla_with_key("a1", &input, SLA_ACK_KEY))
+        .expect("acknowledge result");
+    assert_eq!(done.id, "a1");
+    assert_eq!(done.version, 5);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].0.contains(r#""action":"acknowledge""#),
+        "{}",
+        calls[0].0
+    );
+    assert!(calls[0].0.contains(r#""id":"a1""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""expectedVersion":4"#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/sla"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(SLA_ACK_KEY));
+}
+
+#[test]
+fn http_acknowledge_sla_write_validation_stays_local() {
+    let rec = Rec::new(200, r#"{"data":{"id":"a1","version":5}}"#);
+    let port = http(rec.clone());
+    let input = SlaAcknowledge {
+        expected_version: 4,
+        reason: "Escalation accepted by on-call".to_owned(),
+    };
+    let err = run(port.acknowledge_sla_with_key("", &input, SLA_ACK_KEY))
+        .expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        SupportError::Invalid("alert id is required".to_owned())
+    );
+    let stale = SlaAcknowledge {
+        expected_version: 0,
+        reason: "Escalation accepted by on-call".to_owned(),
+    };
+    let err = run(port.acknowledge_sla_with_key("a1", &stale, SLA_ACK_KEY))
+        .expect_err("stale version must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let short_reason = SlaAcknowledge {
+        expected_version: 4,
+        reason: "no".to_owned(),
+    };
+    let err = run(port.acknowledge_sla_with_key("a1", &short_reason, SLA_ACK_KEY))
+        .expect_err("short reason must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let err = run(port.acknowledge_sla_with_key("a1", &input, "short"))
+        .expect_err("bad key must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty(), "invalid acknowledgements must not be sent");
+}
+
+#[test]
+fn http_acknowledge_sla_write_forbidden_and_unknown() {
+    let denied = format!(r#"{{"error":{{"code":"FORBIDDEN","message":"{DENIED_MESSAGE}"}}}}"#);
+    let input = SlaAcknowledge {
+        expected_version: 4,
+        reason: "Escalation accepted by on-call".to_owned(),
+    };
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.acknowledge_sla_with_key("a1", &input, SLA_ACK_KEY))
+        .expect_err("forbidden acknowledge");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.acknowledge_sla_with_key("a1", &input, SLA_ACK_KEY))
+        .expect_err("transport acknowledge");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+    let port = http(Rec::new(200, r#"{"data":{"id":"a1","version":9}}"#));
+    let err = run(port.acknowledge_sla_with_key("a1", &input, SLA_ACK_KEY))
+        .expect_err("unbound receipt must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+}
+
+fn bind_input() -> BindEvidence {
+    BindEvidence {
+        expected_version: 4,
+        attachment_set_ids: vec!["set1".to_owned()],
+        reason: "Printer photo evidence".to_owned(),
+    }
+}
+
+fn revoke_input() -> RevokeEvidence {
+    RevokeEvidence {
+        expected_version: 4,
+        attachment_id: "a1".to_owned(),
+        reason: "Wrong file attached".to_owned(),
+    }
+}
+
+#[test]
+fn http_evidence_write_forbidden_and_unknown() {
+    let denied = format!(r#"{{"error":{{"code":"FORBIDDEN","message":"{DENIED_MESSAGE}"}}}}"#);
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.bind_evidence_with_key("t1", &bind_input(), "support-evidence-bind-001"))
+        .expect_err("forbidden bind");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.bind_evidence_with_key("t1", &bind_input(), "support-evidence-bind-001"))
+        .expect_err("transport bind");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.revoke_evidence_with_key("t1", &revoke_input(), "support-evidence-revoke-001"))
+        .expect_err("forbidden revoke");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.revoke_evidence_with_key("t1", &revoke_input(), "support-evidence-revoke-001"))
+        .expect_err("transport revoke");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+    let port = http(Rec::new(200, r#"{"data":{"id":"t1","version":9}}"#));
+    let err = run(port.revoke_evidence_with_key("t1", &revoke_input(), "support-evidence-revoke-001"))
+        .expect_err("unbound receipt must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_portal_write_forbidden_and_unknown() {
+    let denied = format!(r#"{{"error":{{"code":"FORBIDDEN","message":"{DENIED_MESSAGE}"}}}}"#);
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.prepare_portal_with_key(&prepare_input(), "support-portal-prepare-001"))
+        .expect_err("forbidden prepare");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.prepare_portal_with_key(&prepare_input(), "support-portal-prepare-001"))
+        .expect_err("transport prepare");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+    let decision = PortalDecisionInput::Approve {
+        expected_version: 1,
+        reason: "Reviewed the summary".to_owned(),
+    };
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.decide_portal_with_key("b1", &decision, "support-portal-decision-001"))
+        .expect_err("forbidden decision");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.decide_portal_with_key("b1", &decision, "support-portal-decision-001"))
+        .expect_err("transport decision");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+    let respond = PortalRespond {
+        expected_binding_version: 2,
+        expected_response_version: 1,
+        message: "The printer is repaired.".to_owned(),
+        reason: "Engineer confirmed repair".to_owned(),
+    };
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.respond_portal_with_key("b1", &respond, "support-portal-respond-01"))
+        .expect_err("forbidden respond");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.respond_portal_with_key("b1", &respond, "support-portal-respond-01"))
+        .expect_err("transport respond");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+}
+
+#[test]
+fn http_service_team_write_forbidden_and_unknown() {
+    let denied = format!(r#"{{"error":{{"code":"OWNER_REQUIRED","message":"{DENIED_MESSAGE}"}}}}"#);
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.save_service_team_with_key(Some("team1"), &team_input(), TEAM_KEY))
+        .expect_err("forbidden save");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.save_service_team_with_key(Some("team1"), &team_input(), TEAM_KEY))
+        .expect_err("transport save");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err), "unknown result must stay retryable: {err:?}");
+    assert_eq!(rec.calls().len(), 1, "one attempt may have reached the server");
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let mut create = team_input();
+    create.expected_version = 1;
+    let err = run(port.save_service_team_with_key(None, &create, TEAM_KEY))
+        .expect_err("transport create save");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(403, &denied));
+    let err = run(port.preview_service_team(None, &team_input())).expect_err("forbidden preview");
+    assert_eq!(err, SupportError::Denied(DENIED_MESSAGE.to_owned()));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.preview_service_team(None, &team_input())).expect_err("transport preview");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
 }

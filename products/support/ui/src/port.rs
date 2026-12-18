@@ -78,12 +78,18 @@ pub struct ContactNote {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TicketHistoryEvent {
+pub struct TicketEvent {
     pub id: String,
+    pub ticket_id: String,
     pub version: i64,
     pub action: String,
-    pub status: String,
+    pub actor_id: String,
     pub reason: String,
+    pub owner_id: Option<String>,
+    pub due_date: Option<String>,
+    pub status: String,
+    pub created_at: i64,
+    pub has_evidence: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,7 +104,6 @@ pub struct TicketDetail {
     pub sla_policies: Vec<SlaPolicyChoice>,
     pub recipients: Vec<Recipient>,
     pub notes: Vec<ContactNote>,
-    pub history: Vec<TicketHistoryEvent>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -413,11 +418,15 @@ pub struct IncidentCandidate {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IncidentHistoryEvent {
+pub struct IncidentEvent {
     pub id: String,
+    pub incident_id: String,
     pub version: i64,
     pub action: String,
+    pub actor_id: String,
     pub reason: String,
+    pub created_at: i64,
+    pub has_evidence: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -429,7 +438,6 @@ pub struct IncidentDetail {
     pub links: Vec<IncidentLink>,
     pub recipients: Vec<Recipient>,
     pub candidates: Vec<IncidentCandidate>,
-    pub history: Vec<IncidentHistoryEvent>,
     pub can_manage: bool,
     pub can_work: bool,
     pub can_review: bool,
@@ -990,6 +998,13 @@ pub trait SupportPort: Send + Sync {
             ))
         })
     }
+    fn ticket_history<'a>(&'a self, _id: &'a str) -> Fut<'a, Vec<TicketEvent>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "ticket event history is unavailable in this port".into(),
+            ))
+        })
+    }
     fn list_order_recipients<'a>(&'a self, _order_id: &'a str) -> Fut<'a, Vec<Recipient>> {
         Box::pin(async move {
             Err(SupportError::Unavailable(
@@ -1040,6 +1055,13 @@ pub trait SupportPort: Send + Sync {
         Box::pin(async move {
             Err(SupportError::Unavailable(
                 "incident detail is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn incident_history<'a>(&'a self, _id: &'a str) -> Fut<'a, Vec<IncidentEvent>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "incident event history is unavailable in this port".into(),
             ))
         })
     }
@@ -1678,17 +1700,65 @@ fn note_of(row: &Value) -> Result<ContactNote, SupportError> {
     })
 }
 
-fn history_event_of(row: &Value) -> Result<TicketHistoryEvent, SupportError> {
-    Ok(TicketHistoryEvent {
-        id: opt_text(row, "id", "ticket history")?,
-        version: row
-            .get("version")
-            .and_then(Value::as_i64)
-            .unwrap_or_default(),
-        action: opt_text(row, "action", "ticket history")?,
-        status: opt_text(row, "status", "ticket history")?,
-        reason: opt_text(row, "reason", "ticket history")?,
+fn opt_field(row: &Value, key: &str, kind: &str) -> Result<Option<String>, SupportError> {
+    match row.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(malformed(kind)),
+    }
+}
+
+fn has_evidence(row: &Value, kind: &str) -> Result<bool, SupportError> {
+    match row.get("evidence_json") {
+        None => Err(malformed(kind)),
+        Some(Value::Null) => Ok(false),
+        Some(_) => Ok(true),
+    }
+}
+
+fn history_id(id: &str, kind: &str) -> Result<(), SupportError> {
+    if id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control) {
+        return Err(invalid(&format!("{kind} id is invalid")));
+    }
+    Ok(())
+}
+
+fn ticket_event_of(row: &Value) -> Result<TicketEvent, SupportError> {
+    let id = req_text(row, "id", "ticket event")?;
+    let ticket_id = req_text(row, "ticket_id", "ticket event")?;
+    let action = req_text(row, "action", "ticket event")?;
+    let version = req_num(row, "version", "ticket event")?;
+    if id.is_empty() || ticket_id.is_empty() || action.is_empty() || version < 1 {
+        return Err(malformed("ticket event"));
+    }
+    Ok(TicketEvent {
+        id,
+        ticket_id,
+        version,
+        action,
+        actor_id: req_text(row, "actor_id", "ticket event")?,
+        reason: req_text(row, "reason", "ticket event")?,
+        owner_id: opt_field(row, "owner_id", "ticket event")?,
+        due_date: opt_field(row, "due_date", "ticket event")?,
+        status: req_text(row, "status", "ticket event")?,
+        created_at: req_num(row, "created_at", "ticket event")?,
+        has_evidence: has_evidence(row, "ticket event")?,
     })
+}
+
+fn ticket_events_of(data: &Value, want_id: &str) -> Result<Vec<TicketEvent>, SupportError> {
+    let rows = data.as_array().ok_or_else(|| {
+        SupportError::Unavailable("missing ticket events in Support response".into())
+    })?;
+    let mut events = Vec::with_capacity(rows.len());
+    for row in rows {
+        let event = ticket_event_of(row)?;
+        if event.ticket_id != want_id {
+            return Err(malformed("ticket event"));
+        }
+        events.push(event);
+    }
+    Ok(events)
 }
 
 fn result_of(data: &Value) -> Result<TicketResult, SupportError> {
@@ -1919,15 +1989,6 @@ fn detail_of(data: &Value) -> Result<TicketDetail, SupportError> {
             notes.push(note_of(row)?);
         }
     }
-    let history = data
-        .get("history")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| history_event_of(row).ok())
-                .collect()
-        })
-        .unwrap_or_default();
     let mut sla_policies = Vec::new();
     if let Some(rows) = data.get("slaPolicies").and_then(Value::as_array) {
         for row in rows {
@@ -1945,7 +2006,6 @@ fn detail_of(data: &Value) -> Result<TicketDetail, SupportError> {
         sla_policies,
         recipients,
         notes,
-        history,
     })
 }
 
@@ -1987,16 +2047,39 @@ fn incident_candidate_of(row: &Value) -> Result<IncidentCandidate, SupportError>
     })
 }
 
-fn incident_history_of(row: &Value) -> Result<IncidentHistoryEvent, SupportError> {
-    Ok(IncidentHistoryEvent {
-        id: opt_text(row, "id", "incident history")?,
-        version: row
-            .get("version")
-            .and_then(Value::as_i64)
-            .unwrap_or_default(),
-        action: opt_text(row, "action", "incident history")?,
-        reason: opt_text(row, "reason", "incident history")?,
+fn incident_event_of(row: &Value) -> Result<IncidentEvent, SupportError> {
+    let id = req_text(row, "id", "incident event")?;
+    let incident_id = req_text(row, "incident_id", "incident event")?;
+    let action = req_text(row, "action", "incident event")?;
+    let version = req_num(row, "version", "incident event")?;
+    if id.is_empty() || incident_id.is_empty() || action.is_empty() || version < 1 {
+        return Err(malformed("incident event"));
+    }
+    Ok(IncidentEvent {
+        id,
+        incident_id,
+        version,
+        action,
+        actor_id: req_text(row, "actor_id", "incident event")?,
+        reason: req_text(row, "reason", "incident event")?,
+        created_at: req_num(row, "created_at", "incident event")?,
+        has_evidence: has_evidence(row, "incident event")?,
     })
+}
+
+fn incident_events_of(data: &Value, want_id: &str) -> Result<Vec<IncidentEvent>, SupportError> {
+    let rows = data.as_array().ok_or_else(|| {
+        SupportError::Unavailable("missing incident events in Support response".into())
+    })?;
+    let mut events = Vec::with_capacity(rows.len());
+    for row in rows {
+        let event = incident_event_of(row)?;
+        if event.incident_id != want_id {
+            return Err(malformed("incident event"));
+        }
+        events.push(event);
+    }
+    Ok(events)
 }
 
 fn validate_create_incident(input: &CreateIncident) -> Result<(), SupportError> {
@@ -2175,15 +2258,6 @@ fn incident_detail_of(data: &Value) -> Result<IncidentDetail, SupportError> {
             candidates.push(incident_candidate_of(item)?);
         }
     }
-    let history = data
-        .get("history")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|item| incident_history_of(item).ok())
-                .collect()
-        })
-        .unwrap_or_default();
     Ok(IncidentDetail {
         incident,
         root_cause: opt_text(row, "root_cause", "incident")?,
@@ -2192,7 +2266,6 @@ fn incident_detail_of(data: &Value) -> Result<IncidentDetail, SupportError> {
         links,
         recipients,
         candidates,
-        history,
         can_manage: bool_of(data, "canManage", "incident")?,
         can_work: bool_of(data, "canWork", "incident")?,
         can_review: bool_of(data, "canReview", "incident")?,
@@ -3414,6 +3487,16 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
         })
     }
 
+    fn ticket_history<'a>(&'a self, id: &'a str) -> Fut<'a, Vec<TicketEvent>> {
+        Box::pin(async move {
+            history_id(id, "ticket")?;
+            let suffix = format!("/tickets/{}/events", escape(id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            ticket_events_of(&data, id)
+        })
+    }
+
     fn list_order_recipients<'a>(&'a self, order_id: &'a str) -> Fut<'a, Vec<Recipient>> {
         Box::pin(async move {
             if order_id.is_empty() {
@@ -3499,6 +3582,16 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             };
             let data = data_of(&reply.body)?;
             Ok(Some(incident_detail_of(&data)?))
+        })
+    }
+
+    fn incident_history<'a>(&'a self, id: &'a str) -> Fut<'a, Vec<IncidentEvent>> {
+        Box::pin(async move {
+            history_id(id, "incident")?;
+            let suffix = format!("/incidents/{}/events", escape(id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            incident_events_of(&data, id)
         })
     }
 

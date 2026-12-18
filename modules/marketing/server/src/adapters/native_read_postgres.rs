@@ -351,7 +351,8 @@ mod tests {
 
     #[tokio::test]
     async fn pg_backend_executes_locks_guards_and_version_steps() {
-        use crate::adapters::native_read_http::{NativeReadPlanScope, native_guard};
+        use crate::adapters::native_guard;
+        use crate::adapters::native_read_http::NativeReadPlanScope;
         use crate::public::native_read as kinds;
         use erpx_platform_runtime_server::public::http_support::HeaderMap;
         use erpx_platform_runtime_server::public::postgres::{

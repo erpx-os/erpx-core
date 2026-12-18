@@ -7,7 +7,7 @@ plus the `reports/crm-marketing` sibling). No Next route was deleted.
 
 | Next family | Native Rust route(s) | Status |
 |---|---|---|
-| `GET .../crm?view=guest-history&id=<contact>` | `GET .../crm` (`guest_history_http_router`); SQL `PgGuestHistory` (`CONTACT_SQL`, `STAYS_SQL`) | Covered |
+| `GET .../crm?view=guest-history&id=<contact>` | `GET .../crm` (`guest_history_http_router`); SQL `PgGuestHistory` (`CONTACT_SQL`, `STAYS_SQL`) | Covered in-crate: owner `GuestHistoryBackend` assembled; composition session binding + mount pending |
 | `GET .../crm` bare (workspace) | Was only `GET .../crm/workspace`; exact path now `GET .../crm` (`crm_route_http_router` → workspace backend, `PgCrmWorkspaceDetail` plans) | Closed by `crm_route_http` |
 | `GET .../crm?id=<lead>` (detail) | Was only `GET .../crm/workspace/{lead_id}`; exact path now `GET .../crm?id=` incl. `support=0\|1` | Closed by `crm_route_http` |
 | `POST .../crm` identity branch | `POST .../crm/identity/changes` (`accounts_http`) | Covered |
@@ -57,6 +57,24 @@ branch, department, permissions, modules, purchase and hotel-history
 facts for the exact target), register one `CrmIdentitiesHttpTarget` per
 Holding host/slug with `CrmIdentitiesBackend::new(pool, session)`, and
 mount `crm_identities_http_router`. No SQL or domain change is needed.
+
+The guest-history read is owner-complete in-crate in the same shape:
+`GuestHistoryBackend::new(pool, session)` resolves the exact target
+`(host, holding_slug)` through the `GuestHistorySessionPort`, re-checks
+`require_guest_history` before opening one serializable `PgUnitOfWork`, and
+runs the existing `crm_guest_history` use case over `PgGuestHistory`. Both
+statements bind `company_id` from the session-resolved actor first, so tenant
+isolation is enforced in SQL, not in the handler.
+`GuestHistoryBackend::fail_closed()` resolves no session and answers 503.
+Outstanding composition binding (lead): implement
+`GuestHistorySessionPort` from the verified session (actor company,
+branch, department, permissions, modules, `sales.crm` purchase and retained
+Hotel-history facts for the exact target), register one
+`GuestHistoryHttpTarget` per Holding host/slug with
+`GuestHistoryBackend::new(pool, session)` (standalone router or the
+`crm_route_http` guest-history delegate, never both for one target), and
+retire the composition `CrmBackend` guest-history assembly at cutover.
+No SQL or domain change is needed.
 
 The marketing half of the retired `crmAnalytics`/`marketingAnalytics`
 application computation is now native-owned in-crate: the CRM half

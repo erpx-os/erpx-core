@@ -1030,6 +1030,7 @@ mod tests {
             min_value: Some(0),
             max_value: None,
         });
+        definition.fields[3].default = Some(json!(false));
         definition
     }
 

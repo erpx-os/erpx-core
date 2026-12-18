@@ -30,6 +30,7 @@ pub mod events_sets_head;
 pub mod field_owner_head;
 pub mod pms_front_attachment;
 pub mod pms_front_attachment_reads;
+pub mod files_command_backend;
 pub mod files_plan_execute;
 pub mod files_wave1b;
 pub mod files_wave1b_http;

@@ -224,7 +224,7 @@ pub async fn decide_department_override<P: DepartmentOverridePorts + ?Sized>(
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
 
     struct Ports {
         gated: AtomicBool,

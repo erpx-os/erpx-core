@@ -993,8 +993,8 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn with_owner_ports_binds_the_suggestions_owner() {
+    #[tokio::test]
+    async fn with_owner_ports_binds_the_suggestions_owner() {
         let backend = PgBetaHttpBackend::with_owner_ports(lazy_pool());
         assert!(backend.suggestions.is_some());
         assert!(backend.audience.is_some());

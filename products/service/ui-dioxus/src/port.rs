@@ -161,6 +161,93 @@ pub struct SupportDetail {
     pub history: Vec<Value>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Relation {
+    pub id: String,
+    pub source_type: String,
+    pub source_id: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub relation: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub source_id: String,
+    pub source_title: String,
+    pub source_href: String,
+    pub owner_id: String,
+    pub owner_name: Option<String>,
+    pub owner_eligible: bool,
+    pub due_at: i64,
+    pub version: i64,
+    pub completion_evidence: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CollabPage {
+    pub relations: Vec<Relation>,
+    pub cards: Vec<Card>,
+    pub people: Vec<Person>,
+    pub can_write: bool,
+    pub can_review: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollabReceipt {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardAct {
+    Complete,
+    Reassign,
+    Cancel,
+}
+
+impl CardAct {
+    pub const ALL: [CardAct; 3] = [CardAct::Complete, CardAct::Reassign, CardAct::Cancel];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            CardAct::Complete => "complete",
+            CardAct::Reassign => "reassign",
+            CardAct::Cancel => "cancel",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CardAct::Complete => "Complete",
+            CardAct::Reassign => "Reassign",
+            CardAct::Cancel => "Cancel",
+        }
+    }
+
+    pub fn receipt_status(self) -> &'static str {
+        match self {
+            CardAct::Complete => "completed",
+            CardAct::Reassign => "open",
+            CardAct::Cancel => "cancelled",
+        }
+    }
+
+    pub fn needs_owner(self) -> bool {
+        matches!(self, CardAct::Reassign)
+    }
+
+    pub fn needs_evidence(self) -> bool {
+        matches!(self, CardAct::Complete)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExceptionAction {
     Acknowledge,
@@ -449,6 +536,76 @@ pub trait ServicePort: Send + Sync {
         Box::pin(async move {
             Err(ServiceError::Unavailable(
                 "Opening an exception is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn list_collaboration<'a>(&'a self) -> Fut<'a, CollabPage>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_relation<'a>(
+        &'a self,
+        _source_type: &'a str,
+        _source_id: &'a str,
+        _target_type: &'a str,
+        _target_id: &'a str,
+        _relation: &'a str,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CollabReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Linking records is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn remove_relation<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CollabReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Removing a link is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_card<'a>(
+        &'a self,
+        _source_id: &'a str,
+        _title: &'a str,
+        _owner_id: &'a str,
+        _due_at: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CollabReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Creating an action card is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn change_card<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: CardAct,
+        _expected_version: i64,
+        _owner_id: Option<&'a str>,
+        _due_at: Option<i64>,
+        _evidence: Option<&'a str>,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CollabReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Action card changes are not available from this client.".to_owned(),
             ))
         })
     }
@@ -774,6 +931,12 @@ impl<T: Transport> HttpServicePort<T> {
             can_write,
         })
     }
+
+    fn collaboration_now(&self) -> Result<CollabPage, ServiceError> {
+        let reply = self.get("/collaboration")?;
+        let data = data_of(&reply.body)?;
+        collab_page_of(&data)
+    }
 }
 
 fn text4000(reason: &str) -> Option<String> {
@@ -911,6 +1074,377 @@ fn open_body(
         "ownerId": owner_id,
     })
     .to_string())
+}
+
+const FIELD_SOURCE: &str = "field_service_order";
+const SUPPORT_SOURCE: &str = "support_ticket";
+
+#[allow(clippy::too_many_arguments)]
+fn relation_create_body(
+    source_type: &str,
+    source_id: &str,
+    target_type: &str,
+    target_id: &str,
+    relation: &str,
+    reason: &str,
+) -> Result<String, ServiceError> {
+    let source_type = source_type.trim();
+    let target_type = target_type.trim();
+    if !matches!(source_type, FIELD_SOURCE | SUPPORT_SOURCE)
+        || !matches!(target_type, FIELD_SOURCE | SUPPORT_SOURCE)
+        || !(source_type == FIELD_SOURCE || target_type == FIELD_SOURCE)
+    {
+        return Err(ServiceError::Invalid(
+            "Relations must include a Field Service order.".into(),
+        ));
+    }
+    let source_id = source_id.trim();
+    let target_id = target_id.trim();
+    if source_id.is_empty() || target_id.is_empty() {
+        return Err(ServiceError::Invalid("Choose both records to link.".into()));
+    }
+    if source_type == target_type && source_id == target_id {
+        return Err(ServiceError::Invalid("Choose two different records.".into()));
+    }
+    let relation = relation.trim();
+    if !matches!(relation, "related" | "blocks" | "depends_on" | "duplicates") {
+        return Err(ServiceError::Invalid("Choose how the records relate.".into()));
+    }
+    let Some(reason) = reason_ok(reason) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    Ok(serde_json::json!({
+        "entity": "relation",
+        "sourceType": source_type,
+        "sourceId": source_id,
+        "targetType": target_type,
+        "targetId": target_id,
+        "relation": relation,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn relation_remove_body(
+    id: &str,
+    expected_version: i64,
+    reason: &str,
+) -> Result<String, ServiceError> {
+    if id.is_empty() {
+        return Err(ServiceError::Invalid("relation id is required".into()));
+    }
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the relation before continuing.".into(),
+        ));
+    }
+    let Some(reason) = reason_ok(reason) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    Ok(serde_json::json!({
+        "entity": "relation",
+        "id": id,
+        "action": "remove",
+        "expectedVersion": expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn card_create_body(
+    source_id: &str,
+    title: &str,
+    owner_id: &str,
+    due_at: i64,
+    reason: &str,
+) -> Result<String, ServiceError> {
+    let source_id = source_id.trim();
+    if source_id.is_empty() {
+        return Err(ServiceError::Invalid("Choose a service order.".into()));
+    }
+    let Some(title) = text_len(title, 3, 160) else {
+        return Err(ServiceError::Invalid(
+            "Give the action a title of at least 3 characters.".into(),
+        ));
+    };
+    let Some(owner_id) = person_id_ok(owner_id) else {
+        return Err(ServiceError::Invalid("Choose an owner.".into()));
+    };
+    if !(1..=9_007_199_254_740_991).contains(&due_at) {
+        return Err(ServiceError::Invalid("Choose a due time.".into()));
+    }
+    let Some(reason) = reason_ok(reason) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    Ok(serde_json::json!({
+        "sourceType": FIELD_SOURCE,
+        "sourceId": source_id,
+        "title": title,
+        "ownerId": owner_id,
+        "dueAt": due_at,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn card_change_body(
+    id: &str,
+    action: CardAct,
+    expected_version: i64,
+    owner_id: Option<&str>,
+    due_at: Option<i64>,
+    evidence: Option<&str>,
+    reason: &str,
+) -> Result<String, ServiceError> {
+    if id.is_empty() {
+        return Err(ServiceError::Invalid("action card id is required".into()));
+    }
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the action card before continuing.".into(),
+        ));
+    }
+    let Some(reason) = reason_ok(reason) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    let mut body = serde_json::json!({
+        "id": id,
+        "action": action.wire(),
+        "expectedVersion": expected_version,
+        "reason": reason,
+    });
+    if action.needs_evidence() {
+        let Some(text) = evidence.and_then(text4000) else {
+            return Err(ServiceError::Invalid(
+                "Describe the completion evidence in at least 3 characters.".into(),
+            ));
+        };
+        body["evidence"] = Value::String(text);
+    }
+    if action.needs_owner() {
+        let Some(person) = owner_id.and_then(person_id_ok) else {
+            return Err(ServiceError::Invalid("Choose a new owner.".into()));
+        };
+        let due = due_at.filter(|v| *v >= 1);
+        let Some(due) = due.filter(|v| *v <= 9_007_199_254_740_991) else {
+            return Err(ServiceError::Invalid("Choose a new due time.".into()));
+        };
+        body["ownerId"] = Value::String(person);
+        body["dueAt"] = Value::from(due);
+    }
+    Ok(body.to_string())
+}
+
+fn scalar_row(row: &Value) -> bool {
+    row.as_object().is_some_and(|object| {
+        object.values().all(|value| {
+            matches!(
+                value,
+                Value::Null | Value::String(_) | Value::Bool(_) | Value::Number(_)
+            )
+        })
+    })
+}
+
+fn href_part(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn relation_of(row: &Value) -> Option<Relation> {
+    if !scalar_row(row) {
+        return None;
+    }
+    let id = req_text(row, "id")?;
+    let source_type = req_text(row, "source_type")?;
+    let target_type = req_text(row, "target_type")?;
+    let source_id = req_text(row, "source_id")?;
+    let target_id = req_text(row, "target_id")?;
+    let relation = req_text(row, "relation")?;
+    let status = req_text(row, "status")?;
+    let version = req_int(row, "version")?;
+    if id.is_empty()
+        || source_id.is_empty()
+        || target_id.is_empty()
+        || !matches!(source_type.as_str(), FIELD_SOURCE | SUPPORT_SOURCE)
+        || !matches!(target_type.as_str(), FIELD_SOURCE | SUPPORT_SOURCE)
+        || !(source_type == FIELD_SOURCE || target_type == FIELD_SOURCE)
+        || !matches!(relation.as_str(), "related" | "blocks" | "depends_on" | "duplicates")
+        || status != "active"
+        || !(1..=9_007_199_254_740_991).contains(&version)
+    {
+        return None;
+    }
+    Some(Relation {
+        id,
+        source_type,
+        source_id,
+        target_type,
+        target_id,
+        relation,
+        status,
+        version,
+    })
+}
+
+fn card_of(row: &Value) -> Option<Card> {
+    if !scalar_row(row) {
+        return None;
+    }
+    let id = req_text(row, "id")?;
+    let source_type = req_text(row, "source_type")?;
+    let source_id = req_text(row, "source_id")?;
+    let source_title = req_text(row, "source_title")?;
+    let source_href = req_text(row, "source_href")?;
+    let title = req_text(row, "title")?;
+    let status = req_text(row, "status")?;
+    let owner_id = req_text(row, "owner_id")?;
+    let owner_eligible = req_int(row, "owner_eligible")?;
+    let due_at = req_int(row, "due_at")?;
+    let version = req_int(row, "version")?;
+    if id.is_empty()
+        || source_type != FIELD_SOURCE
+        || source_id.is_empty()
+        || source_href != format!("/field-service/{}", href_part(&source_id))
+        || title.is_empty()
+        || !matches!(status.as_str(), "open" | "completed" | "cancelled")
+        || owner_id.is_empty()
+        || !matches!(owner_eligible, 0 | 1)
+        || !(1..=9_007_199_254_740_991).contains(&due_at)
+        || !(1..=9_007_199_254_740_991).contains(&version)
+    {
+        return None;
+    }
+    let owner_name = match row.get("owner_name") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => return None,
+    };
+    let completion_evidence = match row.get("completion_evidence") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        Some(Value::String(_)) => return None,
+        Some(_) => return None,
+    };
+    if status == "completed" && completion_evidence.is_none() {
+        return None;
+    }
+    Some(Card {
+        id,
+        title,
+        status,
+        source_id,
+        source_title,
+        source_href,
+        owner_id,
+        owner_name,
+        owner_eligible: owner_eligible == 1,
+        due_at,
+        version,
+        completion_evidence,
+    })
+}
+
+fn collab_page_of(data: &Value) -> Result<CollabPage, ServiceError> {
+    let malformed = || ServiceError::Unavailable("malformed collaboration workspace".into());
+    let text_list = |key: &str| -> Option<Vec<String>> {
+        let items = data.get(key)?.as_array()?;
+        let mut out = Vec::new();
+        for item in items {
+            out.push(item.as_str()?.to_owned());
+        }
+        Some(out)
+    };
+    if text_list("sourceTypes") != Some(vec![FIELD_SOURCE.to_owned(), SUPPORT_SOURCE.to_owned()])
+        || text_list("cardSourceTypes") != Some(vec![FIELD_SOURCE.to_owned()])
+        || data.get("fieldOnlyRelations").and_then(Value::as_bool) != Some(true)
+    {
+        return Err(malformed());
+    }
+    bool_of(data, "canWrite")?;
+    bool_of(data, "canReview")?;
+    let can_write = data
+        .get("canWrite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let can_review = data
+        .get("canReview")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let relations = data
+        .get("relations")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?
+        .iter()
+        .map(|row| relation_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<Relation>, ServiceError>>()?;
+    let cards = data
+        .get("cards")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?
+        .iter()
+        .map(|row| card_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<Card>, ServiceError>>()?;
+    let people = data
+        .get("people")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?
+        .iter()
+        .map(|row| person_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<Person>, ServiceError>>()?;
+    Ok(CollabPage {
+        relations,
+        cards,
+        people,
+        can_write,
+        can_review,
+    })
+}
+
+fn receipt_of(
+    body: &str,
+    expected_id: &str,
+    expected_version: i64,
+    expected_status: &str,
+) -> Result<CollabReceipt, ServiceError> {
+    let data = data_of(body)?;
+    let receipt = || {
+        ServiceError::Unavailable(
+            "Saved, but the collaboration receipt could not be verified. Refresh the list."
+                .into(),
+        )
+    };
+    if data.as_object().map(|object| object.len()) != Some(3) {
+        return Err(receipt());
+    }
+    let id = req_text(&data, "id").filter(|value| !value.is_empty()).ok_or_else(receipt)?;
+    let version = req_int(&data, "version").ok_or_else(receipt)?;
+    let status = req_text(&data, "status").ok_or_else(receipt)?;
+    if id != expected_id || version != expected_version || status != expected_status {
+        return Err(receipt());
+    }
+    Ok(CollabReceipt {
+        id,
+        version,
+        status,
+    })
 }
 
 fn policy_of(row: &Value) -> Option<Policy> {
@@ -1893,6 +2427,164 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                     "Saved, but the updated exception could not be re-read. Refresh the exceptions list."
                         .into(),
                 )),
+            }
+        })
+    }
+
+    fn list_collaboration<'a>(&'a self) -> Fut<'a, CollabPage> {
+        Box::pin(async move { self.collaboration_now() })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_relation<'a>(
+        &'a self,
+        source_type: &'a str,
+        source_id: &'a str,
+        target_type: &'a str,
+        target_id: &'a str,
+        relation: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CollabReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = relation_create_body(
+                source_type,
+                source_id,
+                target_type,
+                target_id,
+                relation,
+                reason,
+            )?;
+            let trimmed_key = key.trim();
+            let reply = self.post("/collaboration", &body, trimmed_key)?;
+            let receipt = receipt_of(
+                &reply.body,
+                &format!("record-relation-{trimmed_key}"),
+                1,
+                "active",
+            )?;
+            let page = self.collaboration_now()?;
+            if page.relations.iter().any(|row| row.id == receipt.id) {
+                Ok(receipt)
+            } else {
+                Err(ServiceError::Unavailable(
+                    "Saved, but the updated collaboration list could not be re-read. Refresh the list."
+                        .into(),
+                ))
+            }
+        })
+    }
+
+    fn remove_relation<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CollabReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "relation id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = relation_remove_body(id, expected_version, reason)?;
+            let reply = self.post("/collaboration", &body, key.trim())?;
+            let receipt = receipt_of(&reply.body, id, expected_version + 1, "removed")?;
+            let page = self.collaboration_now()?;
+            if !page.relations.iter().any(|row| row.id == id) {
+                Ok(receipt)
+            } else {
+                Err(ServiceError::Unavailable(
+                    "Saved, but the updated collaboration list could not be re-read. Refresh the list."
+                        .into(),
+                ))
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_card<'a>(
+        &'a self,
+        source_id: &'a str,
+        title: &'a str,
+        owner_id: &'a str,
+        due_at: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CollabReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = card_create_body(source_id, title, owner_id, due_at, reason)?;
+            let trimmed_key = key.trim();
+            let reply = self.post("/collaboration", &body, trimmed_key)?;
+            let receipt =
+                receipt_of(&reply.body, &format!("action-card-{trimmed_key}"), 1, "open")?;
+            let page = self.collaboration_now()?;
+            if page
+                .cards
+                .iter()
+                .any(|card| card.id == receipt.id && card.status == "open" && card.version == 1)
+            {
+                Ok(receipt)
+            } else {
+                Err(ServiceError::Unavailable(
+                    "Saved, but the updated collaboration list could not be re-read. Refresh the list."
+                        .into(),
+                ))
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn change_card<'a>(
+        &'a self,
+        id: &'a str,
+        action: CardAct,
+        expected_version: i64,
+        owner_id: Option<&'a str>,
+        due_at: Option<i64>,
+        evidence: Option<&'a str>,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CollabReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "action card id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = card_change_body(
+                id,
+                action,
+                expected_version,
+                owner_id,
+                due_at,
+                evidence,
+                reason,
+            )?;
+            let reply = self.post("/collaboration", &body, key.trim())?;
+            let receipt = receipt_of(
+                &reply.body,
+                id,
+                expected_version + 1,
+                action.receipt_status(),
+            )?;
+            let page = self.collaboration_now()?;
+            if page.cards.iter().any(|card| {
+                card.id == id
+                    && card.version == expected_version + 1
+                    && card.status == action.receipt_status()
+            }) {
+                Ok(receipt)
+            } else {
+                Err(ServiceError::Unavailable(
+                    "Saved, but the updated collaboration list could not be re-read. Refresh the list."
+                        .into(),
+                ))
             }
         })
     }
@@ -3633,6 +4325,322 @@ mod tests {
         }
         let long = "x".repeat(257);
         let err = run(client.get_support(&long)).expect_err("long id must fail");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+    }
+
+    fn collab_relation(id: &str, version: i64) -> String {
+        format!(
+            r#"{{"id":"{id}","company_id":"co1","branch_id":null,"department_id":null,"source_type":"field_service_order","source_id":"job1","source_version":3,"target_type":"support_ticket","target_id":"t1","target_version":2,"relation":"related","status":"active","reason":"Linked for follow-up","created_by":"user1","removed_by":null,"removed_at":null,"version":{version},"created_at":1700000000000,"updated_at":1700000000000}}"#
+        )
+    }
+
+    fn collab_card(id: &str, status: &str, version: i64, evidence: Option<&str>) -> String {
+        let evidence = match evidence {
+            Some(text) => format!("\"{text}\""),
+            None => "null".to_owned(),
+        };
+        format!(
+            r#"{{"id":"{id}","company_id":"co1","branch_id":"bkk","department_id":null,"source_type":"field_service_order","source_id":"job1","source_version":3,"title":"Confirm site access","owner_id":"user1","owner_name":"User One","due_at":1800000000000,"status":"{status}","completion_evidence":{evidence},"created_by":"user2","version":{version},"created_at":1700000000000,"updated_at":1700000000000,"owner_eligible":1,"source_title":"Compressor fault","source_href":"/field-service/job1"}}"#
+        )
+    }
+
+    fn collab_body(relations: &str, cards: &str) -> String {
+        format!(
+            r#"{{"data":{{"relations":[{relations}],"cards":[{cards}],"people":[{{"id":"user1","name":"User One"}}],"sourceTypes":["field_service_order","support_ticket"],"fieldOnlyRelations":true,"cardSourceTypes":["field_service_order"],"work":[],"canWrite":true,"canReview":true}},"context":{{}}}}"#
+        )
+    }
+
+    #[test]
+    fn collab_bodies_match_wire() {
+        let created = relation_create_body(
+            "field_service_order",
+            " job1 ",
+            "support_ticket",
+            "t1",
+            "blocks",
+            "  Blocks the visit  ",
+        )
+        .expect("relation body");
+        let value: Value = serde_json::from_str(&created).expect("json");
+        assert_eq!(value["entity"], "relation");
+        assert_eq!(value["sourceType"], "field_service_order");
+        assert_eq!(value["sourceId"], "job1");
+        assert_eq!(value["targetType"], "support_ticket");
+        assert_eq!(value["targetId"], "t1");
+        assert_eq!(value["relation"], "blocks");
+        assert_eq!(value["reason"], "Blocks the visit");
+        let removed =
+            relation_remove_body("rel1", 2, "Dup link").expect("remove body");
+        let value: Value = serde_json::from_str(&removed).expect("json");
+        assert_eq!(value["entity"], "relation");
+        assert_eq!(value["id"], "rel1");
+        assert_eq!(value["action"], "remove");
+        assert_eq!(value["expectedVersion"], 2);
+        let card = card_create_body("job1", " Confirm access ", "user1", 1_800_000_000_000, "Site contact")
+            .expect("card body");
+        let value: Value = serde_json::from_str(&card).expect("json");
+        assert_eq!(value["sourceType"], "field_service_order");
+        assert_eq!(value["title"], "Confirm access");
+        assert_eq!(value["dueAt"], 1_800_000_000_000_i64);
+        assert!(value.get("entity").is_none());
+        let done = card_change_body(
+            "card1",
+            CardAct::Complete,
+            2,
+            None,
+            None,
+            Some("Gate code shared"),
+            "Access confirmed",
+        )
+        .expect("complete body");
+        let value: Value = serde_json::from_str(&done).expect("json");
+        assert_eq!(value["action"], "complete");
+        assert_eq!(value["evidence"], "Gate code shared");
+        assert!(value.get("ownerId").is_none());
+        let moved = card_change_body(
+            "card1",
+            CardAct::Reassign,
+            2,
+            Some("user2"),
+            Some(1_800_000_000_000),
+            None,
+            "Owner away",
+        )
+        .expect("reassign body");
+        let value: Value = serde_json::from_str(&moved).expect("json");
+        assert_eq!(value["action"], "reassign");
+        assert_eq!(value["ownerId"], "user2");
+        assert_eq!(value["dueAt"], 1_800_000_000_000_i64);
+        assert!(value.get("evidence").is_none());
+    }
+
+    #[test]
+    fn collab_bodies_reject_local_gaps() {
+        for result in [
+            relation_create_body("support_ticket", "t1", "support_ticket", "t2", "related", "Link them"),
+            relation_create_body("field_service_order", "job1", "field_service_order", "job1", "related", "Link them"),
+            relation_create_body("field_service_order", "job1", "support_ticket", "t1", "owns", "Link them"),
+            relation_create_body("field_service_order", "", "support_ticket", "t1", "related", "Link them"),
+            relation_create_body("field_service_order", "job1", "support_ticket", "t1", "related", "no"),
+            relation_remove_body("", 1, "Removed link"),
+            relation_remove_body("rel1", 0, "Removed link"),
+            card_create_body("", "Confirm access", "user1", 5, "Site contact"),
+            card_create_body("job1", "no", "user1", 5, "Site contact"),
+            card_create_body("job1", "Confirm access", "", 5, "Site contact"),
+            card_create_body("job1", "Confirm access", "user1", 0, "Site contact"),
+        ] {
+            assert!(matches!(result, Err(ServiceError::Invalid(_))));
+        }
+        assert!(matches!(
+            card_change_body("card1", CardAct::Complete, 1, None, None, None, "Done now"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            card_change_body("card1", CardAct::Reassign, 1, None, Some(5), None, "Owner away"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            card_change_body("card1", CardAct::Reassign, 1, Some("user2"), None, None, "Owner away"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            card_change_body("card1", CardAct::Cancel, 0, None, None, None, "No longer needed"),
+            Err(ServiceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn collab_list_parses_workspace() {
+        let body = collab_body(
+            &collab_relation("rel1", 1),
+            &collab_card("card1", "completed", 3, Some("Photos taken")),
+        );
+        let stub = Stub::new(200, &body);
+        let page = run(port(stub.clone()).list_collaboration()).expect("page");
+        assert!(page.can_write);
+        assert!(page.can_review);
+        assert_eq!(page.relations.len(), 1);
+        assert_eq!(page.relations[0].relation, "related");
+        assert_eq!(page.cards.len(), 1);
+        assert!(page.cards[0].owner_eligible);
+        assert_eq!(page.cards[0].owner_name.as_deref(), Some("User One"));
+        assert_eq!(
+            page.cards[0].completion_evidence.as_deref(),
+            Some("Photos taken")
+        );
+        assert_eq!(page.people.len(), 1);
+        assert_eq!(stub.calls().len(), 1);
+        assert_eq!(stub.calls()[0].0, "GET");
+        assert!(stub.calls()[0].1.ends_with("/field-service/collaboration"));
+    }
+
+    #[test]
+    fn collab_list_malformed_fails_closed() {
+        let good = collab_body(&collab_relation("rel1", 1), &collab_card("card1", "open", 1, None));
+        let cases = [
+            good.replace("\"fieldOnlyRelations\":true", "\"fieldOnlyRelations\":false"),
+            good.replace(
+                "\"sourceTypes\":[\"field_service_order\",\"support_ticket\"]",
+                "\"sourceTypes\":[\"support_ticket\",\"field_service_order\"]",
+            ),
+            collab_body(
+                &collab_relation("rel1", 1).replace("\"status\":\"active\"", "\"status\":\"removed\""),
+                "",
+            ),
+            collab_body(
+                "",
+                &collab_card("card1", "open", 1, None)
+                    .replace("/field-service/job1", "/holdings/acme/field-service/job1"),
+            ),
+            collab_body("", &collab_card("card1", "completed", 2, None)),
+            collab_body(
+                "",
+                &collab_card("card1", "open", 1, None).replace("\"owner_eligible\":1", "\"owner_eligible\":2"),
+            ),
+            collab_body(
+                &collab_relation("rel1", 1).replace("\"reason\":\"Linked for follow-up\"", "\"reason\":{\"text\":\"x\"}"),
+                "",
+            ),
+        ];
+        for body in cases {
+            let err = run(port(Stub::new(200, &body)).list_collaboration())
+                .expect_err("malformed collaboration must fail");
+            assert!(
+                matches!(err, ServiceError::Unavailable(_)),
+                "{body} gave {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn collab_create_relation_posts_verifies_and_rereads() {
+        let receipt = r#"{"data":{"id":"record-relation-k-rel-1","version":1,"status":"active"},"context":{}}"#;
+        let page = collab_body(&collab_relation("record-relation-k-rel-1", 1), "");
+        let stub = StubSeq::new(&[(200, receipt), (200, &page)]);
+        let got = run(seq_port(stub.clone()).create_relation(
+            "field_service_order",
+            "job1",
+            "support_ticket",
+            "t1",
+            "related",
+            "Linked for follow-up",
+            "k-rel-1",
+        ))
+        .expect("receipt");
+        assert_eq!(got.id, "record-relation-k-rel-1");
+        assert_eq!(got.version, 1);
+        assert_eq!(got.status, "active");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0].1.ends_with("/field-service/collaboration"));
+        assert_eq!(calls[1].0, "GET");
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("posted json");
+        assert_eq!(sent["entity"], "relation");
+        assert_eq!(sent["sourceId"], "job1");
+    }
+
+    #[test]
+    fn collab_create_card_and_change_verify_receipts() {
+        let receipt = r#"{"data":{"id":"action-card-k-card-1","version":1,"status":"open"},"context":{}}"#;
+        let page = collab_body("", &collab_card("action-card-k-card-1", "open", 1, None));
+        let stub = StubSeq::new(&[(200, receipt), (200, &page)]);
+        let got = run(seq_port(stub.clone()).create_card(
+            "job1",
+            "Confirm site access",
+            "user1",
+            1_800_000_000_000,
+            "Site contact needed",
+            "k-card-1",
+        ))
+        .expect("receipt");
+        assert_eq!(got.status, "open");
+        assert_eq!(stub.calls().len(), 2);
+        let done_receipt = r#"{"data":{"id":"card1","version":3,"status":"completed"},"context":{}}"#;
+        let done_page = collab_body("", &collab_card("card1", "completed", 3, Some("Gate code shared")));
+        let stub = StubSeq::new(&[(200, done_receipt), (200, &done_page)]);
+        let got = run(seq_port(stub.clone()).change_card(
+            "card1",
+            CardAct::Complete,
+            2,
+            None,
+            None,
+            Some("Gate code shared"),
+            "Access confirmed",
+            "k-done-1",
+        ))
+        .expect("receipt");
+        assert_eq!(got.version, 3);
+        assert_eq!(got.status, "completed");
+        let moved_receipt = r#"{"data":{"id":"card1","version":3,"status":"open"},"context":{}}"#;
+        let moved_page = collab_body("", &collab_card("card1", "open", 3, None));
+        let stub = StubSeq::new(&[(200, moved_receipt), (200, &moved_page)]);
+        let got = run(seq_port(stub.clone()).change_card(
+            "card1",
+            CardAct::Reassign,
+            2,
+            Some("user2"),
+            Some(1_800_000_000_000),
+            None,
+            "Owner away",
+            "k-move-1",
+        ))
+        .expect("receipt");
+        assert_eq!(got.status, "open");
+    }
+
+    #[test]
+    fn collab_remove_relation_rereads_absent() {
+        let receipt = r#"{"data":{"id":"rel1","version":2,"status":"removed"},"context":{}}"#;
+        let page = collab_body("", "");
+        let stub = StubSeq::new(&[(200, receipt), (200, &page)]);
+        let got = run(seq_port(stub.clone()).remove_relation("rel1", 1, "Duplicate link", "k-rm-1"))
+            .expect("receipt");
+        assert_eq!(got.status, "removed");
+        assert_eq!(stub.calls().len(), 2);
+        let sent: Value = serde_json::from_str(&stub.calls()[0].3).expect("posted json");
+        assert_eq!(sent["action"], "remove");
+        assert_eq!(sent["expectedVersion"], 1);
+    }
+
+    #[test]
+    fn collab_receipt_mismatch_and_conflict_map() {
+        let foreign = r#"{"data":{"id":"record-relation-other","version":1,"status":"active"},"context":{}}"#;
+        let stub = StubSeq::new(&[(200, foreign)]);
+        let err = run(seq_port(stub.clone()).create_relation(
+            "field_service_order",
+            "job1",
+            "support_ticket",
+            "t1",
+            "related",
+            "Linked for follow-up",
+            "k-rel-2",
+        ))
+        .expect_err("foreign receipt must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(stub.calls().len(), 1);
+        let stub = Stub::new(
+            409,
+            r#"{"error":{"code":"COLLABORATION_SOURCE_CHANGED","message":"Refresh the collaboration record."}}"#,
+        );
+        let err = run(port(stub).remove_relation("rel1", 1, "Duplicate link", "k-rm-2"))
+            .expect_err("conflict must map");
+        assert_eq!(
+            err,
+            ServiceError::Conflict("Refresh the collaboration record.".to_owned())
+        );
+    }
+
+    #[test]
+    fn collab_local_validation_skips_network() {
+        let stub = Stub::new(200, "{}");
+        let client = port(stub.clone());
+        let err = run(client.create_card("job1", "Confirm access", "user1", 5, "Site contact", ""))
+            .expect_err("empty key must fail");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        let err = run(client.change_card("card1", CardAct::Complete, 1, None, None, Some("Gate code"), "no", "k1"))
+            .expect_err("short reason must fail");
         assert!(matches!(err, ServiceError::Invalid(_)));
         assert!(stub.calls().is_empty());
     }

@@ -161,6 +161,12 @@ impl fmt::Debug for PaymentStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryRow {
+    pub at: i64,
+    pub action: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagedRoom {
     pub id: String,
     pub type_id: String,
@@ -171,6 +177,8 @@ pub struct ManagedRoom {
     pub adults: i64,
     pub child_ages: Vec<i64>,
     pub state: String,
+    pub nights: Vec<Night>,
+    pub policy_text: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -318,11 +326,15 @@ pub struct ManagedBooking {
     pub state: String,
     pub hotel_id: String,
     pub hotel_name: String,
+    pub hotel_address: String,
+    pub hotel_email: String,
+    pub hotel_phone: String,
     pub guest_name: String,
     pub guest_email: String,
     pub currency: String,
     pub total: i64,
     pub payment_state: String,
+    pub history: Vec<HistoryRow>,
     pub rooms: Vec<ManagedRoom>,
     pub purchases: Purchases,
     pub editable_rates: Vec<ManageRate>,
@@ -807,16 +819,29 @@ pub fn hotel_of(value: &Value) -> Option<Hotel> {
     })
 }
 
+fn night_of(value: &Value) -> Option<Night> {
+    Some(Night {
+        date: text_of(value, "date")?.to_owned(),
+        net: nonneg_of(value, "net")?,
+        service: nonneg_of(value, "service")?,
+        tax: nonneg_of(value, "tax")?,
+        total: nonneg_of(value, "total")?,
+    })
+}
+
+fn policy_text_of(value: &Value) -> Result<Option<String>, BookingError> {
+    match value.get("policy") {
+        None | Some(Value::Null) => Ok(None),
+        Some(policy) => Ok(Some(
+            text_of(policy, "text").ok_or_else(bad)?.to_owned(),
+        )),
+    }
+}
+
 fn quote_line_of(value: &Value) -> Option<QuoteLine> {
     let mut nights = Vec::new();
     for night in value.get("nights")?.as_array()? {
-        nights.push(Night {
-            date: text_of(night, "date")?.to_owned(),
-            net: nonneg_of(night, "net")?,
-            service: nonneg_of(night, "service")?,
-            tax: nonneg_of(night, "tax")?,
-            total: nonneg_of(night, "total")?,
-        });
+        nights.push(night_of(night)?);
     }
     let mut child_ages = Vec::new();
     for age in value.get("childAges")?.as_array()? {
@@ -950,6 +975,15 @@ fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
         {
             child_ages.push(age.as_i64().ok_or_else(bad)?);
         }
+        let mut nights = Vec::new();
+        for night in room
+            .get("nights")
+            .ok_or_else(bad)?
+            .as_array()
+            .ok_or_else(bad)?
+        {
+            nights.push(night_of(night).ok_or_else(bad)?);
+        }
         rooms.push(ManagedRoom {
             id: text_of(room, "id").ok_or_else(bad)?.to_owned(),
             type_id: text_of(room, "typeId").ok_or_else(bad)?.to_owned(),
@@ -960,6 +994,8 @@ fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
             adults: amount_of(room, "adults").ok_or_else(bad)?,
             child_ages,
             state: text_of(room, "state").ok_or_else(bad)?.to_owned(),
+            nights,
+            policy_text: policy_text_of(room)?,
         });
     }
     let mut editable_rates = Vec::new();
@@ -1010,6 +1046,21 @@ fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
             expires_at: amount_of(change, "expiresAt").ok_or_else(bad)?,
         }),
     };
+    let mut history = Vec::new();
+    for row in data
+        .get("history")
+        .ok_or_else(bad)?
+        .as_array()
+        .ok_or_else(bad)?
+    {
+        history.push(HistoryRow {
+            at: amount_of(row, "at").ok_or_else(bad)?,
+            action: text_of(row, "action")
+                .filter(|text| !text.is_empty())
+                .ok_or_else(bad)?
+                .to_owned(),
+        });
+    }
     Ok(ManagedBooking {
         id: text_of(data, "id")
             .filter(|text| !text.is_empty())
@@ -1019,6 +1070,10 @@ fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
         state: text_of(data, "state").ok_or_else(bad)?.to_owned(),
         hotel_id: text_of(hotel, "id").ok_or_else(bad)?.to_owned(),
         hotel_name: text_of(hotel, "name").ok_or_else(bad)?.to_owned(),
+        hotel_address: text_of(hotel, "address").ok_or_else(bad)?.to_owned(),
+        hotel_email: text_of(hotel, "contactEmail").ok_or_else(bad)?.to_owned(),
+        hotel_phone: text_of(hotel, "contactPhone").ok_or_else(bad)?.to_owned(),
+        history,
         guest_name: text_of(guest, "name").ok_or_else(bad)?.to_owned(),
         guest_email: text_of(guest, "email").ok_or_else(bad)?.to_owned(),
         currency: text_of(data, "currency").ok_or_else(bad)?.to_owned(),

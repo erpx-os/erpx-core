@@ -4,6 +4,7 @@ pub mod legal_portal;
 pub mod notes;
 pub mod port;
 pub mod public_route;
+pub mod quick_access;
 pub mod screens;
 pub mod tickets;
 
@@ -31,6 +32,10 @@ pub use port::{
     SupportEvidenceSet, TimelineDetail, TimelineItem, TimelinePage,
 };
 pub use public_route::{AttemptToken, EnrollToken, PublicRoute, PublicRouteError};
+pub use quick_access::{
+    QuickAccess, QuickIntent, QuickView, pin_id_of, pins_dirty, quick_key, quick_view_for,
+    toggle_pin,
+};
 pub use screens::{
     CustomerHome, CustomerHomeWithPorts, CustomerList, CustomerPublicRoute, CustomerRecord,
     CustomerRouteUnavailable, DocList, DocRecord, HomePorts,

@@ -41,6 +41,7 @@ impl From<InstallationId> for String {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum PairState {
+    #[serde(alias = "pending")]
     Proposed,
     Active,
     Suspended,
@@ -61,13 +62,17 @@ impl PairState {
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "proposed" => Some(Self::Proposed),
+            "proposed" | "pending" => Some(Self::Proposed),
             "active" => Some(Self::Active),
             "suspended" => Some(Self::Suspended),
             "revoked" => Some(Self::Revoked),
             "detached" => Some(Self::Detached),
             _ => None,
         }
+    }
+
+    pub fn is_pending(&self) -> bool {
+        matches!(self, Self::Proposed)
     }
 
     pub fn is_terminal(&self) -> bool {
@@ -636,6 +641,78 @@ pub fn admit_field_export_with_tombstones(
 ) -> Result<(), BusinessError> {
     admit_field_export(pair, policy, access, grant_revision, now)?;
     require_field_not_revoked(tombstones, policy)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DelegatedAccess {
+    pub policy: FieldSharingPolicy,
+    pub access: FieldAccess,
+}
+
+pub fn admit_field_write_most_recent_fresh(
+    pair: &InstallationPair,
+    candidates: &[DelegatedAccess],
+    tombstones: &[FieldRevocationTombstone],
+    key: &FieldSharingKey,
+    value: i64,
+    grant_revision: &str,
+    now: i64,
+) -> Result<(), BusinessError> {
+    pair.require_active()?;
+    if pair.initiator_company_id != pair.company_id || pair.peer_company_id != pair.company_id {
+        return Err(cross_company_forbidden());
+    }
+    validate_revocation_tombstones(tombstones)?;
+    let mut freshest: Option<&DelegatedAccess> = None;
+    let mut matched = false;
+    for candidate in candidates {
+        if candidate.policy.pair_id != pair.id || candidate.policy.key() != *key {
+            continue;
+        }
+        matched = true;
+        candidate.policy.validate()?;
+        candidate.access.validate()?;
+        if candidate.policy.effective_at > now
+            || candidate.policy.fresh_until.is_none_or(|until| now >= until)
+        {
+            continue;
+        }
+        match freshest {
+            None => freshest = Some(candidate),
+            Some(current) => {
+                let rank = (candidate.policy.version, candidate.policy.effective_at);
+                let held = (current.policy.version, current.policy.effective_at);
+                if rank > held {
+                    freshest = Some(candidate);
+                } else if rank == held && candidate.access != current.access {
+                    return Err(field_policy_ambiguous());
+                }
+            }
+        }
+    }
+    if !matched {
+        return Err(field_not_registered());
+    }
+    let selected = freshest.ok_or_else(field_policy_expired)?;
+    if selected.policy.grant_revision != pair.grant_revision
+        || selected.policy.grant_revision != grant_revision
+    {
+        return Err(field_policy_stale());
+    }
+    if tombstones
+        .iter()
+        .any(|tombstone| tombstone.blocks_replay(&selected.policy))
+    {
+        return Err(field_locked());
+    }
+    admit_field_write(
+        pair,
+        &selected.policy,
+        &selected.access,
+        value,
+        grant_revision,
+        now,
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2946,7 +3023,13 @@ mod tests {
         ] {
             assert_eq!(PairState::parse(state.as_str()), Some(state));
         }
-        assert_eq!(PairState::parse("pending"), None);
+        assert_eq!(PairState::parse("pending"), Some(PairState::Proposed));
+        assert_eq!(
+            serde_json::from_str::<PairState>("\"pending\"").unwrap(),
+            PairState::Proposed
+        );
+        assert!(PairState::Proposed.is_pending());
+        assert!(!PairState::Active.is_pending());
         for disposition in [
             SharingDisposition::Shareable,
             SharingDisposition::ShareableMasked,
@@ -3755,6 +3838,106 @@ mod tests {
     }
 
     #[test]
+    fn pair_lifecycle_invariants() {
+        let mut foreign = propose();
+        foreign.peer_company_id = CompanyId::new("company-2").unwrap();
+        assert_eq!(
+            code(&propose_pair(foreign).unwrap_err()),
+            "CROSS_COMPANY_PAIRING_FORBIDDEN"
+        );
+
+        let mut pair = proposed();
+        assert!(pair.state.is_pending());
+        assert_eq!(PairState::parse("pending"), Some(pair.state));
+
+        let mut self_decide = decide();
+        self_decide.approver_person_id = "person-initiator".to_owned();
+        assert_eq!(
+            code(&pair.activate(&self_decide, 200).unwrap_err()),
+            "INSTALLATION_PAIR_SELF_APPROVAL_FORBIDDEN"
+        );
+        assert!(pair.state.is_pending());
+
+        let mut stale_decide = decide();
+        stale_decide.peer_grant_revision = "d".repeat(64);
+        assert_eq!(
+            code(&pair.activate(&stale_decide, 200).unwrap_err()),
+            "INSTALLATION_PAIR_GRANT_REVISION_MISMATCH"
+        );
+
+        let mut stale_version = decide();
+        stale_version.expected_version = 99;
+        assert_eq!(
+            code(&pair.activate(&stale_version, 200).unwrap_err()),
+            "INSTALLATION_PAIR_REVISION_STALE"
+        );
+        assert!(pair.state.is_pending());
+
+        pair.activate(&decide(), 200).unwrap();
+        assert_eq!(pair.state, PairState::Active);
+
+        let mut current = vec![
+            app_grant("crm", &[PairDirection::Send], 1, PairAppGrantState::Active),
+            app_grant(
+                "pos",
+                &[PairDirection::Transact],
+                1,
+                PairAppGrantState::Active,
+            ),
+        ];
+        let stamped = pair_app_grant_revision(&pair.id, &current).unwrap();
+        for grant in &mut current {
+            grant.grant_revision = stamped.clone();
+        }
+        let sibling = current[1].clone();
+
+        let stale_batch = batch(
+            vec![AppGrantChange::Revoke {
+                package_id: "crm".to_owned(),
+                expected_version: 1,
+            }],
+            "d".repeat(64),
+        );
+        assert_eq!(
+            code(&apply_app_grant_batch(&pair, &current, &stale_batch, &catalog()).unwrap_err()),
+            "PAIR_APP_GRANT_REVISION_STALE"
+        );
+
+        let revoke_batch = batch(
+            vec![AppGrantChange::Revoke {
+                package_id: "crm".to_owned(),
+                expected_version: 1,
+            }],
+            stamped,
+        );
+        let outcome = apply_app_grant_batch(&pair, &current, &revoke_batch, &catalog()).unwrap();
+        assert_eq!(outcome.grants[0].state, PairAppGrantState::Revoked);
+        assert_eq!(outcome.grants[1], sibling);
+        admits(&pair, &outcome.grants, "pos", PairDirection::Transact).unwrap();
+        assert_eq!(
+            code(&admits(&pair, &outcome.grants, "crm", PairDirection::Send).unwrap_err()),
+            "PAIR_APP_GRANT_REVOKED"
+        );
+
+        pair.revoke(2, 500).unwrap();
+        assert_eq!(pair.state, PairState::Revoked);
+        assert!(pair.state.is_terminal());
+        assert_eq!(
+            code(&pair.require_active().unwrap_err()),
+            "INSTALLATION_PAIR_REVOKED"
+        );
+
+        let mut detached = active();
+        detached.detach(2, 500).unwrap();
+        assert_eq!(detached.state, PairState::Detached);
+        assert!(detached.state.is_terminal());
+        assert_eq!(
+            code(&detached.require_active().unwrap_err()),
+            "INSTALLATION_PAIR_DETACHED"
+        );
+    }
+
+    #[test]
     fn batch_checks_versions_and_revoke_targets() {
         let pair = active();
         let current = vec![app_grant(
@@ -4190,6 +4373,157 @@ mod tests {
             1_030,
         )
         .unwrap();
+    }
+
+    fn delegated(policy: FieldSharingPolicy, access: FieldAccess) -> DelegatedAccess {
+        DelegatedAccess { policy, access }
+    }
+
+    fn admit_freshest(
+        pair: &InstallationPair,
+        candidates: &[DelegatedAccess],
+        tombstones: &[FieldRevocationTombstone],
+        value: i64,
+        now: i64,
+    ) -> Result<(), BusinessError> {
+        admit_field_write_most_recent_fresh(
+            pair,
+            candidates,
+            tombstones,
+            &key("customer.phone"),
+            value,
+            &revision(),
+            now,
+        )
+    }
+
+    #[test]
+    fn most_recent_fresh_range_decides_over_older_range() {
+        let pair = active();
+        let mut newer = fresh_policy(2_000);
+        newer.version = 2;
+        newer.effective_at = 300;
+        let candidates = vec![
+            delegated(fresh_policy(2_000), ranged(2_000, 3_000)),
+            delegated(newer, ranged(2_300, 3_000)),
+        ];
+        assert_eq!(
+            code(&admit_freshest(&pair, &candidates, &[], 2_100, 1_030).unwrap_err()),
+            "FIELD_SHARING_VALUE_OUT_OF_RANGE"
+        );
+        admit_freshest(&pair, &candidates, &[], 2_500, 1_030).unwrap();
+        let mut reversed = candidates;
+        reversed.reverse();
+        assert_eq!(
+            code(&admit_freshest(&pair, &reversed, &[], 2_100, 1_030).unwrap_err()),
+            "FIELD_SHARING_VALUE_OUT_OF_RANGE"
+        );
+    }
+
+    #[test]
+    fn known_out_of_range_delegated_value_is_rejected_immediately() {
+        let pair = active();
+        let mut newer = fresh_policy(2_000);
+        newer.version = 2;
+        newer.effective_at = 300;
+        let candidates = vec![delegated(
+            newer,
+            access(
+                FieldDisposition::Delegated {
+                    min: 2_300,
+                    max: 3_000,
+                },
+                true,
+                true,
+                true,
+            ),
+        )];
+        for value in [2_100, 3_500] {
+            assert_eq!(
+                code(&admit_freshest(&pair, &candidates, &[], value, 1_030).unwrap_err()),
+                "FIELD_SHARING_VALUE_OUT_OF_RANGE"
+            );
+        }
+        admit_freshest(&pair, &candidates, &[], 2_300, 1_030).unwrap();
+        admit_freshest(&pair, &candidates, &[], 3_000, 1_030).unwrap();
+    }
+
+    #[test]
+    fn revocation_reverts_to_locked_on_next_contact() {
+        let pair = active();
+        let base = fresh_policy(2_000);
+        let tombstone = tombstone_for(&base);
+        let candidates = vec![delegated(base.clone(), ranged(2_000, 3_000))];
+        assert_eq!(
+            code(
+                &admit_freshest(&pair, &candidates, &[tombstone.clone()], 2_500, 499)
+                    .unwrap_err()
+            ),
+            "FIELD_SHARING_LOCKED"
+        );
+        let mut successor = base;
+        successor.version = 2;
+        successor.effective_at = 400;
+        let candidates = vec![delegated(successor, ranged(2_000, 3_000))];
+        admit_freshest(&pair, &candidates, &[tombstone], 2_500, 499).unwrap();
+    }
+
+    #[test]
+    fn expired_or_unbounded_range_is_not_the_most_recent_fresh_range() {
+        let pair = active();
+        let mut newer = fresh_policy(400);
+        newer.version = 2;
+        newer.effective_at = 300;
+        let candidates = vec![
+            delegated(fresh_policy(2_000), ranged(2_000, 3_000)),
+            delegated(newer, ranged(2_300, 3_000)),
+        ];
+        admit_freshest(&pair, &candidates, &[], 2_100, 500).unwrap();
+        let expired = vec![delegated(fresh_policy(400), ranged(2_000, 3_000))];
+        assert_eq!(
+            code(&admit_freshest(&pair, &expired, &[], 2_100, 500).unwrap_err()),
+            "FIELD_SHARING_POLICY_EXPIRED"
+        );
+        let unbounded = vec![delegated(
+            policy(SharingDisposition::Shareable, "customer.phone"),
+            ranged(2_000, 3_000),
+        )];
+        assert_eq!(
+            code(&admit_freshest(&pair, &unbounded, &[], 2_100, 500).unwrap_err()),
+            "FIELD_SHARING_POLICY_EXPIRED"
+        );
+        assert_eq!(
+            code(
+                &admit_field_write_most_recent_fresh(
+                    &pair,
+                    &unbounded,
+                    &[],
+                    &key("customer.email"),
+                    2_100,
+                    &revision(),
+                    500,
+                )
+                .unwrap_err()
+            ),
+            "FIELD_SHARING_NOT_REGISTERED"
+        );
+    }
+
+    #[test]
+    fn newer_fresh_range_at_stale_revision_is_not_skipped() {
+        let pair = active();
+        let mut newer = fresh_policy(2_000);
+        newer.version = 2;
+        newer.effective_at = 300;
+        newer.grant_revision = "c".repeat(64);
+        let candidates = vec![
+            delegated(fresh_policy(2_000), ranged(2_000, 3_000)),
+            delegated(newer, ranged(2_300, 3_000)),
+        ];
+        assert_eq!(
+            code(&admit_freshest(&pair, &candidates, &[], 2_100, 1_030).unwrap_err()),
+            "FIELD_SHARING_POLICY_STALE"
+        );
     }
 
     #[test]

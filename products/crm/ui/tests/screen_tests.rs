@@ -4,8 +4,9 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_crm_product_ui::port::{
-    Activity, ActivityPage, CaptureBranch, CaptureCampaign, CaptureContext, CrmError, CrmPort,
-    Fut, HttpCrmPort, Lead, LeadCreate, LeadPage, LeadQualify, lead_create_key,
+    Activity, ActivityChange, ActivityCreate, ActivityPage, CaptureBranch, CaptureCampaign,
+    CaptureContext, CrmError, CrmPort, Fut, HttpCrmPort, Lead, LeadCreate, LeadPage, LeadQualify,
+    OpportunityChange, activity_change_key, activity_key, command_key, lead_create_key,
 };
 use erpx_crm_product_ui::screens::{
     activities_lead, activity_rows, build_lead_create, campaign_label, capture_block, error_line,
@@ -1285,6 +1286,13 @@ impl PostRec {
         }
     }
 
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err(message.to_owned())),
+        }
+    }
+
     fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
         self.log.lock().expect("log lock").clone()
     }
@@ -1781,4 +1789,366 @@ fn default_port_capture_paths_are_unavailable() {
         err,
         CrmError::Unavailable("Lead capture is unavailable in this port".to_owned())
     );
+}
+
+fn opp_change(intent: &str) -> OpportunityChange {
+    OpportunityChange {
+        action: "negotiate".to_owned(),
+        expected_version: 1,
+        lead_version: 2,
+        quote_id: None,
+        quote_version: None,
+        loss_reason: None,
+        sales_id: None,
+        sales_version: None,
+        reservation_id: None,
+        property_id: None,
+        reason: "Customer requested negotiation".to_owned(),
+        intent: intent.to_owned(),
+    }
+}
+
+#[test]
+fn http_change_opportunity_request_shape_and_receipt() {
+    let change = opp_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"opp1","version":2,"leadVersion":3,"stage":"negotiation"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.change_opportunity("lead1", &change)).expect("opportunity receipt");
+    assert_eq!(receipt.id, "opp1");
+    assert_eq!(receipt.version, 2);
+    assert_eq!(receipt.lead_version, 3);
+    assert_eq!(receipt.stage, "negotiation");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/leads/lead1/opportunity/changes"
+    );
+    for want in [
+        "\"action\":\"negotiate\"",
+        "\"expectedVersion\":1",
+        "\"leadVersion\":2",
+        "\"reason\":\"Customer requested negotiation\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let key = header(&calls[0].2, "idempotency-key").expect("idempotency key");
+    assert_eq!(key, command_key("lead1", &change));
+    assert!((8..=180).contains(&key.len()));
+}
+
+#[test]
+fn http_change_opportunity_validation_never_calls_transport() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"opp1","version":2,"leadVersion":3,"stage":"negotiation"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let change = opp_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let err = run(port.change_opportunity("", &change)).expect_err("empty lead id must fail");
+    assert_eq!(err, CrmError::Invalid("lead id is required".to_owned()));
+    let err = run(port.change_opportunity("lead1", &opp_change("")))
+        .expect_err("bad intent must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a valid opportunity intent.".to_owned())
+    );
+    let mut unlinked = opp_change("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    unlinked.action = "link-quote".to_owned();
+    let err = run(port.change_opportunity("lead1", &unlinked))
+        .expect_err("missing quote link must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a valid linked quote.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_change_opportunity_forbidden_maps_to_denied() {
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"CRM_PERMISSION_REQUIRED","message":"Only the assigned salesperson can change this stage."}}"#,
+    ));
+    let err = run(
+        port.change_opportunity("lead1", &opp_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+    )
+    .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        CrmError::Denied("Only the assigned salesperson can change this stage.".to_owned())
+    );
+    assert!(!retryable(&err));
+}
+
+#[test]
+fn http_change_opportunity_result_unknown_is_unavailable_and_retryable() {
+    let rec = PostRec::down("connection refused");
+    let port = http_post(rec.clone());
+    let err = run(
+        port.change_opportunity("lead1", &opp_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+    )
+    .expect_err("transport failure must fail");
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let port = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"opp1","version":2,"leadVersion":3,"stage":"won"},"context":{}}"#,
+    ));
+    let err = run(
+        port.change_opportunity("lead1", &opp_change("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
+    )
+    .expect_err("mismatched stage must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("mismatched opportunity receipt in CRM response".to_owned())
+    );
+    assert!(retryable(&err));
+}
+
+fn act_create(intent: &str) -> ActivityCreate {
+    ActivityCreate {
+        lead_id: "lead1".to_owned(),
+        expected_version: 2,
+        activity_type: "call".to_owned(),
+        subject: "Call Niran".to_owned(),
+        details: "Intro call details".to_owned(),
+        owner_id: "u1".to_owned(),
+        due_date: "2026-12-20".to_owned(),
+        intent: intent.to_owned(),
+    }
+}
+
+#[test]
+fn http_create_activity_request_shape_and_receipt() {
+    let create = act_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let body = format!(
+        r#"{{"data":{{"id":"crm-activity-{}","version":1,"status":"open"}},"context":{{}}}}"#,
+        activity_key(&create)
+    );
+    let rec = PostRec::new(200, &body);
+    let port = http_post(rec.clone());
+    let receipt = run(port.create_activity(&create)).expect("activity receipt");
+    assert_eq!(receipt.id, format!("crm-activity-{}", activity_key(&create)));
+    assert_eq!(receipt.version, 1);
+    assert_eq!(receipt.status, "open");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/activities"
+    );
+    for want in [
+        "\"leadId\":\"lead1\"",
+        "\"expectedVersion\":2",
+        "\"activityType\":\"call\"",
+        "\"subject\":\"Call Niran\"",
+        "\"details\":\"Intro call details\"",
+        "\"ownerId\":\"u1\"",
+        "\"dueDate\":\"2026-12-20\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(activity_key(&create).as_str())
+    );
+}
+
+#[test]
+fn http_create_activity_validation_never_calls_transport() {
+    let rec = PostRec::new(200, r#"{"data":{"id":"crm-activity-x","version":1,"status":"open"}}"#);
+    let port = http_post(rec.clone());
+    let mut bad_type = act_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    bad_type.activity_type = "letter".to_owned();
+    let err = run(port.create_activity(&bad_type)).expect_err("bad type must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Choose a call, email, meeting or task activity.".to_owned())
+    );
+    let mut short_subject = act_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    short_subject.subject = "ab".to_owned();
+    let err = run(port.create_activity(&short_subject)).expect_err("short subject must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a subject of 3 to 200 characters.".to_owned())
+    );
+    let err = run(port.create_activity(&act_create(""))).expect_err("bad intent must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a valid activity intent.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_create_activity_forbidden_maps_to_denied() {
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"CRM_PERMISSION_REQUIRED","message":"Creating activities is not available for your role."}}"#,
+    ));
+    let err = run(port.create_activity(&act_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        CrmError::Denied("Creating activities is not available for your role.".to_owned())
+    );
+    assert!(!retryable(&err));
+}
+
+#[test]
+fn http_create_activity_result_unknown_is_unavailable_and_retryable() {
+    let rec = PostRec::down("connection refused");
+    let port = http_post(rec.clone());
+    let err = run(port.create_activity(&act_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("transport failure must fail");
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let port = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"crm-activity-other","version":1,"status":"open"},"context":{}}"#,
+    ));
+    let err = run(port.create_activity(&act_create("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")))
+        .expect_err("mismatched id must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("mismatched activity receipt in CRM response".to_owned())
+    );
+    assert!(retryable(&err));
+}
+
+fn act_change(intent: &str) -> ActivityChange {
+    ActivityChange {
+        action: "complete".to_owned(),
+        expected_version: 1,
+        reason: "Call completed with customer".to_owned(),
+        intent: intent.to_owned(),
+    }
+}
+
+#[test]
+fn http_change_activity_request_shape_and_receipt() {
+    let change = act_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"act1","version":2,"status":"completed"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.change_activity("act1", &change)).expect("activity change receipt");
+    assert_eq!(receipt.id, "act1");
+    assert_eq!(receipt.version, 2);
+    assert_eq!(receipt.status, "completed");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/activities/act1/changes"
+    );
+    for want in [
+        "\"action\":\"complete\"",
+        "\"expectedVersion\":1",
+        "\"reason\":\"Call completed with customer\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(activity_change_key("act1", &change).as_str())
+    );
+}
+
+#[test]
+fn http_change_activity_validation_never_calls_transport() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"act1","version":2,"status":"completed"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let change = act_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let err = run(port.change_activity("", &change)).expect_err("empty activity id must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("activity id is required".to_owned())
+    );
+    let mut bad_action = act_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    bad_action.action = "reassign".to_owned();
+    let err = run(port.change_activity("act1", &bad_action)).expect_err("bad action must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Choose a complete or cancel activity action.".to_owned())
+    );
+    let err = run(port.change_activity("act1", &act_change("")))
+        .expect_err("bad intent must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a valid activity change intent.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_change_activity_forbidden_maps_to_denied() {
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"CRM_PERMISSION_REQUIRED","message":"Only the assigned salesperson can complete this activity."}}"#,
+    ));
+    let err = run(port.change_activity("act1", &act_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        CrmError::Denied("Only the assigned salesperson can complete this activity.".to_owned())
+    );
+    assert!(!retryable(&err));
+}
+
+#[test]
+fn http_change_activity_result_unknown_is_unavailable_and_retryable() {
+    let rec = PostRec::down("connection refused");
+    let port = http_post(rec.clone());
+    let err = run(port.change_activity("act1", &act_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("transport failure must fail");
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+    let port = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"act1","version":2,"status":"cancelled"},"context":{}}"#,
+    ));
+    let err = run(port.change_activity("act1", &act_change("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")))
+        .expect_err("mismatched status must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("mismatched activity change receipt in CRM response".to_owned())
+    );
+    assert!(retryable(&err));
+}
+
+#[test]
+fn http_qualify_lead_transport_error_is_unavailable_and_retryable() {
+    let rec = PostRec::down("connection refused");
+    let port = http_post(rec.clone());
+    let err = run(port.qualify_lead("lead1", &qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("transport failure must fail");
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_create_lead_transport_error_is_unavailable_and_retryable() {
+    let rec = PostRec::down("connection refused");
+    let port = http_post(rec.clone());
+    let err = run(port.create_lead(&lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("transport failure must fail");
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
 }

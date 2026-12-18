@@ -5950,7 +5950,7 @@ mod exact_tests {
         assert!(parse_workspace_command(command, Some(&"\u{1f600}".repeat(201))).is_err());
         assert!(parse_workspace_command(
             command,
-            Some(bearer_token_for_test())
+            Some(bearer_token_for_test().as_str())
         )
         .is_err());
     }

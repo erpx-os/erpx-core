@@ -168,15 +168,19 @@ mod tests {
     }
 
     fn pool() -> DatabasePool {
-        let config = DatabaseConfig::from_url("postgres://unused.invalid/erpx").unwrap();
-        connect_pool_lazy(
-            &config,
-            PoolLimits {
-                max_connections: 1,
-                acquire_timeout: Duration::from_secs(1),
-            },
-        )
-        .unwrap()
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(async {
+                let config = DatabaseConfig::from_url("postgres://unused.invalid/erpx").unwrap();
+                connect_pool_lazy(
+                    &config,
+                    PoolLimits {
+                        max_connections: 1,
+                        acquire_timeout: Duration::from_secs(1),
+                    },
+                )
+                .unwrap()
+            })
     }
 
     fn block_on<F: std::future::Future>(future: F) -> F::Output {

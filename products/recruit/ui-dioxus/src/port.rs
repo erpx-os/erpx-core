@@ -221,6 +221,28 @@ pub struct PrivacyReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplicationEvent {
+    pub id: String,
+    pub application_id: Option<String>,
+    pub version: i64,
+    pub action: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HireHandoff {
+    pub id: String,
+    pub offer_id: String,
+    pub candidate_id: String,
+    pub source_offer_version: i64,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplicationDetail {
     pub application: Application,
     pub requisition_id: Option<String>,
@@ -237,6 +259,8 @@ pub struct ApplicationDetail {
     pub actor_id: Option<String>,
     pub owner_id: Option<String>,
     pub created_by: Option<String>,
+    pub history: Vec<ApplicationEvent>,
+    pub handoff: Option<HireHandoff>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -997,6 +1021,106 @@ fn offer_of(data: &Value, application_id: &str) -> Result<Option<Offer>, Recruit
     }
 }
 
+fn history_of(data: &Value, application_id: &str) -> Result<Vec<ApplicationEvent>, RecruitError> {
+    let malformed = || RecruitError::Unavailable("malformed application history".into());
+    let rows = match data.get("history") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(rows)) => rows,
+        Some(_) => return Err(malformed()),
+    };
+    if rows.len() > 500 {
+        return Err(malformed());
+    }
+    let mut history = Vec::with_capacity(rows.len());
+    let mut previous = 0;
+    for row in rows {
+        if !row.is_object() {
+            return Err(malformed());
+        }
+        let event_application = opt_text(row, "application_id").map_err(|_| malformed())?;
+        if event_application
+            .as_deref()
+            .is_some_and(|seen| seen != application_id)
+        {
+            return Err(malformed());
+        }
+        let version = req_int(row, "version")
+            .filter(|version| *version >= 1)
+            .ok_or_else(malformed)?;
+        let action = req_text(row, "action").ok_or_else(malformed)?;
+        if !matches!(
+            action.as_str(),
+            "apply" | "interview" | "select" | "reject" | "withdraw" | "reassign"
+        ) {
+            return Err(malformed());
+        }
+        let reason = req_text(row, "reason").ok_or_else(malformed)?;
+        if !(3..=3000).contains(&reason.chars().count()) {
+            return Err(malformed());
+        }
+        let status = req_text(row, "status").ok_or_else(malformed)?;
+        if !matches!(
+            status.as_str(),
+            "applied" | "interview" | "selected" | "offered" | "accepted" | "rejected" | "withdrawn"
+        ) {
+            return Err(malformed());
+        }
+        let created_at = req_int(row, "created_at")
+            .filter(|seen| *seen >= 0)
+            .ok_or_else(malformed)?;
+        if version <= previous {
+            return Err(malformed());
+        }
+        previous = version;
+        history.push(ApplicationEvent {
+            id: req_text(row, "id").ok_or_else(malformed)?,
+            application_id: event_application,
+            version,
+            action,
+            actor_id: req_text(row, "actor_id").ok_or_else(malformed)?,
+            reason,
+            status,
+            created_at,
+        });
+    }
+    Ok(history)
+}
+
+fn handoff_of(data: &Value, offer: Option<&Offer>) -> Result<Option<HireHandoff>, RecruitError> {
+    let malformed = || RecruitError::Unavailable("malformed hire handoff".into());
+    match data.get("handoff") {
+        None | Some(Value::Null) => Ok(None),
+        Some(row @ Value::Object(_)) => {
+            let offer_id = req_text(row, "offer_id").ok_or_else(malformed)?;
+            let Some(offer) = offer else {
+                return Err(malformed());
+            };
+            if offer_id != offer.id {
+                return Err(malformed());
+            }
+            let status = req_text(row, "status").ok_or_else(malformed)?;
+            if status != "open" {
+                return Err(malformed());
+            }
+            Ok(Some(HireHandoff {
+                id: req_text(row, "id").ok_or_else(malformed)?,
+                offer_id,
+                candidate_id: req_text(row, "candidate_id").ok_or_else(malformed)?,
+                source_offer_version: req_int(row, "source_offer_version")
+                    .filter(|version| *version >= 1)
+                    .ok_or_else(malformed)?,
+                status,
+                created_at: req_int(row, "created_at")
+                    .filter(|seen| *seen >= 0)
+                    .ok_or_else(malformed)?,
+            }))
+        }
+        Some(_) => Err(RecruitError::Unavailable(
+            "malformed application detail".into(),
+        )),
+    }
+}
+
 fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, RecruitError> {
     let application = application_of(row)
         .ok_or_else(|| RecruitError::Unavailable("malformed application".into()))?;
@@ -1009,6 +1133,14 @@ fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, Rec
         None => None,
     };
     let proposal_status = proposal.as_ref().map(|seen| seen.status.clone());
+    let history = match data {
+        Some(parent) => history_of(parent, &application.id)?,
+        None => Vec::new(),
+    };
+    let handoff = match data {
+        Some(parent) => handoff_of(parent, offer.as_ref())?,
+        None => None,
+    };
     Ok(ApplicationDetail {
         application,
         requisition_id: opt_text(row, "requisition_id")?,
@@ -1037,6 +1169,8 @@ fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, Rec
         },
         owner_id: opt_text(row, "owner_id")?,
         created_by: opt_text(row, "created_by")?,
+        history,
+        handoff,
     })
 }
 
@@ -1762,7 +1896,7 @@ fn workspace_of(data: &Value) -> Result<Workspace, RecruitError> {
         match data.get("purchases") {
             None | Some(Value::Null) => (false, false, false),
             Some(controls @ Value::Object(_)) => {
-                for key in controls.keys() {
+                for key in controls.as_object().map(|o| o.keys()).into_iter().flatten() {
                     if !PURCHASE_CAPABILITIES.contains(&key.as_str()) {
                         return Err(malformed());
                     }

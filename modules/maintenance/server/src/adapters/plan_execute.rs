@@ -622,15 +622,15 @@ mod tests {
             require_plan_access(&no_read, read).unwrap_err().code,
             "FORBIDDEN"
         );
-        assert!(require_plan_access(&no_read, write).is_ok());
+        assert!(require_plan_access(&no_read, &write).is_ok());
         let mut no_write = access();
         no_write.can_write = false;
         assert_eq!(
-            require_plan_access(&no_write, write).unwrap_err().code,
+            require_plan_access(&no_write, &write).unwrap_err().code,
             "FORBIDDEN"
         );
         assert!(require_plan_access(&access(), read).is_ok());
-        assert!(require_plan_access(&access(), write).is_ok());
+        assert!(require_plan_access(&access(), &write).is_ok());
     }
 
     #[test]
@@ -689,7 +689,9 @@ mod tests {
             "maintenance_preventive_events",
             "maintenance_preventive_occurrences",
         ] {
-            sqlx::query(&format!("CREATE TEMP TABLE {table}(id text)"))
+            sqlx::query(sqlx::AssertSqlSafe(
+                format!("CREATE TEMP TABLE {table}(id text)").as_str(),
+            ))
                 .execute(&mut *tx)
                 .await
                 .unwrap();

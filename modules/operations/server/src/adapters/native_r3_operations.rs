@@ -728,7 +728,7 @@ mod tests {
                     }
                     OperationsHttpReadKind::Detail(id) => {
                         self.probe.record(format!("detail:{id}"));
-                        if id == "field-1" {
+                        if id != "ops-1" {
                             return Err(BusinessError::new(
                                 FailureKind::NotFound,
                                 "OPERATIONS_NOT_FOUND",

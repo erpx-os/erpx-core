@@ -1,5 +1,6 @@
 use erpx_sessions_server::public::session::{
-    ABSOLUTE_LIFETIME_MS, FRESH_AGE_MS, LIFETIME_MS, MAX_ROWS, MemorySessions, RenewPlan,
+    ABSOLUTE_LIFETIME_MS, FRESH_AGE_MS, LIFETIME_MS, MAX_ROWS, MAX_VERSION, MemorySessions,
+    RenewPlan,
     RevokePlan, SessionRepository, SessionRow, UPDATE_AGE_MS, create_session, list_sessions,
     plan_create, renew_session_if_due, renewal_due, renewed_expiry, revoke_other_sessions,
     revoke_session,
@@ -387,4 +388,121 @@ fn renew_plan_carries_next_version() {
         erpx_sessions_server::public::session::plan_renewal(&value, NOW).unwrap();
     assert_eq!(plan.version, 8);
     assert_eq!(plan.updated_at, NOW);
+}
+
+#[tokio::test]
+async fn revoke_invalid_plan_shape_never_mutates() {
+    let store = repo(vec![row("s-1")]);
+    let mut bad = revoke_plan("s-1");
+    bad.version = 1;
+    assert_eq!(
+        store.save_revoke(&bad).await.unwrap_err().code,
+        "SESSION_INVALID"
+    );
+    let mut bad = revoke_plan("s-1");
+    bad.version = MAX_VERSION + 1;
+    assert_eq!(
+        store.save_revoke(&bad).await.unwrap_err().code,
+        "SESSION_INVALID"
+    );
+    let mut bad = revoke_plan("s-1");
+    bad.revoked_at = 0;
+    assert_eq!(
+        store.save_revoke(&bad).await.unwrap_err().code,
+        "SESSION_INVALID"
+    );
+    let bad = revoke_plan("bad id");
+    assert_eq!(
+        store.save_revoke(&bad).await.unwrap_err().code,
+        "SESSION_INVALID"
+    );
+    let mut bad = revoke_plan("s-1");
+    bad.user_id = String::new();
+    assert_eq!(
+        store.save_revoke(&bad).await.unwrap_err().code,
+        "SESSION_INVALID"
+    );
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views.len(), 1);
+    let view = revoke_session(&store, USER, "s-1", 1, NOW).await.unwrap();
+    assert_eq!(view.status, "revoked");
+}
+
+#[tokio::test]
+async fn revoke_at_max_version_plan_overflow_never_mutates() {
+    let mut value = row("s-max");
+    value.version = MAX_VERSION;
+    let store = repo(vec![value]);
+    let mut plan = revoke_plan("s-max");
+    plan.version = MAX_VERSION + 1;
+    assert_eq!(
+        store.save_revoke(&plan).await.unwrap_err().code,
+        "SESSION_INVALID"
+    );
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views.len(), 1);
+}
+
+#[tokio::test]
+async fn renew_invalid_plan_shape_never_mutates() {
+    let store = repo(vec![row("s-1")]);
+    let base = RenewPlan {
+        id: "s-1".to_owned(),
+        expires_at: NOW + 3_600_000,
+        updated_at: NOW,
+        version: 2,
+    };
+    let mut bad = base.clone();
+    bad.version = 1;
+    assert_eq!(
+        store.save_renewal(&bad).await.unwrap_err().code,
+        "SESSION_INVALID"
+    );
+    let mut bad = base.clone();
+    bad.expires_at = 0;
+    assert_eq!(
+        store.save_renewal(&bad).await.unwrap_err().code,
+        "SESSION_INVALID"
+    );
+    let mut bad = base.clone();
+    bad.updated_at = 0;
+    assert_eq!(
+        store.save_renewal(&bad).await.unwrap_err().code,
+        "SESSION_INVALID"
+    );
+    let mut bad = base.clone();
+    bad.id = String::new();
+    assert_eq!(
+        store.save_renewal(&bad).await.unwrap_err().code,
+        "SESSION_INVALID"
+    );
+    let saved = store.save_renewal(&base).await.unwrap();
+    assert_eq!(saved.version, 2);
+    assert_eq!(saved.expires_at, NOW + 3_600_000);
+}
+
+#[tokio::test]
+async fn renew_at_max_version_plan_overflow_never_mutates() {
+    let mut value = row("s-max");
+    value.version = MAX_VERSION;
+    let store = repo(vec![value]);
+    let plan = RenewPlan {
+        id: "s-max".to_owned(),
+        expires_at: NOW + 3_600_000,
+        updated_at: NOW,
+        version: MAX_VERSION + 1,
+    };
+    assert_eq!(
+        store.save_renewal(&plan).await.unwrap_err().code,
+        "SESSION_INVALID"
+    );
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views.len(), 1);
+}
+
+#[tokio::test]
+async fn list_by_user_invalid_actor_rejected() {
+    let store = repo(vec![row("s-1")]);
+    let error = store.list_by_user("").await.unwrap_err();
+    assert_eq!(error.code, "SESSION_ACTOR_INVALID");
 }

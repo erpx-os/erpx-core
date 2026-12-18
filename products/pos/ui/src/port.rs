@@ -19,12 +19,32 @@ pub struct Sale {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shift {
     pub id: String,
+    pub register_id: String,
     pub register_name: String,
     pub business_date: String,
     pub state: String,
     pub opening_minor: i64,
+    pub counted_minor: Option<i64>,
     pub expected_minor: Option<i64>,
     pub variance_minor: Option<i64>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Register {
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CashMovement {
+    pub id: String,
+    pub shift_id: String,
+    pub amount_minor: i64,
+    pub reason: String,
+    pub approved: bool,
+    pub created_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +103,10 @@ pub struct Ticket {
 pub struct ShiftPage {
     pub items: Vec<Shift>,
     pub next_cursor: Option<String>,
+    pub registers: Vec<Register>,
+    pub movements: Vec<CashMovement>,
+    pub can_sell: bool,
+    pub can_approve: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,6 +165,37 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Ticket detail read is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn create_sale<'a>(
+        &'a self,
+        shift: &'a str,
+        guests: i64,
+        service_mode: &'a str,
+        currency: Option<&'a str>,
+        nonce: &'a str,
+    ) -> Fut<'a, String> {
+        let _ = (shift, guests, service_mode, currency, nonce);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Creating a sale is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn add_line<'a>(
+        &'a self,
+        sale: &'a str,
+        version: i64,
+        product: &'a str,
+        quantity_milli: i64,
+        discount_minor: i64,
+        note: &'a str,
+    ) -> Fut<'a, ()> {
+        let _ = (sale, version, product, quantity_milli, discount_minor, note);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Adding a line is not available on this connection.".to_owned(),
             ))
         })
     }
@@ -286,6 +341,57 @@ pub trait PosPort: Send + Sync {
             ))
         })
     }
+    fn open_shift<'a>(&'a self, register: &'a str, opening_minor: i64) -> Fut<'a, String> {
+        let _ = (register, opening_minor);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Opening a cash session is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn close_shift<'a>(&'a self, id: &'a str, version: i64, counted_minor: i64) -> Fut<'a, ()> {
+        let _ = (id, version, counted_minor);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Closing the cash session is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn review_shift<'a>(&'a self, id: &'a str, version: i64, reason: &'a str) -> Fut<'a, ()> {
+        let _ = (id, version, reason);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Shift review is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn create_cash_movement<'a>(
+        &'a self,
+        shift: &'a str,
+        version: i64,
+        amount_minor: i64,
+        reason: &'a str,
+    ) -> Fut<'a, String> {
+        let _ = (shift, version, amount_minor, reason);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Cash movements are not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn approve_cash_movement<'a>(
+        &'a self,
+        shift: &'a str,
+        version: i64,
+        movement: &'a str,
+    ) -> Fut<'a, ()> {
+        let _ = (shift, version, movement);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Cash approval is not available on this connection.".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 9] = [
@@ -428,6 +534,40 @@ impl<T: Transport> HttpPosPort<T> {
         let reply = self
             .transport
             .post(&self.cmd_url(operation), &headers, &body.to_string())
+            .map_err(PosError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
+    fn cash_url(&self) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/pos/cash/create",
+            self.base,
+            escape(&self.slug)
+        )
+    }
+
+    fn post_cash(
+        &self,
+        body: &Value,
+        key: &str,
+    ) -> Result<TransportResponse, PosError> {
+        if self.slug.is_empty() {
+            return Err(PosError::Invalid("holding slug is required".into()));
+        }
+        if !valid_command_key(key) {
+            return Err(PosError::Invalid(
+                "Use a valid Idempotency-Key for this action.".into(),
+            ));
+        }
+        let mut headers = self.send_headers();
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        let reply = self
+            .transport
+            .post(&self.cash_url(), &headers, &body.to_string())
             .map_err(PosError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -638,15 +778,84 @@ fn shift_of(row: &Value) -> Option<Shift> {
     let id = row.get("id")?.as_str()?.to_owned();
     Some(Shift {
         id,
+        register_id: text_of(row, &["register_id", "registerId"]),
         register_name: text_of(row, &["register_name", "registerName"]),
         business_date: text_of(row, &["business_date", "businessDate"]),
         state: text_of(row, &["state", "status"]),
         opening_minor: minor_of(row, &["opening_minor", "openingMinor"]),
+        counted_minor: opt_minor_of(row, "counted_minor")
+            .or_else(|| opt_minor_of(row, "countedMinor")),
         expected_minor: opt_minor_of(row, "expected_minor")
             .or_else(|| opt_minor_of(row, "expectedMinor")),
         variance_minor: opt_minor_of(row, "variance_minor")
             .or_else(|| opt_minor_of(row, "varianceMinor")),
+        version: minor_of(row, &["version"]),
     })
+}
+
+fn register_of(row: &Value) -> Option<Register> {
+    let id = row.get("id")?.as_str()?.to_owned();
+    if id.is_empty() {
+        return None;
+    }
+    let name = text_of(row, &["name"]);
+    Some(Register {
+        id: id.clone(),
+        name: if name.is_empty() { id } else { name },
+        active: row
+            .get("active")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+fn movement_of(row: &Value) -> Option<CashMovement> {
+    let id = row.get("id")?.as_str()?.to_owned();
+    let shift_id = text_of(row, &["shift_id", "shiftId"]);
+    if id.is_empty() || shift_id.is_empty() {
+        return None;
+    }
+    Some(CashMovement {
+        id,
+        shift_id,
+        amount_minor: minor_of(row, &["amount_minor", "amountMinor"]),
+        reason: text_of(row, &["reason"]),
+        approved: !text_of(row, &["approved_by", "approvedBy"]).trim().is_empty(),
+        created_at: minor_of(row, &["created_at", "createdAt"]),
+    })
+}
+
+fn registers_of(data: &Value) -> Result<Vec<Register>, PosError> {
+    match data.get("registers") {
+        None => Ok(Vec::new()),
+        Some(_) => {
+            let mut out = Vec::new();
+            for row in rows_of(data.get("registers"), "registers")? {
+                out.push(
+                    register_of(row)
+                        .ok_or_else(|| PosError::Unavailable("malformed register".to_owned()))?,
+                );
+            }
+            Ok(out)
+        }
+    }
+}
+
+fn movements_of(data: &Value) -> Result<Vec<CashMovement>, PosError> {
+    match data.get("cashMovements") {
+        None => Ok(Vec::new()),
+        Some(_) => {
+            let mut out = Vec::new();
+            for row in rows_of(data.get("cashMovements"), "cashMovements")? {
+                out.push(
+                    movement_of(row).ok_or_else(|| {
+                        PosError::Unavailable("malformed cash movement".to_owned())
+                    })?,
+                );
+            }
+            Ok(out)
+        }
+    }
 }
 
 fn data_of(body: &str) -> Result<Value, PosError> {
@@ -665,6 +874,26 @@ fn sale_receipt(body: &str, sale: &str, version: i64) -> Result<(), PosError> {
         return Ok(());
     }
     Err(PosError::Unavailable("sale receipt mismatch".to_owned()))
+}
+
+fn create_receipt(body: &str) -> Result<String, PosError> {
+    let data = data_of(body)?;
+    let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    if id.is_empty() {
+        return Err(PosError::Unavailable(
+            "sale creation receipt mismatch".to_owned(),
+        ));
+    }
+    Ok(id.to_owned())
+}
+
+fn open_receipt(body: &str) -> Result<String, PosError> {
+    let data = data_of(body)?;
+    let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    if id.is_empty() {
+        return Err(PosError::Unavailable("cash session receipt mismatch".to_owned()));
+    }
+    Ok(id.to_owned())
 }
 
 fn complete_receipt(body: &str, sale: &str, version: i64) -> Result<(), PosError> {
@@ -851,6 +1080,10 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             Ok(ShiftPage {
                 items,
                 next_cursor: None,
+                registers: registers_of(&data)?,
+                movements: movements_of(&data)?,
+                can_sell: perm_of(&data, "pos.sell"),
+                can_approve: perm_of(&data, "pos.approve"),
             })
         })
     }
@@ -932,6 +1165,103 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 refunds,
                 refunds_known,
             }))
+        })
+    }
+
+    fn create_sale<'a>(
+        &'a self,
+        shift: &'a str,
+        guests: i64,
+        service_mode: &'a str,
+        currency: Option<&'a str>,
+        nonce: &'a str,
+    ) -> Fut<'a, String> {
+        Box::pin(async move {
+            if shift.is_empty() || shift.chars().count() > 200 {
+                return Err(PosError::Invalid("shift id is required".into()));
+            }
+            if !(1..=100).contains(&guests) {
+                return Err(PosError::Invalid(
+                    "Choose between 1 and 100 guests.".into(),
+                ));
+            }
+            if !matches!(service_mode, "retail" | "dine_in" | "takeaway") {
+                return Err(PosError::Invalid(
+                    "Mode does not match the sales point.".into(),
+                ));
+            }
+            let currency_ok = match currency {
+                None => true,
+                Some(code) => {
+                    code.chars().count() == 3
+                        && code.bytes().all(|byte| byte.is_ascii_uppercase())
+                }
+            };
+            if !currency_ok {
+                return Err(PosError::Invalid("Review the POS currency.".into()));
+            }
+            if nonce.is_empty() || nonce.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
+                return Err(PosError::Invalid("Review the sale reference.".into()));
+            }
+            let mut body = serde_json::json!({
+                "shiftId": shift,
+                "guests": guests,
+                "serviceMode": service_mode
+            });
+            if let Some(code) = currency {
+                body["currency"] = Value::String(code.to_owned());
+            }
+            let reply = self.post_cmd("sale.create", &body, nonce)?;
+            create_receipt(&reply.body)
+        })
+    }
+
+    fn add_line<'a>(
+        &'a self,
+        sale: &'a str,
+        version: i64,
+        product: &'a str,
+        quantity_milli: i64,
+        discount_minor: i64,
+        note: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if sale.is_empty() {
+                return Err(PosError::Invalid("sale id is required".into()));
+            }
+            if product.is_empty() || product.chars().count() > 200 {
+                return Err(PosError::Invalid("product id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("ticket version is required".into()));
+            }
+            if !(1..=999_999_999).contains(&quantity_milli) {
+                return Err(PosError::Invalid("Review the line quantity.".into()));
+            }
+            if !(0..=99_999_999_999).contains(&discount_minor) {
+                return Err(PosError::Invalid("Review the line discount.".into()));
+            }
+            if note.chars().count() > 500 {
+                return Err(PosError::Invalid("Review the line note.".into()));
+            }
+            let body = serde_json::json!({
+                "id": sale,
+                "expectedVersion": version,
+                "productId": product,
+                "quantityMilli": quantity_milli,
+                "discountMinor": discount_minor,
+                "note": note
+            });
+            let version_text = version.to_string();
+            let quantity_text = quantity_milli.to_string();
+            let discount_text = discount_minor.to_string();
+            let key = command_key(
+                "pos.sale.add",
+                &[sale, &version_text, product, &quantity_text, &discount_text, note],
+            );
+            let reply = self.post_cmd("sale.add", &body, &key)?;
+            sale_receipt(&reply.body, sale, version)?;
+            Ok(())
         })
     }
 
@@ -1285,6 +1615,146 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let key = command_key("pos.kitchen.cancel", &[id, &version_text, reason]);
             let reply = self.post_cmd("kitchen.cancel", &body, &key)?;
             kitchen_receipt(&reply.body, id, version, "cancelled")?;
+            Ok(())
+        })
+    }
+
+    fn open_shift<'a>(&'a self, register: &'a str, opening_minor: i64) -> Fut<'a, String> {
+        Box::pin(async move {
+            if register.is_empty() {
+                return Err(PosError::Invalid("register id is required".into()));
+            }
+            if !(0..=99_999_999_999).contains(&opening_minor) {
+                return Err(PosError::Invalid("Review the opening cash.".into()));
+            }
+            let body = serde_json::json!({
+                "registerId": register,
+                "openingMinor": opening_minor
+            });
+            let opening_text = opening_minor.to_string();
+            let key = command_key("pos.shift.open", &[register, &opening_text]);
+            let reply = self.post_cmd("shift.open", &body, &key)?;
+            open_receipt(&reply.body)
+        })
+    }
+
+    fn close_shift<'a>(&'a self, id: &'a str, version: i64, counted_minor: i64) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(PosError::Invalid("shift id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("shift version is required".into()));
+            }
+            if !(0..=99_999_999_999).contains(&counted_minor) {
+                return Err(PosError::Invalid("Review the counted cash.".into()));
+            }
+            let body = serde_json::json!({
+                "id": id,
+                "expectedVersion": version,
+                "countedMinor": counted_minor
+            });
+            let version_text = version.to_string();
+            let counted_text = counted_minor.to_string();
+            let key = command_key("pos.shift.close", &[id, &version_text, &counted_text]);
+            let reply = self.post_cmd("shift.close", &body, &key)?;
+            sale_receipt(&reply.body, id, version)?;
+            Ok(())
+        })
+    }
+
+    fn review_shift<'a>(&'a self, id: &'a str, version: i64, reason: &'a str) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(PosError::Invalid("shift id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("shift version is required".into()));
+            }
+            let reason = reason.trim();
+            if !(3..=1000).contains(&reason.chars().count()) {
+                return Err(PosError::Invalid(
+                    "Enter a reason between 3 and 1000 characters.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "id": id,
+                "expectedVersion": version,
+                "reason": reason
+            });
+            let version_text = version.to_string();
+            let key = command_key("pos.shift.review", &[id, &version_text, reason]);
+            let reply = self.post_cmd("shift.review", &body, &key)?;
+            sale_receipt(&reply.body, id, version)?;
+            Ok(())
+        })
+    }
+
+    fn create_cash_movement<'a>(
+        &'a self,
+        shift: &'a str,
+        version: i64,
+        amount_minor: i64,
+        reason: &'a str,
+    ) -> Fut<'a, String> {
+        Box::pin(async move {
+            if shift.is_empty() {
+                return Err(PosError::Invalid("shift id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("shift version is required".into()));
+            }
+            if amount_minor == 0 || !(-99_999_999_999..=99_999_999_999).contains(&amount_minor) {
+                return Err(PosError::Invalid("Review the cash amount.".into()));
+            }
+            let reason = reason.trim();
+            if !(3..=1000).contains(&reason.chars().count()) {
+                return Err(PosError::Invalid(
+                    "Enter a reason between 3 and 1000 characters.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "id": shift,
+                "expectedVersion": version,
+                "amountMinor": amount_minor,
+                "reason": reason
+            });
+            let version_text = version.to_string();
+            let amount_text = amount_minor.to_string();
+            let key = command_key(
+                "pos.cash.create",
+                &[shift, &version_text, &amount_text, reason],
+            );
+            let reply = self.post_cash(&body, &key)?;
+            open_receipt(&reply.body)
+        })
+    }
+
+    fn approve_cash_movement<'a>(
+        &'a self,
+        shift: &'a str,
+        version: i64,
+        movement: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if shift.is_empty() {
+                return Err(PosError::Invalid("shift id is required".into()));
+            }
+            if movement.is_empty() {
+                return Err(PosError::Invalid("cash movement id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("shift version is required".into()));
+            }
+            let body = serde_json::json!({
+                "id": shift,
+                "expectedVersion": version,
+                "movementId": movement
+            });
+            let version_text = version.to_string();
+            let key = command_key("pos.cash.approve", &[shift, &version_text, movement]);
+            let reply = self.post_cmd("cash.approve", &body, &key)?;
+            sale_receipt(&reply.body, shift, version)?;
             Ok(())
         })
     }

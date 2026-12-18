@@ -18,12 +18,6 @@ impl MemorySessions {
         }
     }
 
-    pub fn insert(&self, row: SessionRow) {
-        if let Ok(mut rows) = self.rows.lock() {
-            rows.push(row);
-        }
-    }
-
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Vec<SessionRow>>, BusinessError> {
         self.rows.lock().map_err(|_| source_invalid())
     }
@@ -44,10 +38,11 @@ impl SessionRepository for MemorySessions {
 
     fn list_by_user<'a>(&'a self, user_id: &'a str) -> SessionFuture<'a, Vec<SessionRow>> {
         Box::pin(async move {
+            let actor = validate_actor(user_id)?;
             let rows = self.lock()?;
             Ok(rows
                 .iter()
-                .filter(|row| row.user_id == user_id)
+                .filter(|row| row.user_id == actor)
                 .cloned()
                 .collect())
         })
@@ -62,6 +57,13 @@ impl SessionRepository for MemorySessions {
 
     fn save_revoke<'a>(&'a self, plan: &'a RevokePlan) -> SessionFuture<'a, SessionRow> {
         Box::pin(async move {
+            if !valid_id(&plan.id)
+                || validate_actor(&plan.user_id).is_err()
+                || !(2..=MAX_VERSION).contains(&plan.version)
+                || plan.revoked_at < 1
+            {
+                return Err(session_invalid());
+            }
             let mut rows = self.lock()?;
             let row = rows
                 .iter_mut()
@@ -126,6 +128,13 @@ impl SessionRepository for MemorySessions {
 
     fn save_renewal<'a>(&'a self, plan: &'a RenewPlan) -> SessionFuture<'a, SessionRow> {
         Box::pin(async move {
+            if !valid_id(&plan.id)
+                || !(2..=MAX_VERSION).contains(&plan.version)
+                || plan.expires_at < 1
+                || plan.updated_at < 1
+            {
+                return Err(session_invalid());
+            }
             let mut rows = self.lock()?;
             let row = rows
                 .iter_mut()

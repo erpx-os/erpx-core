@@ -15,8 +15,8 @@ pub use crate::adapters::portal_binding_http::{
     portal_binding_router,
 };
 pub use crate::adapters::portal_binding_backend::{
-    PgPortalBindingSources, PortalBindingActor, PortalBindingActorPort, PortalBindingHttpBackend,
-    PortalBindingSourceBox, PortalBindingSourceFactory,
+    PgPortalBindingActors, PgPortalBindingSources, PortalBindingActor, PortalBindingActorPort,
+    PortalBindingHttpBackend, PortalBindingSourceBox, PortalBindingSourceFactory,
 };
 pub use crate::adapters::portal_binding_postgres::PgPortalBinding;
 pub use crate::application::portal_binding::{

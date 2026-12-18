@@ -6,8 +6,8 @@
 //! the workflow `command_receipts` ledger like the release writes. Files
 //! attachment preparation behind the bind runs through the wired
 //! [`SystemEvidenceFilesPrepare`] port on this connection; the default
-//! port fails closed, never falling back to TypeScript or advancing the
-//! owner version without a prepared binding.
+//! port prepares through the Files owner and never advances the owner
+//! version without a prepared binding.
 
 use crate::adapters::native_system_evidence::application::{
     EvidencePrepare, SystemEvidenceFuture, SystemEvidencePorts, authorize_company_with_mfa,
@@ -18,7 +18,7 @@ use crate::adapters::native_system_evidence::domain::{
     idempotency_conflict,
 };
 use crate::adapters::native_system_evidence::files::{
-    FilesPrepareRequest, SystemEvidenceFilesPrepare, UnavailableFilesPrepare,
+    FilesPrepareRequest, PgSystemEvidenceFilesPrepare, SystemEvidenceFilesPrepare,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -46,9 +46,8 @@ pub struct PgSystemEvidenceBind<'c> {
 }
 
 impl<'c> PgSystemEvidenceBind<'c> {
-    /// Fail-closed files port: the bind refuses at prepare.
     pub fn new(connection: &'c mut PgConnection) -> Self {
-        Self::with_prepare(connection, Arc::new(UnavailableFilesPrepare))
+        Self::with_prepare(connection, Arc::new(PgSystemEvidenceFilesPrepare))
     }
 
     pub fn with_prepare(
@@ -147,9 +146,10 @@ impl SystemEvidencePorts for PgSystemEvidenceBind<'_> {
             input,
             version,
             key,
+            now,
             ..
         } = request;
-        let request = FilesPrepareRequest::new(actor, target, id, input, version, key);
+        let request = FilesPrepareRequest::new(actor, target, id, input, version, key, now);
         let port = self.prepare_port.clone();
         Box::pin(async move { port.prepare(&mut *self.connection, &request).await })
     }
@@ -220,7 +220,6 @@ impl SystemEvidencePorts for PgSystemEvidenceBind<'_> {
 }
 
 /// Run one bind on the owner's pool inside a single unit of work.
-/// The default files port fails closed at prepare.
 pub async fn bind_system_evidence_on_pool(
     pool: DatabasePool,
     actor: SystemEvidenceActor,
@@ -238,7 +237,7 @@ pub async fn bind_system_evidence_on_pool(
         raw,
         key,
         now,
-        prepare_port: Arc::new(UnavailableFilesPrepare),
+        prepare_port: Arc::new(PgSystemEvidenceFilesPrepare),
     })
     .await
 }

@@ -61,6 +61,7 @@ pub enum MenuPublishGateReason {
     PublishDenied,
     UnknownImpact,
     AwaitingDecision,
+    #[serde(rename = "missing-publish-permission", alias = "missing-permission")]
     MissingPermission,
     MissingActor,
     ApprovedToPublish,
@@ -125,15 +126,14 @@ pub fn gate_menu_publish(
             MenuPublishOutcome::Denied,
             MenuPublishGateReason::PublishDenied,
         )
-    } else if assessment.impact.level == MenuImpactLevel::Unknown {
-        (
-            MenuPublishOutcome::RequiresReview,
-            MenuPublishGateReason::UnknownImpact,
-        )
     } else if decision.decision != MenuHumanDecision::PublishApproved {
         (
             MenuPublishOutcome::RequiresReview,
-            MenuPublishGateReason::AwaitingDecision,
+            if assessment.impact.level == MenuImpactLevel::Unknown {
+                MenuPublishGateReason::UnknownImpact
+            } else {
+                MenuPublishGateReason::AwaitingDecision
+            },
         )
     } else if !has_publish_permission {
         (
@@ -684,6 +684,18 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
         ),
     };
     let gate = gate_menu_publish(&assessment, &record, input.has_publish_permission);
+    let gate = if gate.outcome == MenuPublishOutcome::Allowed
+        && assessment.impact.level == MenuImpactLevel::Unknown
+        && stored_gate.is_none()
+    {
+        MenuPublishGate {
+            outcome: MenuPublishOutcome::RequiresReview,
+            reason: MenuPublishGateReason::UnknownImpact,
+            ..gate
+        }
+    } else {
+        gate
+    };
     match gate.outcome {
         MenuPublishOutcome::Denied => {
             if gate.reason == MenuPublishGateReason::PublishDenied
@@ -1094,12 +1106,25 @@ mod tests {
     }
 
     #[test]
-    fn gate_unknown_never_allowed() {
+    fn gate_unknown_allowed_only_when_approved() {
+        let gate = gated(
+            MenuImpactLevel::Unknown,
+            MenuHumanDecision::PublishApproved,
+            true,
+        );
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(gate.reason, MenuPublishGateReason::ApprovedToPublish);
+        let gate = gated(
+            MenuImpactLevel::Unknown,
+            MenuHumanDecision::PublishApproved,
+            false,
+        );
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::MissingPermission);
         for permission in [false, true] {
             for decision in [
                 MenuHumanDecision::Pending,
                 MenuHumanDecision::SentForReview,
-                MenuHumanDecision::PublishApproved,
             ] {
                 let gate = gated(MenuImpactLevel::Unknown, decision, permission);
                 assert_eq!(
@@ -1257,7 +1282,11 @@ mod tests {
 
     #[test]
     fn gate_requires_recorded_actor_to_allow() {
-        for level in [MenuImpactLevel::Low, MenuImpactLevel::Medium] {
+        for level in [
+            MenuImpactLevel::Low,
+            MenuImpactLevel::Medium,
+            MenuImpactLevel::Unknown,
+        ] {
             for actor in [None, Some(String::new()), Some(" ".to_owned())] {
                 let found = assessment(level);
                 let record = found
@@ -1381,7 +1410,11 @@ mod tests {
         );
         assert_eq!(
             gate_menu_publish(&found, &record, true).outcome,
-            MenuPublishOutcome::RequiresReview
+            MenuPublishOutcome::Allowed
+        );
+        assert_eq!(
+            gate_menu_publish(&found, &record, false).outcome,
+            MenuPublishOutcome::Denied
         );
     }
 
@@ -1509,6 +1542,7 @@ mod tests {
         ) -> Result<(), BusinessError> {
             self.published = Some(value.clone());
             self.published_gate = Some(gate.clone());
+            self.pending = None;
             Ok(())
         }
 
@@ -1732,13 +1766,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_universal_field_narrowed_by_audience_requires_review() {
+    async fn publish_universal_field_narrowed_by_audience_lands_pending_then_approved_completes() {
         let published = definition(MenuDefinitionState::Published, 1);
         let mut draft = definition(MenuDefinitionState::Draft, 2);
         draft.fields[0].audience = vec!["managers".to_owned()];
         let raw = classify_menu_impact(&published, &draft);
-        assert_eq!(raw.impact.level, MenuImpactLevel::Medium);
+        assert_eq!(raw.impact.level, MenuImpactLevel::Unknown);
         assert!(raw
+            .impact
+            .contains(crate::domain::menu_impact::MenuImpactReason::AudienceNarrowed));
+        assert!(!raw
             .impact
             .contains(crate::domain::menu_impact::MenuImpactReason::AudienceWidened));
         let mut fake = store();
@@ -1757,7 +1794,7 @@ mod tests {
         assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
         assert_eq!(gate.reason, MenuPublishGateReason::UnknownImpact);
         assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Unknown);
-        assert!(gate
+        assert!(!gate
             .assessment
             .impact
             .contains(crate::domain::menu_impact::MenuImpactReason::AudienceWidened));
@@ -1785,15 +1822,56 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(again.outcome, MenuPublishOutcome::RequiresReview);
-        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert_eq!(again.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(again.reason, MenuPublishGateReason::ApprovedToPublish);
+        assert_eq!(again.assessment.impact.level, MenuImpactLevel::Unknown);
+        assert_eq!(again.assessment.content_hash, draft.content_hash());
+        let completed = reread_published(&mut fake).await;
+        assert_eq!(completed.version, 2);
+        assert_eq!(completed.state, MenuDefinitionState::Published);
+        assert_eq!(completed.fields[0].audience, vec!["managers".to_owned()]);
+        assert!(reread_pending(&mut fake).await.is_none());
+        let record = fake.published_gate.clone().unwrap();
+        assert_eq!(record.assessment.impact.level, MenuImpactLevel::Unknown);
+        assert_eq!(record.assessment.content_hash, draft.content_hash());
+        assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
     }
 
     #[tokio::test]
-    async fn publish_requires_review_unknown_never_allows() {
+    async fn publish_unknown_blocked_until_approved_then_publishes_exact_draft() {
         let mut fake = store();
         let mut draft = definition(MenuDefinitionState::Draft, 2);
         draft.fields[0].required = false;
+        for decision in [
+            MenuHumanDecision::Pending,
+            MenuHumanDecision::SentForReview,
+        ] {
+            let gate = publish_menu_definition(
+                &mut fake,
+                &publish_input(
+                    &draft,
+                    decision,
+                    Some("editor-1".to_owned()),
+                    true,
+                    1,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+            assert_eq!(gate.reason, MenuPublishGateReason::UnknownImpact);
+            assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Unknown);
+            assert_eq!(gate.decision, decision);
+            let saved = reread_published(&mut fake).await;
+            assert_eq!(saved.version, 1);
+            assert!(saved.fields[0].required);
+            let (pending, record) = reread_pending(&mut fake).await.unwrap();
+            assert_eq!(pending, draft);
+            assert_eq!(record.decision, decision);
+            assert_eq!(record.assessment.impact.level, MenuImpactLevel::Unknown);
+            assert_eq!(record.assessment.content_hash, draft.content_hash());
+            assert!(fake.published_gate.is_none());
+        }
         let gate = publish_menu_definition(
             &mut fake,
             &publish_input(
@@ -1806,16 +1884,94 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
-        assert_eq!(gate.reason, MenuPublishGateReason::UnknownImpact);
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(gate.reason, MenuPublishGateReason::ApprovedToPublish);
+        assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Unknown);
+        assert_eq!(gate.assessment.content_hash, draft.content_hash());
+        assert_eq!(gate.decision, MenuHumanDecision::PublishApproved);
+        assert_eq!(gate.actor_id.as_deref(), Some("editor-1"));
+        assert_eq!(gate.version_in_use, 1);
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 2);
+        assert_eq!(saved.state, MenuDefinitionState::Published);
+        assert!(!saved.fields[0].required);
+        assert_eq!(saved.fields, draft.fields);
+        assert!(reread_pending(&mut fake).await.is_none());
+        let record = fake.published_gate.clone().unwrap();
+        assert_eq!(record.assessment.impact.level, MenuImpactLevel::Unknown);
+        assert_eq!(record.assessment.content_hash, draft.content_hash());
+        assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
+        assert_eq!(record.actor_id.as_deref(), Some("editor-1"));
+    }
+
+    #[tokio::test]
+    async fn publish_unknown_approved_without_permission_persists_nothing() {
+        let mut fake = store();
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields[0].required = false;
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                false,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::MissingPermission);
         assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Unknown);
         let saved = reread_published(&mut fake).await;
         assert_eq!(saved.version, 1);
         assert!(saved.fields[0].required);
-        let (pending, record) = reread_pending(&mut fake).await.unwrap();
-        assert_eq!(pending.version, 2);
-        assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
-        assert_eq!(record.assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(reread_pending(&mut fake).await.is_none());
+        assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_with_pending_unknown_tampered_content_hash_fails_closed() {
+        let mut fake = store();
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields[0].required = false;
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::Pending,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+        assert_eq!(gate.reason, MenuPublishGateReason::UnknownImpact);
+        if let Some((_, stored_gate)) = &mut fake.pending {
+            stored_gate.assessment.content_hash = "0".repeat(64);
+        }
+        let tampered = reread_pending(&mut fake).await.unwrap();
+        let error = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "MENU_PUBLISH_CONTENT_HASH_MISMATCH");
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 1);
+        assert!(saved.fields[0].required);
+        assert_eq!(reread_pending(&mut fake).await.unwrap(), tampered);
         assert!(fake.published_gate.is_none());
     }
 

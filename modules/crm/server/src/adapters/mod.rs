@@ -21,6 +21,7 @@ pub mod crm_route_command_http;
 pub mod crm_route_http;
 pub mod crm_work;
 pub mod crm_work_http;
+pub mod guest_history_backend;
 pub mod guest_history_http;
 pub mod guest_history_postgres;
 pub mod identities_backend;

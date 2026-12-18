@@ -69,7 +69,7 @@ fn push_unique(list: &mut Vec<String>, values: Vec<String>) {
 /// first assignment's id in the retained `ORDER BY user_id, role`
 /// read order; people-core consumes only `users`, `assignments`
 /// and `roles` from the result.
-fn actor_from_facts(
+pub(crate) fn actor_from_facts(
     company: &str,
     user: &str,
     assignments: &[Value],

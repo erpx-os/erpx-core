@@ -9,4 +9,6 @@ pub use port::{
     ReportOrder, Scenario, ScenarioCommand, ScenarioPage, Spec, SpecCommand, SpecLine, SpecOp,
     SpecPage,
 };
-pub use screens::{ManufacturingHome, OrderRecord, ScenarioList, ScenarioRecord, SpecList, SpecRecord};
+pub use screens::{
+    ManufacturingHome, OrderPanel, OrderRecord, ScenarioList, ScenarioRecord, SpecList, SpecRecord,
+};

@@ -1,5 +1,3 @@
-[workspace]
-
 [package]
 name = "erpx-sessions-server"
 version = "0.1.0"

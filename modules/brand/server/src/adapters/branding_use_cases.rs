@@ -426,7 +426,33 @@ pub async fn attach_brand_media<P: BrandingPorts>(
     {
         return Err(conflict("BRANCH_NOT_FOUND", "The document Branch is unavailable.").into());
     }
-    let attachment = match input.attachment_id.as_deref() {
+    let target_type = match input.variant {
+        Some(_) => expected_owner(input.scope_kind),
+        None => "company_storefront_brand",
+    };
+    let target_id: &str = if input.variant.is_some() {
+        input.scope_id.as_str()
+    } else {
+        actor.company_id()
+    };
+    let publication = match input.publication_id.as_deref() {
+        Some(id) => ports.publication(id).await?,
+        None => None,
+    };
+    if input.attachment_id.is_none() {
+        validate_publication(
+            publication.as_ref(),
+            None,
+            target_type,
+            target_id,
+            actor.company_id(),
+        )?;
+    }
+    let attachment_id = input
+        .attachment_id
+        .clone()
+        .or_else(|| publication.as_ref().and_then(|row| row.source_attachment_id.clone()));
+    let attachment = match attachment_id.as_deref() {
         Some(id) => ports.attachment(id).await?,
         None => None,
     };
@@ -438,20 +464,7 @@ pub async fn attach_brand_media<P: BrandingPorts>(
         input.variant,
         attachment.as_ref(),
     )?;
-    let publication = match input.publication_id.as_deref() {
-        Some(id) => ports.publication(id).await?,
-        None => None,
-    };
-    let target_type = match input.variant {
-        Some(_) => expected_owner(input.scope_kind),
-        None => "company_storefront_brand",
-    };
-    let target_id: &str = if input.variant.is_some() {
-        input.scope_id.as_str()
-    } else {
-        actor.company_id()
-    };
-    if input.publication_id.is_some() {
+    if input.attachment_id.is_some() && input.publication_id.is_some() {
         validate_publication(
             publication.as_ref(),
             input.attachment_id.as_deref(),
@@ -518,7 +531,7 @@ pub async fn attach_brand_media<P: BrandingPorts>(
         "scopeKind": input.scope_kind.as_str(),
         "scopeId": input.scope_id.clone(),
         "variant": input.variant.map(BrandVariant::as_str),
-        "attachmentId": input.attachment_id.clone(),
+        "attachmentId": attachment_id,
         "publicationId": input.publication_id.clone(),
         "previousAttachmentId": previous_attachment_id.clone(),
         "previousPublicationId": previous_publication_id.clone(),
@@ -1264,6 +1277,9 @@ mod tests {
             published: None,
             holding_name: Some("Acme Holding".into()),
             removed: Vec::new(),
+            attachment: None,
+            publication: None,
+            media: Vec::new(),
         };
         let workspace = read_branding_workspace(&mut ports).await.unwrap();
         assert_eq!(workspace.branches.len(), 1);
@@ -1370,6 +1386,9 @@ mod tests {
         published: Option<Value>,
         holding_name: Option<String>,
         removed: Vec<Option<String>>,
+        attachment: Option<BrandingAttachment>,
+        publication: Option<BrandingPublication>,
+        media: Vec<Value>,
     }
 
     impl BrandingPorts for FakeBranding {
@@ -1427,24 +1446,37 @@ mod tests {
         }
         async fn attachment(
             &mut self,
-            _id: &str,
+            id: &str,
         ) -> Result<Option<BrandingAttachment>, BusinessError> {
-            Ok(None)
+            Ok(self
+                .attachment
+                .as_ref()
+                .filter(|row| row.id == id)
+                .cloned())
         }
         async fn publication(
             &mut self,
-            _id: &str,
+            id: &str,
         ) -> Result<Option<BrandingPublication>, BusinessError> {
-            Ok(None)
+            Ok(self
+                .publication
+                .as_ref()
+                .filter(|row| row.id == id)
+                .cloned())
         }
         async fn commit(
             &mut self,
             mutation: &BrandingMutation,
-            _result: &Value,
+            result: &Value,
         ) -> Result<(), BusinessError> {
-            if let BrandingMutationAction::Profile(profile) = &mutation.action {
-                self.removed
-                    .push(profile.previous_attachment_id.clone());
+            match &mutation.action {
+                BrandingMutationAction::Profile(profile) => {
+                    self.removed.push(profile.previous_attachment_id.clone());
+                }
+                BrandingMutationAction::Media(_) => {
+                    self.media.push(result.clone());
+                }
+                _ => {}
             }
             Ok(())
         }
@@ -1467,6 +1499,9 @@ mod tests {
             published: Some(json!({"revision": 5})),
             holding_name: Some("Acme Holding".into()),
             removed: Vec::new(),
+            attachment: None,
+            publication: None,
+            media: Vec::new(),
         };
         let workspace = read_branding_workspace(&mut ports).await.unwrap();
         assert_eq!(workspace.company_id, "company");
@@ -1486,5 +1521,123 @@ mod tests {
             read_branding_workspace(&mut ports).await.unwrap_err().code,
             "TEST_FORBIDDEN"
         );
+    }
+
+    fn media_attachment() -> BrandingAttachment {
+        BrandingAttachment {
+            id: "att-1".into(),
+            company_id: Some("company".into()),
+            owner_type: "branch_brand".into(),
+            owner_id: "br-1".into(),
+            purpose: "primary".into(),
+            revoked_at: None,
+            object_key: "key-1".into(),
+        }
+    }
+
+    fn media_publication() -> BrandingPublication {
+        BrandingPublication {
+            id: "pub-1".into(),
+            company_id: "company".into(),
+            target_type: "branch_brand".into(),
+            target_id: "br-1".into(),
+            state: "approved".into(),
+            source_attachment_id: Some("att-1".into()),
+        }
+    }
+
+    fn media_ports(
+        attachment: Option<BrandingAttachment>,
+        publication: Option<BrandingPublication>,
+    ) -> FakeBranding {
+        FakeBranding {
+            actor: actor_with_branch(Some("br-1")),
+            fail_authorize: false,
+            all_profiles: Vec::new(),
+            branches: vec![BrandingBranch {
+                id: "br-1".into(),
+                display_name: "North".into(),
+            }],
+            storefront: None,
+            published: None,
+            holding_name: None,
+            removed: Vec::new(),
+            attachment,
+            publication,
+            media: Vec::new(),
+        }
+    }
+
+    fn publication_only() -> Value {
+        json!({"scopeKind": "branch", "scopeId": "br-1", "variant": "primary", "publicationId": "pub-1"})
+    }
+
+    #[tokio::test]
+    async fn publication_only_bind_derives_attachment_and_commits() {
+        let mut ports = media_ports(Some(media_attachment()), Some(media_publication()));
+        let result = attach_brand_media(&mut ports, &publication_only(), "key-1")
+            .await
+            .unwrap();
+        assert_eq!(result["attachmentId"], "att-1");
+        assert_eq!(result["publicationId"], "pub-1");
+        assert_eq!(ports.media.len(), 1);
+        assert_eq!(ports.media[0]["attachmentId"], "att-1");
+    }
+
+    #[tokio::test]
+    async fn publication_only_bind_rejects_foreign_company_publication() {
+        let mut publication = media_publication();
+        publication.company_id = "company-2".into();
+        let mut ports = media_ports(Some(media_attachment()), Some(publication));
+        let error = attach_brand_media(&mut ports, &publication_only(), "key-1")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "BRAND_MEDIA_NOT_APPROVED");
+        assert!(ports.media.is_empty());
+    }
+
+    #[tokio::test]
+    async fn publication_only_bind_rejects_revoked_derived_attachment() {
+        let mut attachment = media_attachment();
+        attachment.revoked_at = Some(7);
+        let mut ports = media_ports(Some(attachment), Some(media_publication()));
+        let error = attach_brand_media(&mut ports, &publication_only(), "key-1")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "BRAND_MEDIA_NOT_AVAILABLE");
+        assert!(ports.media.is_empty());
+    }
+
+    #[tokio::test]
+    async fn publication_only_bind_without_source_attachment_fails_closed() {
+        let mut publication = media_publication();
+        publication.source_attachment_id = None;
+        let mut ports = media_ports(Some(media_attachment()), Some(publication));
+        let error = attach_brand_media(&mut ports, &publication_only(), "key-1")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "BRAND_MEDIA_NOT_FOUND");
+        assert!(ports.media.is_empty());
+    }
+
+    #[tokio::test]
+    async fn publication_only_bind_missing_publication_fails_closed() {
+        let mut ports = media_ports(Some(media_attachment()), None);
+        let error = attach_brand_media(&mut ports, &publication_only(), "key-1")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "BRAND_MEDIA_NOT_APPROVED");
+        assert!(ports.media.is_empty());
+    }
+
+    #[tokio::test]
+    async fn attach_with_attachment_keeps_attachment_first_validation() {
+        let mut ports = media_ports(Some(media_attachment()), Some(media_publication()));
+        let raw = json!({"scopeKind": "branch", "scopeId": "br-1", "variant": "primary", "attachmentId": "att-other", "publicationId": "pub-1"});
+        let error = attach_brand_media(&mut ports, &raw, "key-1")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "BRAND_MEDIA_NOT_FOUND");
+        assert!(ports.media.is_empty());
     }
 }

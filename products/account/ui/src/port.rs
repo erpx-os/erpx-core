@@ -196,6 +196,38 @@ pub struct RoleSelected {
     pub href: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickArea {
+    MyAccess,
+    Security,
+    WorkRole,
+}
+
+impl QuickArea {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::MyAccess => "my-access",
+            Self::Security => "security",
+            Self::WorkRole => "work-role",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickAccess {
+    pub pinned_ids: Option<Vec<String>>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickSave {
+    pub area: QuickArea,
+    pub from: Option<String>,
+    pub pinned_ids: Option<Vec<String>>,
+    pub expected_version: i64,
+    pub key: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FirstAdminInput {
     pub name: String,
@@ -295,6 +327,26 @@ pub trait AccountPort: Send + Sync {
         Box::pin(async move {
             Err(AccountError::Unavailable(
                 "Account role selection is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_quick_access<'a>(
+        &'a self,
+        _area: QuickArea,
+        _from: Option<&'a str>,
+    ) -> Fut<'a, QuickAccess> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account quick access read is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn save_quick_access<'a>(&'a self, _input: &'a QuickSave) -> Fut<'a, QuickAccess> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account quick access save is unavailable in this port.".to_owned(),
             ))
         })
     }
@@ -581,6 +633,40 @@ impl<T: Transport> HttpAccountPort<T> {
         let rows = self.fetch_assignments()?;
         Ok(rows.into_iter().find(|row| row.id == id))
     }
+
+    fn fetch_quick(
+        &self,
+        area: QuickArea,
+        from: Option<&str>,
+    ) -> Result<QuickAccess, AccountError> {
+        let suffix = quick_suffix(area, from)?;
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        quick_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed quick access in Account response".into())
+        })
+    }
+
+    fn fetch_save_quick(&self, input: &QuickSave) -> Result<QuickAccess, AccountError> {
+        checked_quick_save(input)?;
+        let suffix = quick_suffix(input.area, input.from.as_deref())?;
+        let body = serde_json::json!({
+            "pinnedIds": input.pinned_ids,
+            "expectedVersion": input.expected_version,
+        });
+        let extra = vec![("idempotency-key".to_owned(), input.key.clone())];
+        let reply = self.post(&suffix, &extra, &body.to_string())?;
+        let data = data_of(&reply.body)?;
+        let saved = quick_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed quick access in Account response".into())
+        })?;
+        if saved.pinned_ids != input.pinned_ids {
+            return Err(AccountError::Unavailable(
+                "malformed quick access in Account response".into(),
+            ));
+        }
+        Ok(saved)
+    }
 }
 
 enum FetchError {
@@ -823,6 +909,124 @@ fn checked_role_selection(input: &RoleSelection) -> Result<(), AccountError> {
     Ok(())
 }
 
+pub fn quick_from_ok(area: QuickArea, from: Option<&str>) -> bool {
+    if area != QuickArea::WorkRole {
+        return true;
+    }
+    let Some(value) = from else {
+        return false;
+    };
+    if value.is_empty()
+        || value.encode_utf16().count() > 2000
+        || value.chars().any(|character| character <= ' ')
+    {
+        return false;
+    }
+    let path = value.split(['?', '#']).next().unwrap_or(value);
+    let Some(rest) = path.strip_prefix("/holdings/") else {
+        return false;
+    };
+    if path.contains('\\') || rest.is_empty() || rest.starts_with('/') {
+        return false;
+    }
+    let bytes = path.as_bytes();
+    let mut index = 0;
+    while index + 2 < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = &bytes[index + 1..index + 3];
+            if hex.iter().all(|byte| byte.is_ascii_hexdigit()) {
+                let lower = hex.to_ascii_lowercase();
+                if lower == [b'2', b'f']
+                    || lower == [b'5', b'c']
+                    || (lower[0] == b'0' || lower[0] == b'1')
+                {
+                    return false;
+                }
+                index += 3;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    true
+}
+
+fn quick_suffix(area: QuickArea, from: Option<&str>) -> Result<String, AccountError> {
+    let base = format!("/api/v1/account/quick-access/{}", area.wire());
+    if area != QuickArea::WorkRole {
+        return Ok(base);
+    }
+    if !quick_from_ok(area, from) {
+        return Err(AccountError::Invalid(
+            "Select a current workspace to save your shortcuts.".into(),
+        ));
+    }
+    Ok(format!("{base}?from={}", escape(from.unwrap_or_default())))
+}
+
+fn checked_quick_save(input: &QuickSave) -> Result<(), AccountError> {
+    let invalid = || AccountError::Invalid("Review your selected shortcuts.".into());
+    let version_ok = (0..=9_007_199_254_740_991).contains(&input.expected_version);
+    let pins_ok = match &input.pinned_ids {
+        None => true,
+        Some(pins) => {
+            if pins.len() > 6 {
+                false
+            } else {
+                let mut seen: Vec<&String> = Vec::with_capacity(pins.len());
+                let mut ok = true;
+                for pin in pins {
+                    let length = pin.encode_utf16().count();
+                    if length == 0 || length > 200 || seen.contains(&pin) {
+                        ok = false;
+                        break;
+                    }
+                    seen.push(pin);
+                }
+                ok
+            }
+        }
+    };
+    if !version_ok
+        || !pins_ok
+        || !erpx_client::wire::valid_command_key(&input.key)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn quick_of(data: &Value) -> Option<QuickAccess> {
+    let map = data.as_object()?;
+    if map.len() != 2 || !map.contains_key("pinnedIds") || !map.contains_key("version") {
+        return None;
+    }
+    let version = count_of(data, "version")?;
+    let pinned_ids = match data.get("pinnedIds")? {
+        Value::Null => None,
+        Value::Array(rows) => {
+            if rows.len() > 6 {
+                return None;
+            }
+            let mut out: Vec<String> = Vec::with_capacity(rows.len());
+            for row in rows {
+                let pin = row.as_str()?;
+                let length = pin.encode_utf16().count();
+                if length == 0 || length > 200 || out.iter().any(|seen| seen == pin) {
+                    return None;
+                }
+                out.push(pin.to_owned());
+            }
+            Some(out)
+        }
+        _ => return None,
+    };
+    Some(QuickAccess {
+        pinned_ids,
+        version,
+    })
+}
+
 fn version_of(value: &Value) -> Option<RoleVersion> {
     if let Some(number) = value.as_i64().filter(|_| value.is_i64() || value.is_u64()) {
         return (1..=9_007_199_254_740_991)
@@ -1041,5 +1245,17 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
 
     fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>> {
         Box::pin(async move { self.fetch_assignment(id) })
+    }
+
+    fn get_quick_access<'a>(
+        &'a self,
+        area: QuickArea,
+        from: Option<&'a str>,
+    ) -> Fut<'a, QuickAccess> {
+        Box::pin(async move { self.fetch_quick(area, from) })
+    }
+
+    fn save_quick_access<'a>(&'a self, input: &'a QuickSave) -> Fut<'a, QuickAccess> {
+        Box::pin(async move { self.fetch_save_quick(input) })
     }
 }

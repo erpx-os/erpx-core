@@ -288,7 +288,7 @@ mod tests {
         assert_eq!(seen[0].0, "company-1");
         assert!(matches!(
             &seen[0].1,
-            EvidenceEligibility::Scenarios(ids) if ids == ["s1"]
+            EvidenceEligibility::Scenarios(ids) if ids.as_slice() == ["s1"]
         ));
         assert_eq!(seen[0].2, SHORTAGE_SCENARIOS);
     }

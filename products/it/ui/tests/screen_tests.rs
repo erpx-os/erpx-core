@@ -7,8 +7,8 @@ use erpx_it_product_ui::port::{
     Assignment, AssignmentPage, Entry, EntryDetail, EntryPage, Fut, HttpItPort, ItError, ItPort,
 };
 use erpx_it_product_ui::screens::{
-    Pick, assignment_rows, entry_rows, error_line, find_assignment, find_entry, pick_assignment,
-    pick_entry, retryable, state_line,
+    Pick, assignment_rows, can_revoke, entry_rows, error_line, find_assignment, find_entry,
+    pick_assignment, pick_entry, retryable, state_line,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -121,6 +121,19 @@ fn sample_assignment() -> Assignment {
         source: "manual".to_owned(),
         version: 3,
         active: true,
+        company_id: "co-1".to_owned(),
+        branch_id: Some("br-1".to_owned()),
+        scope_node_id: Some("node-1".to_owned()),
+        valid_from: 10,
+        valid_until: 99000,
+        revoked_at: None,
+        person_id: Some("p-1".to_owned()),
+        connection_id: Some("conn-1".to_owned()),
+        identity_status: Some("active".to_owned()),
+        login_policy: Some("directory".to_owned()),
+        group_name: Some("Ops directory".to_owned()),
+        connection_status: Some("connected".to_owned()),
+        directory_enabled: Some(true),
     }
 }
 
@@ -161,6 +174,19 @@ impl Mock {
                     source: "directory".to_owned(),
                     version: 1,
                     active: false,
+                    company_id: "co-1".to_owned(),
+                    branch_id: None,
+                    scope_node_id: None,
+                    valid_from: 10,
+                    valid_until: 99000,
+                    revoked_at: Some(55),
+                    person_id: None,
+                    connection_id: None,
+                    identity_status: Some("suspended".to_owned()),
+                    login_policy: Some("local".to_owned()),
+                    group_name: None,
+                    connection_status: None,
+                    directory_enabled: None,
                 },
             ],
             fail: None,
@@ -268,6 +294,38 @@ fn mock_assignment_list_then_record_selection() {
     assert_eq!(found.map(|item| item.role), Some("role-admin".to_owned()));
     assert_eq!(state_line(true), "active");
     assert_eq!(state_line(false), "inactive");
+}
+
+#[test]
+fn assignment_wire_fields_survive_selection_and_gate_revoke() {
+    let mock = Mock::sample();
+    let first = run(mock.get_assignment("as-1"))
+        .expect("assignment read")
+        .expect("some assignment");
+    assert_eq!(first.company_id, "co-1");
+    assert_eq!(first.branch_id.as_deref(), Some("br-1"));
+    assert_eq!(first.scope_node_id.as_deref(), Some("node-1"));
+    assert_eq!(first.valid_from, 10);
+    assert_eq!(first.valid_until, 99000);
+    assert_eq!(first.revoked_at, None);
+    assert_eq!(first.person_id.as_deref(), Some("p-1"));
+    assert_eq!(first.connection_id.as_deref(), Some("conn-1"));
+    assert_eq!(first.identity_status.as_deref(), Some("active"));
+    assert_eq!(first.login_policy.as_deref(), Some("directory"));
+    assert_eq!(first.group_name.as_deref(), Some("Ops directory"));
+    assert_eq!(first.connection_status.as_deref(), Some("connected"));
+    assert_eq!(first.directory_enabled, Some(true));
+    assert!(can_revoke(&first));
+    let second = run(mock.get_assignment("as-2"))
+        .expect("assignment read")
+        .expect("some assignment");
+    assert_eq!(second.revoked_at, Some(55));
+    assert_eq!(second.branch_id, None);
+    assert_eq!(second.identity_status.as_deref(), Some("suspended"));
+    assert!(!can_revoke(&second));
+    let mut revoked_active = first.clone();
+    revoked_active.revoked_at = Some(77);
+    assert!(!can_revoke(&revoked_active));
 }
 
 #[test]
@@ -1177,4 +1235,1483 @@ fn mock_agent_revoke_uses_default_unavailable_path() {
         err,
         ItError::Invalid("agents are not available on this access path".to_owned())
     );
+}
+
+use erpx_it_product_ui::ai_admin::{
+    AiConnectionInput, AiDiscoveryInput, AiSelectionInput, connection_input, discovery_input,
+};
+use erpx_it_product_ui::executive::{ReportFilters, ShareRequest, create_key, preview_key, share_key};
+use erpx_it_product_ui::notifications::{PushPreferenceInput, save_body, save_key};
+use erpx_it_product_ui::port::{access_preview_key, revoke_key};
+use erpx_it_product_ui::readiness::{Feature, rollout_key};
+
+fn wport(rec: PostRec) -> HttpItPort<PostRec> {
+    HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec,
+    )
+    .with_context(ctx())
+}
+
+fn err_json(code: &str, message: &str) -> String {
+    format!(r#"{{"error":{{"code":"{code}","message":"{message}"}}}}"#)
+}
+
+fn ai_input() -> AiConnectionInput {
+    connection_input(
+        0,
+        "Zen",
+        "https://example.com/v1",
+        "bearer",
+        "typed-secret",
+        false,
+        "custom",
+        "gpt-5",
+        "",
+    )
+    .expect("ai input")
+}
+
+fn ai_discovery() -> AiDiscoveryInput {
+    discovery_input(
+        "http://127.0.0.1:11434/v1",
+        "local",
+        "none",
+        "",
+        None,
+        false,
+    )
+    .expect("discovery input")
+}
+
+fn ai_selection() -> AiSelectionInput {
+    AiSelectionInput {
+        expected_version: 3,
+        mode: "disabled".to_owned(),
+        text_connection_id: None,
+        image_mode: "disabled".to_owned(),
+        image_connection_id: None,
+        home_ai_name: None,
+    }
+}
+
+fn push_input() -> PushPreferenceInput {
+    PushPreferenceInput {
+        work: true,
+        mention: false,
+        system: true,
+        calendar: false,
+        notice: true,
+        quiet_start: Some(1320),
+        quiet_end: Some(420),
+    }
+}
+
+fn share_req() -> ShareRequest {
+    ShareRequest {
+        report_id: "report-1".to_owned(),
+        recipient_id: "user-2".to_owned(),
+        mode: "distribution".to_owned(),
+        widget_ids: vec!["w1".to_owned()],
+        assignment_id: None,
+        filters: ReportFilters {
+            from: "2026-01-01".to_owned(),
+            to: "2026-12-31".to_owned(),
+            currency: "THB".to_owned(),
+        },
+    }
+}
+
+fn pilot_feature() -> Feature {
+    Feature {
+        id: "pms".to_owned(),
+        name: "PMS".to_owned(),
+        state: "Pilot".to_owned(),
+        delivery: "partial".to_owned(),
+        rollout: "off".to_owned(),
+        version: 2,
+        setup_ready: true,
+        setup_checked: true,
+        production_accepted: false,
+        business_accepted: false,
+        permitted: true,
+        environment: "development".to_owned(),
+        reason: None,
+        changed_at: None,
+    }
+}
+
+#[test]
+fn http_revoke_assignment_success_receipt() {
+    let assign = sample_assignment();
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"as-1","status":"revoked","version":4},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let key = revoke_key(&assign, "Left the company");
+    run(port.revoke_assignment(&assign, "Left the company", &key)).expect("revoke");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/assignments/as-1/revoke"
+    );
+    let body: serde_json::Value = serde_json::from_str(&calls[0].3).expect("body");
+    assert_eq!(
+        body,
+        serde_json::json!({"expectedVersion": 3, "reason": "Left the company"})
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_revoke_assignment_validation_never_sends_and_server_400_is_invalid() {
+    let assign = sample_assignment();
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"as-1","status":"revoked","version":4},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let key = revoke_key(&assign, "Left the company");
+    assert!(matches!(
+        run(port.revoke_assignment(&assign, "ab", &key)),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.revoke_assignment(&assign, "Left the company", "short")),
+        Err(ItError::Invalid(_))
+    ));
+    let mut stale = sample_assignment();
+    stale.version = 0;
+    assert!(matches!(
+        run(port.revoke_assignment(
+            &stale,
+            "Left the company",
+            &revoke_key(&stale, "Left the company")
+        )),
+        Err(ItError::Invalid(_))
+    ));
+    let mut revoked = sample_assignment();
+    revoked.revoked_at = Some(55);
+    assert_eq!(
+        run(port.revoke_assignment(
+            &revoked,
+            "Left the company",
+            &revoke_key(&revoked, "Left the company")
+        )),
+        Err(ItError::Invalid(
+            "assignment is already revoked; reload the assignment".to_owned()
+        ))
+    );
+    let mut blank = sample_assignment();
+    blank.id = String::new();
+    assert!(matches!(
+        run(port.revoke_assignment(
+            &blank,
+            "Left the company",
+            &revoke_key(&blank, "Left the company")
+        )),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "reason is required"));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.revoke_assignment(&assign, "Left the company", &key)),
+        Err(ItError::Invalid("reason is required".to_owned()))
+    );
+}
+
+#[test]
+fn http_revoke_assignment_forbidden_is_unauthorized() {
+    let assign = sample_assignment();
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
+    let port = wport(rec.clone());
+    let key = revoke_key(&assign, "Left the company");
+    assert_eq!(
+        run(port.revoke_assignment(&assign, "Left the company", &key)),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_revoke_assignment_result_unknown_is_uncertain() {
+    let assign = sample_assignment();
+    let key = revoke_key(&assign, "Left the company");
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.revoke_assignment(&assign, "Left the company", &key)),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"as-1","status":"revoked","version":9},"context":{}}"#,
+    );
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.revoke_assignment(&assign, "Left the company", &key)),
+        Err(ItError::Uncertain(_))
+    ));
+    let rec = PostRec::new(200, r#"{"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.revoke_assignment(&assign, "Left the company", &key)),
+        Err(ItError::Uncertain(_))
+    ));
+}
+
+fn access_change() -> serde_json::Value {
+    serde_json::json!({"operation": "account", "name": "Ada Person", "email": "ada@example.test", "reason": "New starter"})
+}
+
+#[test]
+fn http_preview_access_change_success_receipt() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"token":"123e4567-e89b-42d3-a456-426614174000","summary":"ok","expiresAt":99},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let change = access_change();
+    let preview = run(port.preview_access_change(&change)).expect("preview");
+    assert_eq!(preview.token, "123e4567-e89b-42d3-a456-426614174000");
+    assert_eq!(preview.summary, "ok");
+    assert_eq!(preview.expires_at, 99);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/people-access/preview"
+    );
+    let body: serde_json::Value = serde_json::from_str(&calls[0].3).expect("body");
+    assert_eq!(body, serde_json::json!({"change": change}));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(access_preview_key(&calls[0].3).as_str())
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_preview_access_change_validation_never_sends_and_server_400_is_invalid() {
+    let rec = PostRec::new(200, "{}");
+    let port = wport(rec.clone());
+    let bad_op = serde_json::json!({"operation": "delete", "reason": "x"});
+    assert_eq!(
+        run(port.preview_access_change(&bad_op)),
+        Err(ItError::Invalid("reviewed change is invalid".to_owned()))
+    );
+    let not_object = serde_json::json!("account");
+    assert!(matches!(
+        run(port.preview_access_change(&not_object)),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "change is invalid"));
+    let port = wport(rec);
+    let change = access_change();
+    assert_eq!(
+        run(port.preview_access_change(&change)),
+        Err(ItError::Invalid("change is invalid".to_owned()))
+    );
+}
+
+#[test]
+fn http_preview_access_change_forbidden_is_unauthorized() {
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
+    let port = wport(rec.clone());
+    let change = access_change();
+    assert_eq!(
+        run(port.preview_access_change(&change)),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_preview_access_change_transport_unknown_and_bad_token_unavailable() {
+    let change = access_change();
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.preview_access_change(&change)),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"token":"short","summary":"ok","expiresAt":99},"context":{}}"#,
+    );
+    let port = wport(rec);
+    assert_eq!(
+        run(port.preview_access_change(&change)),
+        Err(ItError::Unavailable("malformed preview receipt".to_owned()))
+    );
+}
+
+#[test]
+fn http_apply_access_change_success_receipt() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"chg-1","assignmentId":"as-9","invitationId":null},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let token = "123e4567-e89b-42d3-a456-426614174000";
+    let receipt = run(port.apply_access_change(token, "it-access-apply-key-1")).expect("apply");
+    assert_eq!(receipt.id, "chg-1");
+    assert_eq!(receipt.assignment_id.as_deref(), Some("as-9"));
+    assert_eq!(receipt.invitation_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/people-access/apply"
+    );
+    let body: serde_json::Value = serde_json::from_str(&calls[0].3).expect("body");
+    assert_eq!(body, serde_json::json!({"previewToken": token}));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("it-access-apply-key-1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_apply_access_change_validation_never_sends_and_server_400_is_invalid() {
+    let rec = PostRec::new(200, "{}");
+    let port = wport(rec.clone());
+    let token = "123e4567-e89b-42d3-a456-426614174000";
+    assert_eq!(
+        run(port.apply_access_change("short", "it-access-apply-key-1")),
+        Err(ItError::Invalid("preview token is invalid".to_owned()))
+    );
+    assert_eq!(
+        run(port.apply_access_change(token, "short")),
+        Err(ItError::Invalid("idempotency key is invalid".to_owned()))
+    );
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "token expired"));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.apply_access_change(token, "it-access-apply-key-1")),
+        Err(ItError::Invalid("token expired".to_owned()))
+    );
+}
+
+#[test]
+fn http_apply_access_change_forbidden_is_unauthorized() {
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
+    let port = wport(rec.clone());
+    let token = "123e4567-e89b-42d3-a456-426614174000";
+    assert_eq!(
+        run(port.apply_access_change(token, "it-access-apply-key-1")),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_apply_access_change_result_unknown_is_uncertain() {
+    let token = "123e4567-e89b-42d3-a456-426614174000";
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.apply_access_change(token, "it-access-apply-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(200, r#"{"data":{"id":""},"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.apply_access_change(token, "it-access-apply-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+    let rec = PostRec::new(200, r#"{"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.apply_access_change(token, "it-access-apply-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+}
+
+#[test]
+fn http_ai_discover_success_receipt() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"models":["gpt-5","gpt-5-mini"],"totalModels":9,"fetchedAt":"2026-01-01T00:00:00Z"},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let input = ai_discovery();
+    let found = run(port.ai_discover(&input)).expect("discover");
+    assert_eq!(found.models, vec!["gpt-5".to_owned(), "gpt-5-mini".to_owned()]);
+    assert_eq!(found.total_models, 9);
+    assert_eq!(found.fetched_at, "2026-01-01T00:00:00Z");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/ai-providers/discover"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    assert!(!calls[0].3.contains("apiKey"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_ai_discover_server_validation_is_invalid() {
+    let rec = PostRec::new(400, &err_json("VALIDATION", "discover failed"));
+    let port = wport(rec);
+    let input = ai_discovery();
+    assert_eq!(
+        run(port.ai_discover(&input)),
+        Err(ItError::Invalid("discover failed".to_owned()))
+    );
+}
+
+#[test]
+fn http_ai_discover_forbidden_is_unauthorized() {
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
+    let port = wport(rec.clone());
+    let input = ai_discovery();
+    assert_eq!(
+        run(port.ai_discover(&input)),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_ai_discover_transport_unknown_is_uncertain() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let input = ai_discovery();
+    assert!(matches!(
+        run(port.ai_discover(&input)),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_ai_save_success_receipts() {
+    let rec = PostRec::new(201, r#"{"data":{"id":"ai-9","version":1},"context":{}}"#);
+    let port = wport(rec.clone());
+    let input = ai_input();
+    let receipt = run(port.ai_save(None, &input, "ai-admin-save-key-1")).expect("save");
+    assert_eq!(receipt.id, "ai-9");
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/ai-providers"
+    );
+    assert!(calls[0].3.contains("typed-secret"));
+    assert!(calls[0].3.contains("\"providerPreset\":\"custom\""));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("ai-admin-save-key-1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let rec = PostRec::new(200, r#"{"data":{"id":"ai-1","version":5},"context":{}}"#);
+    let port = wport(rec.clone());
+    let edit = connection_input(
+        4,
+        "Zen",
+        "https://example.com/v1",
+        "bearer",
+        "",
+        false,
+        "custom",
+        "gpt-5",
+        "",
+    )
+    .expect("edit input");
+    let receipt = run(port.ai_save(Some("ai-1"), &edit, "ai-admin-save-key-2")).expect("save edit");
+    assert_eq!(receipt.id, "ai-1");
+    assert_eq!(receipt.version, 5);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/ai-providers/ai-1"
+    );
+}
+
+#[test]
+fn http_ai_save_validation_never_sends_and_server_400_is_invalid() {
+    let rec = PostRec::new(200, "{}");
+    let port = wport(rec.clone());
+    let input = ai_input();
+    assert!(matches!(
+        run(port.ai_save(None, &input, "short")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.ai_save(Some(""), &input, "ai-admin-save-key-1")),
+        Err(ItError::Invalid(_))
+    ));
+    let bad = AiConnectionInput {
+        expected_version: 0,
+        name: "x".to_owned(),
+        base_url: "https://example.com/v1".to_owned(),
+        auth_mode: "bearer".to_owned(),
+        api_key: None,
+        remove_key: false,
+        provider_preset: "custom".to_owned(),
+        text_model: "gpt-5".to_owned(),
+        image_model: String::new(),
+    };
+    assert_eq!(
+        run(port.ai_save(None, &bad, "ai-admin-save-key-1")),
+        Err(ItError::Invalid("connection is invalid".to_owned()))
+    );
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "connection is invalid"));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.ai_save(None, &input, "ai-admin-save-key-1")),
+        Err(ItError::Invalid("connection is invalid".to_owned()))
+    );
+}
+
+#[test]
+fn http_ai_save_forbidden_is_unauthorized() {
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "ai.manage required"));
+    let port = wport(rec.clone());
+    let input = ai_input();
+    assert_eq!(
+        run(port.ai_save(None, &input, "ai-admin-save-key-1")),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_ai_save_result_unknown_is_uncertain() {
+    let input = ai_input();
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.ai_save(None, &input, "ai-admin-save-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(200, r#"{"data":{"id":"wrong","version":9},"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.ai_save(None, &input, "ai-admin-save-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+    let rec = PostRec::new(200, r#"{"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.ai_save(None, &input, "ai-admin-save-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+}
+
+#[test]
+fn http_ai_test_success_receipt() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"ai-1","version":5,"textVerified":true,"imageVerified":false,"error":null},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let receipt = run(port.ai_test("ai-1", 4, "ai-admin-test-key-1")).expect("test");
+    assert_eq!(receipt.id, "ai-1");
+    assert_eq!(receipt.version, 5);
+    assert!(receipt.text_verified);
+    assert!(!receipt.image_verified);
+    assert_eq!(receipt.error, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/ai-providers/ai-1/test"
+    );
+    let body: serde_json::Value = serde_json::from_str(&calls[0].3).expect("body");
+    assert_eq!(body, serde_json::json!({"expectedVersion": 4}));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("ai-admin-test-key-1")
+    );
+}
+
+#[test]
+fn http_ai_test_validation_never_sends_and_server_400_is_invalid() {
+    let rec = PostRec::new(200, "{}");
+    let port = wport(rec.clone());
+    assert!(matches!(
+        run(port.ai_test("ai-1", 4, "short")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.ai_test("ai-1", 0, "ai-admin-test-key-1")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.ai_test("", 4, "ai-admin-test-key-1")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "connection is invalid"));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.ai_test("ai-1", 4, "ai-admin-test-key-1")),
+        Err(ItError::Invalid("connection is invalid".to_owned()))
+    );
+}
+
+#[test]
+fn http_ai_test_forbidden_is_unauthorized() {
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "ai.manage required"));
+    let port = wport(rec.clone());
+    assert_eq!(
+        run(port.ai_test("ai-1", 4, "ai-admin-test-key-1")),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_ai_test_result_unknown_is_uncertain() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.ai_test("ai-1", 4, "ai-admin-test-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"ai-1","version":99,"textVerified":true},"context":{}}"#,
+    );
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.ai_test("ai-1", 4, "ai-admin-test-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+    let rec = PostRec::new(200, r#"{"data":{"id":"ai-1","version":5},"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.ai_test("ai-1", 4, "ai-admin-test-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+}
+
+#[test]
+fn http_ai_activate_success_receipt() {
+    let rec = PostRec::new(200, r#"{"data":{"id":"ai-1","version":5},"context":{}}"#);
+    let port = wport(rec.clone());
+    let receipt = run(port.ai_activate("ai-1", 4, "ai-admin-activate-key-1")).expect("activate");
+    assert_eq!(receipt.id, "ai-1");
+    assert_eq!(receipt.version, 5);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/ai-providers/ai-1/activate"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("ai-admin-activate-key-1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_ai_activate_validation_never_sends_and_server_400_is_invalid() {
+    let rec = PostRec::new(200, "{}");
+    let port = wport(rec.clone());
+    assert!(matches!(
+        run(port.ai_activate("ai-1", 4, "short")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.ai_activate("ai-1", 0, "ai-admin-activate-key-1")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.ai_activate("", 4, "ai-admin-activate-key-1")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "connection is invalid"));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.ai_activate("ai-1", 4, "ai-admin-activate-key-1")),
+        Err(ItError::Invalid("connection is invalid".to_owned()))
+    );
+}
+
+#[test]
+fn http_ai_activate_forbidden_is_unauthorized() {
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "ai.manage required"));
+    let port = wport(rec.clone());
+    assert_eq!(
+        run(port.ai_activate("ai-1", 4, "ai-admin-activate-key-1")),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_ai_activate_result_unknown_is_uncertain() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.ai_activate("ai-1", 4, "ai-admin-activate-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(200, r#"{"data":{"id":"ai-2","version":5},"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.ai_activate("ai-1", 4, "ai-admin-activate-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+}
+
+#[test]
+fn http_ai_set_disabled_success_receipts() {
+    let rec = PostRec::new(200, r#"{"data":{"id":"ai-1","version":7},"context":{}}"#);
+    let port = wport(rec.clone());
+    let receipt =
+        run(port.ai_set_disabled("ai-1", 6, true, false, "ai-admin-disable-key-1")).expect("disable");
+    assert_eq!(receipt.id, "ai-1");
+    assert_eq!(receipt.version, 7);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/ai-providers/ai-1/disable"
+    );
+    let body: serde_json::Value = serde_json::from_str(&calls[0].3).expect("body");
+    assert_eq!(
+        body,
+        serde_json::json!({"expectedVersion": 6, "disableUses": true})
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("ai-admin-disable-key-1")
+    );
+    let rec = PostRec::new(200, r#"{"data":{"id":"ai-1","version":8},"context":{}}"#);
+    let port = wport(rec.clone());
+    let receipt =
+        run(port.ai_set_disabled("ai-1", 7, false, true, "ai-admin-delete-key-1")).expect("delete");
+    assert_eq!(receipt.version, 8);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/ai-providers/ai-1/delete"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("ai-admin-delete-key-1")
+    );
+}
+
+#[test]
+fn http_ai_set_disabled_validation_never_sends_and_server_400_is_invalid() {
+    let rec = PostRec::new(200, "{}");
+    let port = wport(rec.clone());
+    assert!(matches!(
+        run(port.ai_set_disabled("ai-1", 6, true, false, "short")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.ai_set_disabled("ai-1", 0, true, false, "ai-admin-disable-key-1")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.ai_set_disabled("", 6, true, false, "ai-admin-disable-key-1")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "connection is invalid"));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.ai_set_disabled("ai-1", 6, true, false, "ai-admin-disable-key-1")),
+        Err(ItError::Invalid("connection is invalid".to_owned()))
+    );
+}
+
+#[test]
+fn http_ai_set_disabled_forbidden_is_unauthorized() {
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "ai.manage required"));
+    let port = wport(rec.clone());
+    assert_eq!(
+        run(port.ai_set_disabled("ai-1", 6, true, false, "ai-admin-disable-key-1")),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_ai_set_disabled_result_unknown_is_uncertain() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.ai_set_disabled("ai-1", 6, true, false, "ai-admin-disable-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(200, r#"{"data":{"id":"ai-1","version":99},"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.ai_set_disabled("ai-1", 6, true, false, "ai-admin-disable-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+    let rec = PostRec::new(200, r#"{"data":{"id":"ai-1","version":99},"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.ai_set_disabled("ai-1", 6, false, true, "ai-admin-delete-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+}
+
+#[test]
+fn http_ai_select_success_receipt() {
+    let rec = PostRec::new(200, r#"{"data":{"version":4},"context":{}}"#);
+    let port = wport(rec.clone());
+    let input = ai_selection();
+    assert_eq!(
+        run(port.ai_select(&input, "ai-admin-select-key-1")).expect("select"),
+        4
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/ai-providers/selection"
+    );
+    assert_eq!(calls[0].3, input.value().to_string());
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("ai-admin-select-key-1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_ai_select_validation_never_sends_and_server_400_is_invalid() {
+    let rec = PostRec::new(200, "{}");
+    let port = wport(rec.clone());
+    let input = ai_selection();
+    assert!(matches!(
+        run(port.ai_select(&input, "short")),
+        Err(ItError::Invalid(_))
+    ));
+    let mut bad_mode = ai_selection();
+    bad_mode.mode = "bogus".to_owned();
+    assert!(matches!(
+        run(port.ai_select(&bad_mode, "ai-admin-select-key-1")),
+        Err(ItError::Invalid(_))
+    ));
+    let mut bad_image = ai_selection();
+    bad_image.image_mode = "bogus".to_owned();
+    assert!(matches!(
+        run(port.ai_select(&bad_image, "ai-admin-select-key-1")),
+        Err(ItError::Invalid(_))
+    ));
+    let mut bad_version = ai_selection();
+    bad_version.expected_version = -1;
+    assert!(matches!(
+        run(port.ai_select(&bad_version, "ai-admin-select-key-1")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "company defaults are invalid"));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.ai_select(&input, "ai-admin-select-key-1")),
+        Err(ItError::Invalid("company defaults are invalid".to_owned()))
+    );
+}
+
+#[test]
+fn http_ai_select_forbidden_is_unauthorized() {
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "ai.manage required"));
+    let port = wport(rec.clone());
+    let input = ai_selection();
+    assert_eq!(
+        run(port.ai_select(&input, "ai-admin-select-key-1")),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_ai_select_result_unknown_is_uncertain() {
+    let input = ai_selection();
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.ai_select(&input, "ai-admin-select-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(200, r#"{"data":{"version":99},"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.ai_select(&input, "ai-admin-select-key-1")),
+        Err(ItError::Uncertain(_))
+    ));
+}
+
+#[test]
+fn http_save_notification_preferences_success_receipt() {
+    let rec = PostRec::new(200, r#"{"data":{"saved":true},"context":{}}"#);
+    let port = wport(rec.clone());
+    let input = push_input();
+    let key = save_key(&input);
+    run(port.save_notification_preferences(&input, &key)).expect("save");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/push"
+    );
+    assert_eq!(calls[0].3, save_body(&input));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_save_notification_preferences_validation_never_sends_and_server_400_is_invalid() {
+    let rec = PostRec::new(200, "{}");
+    let port = wport(rec.clone());
+    let mut bad = push_input();
+    bad.quiet_end = None;
+    assert_eq!(
+        run(port.save_notification_preferences(&bad, &save_key(&bad))),
+        Err(ItError::Invalid(
+            "choose valid quiet hours, or clear them".to_owned()
+        ))
+    );
+    let input = push_input();
+    assert_eq!(
+        run(port.save_notification_preferences(&input, "short")),
+        Err(ItError::Invalid("idempotency key is invalid".to_owned()))
+    );
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "preferences are invalid"));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.save_notification_preferences(&input, &save_key(&input))),
+        Err(ItError::Invalid("preferences are invalid".to_owned()))
+    );
+}
+
+#[test]
+fn http_save_notification_preferences_forbidden_is_unauthorized() {
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
+    let port = wport(rec.clone());
+    let input = push_input();
+    assert_eq!(
+        run(port.save_notification_preferences(&input, &save_key(&input))),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_save_notification_preferences_result_unknown_is_uncertain() {
+    let input = push_input();
+    let key = save_key(&input);
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.save_notification_preferences(&input, &key)),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(200, r#"{"data":{"saved":false},"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.save_notification_preferences(&input, &key)),
+        Err(ItError::Uncertain(_))
+    ));
+    let rec = PostRec::new(200, r#"{"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.save_notification_preferences(&input, &key)),
+        Err(ItError::Uncertain(_))
+    ));
+}
+
+#[test]
+fn http_create_executive_report_success_receipt() {
+    let key = create_key("Sales report");
+    let body =
+        serde_json::json!({"data": {"id": format!("report-{key}")}, "context": {}}).to_string();
+    let rec = PostRec::new(200, &body);
+    let port = wport(rec.clone());
+    let got = run(port.create_executive_report("Sales report", &key)).expect("create");
+    assert_eq!(got, format!("report-{key}"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/executive"
+    );
+    let sent: serde_json::Value = serde_json::from_str(&calls[0].3).expect("body");
+    assert_eq!(sent, serde_json::json!({"title": "Sales report"}));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_create_executive_report_validation_never_sends_and_server_400_is_invalid() {
+    let rec = PostRec::new(200, "{}");
+    let port = wport(rec.clone());
+    assert!(matches!(
+        run(port.create_executive_report("", &create_key(""))),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.create_executive_report("Sales report", "short")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "title is invalid"));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.create_executive_report("Sales report", &create_key("Sales report"))),
+        Err(ItError::Invalid("title is invalid".to_owned()))
+    );
+}
+
+#[test]
+fn http_create_executive_report_forbidden_is_unauthorized() {
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
+    let port = wport(rec.clone());
+    assert_eq!(
+        run(port.create_executive_report("Sales report", &create_key("Sales report"))),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_create_executive_report_transport_unknown_and_mismatch_unavailable() {
+    let key = create_key("Sales report");
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.create_executive_report("Sales report", &key)),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(200, r#"{"data":{"id":"report-other"},"context":{}}"#);
+    let port = wport(rec);
+    assert_eq!(
+        run(port.create_executive_report("Sales report", &key)),
+        Err(ItError::Unavailable(
+            "invalid executive report response".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn http_preview_executive_share_success_receipt() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"mode":"distribution","recipientContext":null,"widgets":[{"id":"w1","title":"Sales","metric":"revenue","data":{"metric":"revenue","total":"100","unit":"THB","status":"ok"}}],"updatedAt":99},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let req = share_req();
+    let preview = run(port.preview_executive_share(&req)).expect("preview");
+    assert_eq!(preview.mode, "distribution");
+    assert_eq!(preview.recipient_context, None);
+    assert_eq!(preview.updated_at, 99);
+    assert_eq!(preview.widgets.len(), 1);
+    assert_eq!(preview.widgets[0].id, "w1");
+    assert_eq!(preview.widgets[0].total, "100");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/executive/report-1/preview"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(preview_key(&req).as_str())
+    );
+    let sent: serde_json::Value = serde_json::from_str(&calls[0].3).expect("body");
+    assert_eq!(
+        sent,
+        serde_json::json!({
+            "recipientId": "user-2",
+            "mode": "distribution",
+            "widgetIds": ["w1"],
+            "filters": {"from": "2026-01-01", "to": "2026-12-31", "currency": "THB"},
+            "assignmentId": null
+        })
+    );
+}
+
+#[test]
+fn http_preview_executive_share_validation_never_sends_and_server_400_is_invalid() {
+    let rec = PostRec::new(200, "{}");
+    let port = wport(rec.clone());
+    let mut empty = share_req();
+    empty.widget_ids = Vec::new();
+    assert!(matches!(
+        run(port.preview_executive_share(&empty)),
+        Err(ItError::Invalid(_))
+    ));
+    let mut bad_mode = share_req();
+    bad_mode.mode = "bogus".to_owned();
+    assert!(matches!(
+        run(port.preview_executive_share(&bad_mode)),
+        Err(ItError::Invalid(_))
+    ));
+    let mut dup = share_req();
+    dup.widget_ids = vec!["w1".to_owned(), "w1".to_owned()];
+    assert!(matches!(
+        run(port.preview_executive_share(&dup)),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "share request is invalid"));
+    let port = wport(rec);
+    let req = share_req();
+    assert_eq!(
+        run(port.preview_executive_share(&req)),
+        Err(ItError::Invalid("share request is invalid".to_owned()))
+    );
+}
+
+#[test]
+fn http_preview_executive_share_forbidden_is_unauthorized() {
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
+    let port = wport(rec.clone());
+    let req = share_req();
+    assert_eq!(
+        run(port.preview_executive_share(&req)),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_preview_executive_share_transport_unknown_and_mismatch_unavailable() {
+    let req = share_req();
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.preview_executive_share(&req)),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"mode":"recipient","recipientContext":null,"widgets":[],"updatedAt":99},"context":{}}"#,
+    );
+    let port = wport(rec);
+    assert_eq!(
+        run(port.preview_executive_share(&req)),
+        Err(ItError::Unavailable(
+            "invalid executive report response".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn http_share_executive_report_success_receipt() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"share-report-1-user-2"},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let req = share_req();
+    let key = share_key(&req);
+    let got = run(port.share_executive_report(&req, &key)).expect("share");
+    assert_eq!(got, "share-report-1-user-2");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/executive/report-1/share"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let sent: serde_json::Value = serde_json::from_str(&calls[0].3).expect("body");
+    assert_eq!(
+        sent,
+        serde_json::json!({
+            "recipientId": "user-2",
+            "mode": "distribution",
+            "widgetIds": ["w1"],
+            "filters": {"from": "2026-01-01", "to": "2026-12-31", "currency": "THB"},
+            "role": "viewer",
+            "expiresAt": null
+        })
+    );
+}
+
+#[test]
+fn http_share_executive_report_validation_never_sends_and_server_400_is_invalid() {
+    let rec = PostRec::new(200, "{}");
+    let port = wport(rec.clone());
+    let mut empty = share_req();
+    empty.widget_ids = Vec::new();
+    assert!(matches!(
+        run(port.share_executive_report(&empty, &share_key(&empty))),
+        Err(ItError::Invalid(_))
+    ));
+    let req = share_req();
+    assert!(matches!(
+        run(port.share_executive_report(&req, "short")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "share request is invalid"));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.share_executive_report(&req, &share_key(&req))),
+        Err(ItError::Invalid("share request is invalid".to_owned()))
+    );
+}
+
+#[test]
+fn http_share_executive_report_forbidden_is_unauthorized() {
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
+    let port = wport(rec.clone());
+    let req = share_req();
+    assert_eq!(
+        run(port.share_executive_report(&req, &share_key(&req))),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_share_executive_report_transport_unknown_and_mismatch_unavailable() {
+    let req = share_req();
+    let key = share_key(&req);
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.share_executive_report(&req, &key)),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(200, r#"{"data":{"id":"share-other"},"context":{}}"#);
+    let port = wport(rec);
+    assert_eq!(
+        run(port.share_executive_report(&req, &key)),
+        Err(ItError::Unavailable(
+            "invalid executive report response".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn http_it_port_revoke_executive_share_validation_never_sends_and_server_400_is_invalid() {
+    use erpx_it_product_ui::executive::share_revoke_key;
+    let rec = PostRec::new(200, "{}");
+    let port = wport(rec.clone());
+    let key = share_revoke_key("report-9", "share-9");
+    assert!(matches!(
+        run(port.revoke_executive_share("", "share-9", &key)),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.revoke_executive_share("report-9", "bad id", &key)),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.revoke_executive_share("report-9", "share-9", "short")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "share revoke is invalid"));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.revoke_executive_share("report-9", "share-9", &key)),
+        Err(ItError::Invalid("share revoke is invalid".to_owned()))
+    );
+}
+
+#[test]
+fn http_it_port_revoke_executive_share_transport_unknown_and_mismatch_unavailable() {
+    use erpx_it_product_ui::executive::share_revoke_key;
+    let key = share_revoke_key("report-9", "share-9");
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.revoke_executive_share("report-9", "share-9", &key)),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(200, r#"{"data":{"id":"share-2"},"context":{}}"#);
+    let port = wport(rec);
+    assert_eq!(
+        run(port.revoke_executive_share("report-9", "share-9", &key)),
+        Err(ItError::Unavailable(
+            "invalid executive report response".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn http_revoke_agent_assignment_server_validation_is_invalid() {
+    use erpx_it_product_ui::port::agent_revoke_key;
+    let assign = agent_assign();
+    let rec = PostRec::new(400, &err_json("VALIDATION", "reason is required"));
+    let port = agent_revoke_port(rec);
+    let key = agent_revoke_key(&assign, "No longer needed");
+    assert_eq!(
+        run(port.revoke_agent_assignment(&assign, "No longer needed", &key)),
+        Err(ItError::Invalid("reason is required".to_owned()))
+    );
+}
+
+#[test]
+fn http_set_pilot_rollout_success_receipt() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"pms","state":"pilot","version":3},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let feature = pilot_feature();
+    let key = rollout_key(&feature, "pilot", "  Hotel pilot starts  ");
+    assert_eq!(key, rollout_key(&feature, "pilot", "Hotel pilot starts"));
+    let receipt =
+        run(port.set_pilot_rollout(&feature, "pilot", "  Hotel pilot starts  ", &key))
+            .expect("rollout");
+    assert_eq!(receipt.id, "pms");
+    assert_eq!(receipt.state, "pilot");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/feature-catalogue"
+    );
+    let sent: serde_json::Value = serde_json::from_str(&calls[0].3).expect("body");
+    assert_eq!(
+        sent,
+        serde_json::json!({
+            "moduleId": "pms",
+            "state": "pilot",
+            "expectedVersion": 2,
+            "reason": "Hotel pilot starts"
+        })
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_set_pilot_rollout_validation_never_sends_and_server_400_is_invalid() {
+    let rec = PostRec::new(200, "{}");
+    let port = wport(rec.clone());
+    let feature = pilot_feature();
+    let key = rollout_key(&feature, "pilot", "Hotel pilot starts");
+    assert!(matches!(
+        run(port.set_pilot_rollout(&feature, "pilot", "ab", &key)),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.set_pilot_rollout(&feature, "on", "Hotel pilot starts", &key)),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.set_pilot_rollout(&feature, "pilot", "Hotel pilot starts", "short")),
+        Err(ItError::Invalid(_))
+    ));
+    let mut other = pilot_feature();
+    other.id = "agent".to_owned();
+    assert!(matches!(
+        run(port.set_pilot_rollout(&other, "pilot", "Hotel pilot starts", "k-12345678")),
+        Err(ItError::Invalid(_))
+    ));
+    let mut denied = pilot_feature();
+    denied.permitted = false;
+    assert!(matches!(
+        run(port.set_pilot_rollout(&denied, "pilot", "Hotel pilot starts", "k-12345678")),
+        Err(ItError::Invalid(_))
+    ));
+    let mut stale = pilot_feature();
+    stale.version = -1;
+    assert!(matches!(
+        run(port.set_pilot_rollout(&stale, "pilot", "Hotel pilot starts", "k-12345678")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(400, &err_json("VALIDATION", "rollout state is invalid"));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.set_pilot_rollout(&feature, "pilot", "Hotel pilot starts", &key)),
+        Err(ItError::Invalid("rollout state is invalid".to_owned()))
+    );
+}
+
+#[test]
+fn http_set_pilot_rollout_forbidden_is_unauthorized() {
+    let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
+    let port = wport(rec.clone());
+    let feature = pilot_feature();
+    let key = rollout_key(&feature, "pilot", "Hotel pilot starts");
+    assert_eq!(
+        run(port.set_pilot_rollout(&feature, "pilot", "Hotel pilot starts", &key)),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_set_pilot_rollout_result_unknown_is_uncertain() {
+    let feature = pilot_feature();
+    let key = rollout_key(&feature, "pilot", "Hotel pilot starts");
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.set_pilot_rollout(&feature, "pilot", "Hotel pilot starts", &key)),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"pms","state":"off","version":3},"context":{}}"#,
+    );
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.set_pilot_rollout(&feature, "pilot", "Hotel pilot starts", &key)),
+        Err(ItError::Uncertain(_))
+    ));
+    let rec = PostRec::new(200, r#"{"context":{}}"#);
+    let port = wport(rec);
+    assert!(matches!(
+        run(port.set_pilot_rollout(&feature, "pilot", "Hotel pilot starts", &key)),
+        Err(ItError::Uncertain(_))
+    ));
 }

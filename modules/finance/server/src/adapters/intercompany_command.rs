@@ -2228,7 +2228,7 @@ mod tests {
         assert_eq!(paired.len(), 24);
         assert_eq!(paired[11], json!("1000"));
         assert_eq!(paired[18], json!("intercompany-pair-key-1"));
-        assert_eq!(paired[22], json!("intercompany-pair-key-1"));
+        assert_eq!(paired[22], json!("journal-2"));
     }
 
     #[test]

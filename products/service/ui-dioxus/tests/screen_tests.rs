@@ -5,13 +5,15 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_service_product_ui::port::{
-    DispatchAction, DispatchRoster, Exception, ExceptionAction, ExceptionDetail, ExceptionPage,
-    Fut, HttpServicePort, Job, JobDetail, JobPage, OpenContext, Person, Policy, Reservation,
-    ServiceError, ServicePort, Support, SupportDetail,
+    Card, CardAct, CollabPage, CollabReceipt, DispatchAction, DispatchRoster, Exception,
+    ExceptionAction, ExceptionDetail, ExceptionPage, Fut, HttpServicePort, Job, JobDetail,
+    JobPage, OpenContext, Person, Policy, Relation, Reservation, ServiceError, ServicePort,
+    Support, SupportDetail,
 };
 use erpx_service_product_ui::screens::{
-    actions_for, error_line, exception_actions_for, exception_rows, job_rows, quantity_milli_of,
-    reserve_draft_ok, reserve_open, retryable, spare_choices, stamp,
+    actions_for, card_actions, card_row, error_line, exception_actions_for, exception_rows,
+    job_rows, quantity_milli_of, relation_row, reserve_draft_ok, reserve_open, retryable,
+    spare_choices, stamp,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -103,7 +105,10 @@ struct Mock {
     people: Vec<Person>,
     policies: Vec<Policy>,
     supports: Vec<SupportDetail>,
+    relations: Vec<Relation>,
+    cards: Vec<Card>,
     can_write: bool,
+    can_review: bool,
     fail: Option<ServiceError>,
 }
 
@@ -169,7 +174,32 @@ impl Mock {
                 managed_in_field_service: true,
                 history: vec![serde_json::json!({"event": "opened"})],
             }],
+            relations: vec![Relation {
+                id: "rel1".to_owned(),
+                source_type: "field_service_order".to_owned(),
+                source_id: "job1".to_owned(),
+                target_type: "support_ticket".to_owned(),
+                target_id: "t1".to_owned(),
+                relation: "related".to_owned(),
+                status: "active".to_owned(),
+                version: 1,
+            }],
+            cards: vec![Card {
+                id: "card1".to_owned(),
+                title: "Confirm site access".to_owned(),
+                status: "open".to_owned(),
+                source_id: "job1".to_owned(),
+                source_title: "Compressor fault".to_owned(),
+                source_href: "/field-service/job1".to_owned(),
+                owner_id: "tech1".to_owned(),
+                owner_name: Some("Tech One".to_owned()),
+                owner_eligible: true,
+                due_at: 1_800_000_000_000,
+                version: 2,
+                completion_evidence: None,
+            }],
             can_write: true,
+            can_review: true,
             fail: None,
         }
     }
@@ -345,6 +375,120 @@ impl ServicePort for Mock {
             }
         })
     }
+
+    fn list_collaboration<'a>(&'a self) -> Fut<'a, CollabPage> {
+        let page = CollabPage {
+            relations: self.relations.clone(),
+            cards: self.cards.clone(),
+            people: self.people.clone(),
+            can_write: self.can_write,
+            can_review: self.can_review,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_relation<'a>(
+        &'a self,
+        source_type: &'a str,
+        source_id: &'a str,
+        target_type: &'a str,
+        target_id: &'a str,
+        relation: &'a str,
+        _reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CollabReceipt> {
+        let receipt = CollabReceipt {
+            id: format!("record-relation-{key}"),
+            version: 1,
+            status: "active".to_owned(),
+        };
+        let _ = (source_type, source_id, target_type, target_id, relation);
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    fn remove_relation<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CollabReceipt> {
+        let receipt = CollabReceipt {
+            id: id.to_owned(),
+            version: expected_version + 1,
+            status: "removed".to_owned(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_card<'a>(
+        &'a self,
+        _source_id: &'a str,
+        _title: &'a str,
+        _owner_id: &'a str,
+        _due_at: i64,
+        _reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CollabReceipt> {
+        let receipt = CollabReceipt {
+            id: format!("action-card-{key}"),
+            version: 1,
+            status: "open".to_owned(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn change_card<'a>(
+        &'a self,
+        id: &'a str,
+        action: CardAct,
+        expected_version: i64,
+        _owner_id: Option<&'a str>,
+        _due_at: Option<i64>,
+        _evidence: Option<&'a str>,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CollabReceipt> {
+        let receipt = CollabReceipt {
+            id: id.to_owned(),
+            version: expected_version + 1,
+            status: action.receipt_status().to_owned(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
 }
 
 #[test]
@@ -404,7 +548,10 @@ fn empty_pages_have_no_rows() {
         people: Vec::new(),
         policies: Vec::new(),
         supports: Vec::new(),
+        relations: Vec::new(),
+        cards: Vec::new(),
         can_write: false,
+        can_review: false,
         fail: None,
     };
     assert_eq!(run(mock.get_job("x")).expect("missing read"), None);
@@ -2079,4 +2226,1518 @@ fn http_support_not_found_denied_and_foreign_company() {
     ));
     let err = run(port.get_support("t1")).expect_err("foreign company must fail");
     assert!(matches!(err, ServiceError::Unavailable(_)));
+}
+
+#[derive(Clone)]
+struct SeqB {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    replies: Arc<Mutex<std::collections::VecDeque<(u16, String)>>>,
+}
+
+impl SeqB {
+    fn new(replies: &[(u16, &str)]) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(
+                replies
+                    .iter()
+                    .map(|(status, body)| (*status, (*body).to_owned()))
+                    .collect(),
+            )),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+
+    fn next(&self) -> TransportResponse {
+        let found = self
+            .replies
+            .lock()
+            .expect("reply lock")
+            .pop_front()
+            .unwrap_or((500, "{}".to_owned()));
+        TransportResponse {
+            status: found.0,
+            body: found.1,
+        }
+    }
+}
+
+impl Transport for SeqB {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Ok(self.next())
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Ok(self.next())
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used".to_owned())
+    }
+}
+
+fn seq_http(seq: SeqB) -> HttpServicePort<SeqB> {
+    HttpServicePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        seq,
+    )
+    .with_context(ctx())
+}
+
+const COLLAB_BODY: &str = r#"{"data":{"relations":[{"id":"rel1","source_type":"field_service_order","source_id":"job1","target_type":"support_ticket","target_id":"t1","relation":"related","status":"active","version":1}],"cards":[{"id":"card1","source_type":"field_service_order","source_id":"job1","source_title":"Compressor fault","source_href":"/field-service/job1","title":"Confirm site access","owner_id":"tech1","owner_name":"Tech One","owner_eligible":1,"due_at":1800000000000,"status":"open","completion_evidence":null,"version":2}],"people":[{"id":"tech1","name":"Tech One"}],"sourceTypes":["field_service_order","support_ticket"],"fieldOnlyRelations":true,"cardSourceTypes":["field_service_order"],"work":[],"canWrite":true,"canReview":false},"context":{}}"#;
+
+#[test]
+fn mock_collab_list_rows_and_role_gated_actions() {
+    let mock = Mock::sample();
+    let page = run(mock.list_collaboration()).expect("collab page");
+    assert!(page.can_write);
+    assert!(page.can_review);
+    assert_eq!(page.relations.len(), 1);
+    let rel = relation_row(&page.relations[0]);
+    assert_eq!(rel.tag, "related");
+    assert_eq!(rel.sub, "active · 1");
+    assert_eq!(page.cards.len(), 1);
+    let row = card_row(&page.cards[0]);
+    assert_eq!(row.title, "Confirm site access");
+    assert_eq!(row.tag, "open");
+    assert_eq!(
+        card_actions(&page.cards[0], page.can_write, page.can_review),
+        vec![CardAct::Complete, CardAct::Reassign, CardAct::Cancel]
+    );
+    assert!(card_actions(&page.cards[0], false, true).is_empty());
+    let mut denied = Mock::sample();
+    denied.fail = Some(ServiceError::Forbidden);
+    assert_eq!(
+        run(denied.list_collaboration()).expect_err("denied list must fail"),
+        ServiceError::Forbidden
+    );
+}
+
+#[test]
+fn mock_collab_mutations_return_key_bound_receipts() {
+    let mock = Mock::sample();
+    let linked = run(mock.create_relation(
+        "field_service_order",
+        "job1",
+        "support_ticket",
+        "t1",
+        "related",
+        "Linked for follow-up",
+        "k1",
+    ))
+    .expect("link receipt");
+    assert_eq!(linked.id, "record-relation-k1");
+    assert_eq!(linked.version, 1);
+    assert_eq!(linked.status, "active");
+    let removed = run(mock.remove_relation("rel1", 1, "Duplicate link", "k2")).expect("unlink receipt");
+    assert_eq!(removed.id, "rel1");
+    assert_eq!(removed.version, 2);
+    assert_eq!(removed.status, "removed");
+    let created = run(mock.create_card(
+        "job1",
+        "Confirm site access",
+        "tech1",
+        1_800_000_000_000,
+        "Site contact needed",
+        "k3",
+    ))
+    .expect("card receipt");
+    assert_eq!(created.id, "action-card-k3");
+    assert_eq!(created.status, "open");
+    let done = run(mock.change_card(
+        "card1",
+        CardAct::Complete,
+        2,
+        None,
+        None,
+        Some("Gate code shared"),
+        "Access confirmed",
+        "k4",
+    ))
+    .expect("complete receipt");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.status, "completed");
+    let mut denied = Mock::sample();
+    denied.fail = Some(ServiceError::Forbidden);
+    let err = run(denied.create_card(
+        "job1",
+        "Confirm site access",
+        "tech1",
+        1_800_000_000_000,
+        "Site contact needed",
+        "k5",
+    ))
+    .expect_err("denied create must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+}
+
+#[test]
+fn http_collab_list_shape_and_parse() {
+    let rec = Rec::new(200, COLLAB_BODY);
+    let port = http(rec.clone());
+    let page = run(port.list_collaboration()).expect("page");
+    assert!(page.can_write);
+    assert!(!page.can_review);
+    assert_eq!(page.relations[0].target_id, "t1");
+    assert_eq!(page.cards[0].owner_name.as_deref(), Some("Tech One"));
+    assert!(page.cards[0].owner_eligible);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/collaboration"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let port = http(Rec::new(
+        200,
+        &COLLAB_BODY.replace("\"fieldOnlyRelations\":true", "\"fieldOnlyRelations\":false"),
+    ));
+    let err = run(port.list_collaboration()).expect_err("malformed workspace must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+}
+
+#[test]
+fn http_collab_create_relation_shape_and_conflict() {
+    let receipt = r#"{"data":{"id":"record-relation-k1","version":1,"status":"active"},"context":{}}"#;
+    let page = COLLAB_BODY.replace("\"id\":\"rel1\"", "\"id\":\"record-relation-k1\"");
+    let seq = SeqB::new(&[(200, receipt), (200, &page)]);
+    let port = seq_http(seq.clone());
+    let got = run(port.create_relation(
+        "field_service_order",
+        "job1",
+        "support_ticket",
+        "t1",
+        "related",
+        "Linked for follow-up",
+        "k1",
+    ))
+    .expect("receipt");
+    assert_eq!(got.id, "record-relation-k1");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.starts_with("POST {"));
+    assert!(calls[0].0.contains("\"entity\":\"relation\""));
+    assert!(calls[0].0.contains("\"sourceId\":\"job1\""));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/collaboration"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("k1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(calls[1].0, "GET");
+    let seq = SeqB::new(&[(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    )]);
+    let port = seq_http(seq);
+    let err = run(port.create_relation(
+        "field_service_order",
+        "job1",
+        "support_ticket",
+        "t1",
+        "related",
+        "Linked for follow-up",
+        "k2",
+    ))
+    .expect_err("denied link must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+}
+
+fn w_job(status: &str, version: i64) -> String {
+    format!(
+        r#"{{"data":{{"order":{{"id":"job1","version":{version},"status":"{status}","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":0}},"spares":{{"stock":[],"lots":[]}},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":true,"billing":null}},"context":{{}}}}"#
+    )
+}
+
+const W_EXC: &str = r#"{"data":{"row":{"id":"exc1","title":"Missed visit","issue":"No answer","status":"acknowledged","priority":"high","area":"field","source_id":"job1","version":4,"owner_id":"user1","policy_id":"pol1"},"history":[{"action":"acknowledge"}],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false,"actorId":"user1"},"context":{}}"#;
+
+const W_OPEN: &str = r#"{"data":{"row":{"id":"operations-exception-k1","title":"Site locked","issue":"Gate locked on arrival","status":"open","priority":"high","area":"field","source_id":"job1","version":1,"owner_id":"user1","policy_id":"pol1"},"history":[],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false,"actorId":"user1"},"context":{}}"#;
+
+const W_FORBIDDEN: (u16, &str) = (
+    403,
+    r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+);
+const W_GONE_JOB: (u16, &str) = (
+    404,
+    r#"{"error":{"code":"FIELD_SERVICE_ORDER_NOT_FOUND","message":"Order not found"}}"#,
+);
+const W_GONE_EXC: (u16, &str) = (
+    404,
+    r#"{"error":{"code":"OPERATIONS_EXCEPTION_NOT_FOUND","message":"Exception not found"}}"#,
+);
+const W_ACK: (u16, &str) = (200, r#"{"data":{},"context":{}}"#);
+
+fn w_rel(id: &str, version: i64) -> String {
+    format!(
+        r#"{{"id":"{id}","company_id":"co1","branch_id":null,"department_id":null,"source_type":"field_service_order","source_id":"job1","source_version":3,"target_type":"support_ticket","target_id":"t1","target_version":2,"relation":"related","status":"active","reason":"Linked for follow-up","created_by":"user1","removed_by":null,"removed_at":null,"version":{version},"created_at":1700000000000,"updated_at":1700000000000}}"#
+    )
+}
+
+fn w_card(id: &str, status: &str, version: i64, evidence: Option<&str>) -> String {
+    let evidence = match evidence {
+        Some(text) => format!("\"{text}\""),
+        None => "null".to_owned(),
+    };
+    format!(
+        r#"{{"id":"{id}","company_id":"co1","branch_id":"bkk","department_id":null,"source_type":"field_service_order","source_id":"job1","source_version":3,"title":"Confirm site access","owner_id":"user1","owner_name":"User One","due_at":1800000000000,"status":"{status}","completion_evidence":{evidence},"created_by":"user2","version":{version},"created_at":1700000000000,"updated_at":1700000000000,"owner_eligible":1,"source_title":"Compressor fault","source_href":"/field-service/job1"}}"#
+    )
+}
+
+fn w_page(rels: &str, cards: &str) -> String {
+    format!(
+        r#"{{"data":{{"relations":[{rels}],"cards":[{cards}],"people":[{{"id":"user1","name":"User One"}}],"sourceTypes":["field_service_order","support_ticket"],"fieldOnlyRelations":true,"cardSourceTypes":["field_service_order"],"work":[],"canWrite":true,"canReview":true}},"context":{{}}}}"#
+    )
+}
+
+#[test]
+fn http_visit_schedule_posts_then_rereads() {
+    let seq = SeqB::new(&[W_ACK, (200, &w_job("scheduled", 4))]);
+    let port = seq_http(seq.clone());
+    let job = run(port.visit_action(
+        "job1",
+        DispatchAction::Schedule,
+        3,
+        Some("tech1"),
+        Some(1_700_003_600_000),
+        "Booked visit",
+        "kw-sched-1",
+    ))
+    .expect("scheduled job");
+    assert_eq!(job.status, "scheduled");
+    assert_eq!(job.version, 4);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.starts_with("POST {"));
+    assert!(calls[0].0.contains(r#""action":"schedule""#));
+    assert!(calls[0].0.contains(r#""technicianId":"tech1""#));
+    assert!(calls[0].0.contains(r#""scheduledAt":1700003600000"#));
+    assert!(calls[0].0.contains(r#""expectedVersion":3"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kw-sched-1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/orders/job1/detail"
+    );
+}
+
+#[test]
+fn http_visit_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let err = run(port.visit_action(
+        "job1",
+        DispatchAction::Schedule,
+        3,
+        None,
+        Some(1_700_003_600_000),
+        "Book it",
+        "kw-val-1",
+    ))
+    .expect_err("schedule without technician must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    let err = run(port.visit_action(
+        "job1",
+        DispatchAction::Dispatch,
+        3,
+        None,
+        None,
+        "no",
+        "kw-val-2",
+    ))
+    .expect_err("short reason must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_visit_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = run(port.visit_action(
+        "job1",
+        DispatchAction::Start,
+        3,
+        None,
+        None,
+        "Begin work",
+        "kw-forbid-1",
+    ))
+    .expect_err("denied visit must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST {"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kw-forbid-1"));
+}
+
+#[test]
+fn http_visit_result_unknown_when_reread_missing() {
+    let seq = SeqB::new(&[W_ACK, W_GONE_JOB]);
+    let port = seq_http(seq.clone());
+    let err = run(port.visit_action(
+        "job1",
+        DispatchAction::Dispatch,
+        3,
+        None,
+        None,
+        "Ready now",
+        "kw-unknown-1",
+    ))
+    .expect_err("unverifiable save must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the updated job could not be re-read. Refresh the jobs list.".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_complete_visit_posts_then_rereads() {
+    let seq = SeqB::new(&[W_ACK, (200, &w_job("completed", 5))]);
+    let port = seq_http(seq.clone());
+    let job = run(port.complete_visit(
+        "job1",
+        4,
+        90,
+        "Photo of repaired compressor",
+        "Site manager confirmed by phone",
+        "Work finished and tested",
+        "kcomplete-1",
+    ))
+    .expect("completed job");
+    assert_eq!(job.status, "completed");
+    assert_eq!(job.version, 5);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.contains(r#""action":"complete""#));
+    assert!(calls[0].0.contains(r#""laborMinutes":90"#));
+    assert!(calls[0].0.contains(r#""expectedVersion":4"#));
+    assert!(calls[0]
+        .0
+        .contains(r#""evidence":"Photo of repaired compressor""#));
+    assert!(calls[0]
+        .0
+        .contains(r#""customerConfirmation":"Site manager confirmed by phone""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kcomplete-1"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/orders/job1/detail"
+    );
+}
+
+#[test]
+fn http_complete_visit_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let err = run(port.complete_visit(
+        "job1",
+        4,
+        90,
+        "no",
+        "Site manager confirmed by phone",
+        "Work finished and tested",
+        "kcomplete-val-1",
+    ))
+    .expect_err("short evidence must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    let err = run(port.complete_visit(
+        "job1",
+        4,
+        -1,
+        "Photo of repaired compressor",
+        "Site manager confirmed by phone",
+        "Work finished and tested",
+        "kcomplete-val-2",
+    ))
+    .expect_err("negative labor must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_complete_visit_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = run(port.complete_visit(
+        "job1",
+        4,
+        90,
+        "Photo of repaired compressor",
+        "Site manager confirmed by phone",
+        "Work finished and tested",
+        "kcomplete-forbid-1",
+    ))
+    .expect_err("denied completion must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"complete""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("kcomplete-forbid-1")
+    );
+}
+
+#[test]
+fn http_complete_visit_result_unknown_when_reread_missing() {
+    let seq = SeqB::new(&[W_ACK, W_GONE_JOB]);
+    let port = seq_http(seq.clone());
+    let err = run(port.complete_visit(
+        "job1",
+        4,
+        90,
+        "Photo of repaired compressor",
+        "Site manager confirmed by phone",
+        "Work finished and tested",
+        "kcomplete-unknown-1",
+    ))
+    .expect_err("unverifiable completion must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the updated job could not be re-read. Refresh the jobs list.".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_resume_visit_posts_then_rereads() {
+    let seq = SeqB::new(&[W_ACK, (200, &w_job("in_visit", 5))]);
+    let port = seq_http(seq.clone());
+    let job = run(port.resume_visit("job1", 4, "Access restored", "kresume-1"))
+        .expect("resumed job");
+    assert_eq!(job.status, "in_visit");
+    assert_eq!(job.version, 5);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.contains(r#""action":"resume""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":4"#));
+    assert!(calls[0].0.contains(r#""reason":"Access restored""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kresume-1"));
+    assert_eq!(calls[1].0, "GET");
+}
+
+#[test]
+fn http_resume_visit_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let err = run(port.resume_visit("job1", 4, "no", "kresume-val-1"))
+        .expect_err("short reason must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    let err = run(port.resume_visit("job1", 0, "Access restored", "kresume-val-2"))
+        .expect_err("stale version must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_resume_visit_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = run(port.resume_visit("job1", 4, "Access restored", "kresume-forbid-1"))
+        .expect_err("denied resume must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"resume""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("kresume-forbid-1")
+    );
+}
+
+#[test]
+fn http_resume_visit_result_unknown_when_reread_missing() {
+    let seq = SeqB::new(&[W_ACK, W_GONE_JOB]);
+    let port = seq_http(seq.clone());
+    let err = run(port.resume_visit("job1", 4, "Access restored", "kresume-unknown-1"))
+        .expect_err("unverifiable resume must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the updated job could not be re-read. Refresh the jobs list.".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_report_visit_exception_posts_then_rereads() {
+    let seq = SeqB::new(&[W_ACK, (200, &w_job("exception", 5))]);
+    let port = seq_http(seq.clone());
+    let job = run(port.report_visit_exception(
+        "job1",
+        4,
+        "No access to plant room",
+        "kvexc-1",
+    ))
+    .expect("exception job");
+    assert_eq!(job.status, "exception");
+    assert_eq!(job.version, 5);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.contains(r#""action":"exception""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":4"#));
+    assert!(calls[0].0.contains(r#""reason":"No access to plant room""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kvexc-1"));
+    assert_eq!(calls[1].0, "GET");
+}
+
+#[test]
+fn http_report_visit_exception_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let err = run(port.report_visit_exception("job1", 4, "no", "kvexc-val-1"))
+        .expect_err("short reason must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_report_visit_exception_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = run(port.report_visit_exception(
+        "job1",
+        4,
+        "No access to plant room",
+        "kvexc-forbid-1",
+    ))
+    .expect_err("denied exception report must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"exception""#));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kvexc-forbid-1"));
+}
+
+#[test]
+fn http_report_visit_exception_result_unknown_when_reread_missing() {
+    let seq = SeqB::new(&[W_ACK, W_GONE_JOB]);
+    let port = seq_http(seq.clone());
+    let err = run(port.report_visit_exception(
+        "job1",
+        4,
+        "No access to plant room",
+        "kvexc-unknown-1",
+    ))
+    .expect_err("unverifiable exception report must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the updated job could not be re-read. Refresh the jobs list.".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_release_billing_posts_then_rereads() {
+    let detail = r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":{"id":"field-billing-k1","amount_minor":1500}},"context":{}}"#;
+    let seq = SeqB::new(&[W_ACK, (200, detail)]);
+    let port = seq_http(seq.clone());
+    let job = run(port.release_billing(
+        "job1",
+        5,
+        "Evidence reviewed and priced",
+        "kbilling-1",
+    ))
+    .expect("billed job");
+    assert_eq!(job.status, "billed");
+    assert_eq!(job.version, 6);
+    assert!(job.can_release_billing);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.contains(r#""action":"release-billing""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":5"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kbilling-1"));
+    assert_eq!(calls[1].0, "GET");
+}
+
+#[test]
+fn http_release_billing_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let err = run(port.release_billing("job1", 5, "no", "kbilling-val-1"))
+        .expect_err("short reason must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_release_billing_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = run(port.release_billing(
+        "job1",
+        5,
+        "Evidence reviewed and priced",
+        "kbilling-forbid-1",
+    ))
+    .expect_err("denied billing release must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"release-billing""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("kbilling-forbid-1")
+    );
+}
+
+#[test]
+fn http_release_billing_result_unknown_when_reread_missing() {
+    let seq = SeqB::new(&[W_ACK, W_GONE_JOB]);
+    let port = seq_http(seq.clone());
+    let err = run(port.release_billing(
+        "job1",
+        5,
+        "Evidence reviewed and priced",
+        "kbilling-unknown-1",
+    ))
+    .expect_err("unverifiable billing release must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the updated job could not be re-read. Refresh the jobs list.".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_reserve_part_posts_verifies_and_reads_back() {
+    let seq = SeqB::new(&[
+        (
+            200,
+            r#"{"data":{"id":"job1","status":"open","version":4},"context":{}}"#,
+        ),
+        (
+            200,
+            r#"{"id":"field-part-k1","orderId":"job1","warehouseId":"wh1","productId":"p1","quantityMilli":2500,"consumedMilli":0,"releasedMilli":0,"expiresAt":1800000000000}"#,
+        ),
+        (200, &w_job("open", 4)),
+    ]);
+    let port = seq_http(seq.clone());
+    let reservation = run(port.reserve_part(
+        "job1",
+        3,
+        "wh1",
+        "p1",
+        2500,
+        1_800_000_000_000,
+        "Needed for repair",
+        "k1",
+    ))
+    .expect("reservation");
+    assert_eq!(reservation.id, "field-part-k1");
+    assert_eq!(reservation.order_id, "job1");
+    assert_eq!(reservation.warehouse_id, "wh1");
+    assert_eq!(reservation.product_id, "p1");
+    assert_eq!(reservation.quantity_milli, 2500);
+    assert_eq!(reservation.expires_at, 1_800_000_000_000);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].0.contains(r#""action":"reserve-part""#));
+    assert!(calls[0].0.contains(r#""warehouseId":"wh1""#));
+    assert!(calls[0].0.contains(r#""productId":"p1""#));
+    assert!(calls[0].0.contains(r#""quantityMilli":2500"#));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("k1"));
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/job1/parts-reservations/field-part-k1"
+    );
+    assert_eq!(
+        calls[2].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/orders/job1/detail"
+    );
+}
+
+#[test]
+fn http_reserve_part_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let err = run(port.reserve_part(
+        "job1",
+        3,
+        "",
+        "p1",
+        2500,
+        1_800_000_000_000,
+        "Needed for repair",
+        "kreserve-val-1",
+    ))
+    .expect_err("missing warehouse must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    let err = run(port.reserve_part(
+        "job1",
+        3,
+        "wh1",
+        "p1",
+        0,
+        1_800_000_000_000,
+        "Needed for repair",
+        "kreserve-val-2",
+    ))
+    .expect_err("zero quantity must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_reserve_part_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = run(port.reserve_part(
+        "job1",
+        3,
+        "wh1",
+        "p1",
+        2500,
+        1_800_000_000_000,
+        "Needed for repair",
+        "kreserve-forbid-1",
+    ))
+    .expect_err("denied reserve must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"reserve-part""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("kreserve-forbid-1")
+    );
+}
+
+#[test]
+fn http_reserve_part_result_unknown_on_receipt_mismatch() {
+    let seq = SeqB::new(&[(
+        200,
+        r#"{"data":{"id":"job1","status":"open","version":9},"context":{}}"#,
+    )]);
+    let port = seq_http(seq.clone());
+    let err = run(port.reserve_part(
+        "job1",
+        3,
+        "wh1",
+        "p1",
+        2500,
+        1_800_000_000_000,
+        "Needed for repair",
+        "k1",
+    ))
+    .expect_err("mismatched receipt must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the reservation receipt could not be verified. Refresh the job."
+                .to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 1);
+}
+
+#[test]
+fn http_exception_action_posts_then_rereads() {
+    let seq = SeqB::new(&[W_ACK, (200, W_EXC)]);
+    let port = seq_http(seq.clone());
+    let exc = run(port.exception_action(
+        "exc1",
+        ExceptionAction::Acknowledge,
+        3,
+        None,
+        None,
+        None,
+        "Seen now",
+        "kexcact-1",
+    ))
+    .expect("acknowledged exception");
+    assert_eq!(exc.id, "exc1");
+    assert_eq!(exc.status, "acknowledged");
+    assert_eq!(exc.version, 4);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.contains(r#""action":"acknowledge""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":3"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations/exc1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kexcact-1"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations/exc1"
+    );
+}
+
+#[test]
+fn http_exception_action_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let err = run(port.exception_action(
+        "exc1",
+        ExceptionAction::Assign,
+        3,
+        None,
+        None,
+        None,
+        "Take it",
+        "kexcact-val-1",
+    ))
+    .expect_err("assign without owner must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    let err = run(port.exception_action(
+        "exc1",
+        ExceptionAction::Prioritize,
+        3,
+        None,
+        None,
+        Some("urgent"),
+        "Raise it",
+        "kexcact-val-2",
+    ))
+    .expect_err("bad priority must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_exception_action_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = run(port.exception_action(
+        "exc1",
+        ExceptionAction::Start,
+        3,
+        None,
+        None,
+        None,
+        "Begin work",
+        "kexcact-forbid-1",
+    ))
+    .expect_err("denied exception action must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"start""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("kexcact-forbid-1")
+    );
+}
+
+#[test]
+fn http_exception_action_result_unknown_when_reread_missing() {
+    let seq = SeqB::new(&[W_ACK, W_GONE_EXC]);
+    let port = seq_http(seq.clone());
+    let err = run(port.exception_action(
+        "exc1",
+        ExceptionAction::Acknowledge,
+        3,
+        None,
+        None,
+        None,
+        "Seen now",
+        "kexcact-unknown-1",
+    ))
+    .expect_err("unverifiable exception action must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the updated exception could not be re-read. Refresh the exceptions list."
+                .to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_open_exception_posts_then_rereads() {
+    let seq = SeqB::new(&[
+        (
+            200,
+            r#"{"data":{"id":"operations-exception-k1","status":"open","version":1},"context":{}}"#,
+        ),
+        (200, W_OPEN),
+    ]);
+    let port = seq_http(seq.clone());
+    let exc = run(port.open_exception(
+        "job1",
+        3,
+        "pol1",
+        2,
+        "Site locked",
+        "Gate locked on arrival",
+        "high",
+        "user1",
+        "k1",
+    ))
+    .expect("opened exception");
+    assert_eq!(exc.id, "operations-exception-k1");
+    assert_eq!(exc.source_id, "job1");
+    assert_eq!(exc.title, "Site locked");
+    assert_eq!(exc.status, "open");
+    assert_eq!(exc.version, 1);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.contains(r#""entity":"exception""#));
+    assert!(calls[0].0.contains(r#""id":"job1""#));
+    assert!(calls[0].0.contains(r#""policyId":"pol1""#));
+    assert!(calls[0].0.contains(r#""ownerId":"user1""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("k1"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations/operations-exception-k1"
+    );
+}
+
+#[test]
+fn http_open_exception_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let err = run(port.open_exception(
+        "job1",
+        3,
+        "pol1",
+        2,
+        "no",
+        "Gate locked on arrival",
+        "high",
+        "user1",
+        "kopen-val-1",
+    ))
+    .expect_err("short title must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    let err = run(port.open_exception(
+        "job1",
+        3,
+        "pol1",
+        2,
+        "Site locked",
+        "Gate locked on arrival",
+        "urgent",
+        "user1",
+        "kopen-val-2",
+    ))
+    .expect_err("bad priority must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_open_exception_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = run(port.open_exception(
+        "job1",
+        3,
+        "pol1",
+        2,
+        "Site locked",
+        "Gate locked on arrival",
+        "high",
+        "user1",
+        "kopen-forbid-1",
+    ))
+    .expect_err("denied open must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""entity":"exception""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("kopen-forbid-1")
+    );
+}
+
+#[test]
+fn http_open_exception_unknown_receipt_holds_replay_lock() {
+    use erpx_service_product_ui::screens::{open_receipt_matches, open_replay_held, OpenDraft};
+    let seq = SeqB::new(&[(
+        200,
+        r#"{"data":{"id":"operations-exception-other","status":"open","version":1},"context":{}}"#,
+    )]);
+    let port = seq_http(seq.clone());
+    let err = run(port.open_exception(
+        "job1",
+        3,
+        "pol1",
+        2,
+        "Site locked",
+        "Gate locked on arrival",
+        "high",
+        "user1",
+        "k1",
+    ))
+    .expect_err("unbound receipt must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the exception receipt could not be verified. Refresh the exceptions list."
+                .to_owned()
+        )
+    );
+    assert_eq!(seq.calls().len(), 1);
+    let draft = OpenDraft {
+        job_id: "job1".to_owned(),
+        source_version: 3,
+        policy_id: "pol1".to_owned(),
+        policy_version: 2,
+        title: "Site locked".to_owned(),
+        issue: "Gate locked on arrival".to_owned(),
+        priority: "high".to_owned(),
+        owner_id: "user1".to_owned(),
+        key: "k1".to_owned(),
+    };
+    assert!(open_replay_held(Some(&draft), "job1", Some(&err)));
+    assert!(retryable(&err));
+    assert!(!open_replay_held(Some(&draft), "job2", Some(&err)));
+    assert!(!open_replay_held(None, "job1", Some(&err)));
+    assert!(!open_replay_held(
+        Some(&draft),
+        "job1",
+        Some(&ServiceError::Conflict("changed".to_owned()))
+    ));
+    let mut good = Exception {
+        id: "operations-exception-k1".to_owned(),
+        title: "Site locked".to_owned(),
+        issue: "Gate locked on arrival".to_owned(),
+        status: "open".to_owned(),
+        priority: "high".to_owned(),
+        area: "field".to_owned(),
+        source_id: "job1".to_owned(),
+        version: 1,
+        resolved_by: None,
+    };
+    assert!(open_receipt_matches(&draft, &good));
+    good.id = "operations-exception-k2".to_owned();
+    assert!(!open_receipt_matches(&draft, &good));
+}
+
+#[test]
+fn http_create_relation_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let err = run(port.create_relation(
+        "field_service_order",
+        "job1",
+        "field_service_order",
+        "job1",
+        "related",
+        "Link them",
+        "krel-val-1",
+    ))
+    .expect_err("self link must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    let err = run(port.create_relation(
+        "field_service_order",
+        "job1",
+        "support_ticket",
+        "t1",
+        "owns",
+        "Link them",
+        "krel-val-2",
+    ))
+    .expect_err("unknown relation must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_create_relation_result_unknown_on_receipt_mismatch() {
+    let seq = SeqB::new(&[(
+        200,
+        r#"{"data":{"id":"record-relation-other","version":1,"status":"active"},"context":{}}"#,
+    )]);
+    let port = seq_http(seq.clone());
+    let err = run(port.create_relation(
+        "field_service_order",
+        "job1",
+        "support_ticket",
+        "t1",
+        "related",
+        "Linked for follow-up",
+        "k1",
+    ))
+    .expect_err("foreign receipt must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the collaboration receipt could not be verified. Refresh the list."
+                .to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 1);
+}
+
+#[test]
+fn http_remove_relation_posts_and_rereads_absent() {
+    let seq = SeqB::new(&[
+        (
+            200,
+            r#"{"data":{"id":"rel1","version":2,"status":"removed"},"context":{}}"#,
+        ),
+        (200, &w_page("", "")),
+    ]);
+    let port = seq_http(seq.clone());
+    let got = run(port.remove_relation("rel1", 1, "Duplicate link", "krm-1"))
+        .expect("removed receipt");
+    assert_eq!(got.id, "rel1");
+    assert_eq!(got.version, 2);
+    assert_eq!(got.status, "removed");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.contains(r#""entity":"relation""#));
+    assert!(calls[0].0.contains(r#""action":"remove""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/collaboration"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("krm-1"));
+    assert_eq!(calls[1].0, "GET");
+}
+
+#[test]
+fn http_remove_relation_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let err = run(port.remove_relation("rel1", 0, "Duplicate link", "krm-val-1"))
+        .expect_err("stale version must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    let err = run(port.remove_relation("", 1, "Duplicate link", "krm-val-2"))
+        .expect_err("empty id must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_remove_relation_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = run(port.remove_relation("rel1", 1, "Duplicate link", "krm-forbid-1"))
+        .expect_err("denied unlink must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"remove""#));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("krm-forbid-1"));
+}
+
+#[test]
+fn http_remove_relation_result_unknown_when_still_present() {
+    let seq = SeqB::new(&[
+        (
+            200,
+            r#"{"data":{"id":"rel1","version":2,"status":"removed"},"context":{}}"#,
+        ),
+        (200, &w_page(&w_rel("rel1", 1), "")),
+    ]);
+    let port = seq_http(seq.clone());
+    let err = run(port.remove_relation("rel1", 1, "Duplicate link", "krm-unknown-1"))
+        .expect_err("still-present link must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the updated collaboration list could not be re-read. Refresh the list."
+                .to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_create_card_posts_and_rereads() {
+    let seq = SeqB::new(&[
+        (
+            200,
+            r#"{"data":{"id":"action-card-k1","version":1,"status":"open"},"context":{}}"#,
+        ),
+        (200, &w_page("", &w_card("action-card-k1", "open", 1, None))),
+    ]);
+    let port = seq_http(seq.clone());
+    let got = run(port.create_card(
+        "job1",
+        "Confirm site access",
+        "user1",
+        1_800_000_000_000,
+        "Site contact needed",
+        "k1",
+    ))
+    .expect("card receipt");
+    assert_eq!(got.id, "action-card-k1");
+    assert_eq!(got.version, 1);
+    assert_eq!(got.status, "open");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.contains(r#""sourceId":"job1""#));
+    assert!(calls[0].0.contains(r#""title":"Confirm site access""#));
+    assert!(calls[0].0.contains(r#""ownerId":"user1""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/collaboration"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("k1"));
+    assert_eq!(calls[1].0, "GET");
+}
+
+#[test]
+fn http_create_card_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let err = run(port.create_card(
+        "job1",
+        "no",
+        "user1",
+        1_800_000_000_000,
+        "Site contact needed",
+        "kcard-val-1",
+    ))
+    .expect_err("short title must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_create_card_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = run(port.create_card(
+        "job1",
+        "Confirm site access",
+        "user1",
+        1_800_000_000_000,
+        "Site contact needed",
+        "kcard-forbid-1",
+    ))
+    .expect_err("denied card create must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""title":"Confirm site access""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("kcard-forbid-1")
+    );
+}
+
+#[test]
+fn http_create_card_result_unknown_on_receipt_mismatch() {
+    let seq = SeqB::new(&[(
+        200,
+        r#"{"data":{"id":"action-card-other","version":1,"status":"open"},"context":{}}"#,
+    )]);
+    let port = seq_http(seq.clone());
+    let err = run(port.create_card(
+        "job1",
+        "Confirm site access",
+        "user1",
+        1_800_000_000_000,
+        "Site contact needed",
+        "k1",
+    ))
+    .expect_err("foreign receipt must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the collaboration receipt could not be verified. Refresh the list."
+                .to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 1);
+}
+
+#[test]
+fn http_change_card_complete_posts_and_rereads() {
+    let seq = SeqB::new(&[
+        (
+            200,
+            r#"{"data":{"id":"card1","version":3,"status":"completed"},"context":{}}"#,
+        ),
+        (
+            200,
+            &w_page("", &w_card("card1", "completed", 3, Some("Gate code shared"))),
+        ),
+    ]);
+    let port = seq_http(seq.clone());
+    let got = run(port.change_card(
+        "card1",
+        CardAct::Complete,
+        2,
+        None,
+        None,
+        Some("Gate code shared"),
+        "Access confirmed",
+        "kchange-1",
+    ))
+    .expect("completed receipt");
+    assert_eq!(got.id, "card1");
+    assert_eq!(got.version, 3);
+    assert_eq!(got.status, "completed");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.contains(r#""action":"complete""#));
+    assert!(calls[0].0.contains(r#""evidence":"Gate code shared""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/collaboration"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kchange-1"));
+    assert_eq!(calls[1].0, "GET");
+}
+
+#[test]
+fn http_change_card_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let err = run(port.change_card(
+        "card1",
+        CardAct::Complete,
+        2,
+        None,
+        None,
+        None,
+        "Access confirmed",
+        "kchange-val-1",
+    ))
+    .expect_err("missing evidence must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    let err = run(port.change_card(
+        "card1",
+        CardAct::Reassign,
+        2,
+        Some("user2"),
+        None,
+        None,
+        "Owner away",
+        "kchange-val-2",
+    ))
+    .expect_err("missing due time must fail");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_change_card_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = run(port.change_card(
+        "card1",
+        CardAct::Complete,
+        2,
+        None,
+        None,
+        Some("Gate code shared"),
+        "Access confirmed",
+        "kchange-forbid-1",
+    ))
+    .expect_err("denied card change must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"complete""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("kchange-forbid-1")
+    );
+}
+
+#[test]
+fn http_change_card_result_unknown_when_reread_stale() {
+    let seq = SeqB::new(&[
+        (
+            200,
+            r#"{"data":{"id":"card1","version":3,"status":"completed"},"context":{}}"#,
+        ),
+        (200, &w_page("", &w_card("card1", "open", 2, None))),
+    ]);
+    let port = seq_http(seq.clone());
+    let err = run(port.change_card(
+        "card1",
+        CardAct::Complete,
+        2,
+        None,
+        None,
+        Some("Gate code shared"),
+        "Access confirmed",
+        "kchange-unknown-1",
+    ))
+    .expect_err("stale reread must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the updated collaboration list could not be re-read. Refresh the list."
+                .to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 2);
 }

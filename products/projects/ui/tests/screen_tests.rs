@@ -4,9 +4,10 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_projects_product_ui::port::{
-    CostAllocation, CostSource, CostSourcePage, CreateCost, CreateCostReceipt, DecideCost, Fut,
-    HttpProjectsPort, Milestone, MilestonePage, Project, ProjectPage, ProjectsError, ProjectsPort,
-    SaveProject, Wbs, save_command_key,
+    CostAllocation, CostSource, CostSourcePage, CreateCost, CreateCostReceipt, CreateMilestone,
+    DecideCost, DecideWorkLog, Fut, HttpProjectsPort, Milestone, MilestonePage, Project,
+    ProjectPage, ProjectsError, ProjectsPort, ReviseMilestone, SaveProject, SaveWorkLog,
+    TransitionMilestone, Wbs, save_command_key,
 };
 use erpx_projects_product_ui::screens::{
     Pick, cost_source_rows, create_cost_draft, create_cost_key, day_text, error_line,
@@ -32,6 +33,7 @@ struct Rec {
     log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
     reply: Arc<Result<(u16, String), String>>,
     posting: Arc<Option<(u16, String)>>,
+    post_fail: Arc<Option<String>>,
 }
 
 impl Rec {
@@ -40,6 +42,7 @@ impl Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Ok((status, body.to_owned()))),
             posting: Arc::new(None),
+            post_fail: Arc::new(None),
         }
     }
 
@@ -48,6 +51,7 @@ impl Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Ok((status, body.to_owned()))),
             posting: Arc::new(Some((post_status, post_body.to_owned()))),
+            post_fail: Arc::new(None),
         }
     }
 
@@ -56,6 +60,16 @@ impl Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Err(message.to_owned())),
             posting: Arc::new(None),
+            post_fail: Arc::new(None),
+        }
+    }
+
+    fn post_down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((200, "{}".to_owned()))),
+            posting: Arc::new(None),
+            post_fail: Arc::new(Some(message.to_owned())),
         }
     }
 
@@ -91,6 +105,9 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
+        if let Some(message) = self.post_fail.as_ref() {
+            return Err(message.clone());
+        }
         match self.posting.as_ref() {
             Some((status, reply_body)) => Ok(TransportResponse {
                 status: *status,
@@ -1269,5 +1286,1126 @@ fn http_create_cost_sends_context_and_idempotency_once() {
     assert_eq!(
         header(&calls[0].2, "idempotency-key"),
         Some(input.key.as_str())
+    );
+}
+
+fn upd_save() -> SaveProject {
+    SaveProject {
+        id: Some("project-1".to_owned()),
+        title: "  Alpha site  ".to_owned(),
+        description: "  Pour slab  ".to_owned(),
+        member_user_ids: vec!["user-1".to_owned(), "user-2".to_owned()],
+        expected_version: 2,
+    }
+}
+
+fn trans() -> TransitionMilestone {
+    TransitionMilestone {
+        project_id: "project-1".to_owned(),
+        milestone_id: "milestone-1".to_owned(),
+        action: "start".to_owned(),
+        expected_version: 2,
+        reason: "  Kick off foundation  ".to_owned(),
+        key: "mile-trans-0123456789abcdef0123456789abcdef-v2".to_owned(),
+    }
+}
+
+fn new_ms() -> CreateMilestone {
+    CreateMilestone {
+        project_id: "project-1".to_owned(),
+        title: "  Pour slab  ".to_owned(),
+        description: "  Ground floor  ".to_owned(),
+        due_at: "2026-03-01T00:00:00Z".to_owned(),
+        owner_user_id: "user-2".to_owned(),
+        reason: "  Scope confirmed  ".to_owned(),
+        key: "mile-new-0123456789abcdef0123456789abcdef".to_owned(),
+    }
+}
+
+fn rev_ms() -> ReviseMilestone {
+    ReviseMilestone {
+        project_id: "project-1".to_owned(),
+        milestone_id: "milestone-1".to_owned(),
+        title: "  Pour slab  ".to_owned(),
+        description: "  Ground floor  ".to_owned(),
+        due_at: "2026-03-01T00:00:00Z".to_owned(),
+        owner_user_id: "user-2".to_owned(),
+        expected_version: 2,
+        reason: "  Scope confirmed  ".to_owned(),
+        key: "mile-revise-0123456789abcdef0123456789abcdef-v2".to_owned(),
+    }
+}
+
+fn save_log() -> SaveWorkLog {
+    SaveWorkLog {
+        project_id: "project-1".to_owned(),
+        work_date: "2026-01-14".to_owned(),
+        minutes: 480,
+        expected_version: None,
+        expected_id: None,
+        key: "proj-time-0123456789abcdef0123456789abcdef".to_owned(),
+    }
+}
+
+fn decide_log() -> DecideWorkLog {
+    DecideWorkLog {
+        project_id: "project-1".to_owned(),
+        log_id: "log-1".to_owned(),
+        action: "approve".to_owned(),
+        expected_version: 1,
+        reason: "  Reviewed against site diary  ".to_owned(),
+        key: "proj-time-decide-0123456789abcdef0123456789abcdef-v1".to_owned(),
+    }
+}
+
+fn decide_cost_w() -> DecideCost {
+    DecideCost {
+        project_id: "project-1".to_owned(),
+        allocation_id: "alloc-1".to_owned(),
+        action: "approve".to_owned(),
+        expected_version: 1,
+        reason: "  Checked against posted journal  ".to_owned(),
+        key: "proj-cost-decide-0123456789abcdef0123456789abcdef-v1".to_owned(),
+    }
+}
+
+fn create_cost_w() -> CreateCost {
+    CreateCost {
+        project_id: "project-1".to_owned(),
+        source_line_id: "line-1".to_owned(),
+        amount: "90".to_owned(),
+        expected_version: None,
+        expected_id: None,
+        key: "proj-cost-new-0123456789abcdef0123456789abcdef".to_owned(),
+    }
+}
+
+#[test]
+fn http_save_update_posts_and_reads_receipt() {
+    let input = upd_save();
+    let key = save_command_key(&input);
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"project-1","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.save_project(&input)).expect("update receipt");
+    assert_eq!(receipt.id, "project-1");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""title":"Alpha site""#));
+    assert!(calls[0].0.contains(r#""description":"Pour slab""#));
+    assert!(calls[0].0.contains(r#""memberUserIds":["user-1","user-2"]"#));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+}
+
+#[test]
+fn http_save_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = upd_save();
+    bad.title = " x ".to_owned();
+    let err = run(port.save_project(&bad)).expect_err("short title must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Enter a title of 2 to 200 characters.".to_owned())
+    );
+    let mut bad = upd_save();
+    bad.expected_version = 0;
+    let err = run(port.save_project(&bad)).expect_err("stale version must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Reload the project and try again.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_save_forbidden_and_conflict_never_succeed() {
+    let input = upd_save();
+    let key = save_command_key(&input);
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"Only owner"}}"#,
+    );
+    let err = run(http(rec.clone()).save_project(&input)).expect_err("denied must fail");
+    assert_eq!(err, ProjectsError::Forbidden("Only owner".to_owned()));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert!(!retryable(&err));
+    let rec = Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"PROJECT_SOURCE_CHANGED","message":"Reload it"}}"#,
+    );
+    let err = run(http(rec).save_project(&input)).expect_err("conflict must fail");
+    assert_eq!(err, ProjectsError::Conflict("Reload it".to_owned()));
+}
+
+#[test]
+fn http_save_result_unknown_retries_with_same_key() {
+    let input = upd_save();
+    let key = save_command_key(&input);
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).save_project(&input)).expect_err("lost reply must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection dropped mid-write".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"project-1","version":3}}"#,
+    );
+    let receipt = run(http(rec.clone()).save_project(&input)).expect("retry receipt");
+    assert_eq!(receipt.id, "project-1");
+    assert_eq!(receipt.version, 3);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"project-2","version":3}}"#,
+    ))
+    .save_project(&input))
+    .expect_err("wrong receipt id must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("malformed save row in projects response".to_owned())
+    );
+}
+
+#[test]
+fn http_transition_posts_and_reads_receipt() {
+    let input = trans();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"milestone-1","version":3,"state":"in_progress"}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.transition_milestone(&input)).expect("transition receipt");
+    assert_eq!(receipt.id, "milestone-1");
+    assert_eq!(receipt.version, 3);
+    assert_eq!(receipt.state, "in_progress");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""action":"start""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(calls[0].0.contains(r#""reason":"Kick off foundation""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/milestones/milestone-1/transition"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+}
+
+#[test]
+fn http_transition_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = trans();
+    bad.reason = " x ".to_owned();
+    let err = run(port.transition_milestone(&bad)).expect_err("short reason must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Enter a reason of 3 to 2000 characters.".to_owned())
+    );
+    let mut bad = trans();
+    bad.action = "pause".to_owned();
+    let err = run(port.transition_milestone(&bad)).expect_err("bad action must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Choose a supported milestone transition.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_transition_forbidden_conflict_and_missing_never_succeed() {
+    let input = trans();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"Only owner"}}"#,
+    );
+    let err = run(http(rec.clone()).transition_milestone(&input)).expect_err("denied must fail");
+    assert_eq!(err, ProjectsError::Forbidden("Only owner".to_owned()));
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"PROJECT_MILESTONE_CHANGED","message":"Reload it"}}"#,
+    ))
+    .transition_milestone(&input))
+    .expect_err("conflict must fail");
+    assert_eq!(err, ProjectsError::Conflict("Reload it".to_owned()));
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        404,
+        r#"{"error":{"code":"PROJECT_MILESTONE_NOT_FOUND","message":"Gone"}}"#,
+    ))
+    .transition_milestone(&input))
+    .expect_err("missing must fail");
+    assert_eq!(err, ProjectsError::NotFound);
+}
+
+#[test]
+fn http_transition_result_unknown_retries_with_same_key() {
+    let input = trans();
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).transition_milestone(&input))
+        .expect_err("lost reply must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection dropped mid-write".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"milestone-1","version":3,"state":"in_progress"}}"#,
+    );
+    let receipt = run(http(rec.clone()).transition_milestone(&input)).expect("retry receipt");
+    assert_eq!(receipt.state, "in_progress");
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"milestone-1","version":3,"state":"completed"}}"#,
+    ))
+    .transition_milestone(&input))
+    .expect_err("wrong receipt state must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed milestone transition row in projects response".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_create_milestone_posts_and_reads_receipt() {
+    let input = new_ms();
+    let want_id = format!("milestone-{}", input.key);
+    let body = format!(r#"{{"data":{{"id":"{want_id}","version":1}}}}"#);
+    let rec = Rec::posting(200, "{}", 200, &body);
+    let port = http(rec.clone());
+    let receipt = run(port.create_milestone(&input)).expect("create receipt");
+    assert_eq!(receipt.id, want_id);
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""title":"Pour slab""#));
+    assert!(calls[0].0.contains(r#""description":"Ground floor""#));
+    assert!(calls[0].0.contains(r#""dueAt":"2026-03-01T00:00:00Z""#));
+    assert!(calls[0].0.contains(r#""ownerUserId":"user-2""#));
+    assert!(calls[0].0.contains(r#""reason":"Scope confirmed""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/milestones"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+}
+
+#[test]
+fn http_create_milestone_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = new_ms();
+    bad.due_at = "2026-02-30T00:00:00Z".to_owned();
+    let err = run(port.create_milestone(&bad)).expect_err("bad due must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Enter a valid due date.".to_owned())
+    );
+    let mut bad = new_ms();
+    bad.title = " x ".to_owned();
+    let err = run(port.create_milestone(&bad)).expect_err("short title must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Enter a title of 2 to 200 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_create_milestone_forbidden_conflict_and_missing_never_succeed() {
+    let input = new_ms();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"Only owner"}}"#,
+    );
+    let err = run(http(rec.clone()).create_milestone(&input)).expect_err("denied must fail");
+    assert_eq!(err, ProjectsError::Forbidden("Only owner".to_owned()));
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"PROJECT_SOURCE_CHANGED","message":"Reload it"}}"#,
+    ))
+    .create_milestone(&input))
+    .expect_err("conflict must fail");
+    assert_eq!(err, ProjectsError::Conflict("Reload it".to_owned()));
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        404,
+        r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Gone"}}"#,
+    ))
+    .create_milestone(&input))
+    .expect_err("missing must fail");
+    assert_eq!(err, ProjectsError::NotFound);
+}
+
+#[test]
+fn http_create_milestone_result_unknown_retries_with_same_key() {
+    let input = new_ms();
+    let want_id = format!("milestone-{}", input.key);
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).create_milestone(&input))
+        .expect_err("lost reply must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection dropped mid-write".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let body = format!(r#"{{"data":{{"id":"{want_id}","version":1}}}}"#);
+    let rec = Rec::posting(200, "{}", 200, &body);
+    let receipt = run(http(rec.clone()).create_milestone(&input)).expect("retry receipt");
+    assert_eq!(receipt.id, want_id);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"milestone-other","version":1}}"#,
+    ))
+    .create_milestone(&input))
+    .expect_err("wrong receipt id must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed milestone create row in projects response".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_revise_milestone_posts_and_reads_receipt() {
+    let input = rev_ms();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"milestone-1","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.revise_milestone(&input)).expect("revise receipt");
+    assert_eq!(receipt.id, "milestone-1");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""title":"Pour slab""#));
+    assert!(calls[0].0.contains(r#""dueAt":"2026-03-01T00:00:00Z""#));
+    assert!(calls[0].0.contains(r#""ownerUserId":"user-2""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(calls[0].0.contains(r#""reason":"Scope confirmed""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/milestones/milestone-1"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+}
+
+#[test]
+fn http_revise_milestone_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = rev_ms();
+    bad.expected_version = 0;
+    let err = run(port.revise_milestone(&bad)).expect_err("bad version must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Reload the milestone and try again.".to_owned())
+    );
+    let mut bad = rev_ms();
+    bad.key = "short".to_owned();
+    let err = run(port.revise_milestone(&bad)).expect_err("bad key must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Reload the milestone and try again.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_revise_milestone_forbidden_conflict_and_missing_never_succeed() {
+    let input = rev_ms();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"Only owner"}}"#,
+    );
+    let err = run(http(rec.clone()).revise_milestone(&input)).expect_err("denied must fail");
+    assert_eq!(err, ProjectsError::Forbidden("Only owner".to_owned()));
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"PROJECT_MILESTONE_CHANGED","message":"Reload it"}}"#,
+    ))
+    .revise_milestone(&input))
+    .expect_err("conflict must fail");
+    assert_eq!(err, ProjectsError::Conflict("Reload it".to_owned()));
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        404,
+        r#"{"error":{"code":"PROJECT_MILESTONE_NOT_FOUND","message":"Gone"}}"#,
+    ))
+    .revise_milestone(&input))
+    .expect_err("missing must fail");
+    assert_eq!(err, ProjectsError::NotFound);
+}
+
+#[test]
+fn http_revise_milestone_result_unknown_retries_with_same_key() {
+    let input = rev_ms();
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).revise_milestone(&input))
+        .expect_err("lost reply must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection dropped mid-write".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"milestone-1","version":3}}"#,
+    );
+    let receipt = run(http(rec.clone()).revise_milestone(&input)).expect("retry receipt");
+    assert_eq!(receipt.version, 3);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"milestone-1","version":3,"state":"in_progress"}}"#,
+    ))
+    .revise_milestone(&input))
+    .expect_err("stateful receipt must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed milestone revise row in projects response".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_save_work_log_posts_new_and_revise_receipts() {
+    let input = save_log();
+    let want_id = format!("project-time-{}", input.key);
+    let body = format!(
+        r#"{{"data":{{"id":"{want_id}","version":1,"state":"submitted"}}}}"#
+    );
+    let rec = Rec::posting(200, "{}", 200, &body);
+    let port = http(rec.clone());
+    let receipt = run(port.save_work_log(&input)).expect("new log receipt");
+    assert_eq!(receipt.id, want_id);
+    assert_eq!(receipt.version, 1);
+    assert_eq!(receipt.state, "submitted");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""workDate":"2026-01-14""#));
+    assert!(calls[0].0.contains(r#""minutes":480"#));
+    assert!(!calls[0].0.contains("expectedVersion"));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/work-logs"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let mut revise = save_log();
+    revise.expected_id = Some("log-9".to_owned());
+    revise.expected_version = Some(2);
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"log-9","version":3,"state":"submitted"}}"#,
+    );
+    let receipt = run(http(rec.clone()).save_work_log(&revise)).expect("revise receipt");
+    assert_eq!(receipt.id, "log-9");
+    assert_eq!(receipt.version, 3);
+    assert_eq!(receipt.state, "submitted");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(revise.key.as_str())
+    );
+}
+
+#[test]
+fn http_save_work_log_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = save_log();
+    bad.minutes = 0;
+    let err = run(port.save_work_log(&bad)).expect_err("bad minutes must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Enter minutes between 1 and 1440.".to_owned())
+    );
+    let mut bad = save_log();
+    bad.work_date = "2026-02-30".to_owned();
+    let err = run(port.save_work_log(&bad)).expect_err("bad date must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Enter a valid work date.".to_owned())
+    );
+    let mut bad = save_log();
+    bad.expected_id = Some("log-9".to_owned());
+    let err = run(port.save_work_log(&bad)).expect_err("half revision must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Reload the time entry and try again.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_save_work_log_forbidden_and_conflict_never_succeed() {
+    let input = save_log();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"PROJECT_TIME_WRITE_FORBIDDEN","message":"Only active project members can log time."}}"#,
+    );
+    let err = run(http(rec.clone()).save_work_log(&input)).expect_err("denied must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden("Only active project members can log time.".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"PROJECT_TIME_CHANGED","message":"This time entry changed. Reload and try again."}}"#,
+    ))
+    .save_work_log(&input))
+    .expect_err("conflict must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Conflict(
+            "This time entry changed. Reload and try again.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_save_work_log_result_unknown_retries_with_same_key() {
+    let input = save_log();
+    let want_id = format!("project-time-{}", input.key);
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).save_work_log(&input))
+        .expect_err("lost reply must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection dropped mid-write".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let body = format!(
+        r#"{{"data":{{"id":"{want_id}","version":1,"state":"submitted"}}}}"#
+    );
+    let rec = Rec::posting(200, "{}", 200, &body);
+    let receipt = run(http(rec.clone()).save_work_log(&input)).expect("retry receipt");
+    assert_eq!(receipt.id, want_id);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let bad = format!(
+        r#"{{"data":{{"id":"{want_id}","version":1,"state":"approved"}}}}"#
+    );
+    let err = run(http(Rec::posting(200, "{}", 200, &bad)).save_work_log(&input))
+        .expect_err("wrong receipt state must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed work log save row in projects response".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_decide_work_log_posts_and_reads_receipt() {
+    let input = decide_log();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"log-1","version":2,"state":"approved"}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.decide_work_log(&input)).expect("decision receipt");
+    assert_eq!(receipt.id, "log-1");
+    assert_eq!(receipt.version, 2);
+    assert_eq!(receipt.state, "approved");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""action":"approve""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#));
+    assert!(calls[0].0.contains(r#""reason":"Reviewed against site diary""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/work-logs/log-1/decision"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+}
+
+#[test]
+fn http_decide_work_log_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = decide_log();
+    bad.action = "cancel".to_owned();
+    let err = run(port.decide_work_log(&bad)).expect_err("bad action must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Choose approve or reject.".to_owned())
+    );
+    let mut bad = decide_log();
+    bad.reason = " no ".to_owned();
+    let err = run(port.decide_work_log(&bad)).expect_err("short reason must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Enter a reason of 3 to 2000 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_decide_work_log_forbidden_and_conflict_never_succeed() {
+    let input = decide_log();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"PROJECT_TIME_REVIEW_FORBIDDEN","message":"Only the project owner can review time entries."}}"#,
+    );
+    let err = run(http(rec.clone()).decide_work_log(&input)).expect_err("denied must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden(
+            "Only the project owner can review time entries.".to_owned()
+        )
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"PROJECT_TIME_CHANGED","message":"This time entry changed. Reload and try again."}}"#,
+    ))
+    .decide_work_log(&input))
+    .expect_err("conflict must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Conflict(
+            "This time entry changed. Reload and try again.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_decide_work_log_result_unknown_retries_with_same_key() {
+    let input = decide_log();
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).decide_work_log(&input))
+        .expect_err("lost reply must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection dropped mid-write".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"log-1","version":2,"state":"approved"}}"#,
+    );
+    let receipt = run(http(rec.clone()).decide_work_log(&input)).expect("retry receipt");
+    assert_eq!(receipt.state, "approved");
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"log-1","version":2,"state":"rejected"}}"#,
+    ))
+    .decide_work_log(&input))
+    .expect_err("wrong receipt state must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed work log decision row in projects response".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_decide_cost_forbidden_and_conflict_never_succeed() {
+    let input = decide_cost_w();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"The finance permission is required to approve project costs."}}"#,
+    );
+    let err = run(http(rec.clone()).decide_cost(&input)).expect_err("denied must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden(
+            "The finance permission is required to approve project costs.".to_owned()
+        )
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/cost-allocations/alloc-1/decision"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"PROJECT_COST_REVIEW_STALE","message":"This allocation changed. Reload and try again."}}"#,
+    ))
+    .decide_cost(&input))
+    .expect_err("conflict must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Conflict(
+            "This allocation changed. Reload and try again.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_decide_cost_validates_action_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = decide_cost_w();
+    bad.action = "hold".to_owned();
+    let err = run(port.decide_cost(&bad)).expect_err("bad action must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Choose approve or reject.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_decide_cost_result_unknown_retries_with_same_key() {
+    let input = decide_cost_w();
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).decide_cost(&input)).expect_err("lost reply must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection dropped mid-write".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"alloc-1","version":2,"state":"approved"}}"#,
+    );
+    let receipt = run(http(rec.clone()).decide_cost(&input)).expect("retry receipt");
+    assert_eq!(receipt.id, "alloc-1");
+    assert_eq!(receipt.state, "approved");
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+}
+
+#[test]
+fn http_create_cost_revise_posts_and_reads_receipt() {
+    let mut input = create_cost_w();
+    input.amount = "45.50".to_owned();
+    input.expected_id = Some("alloc-1".to_owned());
+    input.expected_version = Some(2);
+    input.key = "proj-cost-revise-0123456789abcdef0123456789abcdef-v2".to_owned();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"alloc-1","version":3,"state":"draft"}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.create_cost_allocation(&input)).expect("revise receipt");
+    assert_eq!(receipt.id, "alloc-1");
+    assert_eq!(receipt.version, 3);
+    assert_eq!(receipt.state, "draft");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""projectId":"project-1""#));
+    assert!(calls[0].0.contains(r#""sourceLineId":"line-1""#));
+    assert!(calls[0].0.contains(r#""amount":"45.50""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/cost-allocations"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+}
+
+#[test]
+fn http_create_cost_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = create_cost_w();
+    bad.amount = "0".to_owned();
+    let err = run(port.create_cost_allocation(&bad)).expect_err("zero amount must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid(
+            "Enter an amount greater than zero with up to two decimals.".to_owned()
+        )
+    );
+    let mut bad = create_cost_w();
+    bad.expected_id = Some("alloc-1".to_owned());
+    let err = run(port.create_cost_allocation(&bad)).expect_err("half revision must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Reload the cost allocation and try again.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_create_cost_forbidden_and_conflict_never_succeed() {
+    let input = create_cost_w();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"The finance permission is required to allocate project costs."}}"#,
+    );
+    let err = run(http(rec.clone()).create_cost_allocation(&input))
+        .expect_err("denied must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden(
+            "The finance permission is required to allocate project costs.".to_owned()
+        )
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"PROJECT_COST_ALLOCATION_STALE","message":"This expense line changed. Reload and try again."}}"#,
+    ))
+    .create_cost_allocation(&input))
+    .expect_err("conflict must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Conflict(
+            "This expense line changed. Reload and try again.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_create_cost_result_unknown_retries_with_same_key() {
+    let input = create_cost_w();
+    let want_id = format!("project-cost-{}", input.key);
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).create_cost_allocation(&input))
+        .expect_err("lost reply must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection dropped mid-write".to_owned())
+    );
+    assert!(retryable(&err));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let body = format!(
+        r#"{{"data":{{"id":"{want_id}","version":1,"state":"draft"}}}}"#
+    );
+    let rec = Rec::posting(200, "{}", 200, &body);
+    let receipt = run(http(rec.clone()).create_cost_allocation(&input)).expect("retry receipt");
+    assert_eq!(receipt.id, want_id);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let bad = format!(
+        r#"{{"data":{{"id":"{want_id}","version":1,"state":"approved"}}}}"#
+    );
+    let err = run(http(Rec::posting(200, "{}", 200, &bad)).create_cost_allocation(&input))
+        .expect_err("wrong receipt state must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed cost allocation create row in projects response".to_owned()
+        )
     );
 }

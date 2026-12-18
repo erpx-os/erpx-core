@@ -1026,6 +1026,45 @@ fn assignment_detail(assignment: &Assignment) -> Element {
             div { class: "it-field", dt { "Source" } dd { "{assignment.source}" } }
             div { class: "it-field", dt { "Version" } dd { "{assignment.version}" } }
             div { class: "it-field", dt { "State" } dd { "{state_line(assignment.active)}" } }
+            if !assignment.company_id.is_empty() {
+                div { class: "it-field", dt { "Company" } dd { "{assignment.company_id}" } }
+            }
+            if let Some(branch_id) = &assignment.branch_id {
+                div { class: "it-field", dt { "Branch" } dd { "{branch_id}" } }
+            }
+            if let Some(scope_node_id) = &assignment.scope_node_id {
+                div { class: "it-field", dt { "Scope node" } dd { "{scope_node_id}" } }
+            }
+            if let Some(person_id) = &assignment.person_id {
+                div { class: "it-field", dt { "Person" } dd { "{person_id}" } }
+            }
+            if let Some(connection_id) = &assignment.connection_id {
+                div { class: "it-field", dt { "Connection" } dd { "{connection_id}" } }
+            }
+            if let Some(group_name) = &assignment.group_name {
+                div { class: "it-field", dt { "Directory group" } dd { "{group_name}" } }
+            }
+            if let Some(identity_status) = &assignment.identity_status {
+                div { class: "it-field", dt { "Identity status" } dd { "{identity_status}" } }
+            }
+            if let Some(login_policy) = &assignment.login_policy {
+                div { class: "it-field", dt { "Login policy" } dd { "{login_policy}" } }
+            }
+            if let Some(connection_status) = &assignment.connection_status {
+                div { class: "it-field", dt { "Connection status" } dd { "{connection_status}" } }
+            }
+            if let Some(enabled) = assignment.directory_enabled {
+                div { class: "it-field", dt { "Directory enabled" } dd { if enabled { "Yes" } else { "No" } } }
+            }
+            if assignment.valid_from > 0 {
+                div { class: "it-field", dt { "Valid from" } dd { "{ts_text(assignment.valid_from)}" } }
+            }
+            if assignment.valid_until > 0 {
+                div { class: "it-field", dt { "Valid until" } dd { "{ts_text(assignment.valid_until)}" } }
+            }
+            if let Some(revoked_at) = assignment.revoked_at {
+                div { class: "it-field", dt { "Revoked" } dd { "{ts_text(revoked_at)}" } }
+            }
         }
     }
 }
@@ -1038,7 +1077,9 @@ pub struct RevokeAttempt {
 }
 
 pub fn can_revoke(assignment: &Assignment) -> bool {
-    assignment.active && (1..=1_000_000_000).contains(&assignment.version)
+    assignment.active
+        && assignment.revoked_at.is_none()
+        && (1..=1_000_000_000).contains(&assignment.version)
 }
 
 pub fn can_revoke_agent(assign: &AgentAssign) -> bool {
@@ -4844,6 +4885,19 @@ mod suite_tests {
             source: "manual".to_owned(),
             version,
             active,
+            company_id: "co-1".to_owned(),
+            branch_id: None,
+            scope_node_id: None,
+            valid_from: 10,
+            valid_until: 20,
+            revoked_at: None,
+            person_id: Some("p-1".to_owned()),
+            connection_id: None,
+            identity_status: Some("active".to_owned()),
+            login_policy: Some("local".to_owned()),
+            group_name: None,
+            connection_status: None,
+            directory_enabled: None,
         }
     }
 
@@ -4865,6 +4919,12 @@ mod suite_tests {
         assert!(!can_revoke(&sample_assignment(false, 3)));
         assert!(!can_revoke(&sample_assignment(true, 0)));
         assert!(!can_revoke(&sample_assignment(true, 1_000_000_001)));
+        let mut revoked = sample_assignment(true, 3);
+        revoked.revoked_at = Some(99);
+        assert!(!can_revoke(&revoked));
+        let mut inactive_revoked = sample_assignment(false, 3);
+        inactive_revoked.revoked_at = Some(99);
+        assert!(!can_revoke(&inactive_revoked));
     }
 
     fn sample_agent_assign(status: &str, version: i64) -> AgentAssign {

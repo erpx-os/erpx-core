@@ -4,15 +4,17 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Transport, TransportResponse};
 use erpx_portal_product_ui::port::{
-    EvidenceLink, EvidenceSet, HttpPortalPort, PortalError, PortalPage, PortalPort, PortalRecord,
-    PurchaseControls, QuickAccess, TicketItem, TicketProjection, TicketResponse,
+    BytesTransport, EvidenceLink, EvidenceReservation, EvidenceSet, HttpPortalPort, PortalError,
+    PortalPage, PortalPort, PortalRecord, PurchaseControls, QuickAccess, TicketItem,
+    TicketProjection, TicketResponse, UploadFile, upload_media_type,
 };
 use erpx_portal_product_ui::screens::{
-    action_done, error_line, evidence_attach, evidence_pending, evidence_refresh_ids,
-    evidence_refresh_key, find_ticket, name_ok, note_ok,
+    action_done, error_line, evidence_attach, evidence_create_key, evidence_pending,
+    evidence_refresh_ids, evidence_refresh_key, evidence_reserve_key, evidence_set_for_upload,
+    find_ticket, name_ok, note_ok,
     password_ok, quick_access_key, record_action_key, record_open, record_rows, retryable,
     signup_ok, thread_rows, ticket_ack_key, ticket_ack_ready, ticket_acked, ticket_rows,
-    verification_delivery_failed, withdraw_key, withdraw_ok,
+    upload_file_ok, verification_delivery_failed, withdraw_key, withdraw_ok,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -34,6 +36,7 @@ struct Rec {
     log: Arc<Mutex<Vec<Call>>>,
     reply: Arc<Result<(u16, String), String>>,
     post_reply: Arc<Result<(u16, String), String>>,
+    put_reply: Arc<Result<(u16, String), String>>,
 }
 
 impl Rec {
@@ -42,6 +45,7 @@ impl Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Ok((status, body.to_owned()))),
             post_reply: Arc::new(Err("unexpected post".to_owned())),
+            put_reply: Arc::new(Err("unexpected put".to_owned())),
         }
     }
 
@@ -50,6 +54,16 @@ impl Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Ok((200, String::new()))),
             post_reply: Arc::new(Ok((status, body.to_owned()))),
+            put_reply: Arc::new(Err("unexpected put".to_owned())),
+        }
+    }
+
+    fn putting(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((200, String::new()))),
+            post_reply: Arc::new(Err("unexpected post".to_owned())),
+            put_reply: Arc::new(Ok((status, body.to_owned()))),
         }
     }
 
@@ -58,6 +72,7 @@ impl Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Err(message.to_owned())),
             post_reply: Arc::new(Err("unexpected post".to_owned())),
+            put_reply: Arc::new(Err("unexpected put".to_owned())),
         }
     }
 
@@ -126,6 +141,29 @@ impl Transport for Rec {
     }
 }
 
+impl BytesTransport for Rec {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "PUT".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            String::from_utf8_lossy(body).into_owned(),
+        ));
+        match self.put_reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+}
+
 fn http(transport: Rec) -> HttpPortalPort<Rec> {
     HttpPortalPort::new(
         "http://127.0.0.1:4100",
@@ -133,6 +171,10 @@ fn http(transport: Rec) -> HttpPortalPort<Rec> {
         vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
         transport,
     )
+}
+
+fn upload_http(transport: Rec) -> HttpPortalPort<Rec> {
+    http(transport.clone()).with_upload_transport(Arc::new(transport))
 }
 
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -1012,10 +1054,10 @@ fn evidence_refresh_key_is_deterministic_per_snapshot() {
     assert_eq!(key, evidence_refresh_key("binding-1", 3, &ids));
     assert_ne!(key, evidence_refresh_key("binding-2", 3, &ids));
     assert_ne!(key, evidence_refresh_key("binding-1", 4, &ids));
-    assert_ne!(key, evidence_refresh_key("binding-1", 3, &["la"]));
+    assert_ne!(key, evidence_refresh_key("binding-1", 3, &["la".to_owned()]));
     assert_ne!(
-        evidence_refresh_key("binding-1", 3, &["la"]),
-        evidence_refresh_key("binding-1", 3, &["lb"])
+        evidence_refresh_key("binding-1", 3, &["la".to_owned()]),
+        evidence_refresh_key("binding-1", 3, &["lb".to_owned()])
     );
 }
 
@@ -1181,4 +1223,327 @@ fn http_submit_record_action_attaches_evidence_set_ids() {
         "{}",
         calls[0].3
     );
+}
+
+const CREATE_SET_BODY: &str = r#"{"data":{"id":"set-ready","targetType":"customer_access_binding","targetId":"binding-1","componentKind":"action","componentRef":"request_support","purposeKey":"customer_support_evidence","expectedTargetVersion":3,"policyVersion":1,"classification":"private","requiredCount":1,"maxFiles":10,"state":"draft","createdAt":10,"updatedAt":11,"links":[]},"context":{}}"#;
+
+const RESERVE_BODY: &str = r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-new","uploadUrl":"/api/customer-portal/acme/attachments/uploads/up-1/content","expiresAt":999},"context":{}}"#;
+
+const UPLOAD_BODY: &str = r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-new","sourceId":"attachment-up-1","state":"scanning","status":"scan_pending"},"context":{}}"#;
+
+fn sample_reservation() -> EvidenceReservation {
+    EvidenceReservation {
+        upload_intent_id: "up-1".to_owned(),
+        attachment_link_id: "link-new".to_owned(),
+        upload_url: "/api/customer-portal/acme/attachments/uploads/up-1/content".to_owned(),
+        expires_at: 999,
+    }
+}
+
+fn sample_file(name: &str, media_type: &str, bytes: Vec<u8>) -> UploadFile {
+    UploadFile {
+        name: name.to_owned(),
+        media_type: media_type.to_owned(),
+        bytes: Arc::new(bytes),
+    }
+}
+
+#[test]
+fn http_create_evidence_set_posts_and_parses() {
+    let rec = Rec::posting(201, CREATE_SET_BODY);
+    let port = upload_http(rec.clone());
+    assert!(port.upload_available());
+    let set = run(port.create_evidence_set("binding-1", 3, "create-key-0001")).expect("set");
+    assert_eq!(set.id, "set-ready");
+    assert_eq!(set.component_ref.as_deref(), Some("request_support"));
+    assert_eq!(set.state, "draft");
+    assert_eq!(set.expected_target_version, 3);
+    assert!(set.links.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/attachments/attachment-sets"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("create-key-0001"));
+    assert!(calls[0].3.contains(r#""targetType":"customer_access_binding""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""targetId":"binding-1""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""componentRef":"request_support""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""purposeKey":"customer_support_evidence""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""expectedTargetVersion":3"#), "{}", calls[0].3);
+}
+
+#[test]
+fn http_create_evidence_set_rejects_mismatch_and_bad_inputs() {
+    let wrong_ref = CREATE_SET_BODY.replace("request_support", "other_action");
+    let port = upload_http(Rec::posting(201, &wrong_ref));
+    let err = run(port.create_evidence_set("binding-1", 3, "create-key-0001")).expect_err("other ref");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+    let wrong_version = CREATE_SET_BODY.replace("\"expectedTargetVersion\":3", "\"expectedTargetVersion\":9");
+    let port = upload_http(Rec::posting(201, &wrong_version));
+    let err = run(port.create_evidence_set("binding-1", 3, "create-key-0001")).expect_err("version drift");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+    let rec = Rec::posting(201, CREATE_SET_BODY);
+    let port = upload_http(rec.clone());
+    for result in [
+        run(port.create_evidence_set("", 3, "create-key-0001")),
+        run(port.create_evidence_set("binding-1", 0, "create-key-0001")),
+        run(port.create_evidence_set("binding-1", 3, "short")),
+    ] {
+        assert!(matches!(result, Err(PortalError::Invalid(_))), "{result:?}");
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_reserve_evidence_file_posts_and_parses() {
+    let rec = Rec::posting(201, RESERVE_BODY);
+    let port = upload_http(rec.clone());
+    let reservation = run(port.reserve_evidence_file(
+        "set-ready",
+        "  photo.jpg  ",
+        "image/jpeg",
+        1200,
+        "reserve-key-001",
+    ))
+    .expect("reservation");
+    assert_eq!(reservation.upload_intent_id, "up-1");
+    assert_eq!(reservation.attachment_link_id, "link-new");
+    assert_eq!(
+        reservation.upload_url,
+        "/api/customer-portal/acme/attachments/uploads/up-1/content"
+    );
+    assert_eq!(reservation.expires_at, 999);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/attachments/attachment-sets/set-ready/files"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("reserve-key-001"));
+    assert!(calls[0].3.contains(r#""filename":"photo.jpg""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""mediaType":"image/jpeg""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""bytes":1200"#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""caption":null"#), "{}", calls[0].3);
+}
+
+#[test]
+fn http_reserve_evidence_file_rejects_bad_inputs_and_bad_reply() {
+    let rec = Rec::posting(201, RESERVE_BODY);
+    let port = upload_http(rec.clone());
+    for result in [
+        run(port.reserve_evidence_file("", "photo.jpg", "image/jpeg", 10, "reserve-key-001")),
+        run(port.reserve_evidence_file("set-ready", "   ", "image/jpeg", 10, "reserve-key-001")),
+        run(port.reserve_evidence_file("set-ready", "photo.jpg", "", 10, "reserve-key-001")),
+        run(port.reserve_evidence_file("set-ready", "photo.jpg", "image/jpeg", 0, "reserve-key-001")),
+        run(port.reserve_evidence_file("set-ready", "photo.jpg", "image/jpeg", 10 * 1024 * 1024 + 1, "reserve-key-001")),
+        run(port.reserve_evidence_file("set-ready", "photo.jpg", "image/jpeg", 10, "short")),
+    ] {
+        assert!(matches!(result, Err(PortalError::Invalid(_))), "{result:?}");
+    }
+    assert!(rec.calls().is_empty());
+    let port = upload_http(Rec::posting(
+        201,
+        r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-new","expiresAt":999}}"#,
+    ));
+    let err = run(port.reserve_evidence_file("set-ready", "photo.jpg", "image/jpeg", 10, "reserve-key-001"))
+        .expect_err("missing upload url");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_upload_evidence_file_puts_bytes_and_verifies_reply() {
+    let rec = Rec::putting(200, UPLOAD_BODY);
+    let port = upload_http(rec.clone());
+    let uploaded = run(port.upload_evidence_file(&sample_reservation(), "image/jpeg", b"fake-jpeg-bytes"))
+        .expect("uploaded");
+    assert_eq!(uploaded.upload_intent_id, "up-1");
+    assert_eq!(uploaded.attachment_link_id, "link-new");
+    assert_eq!(uploaded.source_id, "attachment-up-1");
+    assert_eq!(uploaded.state, "scanning");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "PUT");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/attachments/uploads/up-1/content"
+    );
+    assert_eq!(header(&calls[0].2, "content-type"), Some("image/jpeg"));
+    assert_eq!(calls[0].3, "fake-jpeg-bytes");
+}
+
+#[test]
+fn http_upload_evidence_file_accepts_absolute_same_base_url() {
+    let rec = Rec::putting(200, UPLOAD_BODY);
+    let port = upload_http(rec.clone());
+    let mut reservation = sample_reservation();
+    reservation.upload_url =
+        "http://127.0.0.1:4100/api/customer-portal/acme/attachments/uploads/up-1/content".to_owned();
+    run(port.upload_evidence_file(&reservation, "image/jpeg", b"bytes")).expect("uploaded");
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/attachments/uploads/up-1/content"
+    );
+}
+
+#[test]
+fn http_upload_evidence_file_without_transport_is_unavailable_without_call() {
+    let rec = Rec::putting(200, UPLOAD_BODY);
+    let port = http(rec.clone());
+    assert!(!port.upload_available());
+    let err = run(port.upload_evidence_file(&sample_reservation(), "image/jpeg", b"bytes"))
+        .expect_err("no transport");
+    assert_eq!(
+        err,
+        PortalError::Unavailable(
+            "Support evidence uploads are not available in this workspace.".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_upload_evidence_file_rejects_foreign_url_mismatch_and_bad_inputs() {
+    let rec = Rec::putting(200, UPLOAD_BODY);
+    let port = upload_http(rec.clone());
+    let mut foreign = sample_reservation();
+    foreign.upload_url = "https://evil.example.test/steal".to_owned();
+    let err = run(port.upload_evidence_file(&foreign, "image/jpeg", b"bytes")).expect_err("foreign url");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+    assert!(rec.calls().is_empty());
+
+    let wrong_link = UPLOAD_BODY.replace("link-new", "link-other");
+    let port = upload_http(Rec::putting(200, &wrong_link));
+    let err = run(port.upload_evidence_file(&sample_reservation(), "image/jpeg", b"bytes"))
+        .expect_err("link mismatch");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+
+    let wrong_status = UPLOAD_BODY.replace("scan_pending", "complete");
+    let port = upload_http(Rec::putting(200, &wrong_status));
+    let err = run(port.upload_evidence_file(&sample_reservation(), "image/jpeg", b"bytes"))
+        .expect_err("status mismatch");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+
+    let rec = Rec::putting(200, UPLOAD_BODY);
+    let port = upload_http(rec.clone());
+    for result in [
+        run(port.upload_evidence_file(&sample_reservation(), "", b"bytes")),
+        run(port.upload_evidence_file(&sample_reservation(), "image/jpeg", b"")),
+    ] {
+        assert!(matches!(result, Err(PortalError::Invalid(_))), "{result:?}");
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn upload_media_type_and_file_gates() {
+    assert_eq!(
+        upload_media_type("photo.JPG", None).as_deref(),
+        Some("image/jpeg")
+    );
+    assert_eq!(
+        upload_media_type("scan.PDF", Some("Application/PDF")).as_deref(),
+        Some("application/pdf")
+    );
+    assert_eq!(
+        upload_media_type("notes.txt", None).as_deref(),
+        Some("text/plain")
+    );
+    assert_eq!(
+        upload_media_type("sheet.xlsx", None).as_deref(),
+        Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    );
+    assert_eq!(upload_media_type("archive.rar", None), None);
+    assert_eq!(upload_media_type("photo", Some("application/x-msdownload")), None);
+
+    assert!(upload_file_ok(&sample_file("photo.jpg", "image/jpeg", b"bytes".to_vec())));
+    assert!(!upload_file_ok(&sample_file("photo.jpg", "application/x-unknown", b"bytes".to_vec())));
+    assert!(!upload_file_ok(&sample_file("photo.jpg", "image/jpeg", Vec::new())));
+    assert!(!upload_file_ok(&sample_file("photo.jpg", "image/jpeg", vec![0u8; 10 * 1024 * 1024 + 1])));
+    assert!(!upload_file_ok(&sample_file("bad\u{0007}.jpg", "image/jpeg", b"bytes".to_vec())));
+    assert!(!upload_file_ok(&sample_file("", "image/jpeg", b"bytes".to_vec())));
+}
+
+#[test]
+fn evidence_upload_keys_and_set_reuse_gates() {
+    let file = sample_file("photo.jpg", "image/jpeg", b"bytes".to_vec());
+    let create = evidence_create_key("binding-1", 3);
+    assert_eq!(create, evidence_create_key("binding-1", 3));
+    assert_ne!(create, evidence_create_key("binding-1", 4));
+    assert_ne!(create, evidence_create_key("binding-2", 3));
+    assert!(erpx_client::wire::valid_command_key(&create));
+    let reserve = evidence_reserve_key("set-ready", &file);
+    assert_eq!(reserve, evidence_reserve_key("set-ready", &file));
+    assert_ne!(reserve, evidence_reserve_key("set-other", &file));
+    let other = sample_file("scan.pdf", "application/pdf", b"bytes".to_vec());
+    assert_ne!(reserve, evidence_reserve_key("set-ready", &other));
+    assert!(erpx_client::wire::valid_command_key(&reserve));
+
+    let draft_link = sample_link("l1", Some("available"), "draft");
+    let draft = sample_set("draft", Some("request_support"), 1, vec![draft_link]);
+    assert_eq!(evidence_set_for_upload(&[draft.clone()], 3), Some("set-1".to_owned()));
+    assert_eq!(evidence_set_for_upload(&[draft.clone()], 9), None);
+    let bound = sample_set("bound", Some("request_support"), 1, Vec::new());
+    assert_eq!(evidence_set_for_upload(&[bound], 3), None);
+    let other_ref = sample_set("draft", None, 1, Vec::new());
+    assert_eq!(evidence_set_for_upload(&[other_ref], 3), None);
+    assert_eq!(evidence_set_for_upload(&[], 3), None);
+    let mut drifted = draft;
+    drifted.expected_target_version = 9;
+    assert_eq!(evidence_set_for_upload(&[drifted.clone()], 3), None);
+    assert_eq!(evidence_set_for_upload(&[drifted], 9), Some("set-1".to_owned()));
+}
+
+struct BarePort;
+
+impl PortalPort for BarePort {
+    fn list_records<'a>(&'a self) -> erpx_portal_product_ui::port::Fut<'a, PortalPage> {
+        Box::pin(async { Err(PortalError::Unavailable("bare".to_owned())) })
+    }
+
+    fn get_record_scope<'a>(
+        &'a self,
+        _binding_id: &'a str,
+    ) -> erpx_portal_product_ui::port::Fut<'a, Option<erpx_portal_product_ui::port::BindingScope>>
+    {
+        Box::pin(async { Err(PortalError::Unavailable("bare".to_owned())) })
+    }
+
+    fn list_support_threads<'a>(
+        &'a self,
+        _binding_id: &'a str,
+    ) -> erpx_portal_product_ui::port::Fut<'a, Option<Vec<erpx_portal_product_ui::port::Thread>>>
+    {
+        Box::pin(async { Err(PortalError::Unavailable("bare".to_owned())) })
+    }
+
+    fn get_quick_access<'a>(&'a self) -> erpx_portal_product_ui::port::Fut<'a, QuickAccess> {
+        Box::pin(async { Err(PortalError::Unavailable("bare".to_owned())) })
+    }
+
+    fn list_tickets<'a>(&'a self) -> erpx_portal_product_ui::port::Fut<'a, TicketProjection> {
+        Box::pin(async { Err(PortalError::Unavailable("bare".to_owned())) })
+    }
+
+    fn get_ticket<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> erpx_portal_product_ui::port::Fut<'a, Option<TicketItem>> {
+        Box::pin(async { Err(PortalError::Unavailable("bare".to_owned())) })
+    }
+}
+
+#[test]
+fn bare_port_upload_defaults_are_unavailable() {
+    let port = BarePort;
+    assert!(!port.upload_available());
+    let file = sample_file("photo.jpg", "image/jpeg", b"bytes".to_vec());
+    let created = run(port.create_evidence_set("binding-1", 3, "create-key-0001"));
+    assert!(matches!(created, Err(PortalError::Unavailable(_))), "{created:?}");
+    let reserved = run(port.reserve_evidence_file("set-1", &file.name, &file.media_type, 5, "reserve-key-001"));
+    assert!(matches!(reserved, Err(PortalError::Unavailable(_))), "{reserved:?}");
+    let uploaded = run(port.upload_evidence_file(&sample_reservation(), "image/jpeg", &file.bytes));
+    assert!(matches!(uploaded, Err(PortalError::Unavailable(_))), "{uploaded:?}");
 }

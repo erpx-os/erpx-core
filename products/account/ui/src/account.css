@@ -25,6 +25,7 @@
 .acc-field{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-top:1px solid var(--ui-line,#e6ecf2);font-size:14px}
 .acc-field dt{color:var(--ui-muted,#62748a)}
 .acc-field dd{margin:0;font-variant-numeric:tabular-nums}
+.acc-check{width:18px;height:18px;vertical-align:middle;margin:0 8px 0 0;accent-color:var(--ui-brand,#1d5fb8)}
 .acc-decisions{margin:8px 0 0;padding-left:20px}
 .acc-tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
 .acc-label{display:block;font-size:14px;font-weight:600;color:var(--ui-ink-strong,#17202b);margin:12px 0 6px}

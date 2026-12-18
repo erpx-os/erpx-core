@@ -1,6 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
 use erpx_client::{Transport, TransportResponse};
@@ -227,6 +228,89 @@ pub struct LinkStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadFile {
+    pub name: String,
+    pub media_type: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceReservation {
+    pub upload_intent_id: String,
+    pub attachment_link_id: String,
+    pub upload_url: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceUpload {
+    pub upload_intent_id: String,
+    pub attachment_link_id: String,
+    pub source_id: String,
+    pub state: String,
+}
+
+pub trait BytesTransport: Send + Sync {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String>;
+}
+
+pub const UPLOAD_MAX_BYTES: i64 = 10 * 1024 * 1024;
+
+pub fn upload_media_type(name: &str, content_type: Option<&str>) -> Option<String> {
+    const MEDIA: [&str; 11] = [
+        "application/pdf",
+        "image/jpeg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+        "text/plain",
+        "application/zip",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/msword",
+    ];
+    if let Some(content_type) = content_type {
+        let lowered = content_type.trim().to_lowercase();
+        if MEDIA.contains(&lowered.as_str()) {
+            return Some(lowered);
+        }
+    }
+    let lowered = name.to_lowercase();
+    let media = if lowered.ends_with(".pdf") {
+        "application/pdf"
+    } else if lowered.ends_with(".jpg") || lowered.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lowered.ends_with(".png") {
+        "image/png"
+    } else if lowered.ends_with(".gif") {
+        "image/gif"
+    } else if lowered.ends_with(".webp") {
+        "image/webp"
+    } else if lowered.ends_with(".txt") {
+        "text/plain"
+    } else if lowered.ends_with(".zip") {
+        "application/zip"
+    } else if lowered.ends_with(".docx") {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    } else if lowered.ends_with(".xlsx") {
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    } else if lowered.ends_with(".pptx") {
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    } else if lowered.ends_with(".doc") {
+        "application/msword"
+    } else {
+        return None;
+    };
+    Some(media.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PortalError {
     Unauthorized,
     NotFound,
@@ -362,6 +446,51 @@ pub trait PortalPort: Send + Sync {
             ))
         })
     }
+
+    fn upload_available(&self) -> bool {
+        false
+    }
+
+    fn create_evidence_set<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, EvidenceSet> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support evidence uploads are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn reserve_evidence_file<'a>(
+        &'a self,
+        _set_id: &'a str,
+        _filename: &'a str,
+        _media_type: &'a str,
+        _bytes_len: i64,
+        _key: &'a str,
+    ) -> Fut<'a, EvidenceReservation> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support evidence uploads are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn upload_evidence_file<'a>(
+        &'a self,
+        _reservation: &'a EvidenceReservation,
+        _media_type: &'a str,
+        _bytes: &'a [u8],
+    ) -> Fut<'a, EvidenceUpload> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support evidence uploads are not available in this workspace.".into(),
+            ))
+        })
+    }
 }
 
 pub struct HttpPortalPort<T: Transport> {
@@ -369,6 +498,7 @@ pub struct HttpPortalPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     transport: T,
+    upload_transport: Option<Arc<dyn BytesTransport>>,
 }
 
 impl<T: Transport> HttpPortalPort<T> {
@@ -383,7 +513,13 @@ impl<T: Transport> HttpPortalPort<T> {
             slug: holding_slug.into(),
             headers,
             transport,
+            upload_transport: None,
         }
+    }
+
+    pub fn with_upload_transport(mut self, transport: Arc<dyn BytesTransport>) -> Self {
+        self.upload_transport = Some(transport);
+        self
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
@@ -459,6 +595,56 @@ impl<T: Transport> HttpPortalPort<T> {
             message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
         }
         .into_error())
+    }
+
+    fn put_bytes(
+        &self,
+        url: &str,
+        media_type: &str,
+        body: &[u8],
+    ) -> Result<TransportResponse, PortalError> {
+        let transport = self.upload_transport.as_ref().ok_or_else(|| {
+            PortalError::Unavailable(
+                "Support evidence uploads are not available in this workspace.".into(),
+            )
+        })?;
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+        headers.push(("content-type".to_owned(), media_type.to_owned()));
+        let reply = transport
+            .put_bytes(url, &headers, body)
+            .map_err(FetchError::Transport)
+            .map_err(FetchError::into_error)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
+    fn upload_url_for(&self, reservation: &EvidenceReservation) -> Result<String, PortalError> {
+        let malformed = || PortalError::Unavailable("malformed support evidence reply".into());
+        let expected = format!(
+            "/api/customer-portal/{}/attachments/uploads/{}/content",
+            escape(&self.slug),
+            escape(&reservation.upload_intent_id)
+        );
+        if reservation.upload_url == expected {
+            return Ok(format!("{}{expected}", self.base));
+        }
+        if reservation
+            .upload_url
+            .strip_prefix(self.base.as_str())
+            .is_some_and(|path| path == expected)
+        {
+            return Ok(reservation.upload_url.clone());
+        }
+        Err(malformed())
     }
 
     fn enroll_url(&self) -> String {
@@ -1020,6 +1206,49 @@ fn link_status_of(data: &Value, link_id: &str) -> Result<LinkStatus, PortalError
     Ok(status)
 }
 
+fn evidence_reservation_of(data: &Value) -> Result<EvidenceReservation, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed support evidence reply".into());
+    let reservation = EvidenceReservation {
+        upload_intent_id: req_text(data, "uploadIntentId")
+            .filter(|value| valid_id(value))
+            .ok_or_else(malformed)?,
+        attachment_link_id: req_text(data, "attachmentLinkId")
+            .filter(|value| valid_id(value))
+            .ok_or_else(malformed)?,
+        upload_url: req_text(data, "uploadUrl")
+            .filter(|value| !value.is_empty() && value.chars().count() <= 2048)
+            .ok_or_else(malformed)?,
+        expires_at: req_int(data, "expiresAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))
+            .ok_or_else(malformed)?,
+    };
+    Ok(reservation)
+}
+
+fn evidence_upload_of(
+    data: &Value,
+    reservation: &EvidenceReservation,
+) -> Result<EvidenceUpload, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed support evidence reply".into());
+    let upload = EvidenceUpload {
+        upload_intent_id: req_text(data, "uploadIntentId").ok_or_else(malformed)?,
+        attachment_link_id: req_text(data, "attachmentLinkId").ok_or_else(malformed)?,
+        source_id: req_text(data, "sourceId")
+            .filter(|value| valid_id(value))
+            .ok_or_else(malformed)?,
+        state: req_text(data, "state")
+            .filter(|value| bounded(value, 64))
+            .ok_or_else(malformed)?,
+    };
+    if upload.upload_intent_id != reservation.upload_intent_id
+        || upload.attachment_link_id != reservation.attachment_link_id
+        || req_text(data, "status").as_deref() != Some("scan_pending")
+    {
+        return Err(malformed());
+    }
+    Ok(upload)
+}
+
 fn withdraw_reason(reason: &str) -> Result<String, PortalError> {
     let reason = reason.trim();
     if !(3..=1000).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
@@ -1428,6 +1657,126 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
                 ));
             }
             Ok(status)
+        })
+    }
+
+    fn upload_available(&self) -> bool {
+        self.upload_transport.is_some()
+    }
+
+    fn create_evidence_set<'a>(
+        &'a self,
+        binding_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, EvidenceSet> {
+        Box::pin(async move {
+            self.check_slug()?;
+            self.check_record(binding_id)?;
+            if !version_ok(expected_version, 1) {
+                return Err(PortalError::Invalid(
+                    "Reload the document before adding evidence files.".into(),
+                ));
+            }
+            key_ok(key)?;
+            let body = serde_json::json!({
+                "targetType": "customer_access_binding",
+                "targetId": binding_id,
+                "componentKind": "action",
+                "componentRef": "request_support",
+                "purposeKey": "customer_support_evidence",
+                "expectedTargetVersion": expected_version,
+            });
+            let reply = self.post(
+                &self.evidence_url("/attachment-sets"),
+                &body.to_string(),
+                &command_headers(key),
+            )?;
+            let set = evidence_set_of(&data_of(&reply.body)?, binding_id).ok_or_else(|| {
+                PortalError::Unavailable("malformed support evidence reply".into())
+            })?;
+            if set.component_ref.as_deref() != Some("request_support")
+                || set.state != "draft"
+                || set.expected_target_version != expected_version
+            {
+                return Err(PortalError::Unavailable(
+                    "malformed support evidence reply".into(),
+                ));
+            }
+            Ok(set)
+        })
+    }
+
+    fn reserve_evidence_file<'a>(
+        &'a self,
+        set_id: &'a str,
+        filename: &'a str,
+        media_type: &'a str,
+        bytes_len: i64,
+        key: &'a str,
+    ) -> Fut<'a, EvidenceReservation> {
+        Box::pin(async move {
+            self.check_slug()?;
+            if !bounded(set_id, 180) {
+                return Err(PortalError::Invalid("evidence file set is required".into()));
+            }
+            let filename = filename.trim();
+            if filename.is_empty()
+                || filename.encode_utf16().count() > 255
+                || filename.chars().any(char::is_control)
+            {
+                return Err(PortalError::Invalid(
+                    "Select a file with a name of at most 255 characters.".into(),
+                ));
+            }
+            if !bounded(media_type, 100) {
+                return Err(PortalError::Invalid("Choose a supported evidence file.".into()));
+            }
+            if !(1..=UPLOAD_MAX_BYTES).contains(&bytes_len) {
+                return Err(PortalError::Invalid(
+                    "Select an evidence file between 1 byte and 10 MB.".into(),
+                ));
+            }
+            key_ok(key)?;
+            let body = serde_json::json!({
+                "filename": filename,
+                "mediaType": media_type,
+                "bytes": bytes_len,
+                "caption": null,
+            });
+            let reply = self.post(
+                &self.evidence_url(&format!("/attachment-sets/{}/files", escape(set_id))),
+                &body.to_string(),
+                &command_headers(key),
+            )?;
+            evidence_reservation_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn upload_evidence_file<'a>(
+        &'a self,
+        reservation: &'a EvidenceReservation,
+        media_type: &'a str,
+        bytes: &'a [u8],
+    ) -> Fut<'a, EvidenceUpload> {
+        Box::pin(async move {
+            self.check_slug()?;
+            if !valid_id(&reservation.upload_intent_id)
+                || !valid_id(&reservation.attachment_link_id)
+            {
+                return Err(PortalError::Invalid("evidence file is required".into()));
+            }
+            if !bounded(media_type, 100) {
+                return Err(PortalError::Invalid("Choose a supported evidence file.".into()));
+            }
+            if bytes.is_empty() || bytes.len() as i64 > UPLOAD_MAX_BYTES {
+                return Err(PortalError::Invalid(
+                    "Select an evidence file between 1 byte and 10 MB.".into(),
+                ));
+            }
+            let url = self.upload_url_for(reservation)?;
+            let reply = self.put_bytes(&url, media_type, bytes)?;
+            evidence_upload_of(&data_of(&reply.body)?, reservation)
         })
     }
 }

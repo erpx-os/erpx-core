@@ -3,10 +3,11 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Application, ApplicationAction, ApplicationDetail, ApplicationPage, ApplicationReceipt,
-    CandidateReceipt, CandidatePrivacy, OfferAction, OfferReceipt, Owner, PrivacyAction,
-    PrivacyEvent, PrivacyReceipt, ProposalAction, ProposalReceipt, Recommendation, RecruitError,
-    RecruitPort, Requisition, RequisitionAction, RequisitionPage, RequisitionReceipt, Workspace,
+    Application, ApplicationAction, ApplicationDetail, ApplicationEvent, ApplicationPage,
+    ApplicationReceipt, CandidateReceipt, CandidatePrivacy, HireHandoff, OfferAction,
+    OfferReceipt, Owner, PrivacyAction, PrivacyEvent, PrivacyReceipt, ProposalAction,
+    ProposalReceipt, Recommendation, RecruitError, RecruitPort, Requisition, RequisitionAction,
+    RequisitionPage, RequisitionReceipt, Workspace,
 };
 
 const CSS: &str = include_str!("recruit.css");
@@ -621,6 +622,28 @@ pub fn privacy_event_line(event: &PrivacyEvent) -> String {
     )
 }
 
+pub fn application_event_line(event: &ApplicationEvent) -> String {
+    format!(
+        "Version {} · {} · {}",
+        event.version, event.action, event.reason
+    )
+}
+
+pub fn handoff_status_label(status: &str) -> String {
+    match status {
+        "open" => "Open".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn handoff_line(handoff: &HireHandoff) -> String {
+    format!(
+        "Accepted offer version {} · {}",
+        handoff.source_offer_version,
+        handoff_status_label(&handoff.status)
+    )
+}
+
 pub fn privacy_change_key() -> Option<String> {
     mint_proposal_key("rec-privacy-change-")
 }
@@ -1185,6 +1208,23 @@ fn application_detail_full(detail: &ApplicationDetail) -> Element {
                     dt { "Owner eligibility" }
                     dd { if eligible { "Eligible" } else { "Needs reassignment" } }
                 }
+            }
+        }
+        section { class: "rec-actions", aria_label: "Application history",
+            h3 { class: "rec-h3", "Application history" }
+            if detail.history.is_empty() {
+                p { class: "rec-muted", "No application history has been recorded." }
+            } else {
+                for event in detail.history.clone() {
+                    p { class: "rec-muted", "{application_event_line(&event)}" }
+                }
+            }
+        }
+        if let Some(handoff) = &detail.handoff {
+            section { class: "rec-actions", aria_label: "Onboarding handoff",
+                h3 { class: "rec-h3", "Onboarding handoff" }
+                p { class: "rec-muted", "{handoff_line(handoff)}" }
+                p { class: "rec-muted", "Company HR completes onboarding in People. Recruit does not change this handoff." }
             }
         }
     }
@@ -3813,7 +3853,8 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             if !application_create_ok(workspace, &requisition_id, &candidate_id, &owner_id) {
                 return;
             }
-            let Some(requisition) = open_requisitions(workspace)
+            let requisitions = open_requisitions(workspace);
+            let Some(requisition) = requisitions
                 .iter()
                 .find(|req| req.id == requisition_id)
             else {
@@ -4854,9 +4895,11 @@ pub fn CandidatePrivacyRecord(port: Arc<dyn RecruitPort>, holding_slug: String, 
 #[cfg(test)]
 mod tests {
     use super::{
-        amount_label, amount_minor_of, application_change_key, can_draft_offer, can_reject,
+        amount_label, amount_minor_of, application_change_key, application_event_line,
+        can_draft_offer, can_reject,
         can_review_proposal, can_submit_proposal, change_ok, currency_of, date_ok,
-        filter_applications, legal_actions, legal_actions_for, legal_offer_actions,
+        filter_applications, handoff_line, handoff_status_label, legal_actions,
+        legal_actions_for, legal_offer_actions,
         legal_privacy_actions, legal_requisition_actions, next_step, offer_action_label,
         offer_change_ok, offer_draft_ok, privacy_action_label, privacy_action_note,
         privacy_change_key, privacy_event_line, privacy_ok, privacy_status_label,
@@ -4866,9 +4909,9 @@ mod tests {
         stage_counts, stage_label,
     };
     use crate::port::{
-        Application, ApplicationAction, ApplicationDetail, ApplicationPage, CandidatePrivacy,
-        Offer, OfferAction, Owner, PrivacyAction, PrivacyEvent, PrivacyPurchase, Proposal,
-        Recommendation, Requisition, RequisitionAction,
+        Application, ApplicationAction, ApplicationDetail, ApplicationEvent, ApplicationPage,
+        CandidatePrivacy, HireHandoff, Offer, OfferAction, Owner, PrivacyAction, PrivacyEvent,
+        PrivacyPurchase, Proposal, Recommendation, Requisition, RequisitionAction,
     };
 
     fn app(id: &str, title: &str, candidate: &str, state: &str) -> Application {
@@ -5019,6 +5062,8 @@ mod tests {
             actor_id: actor.map(str::to_owned),
             owner_id: owner.map(str::to_owned),
             created_by: None,
+            history: Vec::new(),
+            handoff: None,
         }
     }
 
@@ -5113,6 +5158,35 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn history_and_handoff_lines_follow_owner_facts() {
+        let event = ApplicationEvent {
+            id: "talent-app-event-k2".to_owned(),
+            application_id: Some("a1".to_owned()),
+            version: 2,
+            action: "interview".to_owned(),
+            actor_id: "user-2".to_owned(),
+            reason: "Panel scheduled for Tuesday".to_owned(),
+            status: "interview".to_owned(),
+            created_at: 1764100000000,
+        };
+        assert_eq!(
+            application_event_line(&event),
+            "Version 2 · interview · Panel scheduled for Tuesday"
+        );
+        let handoff = HireHandoff {
+            id: "talent-hire-k3".to_owned(),
+            offer_id: "talent-offer-1".to_owned(),
+            candidate_id: "cand1".to_owned(),
+            source_offer_version: 5,
+            status: "open".to_owned(),
+            created_at: 1764200000000,
+        };
+        assert_eq!(handoff_status_label("open"), "Open");
+        assert_eq!(handoff_status_label("other"), "other");
+        assert_eq!(handoff_line(&handoff), "Accepted offer version 5 · Open");
+    }
+
     fn next_steps_follow_pipeline() {
         assert_eq!(next_step("applied"), Some("Schedule interview"));
         assert_eq!(next_step("interview"), Some("Record proposal"));

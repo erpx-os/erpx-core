@@ -9,6 +9,10 @@ use crate::legal_portal::{
 };
 use crate::notes::CustomerNotes;
 use crate::public_route::PublicRoute;
+use crate::quick_access::{
+    MAX_PINS, QuickIntent, QuickView, pin_id_of, pins_dirty, quick_key, quick_view_for,
+    toggle_pin,
+};
 use crate::port::{
     AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, OrgChoice,
     OrgList, OrgSwitch, SupportEvidenceSet, TimelineDetail, TimelineItem, TimelinePage,
@@ -843,6 +847,93 @@ fn evidence_block(
                 }
             }
         }
+    }
+}
+
+fn quick_block(
+    rows: Vec<(String, String, bool, bool)>,
+    state: &QuickView,
+    dirty: bool,
+    on_toggle: Callback<String>,
+    on_save: Callback<()>,
+    on_retry: Callback<()>,
+    on_refresh: Callback<()>,
+) -> Element {
+    match state {
+        QuickView::Ready => rsx! {
+            p { class: "cus-muted", "Pin up to six documents to find them first. Your access is checked again when you save." }
+            if rows.is_empty() {
+                p { class: "cus-muted", "No documents are available to pin yet." }
+            }
+            div {
+                for row in rows {
+                    label { class: "cus-evidence", key: "{row.0}",
+                        input {
+                            type: "checkbox",
+                            checked: row.2,
+                            disabled: row.3,
+                            onchange: move |_| on_toggle.call(row.0.clone()),
+                        }
+                        span { "{row.1}" }
+                    }
+                }
+            }
+            if dirty {
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        onclick: move |_| on_save.call(()),
+                        "Save quick access"
+                    }
+                }
+            } else {
+                p { class: "cus-muted", "Quick access is up to date." }
+            }
+        },
+        QuickView::Sending => rsx! {
+            p { class: "cus-muted", role: "status", "Saving quick access…" }
+            div { class: "cus-ack-actions",
+                button { class: "cus-btn", type: "button", disabled: true, "Saving…" }
+            }
+        },
+        QuickView::Saved(_) => rsx! {
+            div { role: "status",
+                p { class: "cus-empty-title", "Quick access updated" }
+                p { class: "cus-muted", "Pinned documents are saved for this account." }
+            }
+            div { class: "cus-ack-actions",
+                button {
+                    class: "cus-btn cus-btn-ghost",
+                    type: "button",
+                    onclick: move |_| on_refresh.call(()),
+                    "Refresh quick access"
+                }
+            }
+        },
+        QuickView::Failed(error) => rsx! {
+            div { class: "cus-load-error",
+                p { class: "cus-error", role: "alert", "{error_line(error)}" }
+                div { class: "cus-ack-actions",
+                    if retryable(error) {
+                        button {
+                            class: "cus-btn cus-btn-ghost",
+                            type: "button",
+                            onclick: move |_| on_retry.call(()),
+                            "Try again"
+                        }
+                    }
+                    if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                        button {
+                            class: "cus-btn cus-btn-ghost",
+                            type: "button",
+                            onclick: move |_| on_refresh.call(()),
+                            "Refresh quick access"
+                        }
+                    }
+                }
+            }
+        },
     }
 }
 
@@ -2049,11 +2140,57 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let mut quick_intent = use_signal(|| None::<QuickIntent>);
+    let mut quick_local = use_signal(|| None::<CustomerError>);
+    let mut quick_selected = use_signal(|| None::<Vec<String>>);
+    let quick_port = port.clone();
+    let quick_list = use_resource(move || {
+        let p = quick_port.clone();
+        async move {
+            let org = p.active_organization();
+            let outcome = p.list_quick_access().await;
+            if org_changed(&org, &p.active_organization()) {
+                Err(stale_org_error())
+            } else {
+                outcome
+            }
+        }
+    });
+    let quick_save_port = port.clone();
+    let quick_list_again = quick_list;
+    let mut quick_selected_again = quick_selected;
+    let quick_submit = use_resource(move || {
+        let p = quick_save_port.clone();
+        async move {
+            match quick_intent.read().clone() {
+                Some(intent) => {
+                    let org = p.active_organization();
+                    let raw = p
+                        .save_quick_access(&intent.pins, intent.expected_version, &intent.key)
+                        .await;
+                    let current = quick_intent.read().clone() == Some(intent.clone());
+                    if current && raw.is_ok() {
+                        quick_selected_again.set(None);
+                        let mut r = quick_list_again;
+                        r.restart();
+                    }
+                    if org_changed(&org, &p.active_organization()) {
+                        Err(stale_org_error())
+                    } else if current {
+                        raw.map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (doc_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, list_error, doc_items) = match view((*got).as_ref()) {
+        View::Ready(page) => (doc_rows(page), None, page.items.clone()),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), Vec::new()),
+        View::Wait => (Vec::new(), None, Vec::new()),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
@@ -2065,6 +2202,80 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
     let retry_record = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+    });
+    let retry_quick_list = Callback::new(move |_: ()| {
+        let mut r = quick_list;
+        r.restart();
+    });
+    let refresh_quick = Callback::new(move |_: ()| {
+        quick_intent.set(None);
+        quick_local.set(None);
+        quick_selected.set(None);
+        let mut s = quick_submit;
+        s.restart();
+        let mut r = quick_list;
+        r.restart();
+    });
+    let save_quick_now = Callback::new(move |_: ()| {
+        let loaded = {
+            let got_list = quick_list.read();
+            match (*got_list).as_ref() {
+                Some(Ok(loaded)) => loaded.clone(),
+                _ => return,
+            }
+        };
+        let selected = quick_selected
+            .read()
+            .clone()
+            .unwrap_or_else(|| loaded.pinned_ids.clone());
+        match quick_key() {
+            Some(key) => {
+                quick_local.set(None);
+                quick_intent.set(Some(QuickIntent {
+                    pins: selected,
+                    expected_version: loaded.version,
+                    key,
+                }));
+                let mut s = quick_submit;
+                s.restart();
+            }
+            None => quick_local.set(Some(entropy_error())),
+        }
+    });
+    let retry_quick = Callback::new(move |_: ()| {
+        if quick_intent.read().is_some() {
+            let mut s = quick_submit;
+            s.restart();
+        } else {
+            save_quick_now.call(());
+        }
+    });
+    let toggle_quick = Callback::new(move |pin_id: String| {
+        let loaded = {
+            let got_list = quick_list.read();
+            match (*got_list).as_ref() {
+                Some(Ok(loaded)) => loaded.clone(),
+                _ => return,
+            }
+        };
+        let outcome_pins = {
+            let got_submit = quick_submit.read();
+            match (quick_intent.read().clone(), (*got_submit).as_ref()) {
+                (Some(intent), Some(Ok(Some(out)))) if out.pinned_ids == intent.pins => {
+                    Some(out.pinned_ids.clone())
+                }
+                _ => None,
+            }
+        };
+        let effective = quick_selected
+            .read()
+            .clone()
+            .unwrap_or_else(|| outcome_pins.unwrap_or_else(|| loaded.pinned_ids.clone()));
+        quick_intent.set(None);
+        quick_local.set(None);
+        let mut s = quick_submit;
+        s.restart();
+        quick_selected.set(Some(toggle_pin(&effective, &pin_id)));
     });
     let ack_refresh = Callback::new(move |_: ()| {
         ack_intent.set(None);
@@ -2094,6 +2305,13 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
         support_note.set(String::new());
         support_sets.set(Vec::new());
         evidence_intent.set(None);
+        quick_intent.set(None);
+        quick_local.set(None);
+        quick_selected.set(None);
+        let mut qs = quick_submit;
+        qs.restart();
+        let mut ql = quick_list;
+        ql.restart();
         let mut a = ack_submit;
         a.restart();
         let mut sup = support_submit;
@@ -2108,6 +2326,8 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
     let got_ack = ack_submit.read();
     let got_support = support_submit.read();
     let got_evidence = evidence_list.read();
+    let quick_got = quick_list.read();
+    let quick_got_submit = quick_submit.read();
     rsx! {
         div { class: "cus-root",
             style { "{CSS}" }
@@ -2155,6 +2375,68 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
                             }
                             span { class: "cus-row-amount", "{row.amount}" }
                         }
+                    }
+                }
+            }
+            section { class: "cus-card", aria_label: "Quick access",
+                h2 { class: "cus-h2", "Quick access" }
+                match view((*quick_got).as_ref()) {
+                    View::Wait => rsx! { p { class: "cus-muted", "Loading quick access…" } },
+                    View::Fail(error) => fail_block(error, retry_quick_list),
+                    View::Ready(loaded) => {
+                        let loaded = loaded.clone();
+                        let state = quick_view_for(
+                            quick_intent.read().as_ref(),
+                            quick_local.read().as_ref(),
+                            (*quick_got_submit).as_ref(),
+                        );
+                        let outcome_pins = match (
+                            quick_intent.read().clone(),
+                            (*quick_got_submit).as_ref(),
+                        ) {
+                            (Some(intent), Some(Ok(Some(out)))) if out.pinned_ids == intent.pins => {
+                                Some(out.pinned_ids.clone())
+                            }
+                            _ => None,
+                        };
+                        let base_pins = outcome_pins
+                            .clone()
+                            .unwrap_or_else(|| loaded.pinned_ids.clone());
+                        let selected = quick_selected
+                            .read()
+                            .clone()
+                            .unwrap_or_else(|| base_pins.clone());
+                        let sending = matches!(state, QuickView::Sending);
+                        let mut check_rows: Vec<(String, String, bool, bool)> = doc_items
+                            .iter()
+                            .map(|doc| {
+                                let pin = pin_id_of(doc);
+                                let checked = selected.contains(&pin);
+                                let disabled =
+                                    sending || (!checked && selected.len() >= MAX_PINS);
+                                (pin, doc.number.clone(), checked, disabled)
+                            })
+                            .collect();
+                        for pin in &base_pins {
+                            if !doc_items.iter().any(|doc| pin_id_of(doc) == *pin) {
+                                check_rows.push((
+                                    pin.clone(),
+                                    pin.clone(),
+                                    selected.contains(pin),
+                                    sending,
+                                ));
+                            }
+                        }
+                        let dirty = pins_dirty(&base_pins, &selected);
+                        quick_block(
+                            check_rows,
+                            &state,
+                            dirty,
+                            toggle_quick,
+                            save_quick_now,
+                            retry_quick,
+                            refresh_quick,
+                        )
                     }
                 }
             }

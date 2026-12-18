@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, body::to_bytes, header, routing::get, routing::post,
+    State, StatusCode, body::to_bytes, header, routing::get,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Deserialize;
@@ -388,7 +388,6 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
         stream.write_all(raw.as_bytes()).await.expect("write");
-        let _ = stream.shutdown().await;
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).await.expect("read");
         let text = String::from_utf8_lossy(&bytes);

@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Connection, PgConnection, Row};
 
 pub(crate) mod approval;
+pub(crate) mod register;
 pub(crate) mod revocations;
 
 pub type FieldSharingError = PgTransactionError<BusinessError>;
@@ -1366,7 +1367,12 @@ impl PairCommandRepository for PgFieldSharing<'_> {
             .bind(command_id)
             .fetch_optional(&mut *self.connection)
             .await?;
-            row.as_ref().map(map_intent).transpose()
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let intent = map_intent(&row)?;
+            self.require_intent_fields_registered(&intent).await?;
+            Ok(Some(intent))
         })
     }
 
@@ -1377,6 +1383,7 @@ impl PairCommandRepository for PgFieldSharing<'_> {
         Box::pin(async move {
             self.ready().await?;
             intent.validate()?;
+            self.require_intent_fields_registered(intent).await?;
             let fields: Vec<StoredField> = intent
                 .fields
                 .iter()

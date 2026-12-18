@@ -1,8 +1,8 @@
 use crate::application::commands::{PosFinancePort, PosFuture};
 use crate::domain::commands::{
     PosBankTransaction, PosInvoiceAllocationRequest, PosInvoiceRequest, PosJournalRequest,
-    PosReceiptRequest, PosRefundPaymentRequest, PosSaleMoneyRequest, period_closed,
-    source_invalid,
+    PosReceiptRequest, PosRefundPaymentRequest, PosSaleMoneyRequest, SettingsSaveInput,
+    period_closed, source_invalid,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use sqlx::{Connection, PgConnection, Row};
@@ -13,6 +13,10 @@ pub const MANUAL_JOURNAL_NET_SQL: &str = "SELECT j.id,SUM(l.debit_minor-l.credit
 pub const JOURNAL_LINE_NET_SQL: &str = "SELECT COALESCE(SUM(l.debit_minor-l.credit_minor),0)::bigint net FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE l.journal_id=$1 AND l.account_id=$2 AND j.company_id=$3";
 pub const BANK_MATCH_TARGET_SQL: &str = "SELECT claim.journal_line_id FROM finance_bank_match_targets claim JOIN finance_journal_lines line ON line.id=claim.journal_line_id JOIN finance_journals j ON j.id=line.journal_id WHERE line.journal_id=$1 AND j.company_id=$2";
 pub const MATCH_BANK_PAYOUT_SQL: &str = "UPDATE finance_bank_transactions SET match_status='matched',matched_type='pos_payout',matched_id=$1,version=version+1 WHERE id=$2 AND company_id=$3 AND match_status IN ('unmatched','proposed')";
+pub const SETUP_CHART_CURRENCY_SQL: &str = "SELECT base_currency FROM finance_charts WHERE id=$1 AND company_id=$2 AND status='active' FOR SHARE";
+pub const SETUP_ACCOUNTS_SQL: &str = "SELECT id FROM finance_accounts WHERE company_id=$1 AND chart_id=$2 AND status='active' AND id=ANY($3) AND (currency IS NULL OR currency=$4) ORDER BY id FOR SHARE";
+pub const SERVICE_CHARGE_ACCOUNT_SQL: &str = "SELECT EXISTS(SELECT 1 FROM finance_accounts a JOIN finance_charts c ON c.id=a.chart_id AND c.company_id=a.company_id WHERE a.id=$1 AND a.company_id=$2 AND a.chart_id=$3 AND a.status='active' AND a.category='revenue' AND (a.currency IS NULL OR a.currency=$4) AND c.status='active' AND c.base_currency=$4)";
+pub const COMMERCE_CURRENCY_SQL: &str = "SELECT currency FROM commerce_settings WHERE company_id=$1";
 
 fn unavailable() -> BusinessError {
     BusinessError::new(
@@ -42,6 +46,65 @@ fn require_company(prepared: &CompanyId, given: &CompanyId) -> Result<(), Busine
     }
 }
 
+fn account_invalid(message: &'static str) -> BusinessError {
+    BusinessError::invalid("POS_ACCOUNT_INVALID", message)
+}
+
+fn parse_accounts(
+    accounts_json: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>, BusinessError> {
+    let value: serde_json::Value =
+        serde_json::from_str(accounts_json).map_err(|_| source_invalid())?;
+    value.as_object().cloned().ok_or_else(source_invalid)
+}
+
+fn account_text(
+    accounts: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<String> {
+    accounts
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| valid_id(value))
+        .map(str::to_owned)
+}
+
+fn setup_account_ids(accounts_json: &str) -> Result<(String, Vec<String>), BusinessError> {
+    let accounts = parse_accounts(accounts_json)?;
+    let chart = account_text(&accounts, "chartId").ok_or_else(|| {
+        account_invalid("Choose active accounts in the Company chart and currency.")
+    })?;
+    let mut ids = Vec::new();
+    for (key, value) in &accounts {
+        if key == "chartId" {
+            continue;
+        }
+        let id = value
+            .as_str()
+            .filter(|value| valid_id(value))
+            .ok_or_else(|| {
+                account_invalid("Choose active accounts in the Company chart and currency.")
+            })?;
+        ids.push(id.to_owned());
+    }
+    if ids.is_empty() {
+        return Err(account_invalid(
+            "Choose active accounts in the Company chart and currency.",
+        ));
+    }
+    Ok((chart, ids))
+}
+
+fn provider_stripe_account(accounts_json: &str) -> Result<(String, String), BusinessError> {
+    let accounts = parse_accounts(accounts_json)?;
+    let invalid = || {
+        account_invalid("Choose an active Stripe clearing account in the bill's Company chart and currency.")
+    };
+    let chart = account_text(&accounts, "chartId").ok_or_else(invalid)?;
+    let stripe = account_text(&accounts, "stripe").ok_or_else(invalid)?;
+    Ok((chart, stripe))
+}
+
 pub struct PgPosSettlementFinance<'c> {
     connection: &'c mut PgConnection,
     company: CompanyId,
@@ -68,9 +131,135 @@ impl<'c> PgPosSettlementFinance<'c> {
         }
         Ok(())
     }
+
+    async fn setup_accounts_valid(
+        &mut self,
+        company: &CompanyId,
+        chart: &str,
+        currency: &str,
+        account_ids: &[String],
+    ) -> Result<bool, BusinessError> {
+        if account_ids.is_empty() {
+            return Ok(false);
+        }
+        let chart_currency: Option<String> = sqlx::query_scalar(SETUP_CHART_CURRENCY_SQL)
+            .bind(chart)
+            .bind(company.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?;
+        if chart_currency.as_deref() != Some(currency) {
+            return Ok(false);
+        }
+        let accounts: Vec<String> = sqlx::query_scalar(SETUP_ACCOUNTS_SQL)
+            .bind(company.as_str())
+            .bind(chart)
+            .bind(account_ids)
+            .bind(currency)
+            .fetch_all(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?;
+        Ok(accounts.into_iter().collect::<std::collections::BTreeSet<_>>()
+            == account_ids
+                .iter()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>())
+    }
 }
 
 impl PosFinancePort for PgPosSettlementFinance<'_> {
+    fn validate_settings<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        input: &'a SettingsSaveInput,
+    ) -> PosFuture<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            require_company(&self.company, company)?;
+            if !valid_id(&input.currency) {
+                return Err(source_invalid());
+            }
+            let (chart, ids) = setup_account_ids(&input.accounts_json)?;
+            if !self
+                .setup_accounts_valid(company, &chart, &input.currency, &ids)
+                .await?
+            {
+                return Err(account_invalid(
+                    "Choose active accounts in the Company chart and currency.",
+                ));
+            }
+            let commerce_currency: Option<String> =
+                sqlx::query_scalar(COMMERCE_CURRENCY_SQL)
+                    .bind(company.as_str())
+                    .fetch_optional(&mut *self.connection)
+                    .await
+                    .map_err(|_| unavailable())?;
+            if commerce_currency.as_deref() != Some(input.currency.as_str()) {
+                return Err(BusinessError::invalid(
+                    "POS_CURRENCY_MISMATCH",
+                    "POS currency must match Commerce.",
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn validate_service_policy_account<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        chart: &'a str,
+        currency: &'a str,
+        account: &'a str,
+    ) -> PosFuture<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            require_company(&self.company, company)?;
+            if !valid_id(chart) || !valid_id(currency) || !valid_id(account) {
+                return Err(source_invalid());
+            }
+            let valid: bool = sqlx::query_scalar(SERVICE_CHARGE_ACCOUNT_SQL)
+                .bind(account)
+                .bind(company.as_str())
+                .bind(chart)
+                .bind(currency)
+                .fetch_one(&mut *self.connection)
+                .await
+                .map_err(|_| unavailable())?;
+            if !valid {
+                return Err(BusinessError::invalid(
+                    "POS_SERVICE_CHARGE_ACCOUNT_INVALID",
+                    "Choose an active revenue account in the Company chart and currency.",
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn validate_provider_account<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        accounts: &'a str,
+        currency: &'a str,
+    ) -> PosFuture<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            require_company(&self.company, company)?;
+            if !valid_id(currency) {
+                return Err(source_invalid());
+            }
+            let (chart, stripe) = provider_stripe_account(accounts)?;
+            if !self
+                .setup_accounts_valid(company, &chart, currency, &[stripe])
+                .await?
+            {
+                return Err(account_invalid(
+                    "Choose an active Stripe clearing account in the bill's Company chart and currency.",
+                ));
+            }
+            Ok(())
+        })
+    }
+
     fn open_period<'a>(
         &'a mut self,
         company: &'a CompanyId,
@@ -316,6 +505,26 @@ mod tests {
             "UPDATE finance_bank_transactions SET match_status='matched',matched_type='pos_payout',matched_id=$1,version=version+1 WHERE id=$2 AND company_id=$3 AND match_status IN ('unmatched','proposed')",
             3,
         ),
+        (
+            SETUP_CHART_CURRENCY_SQL,
+            "SELECT base_currency FROM finance_charts WHERE id=$1 AND company_id=$2 AND status='active' FOR SHARE",
+            2,
+        ),
+        (
+            SETUP_ACCOUNTS_SQL,
+            "SELECT id FROM finance_accounts WHERE company_id=$1 AND chart_id=$2 AND status='active' AND id=ANY($3) AND (currency IS NULL OR currency=$4) ORDER BY id FOR SHARE",
+            4,
+        ),
+        (
+            SERVICE_CHARGE_ACCOUNT_SQL,
+            "SELECT EXISTS(SELECT 1 FROM finance_accounts a JOIN finance_charts c ON c.id=a.chart_id AND c.company_id=a.company_id WHERE a.id=$1 AND a.company_id=$2 AND a.chart_id=$3 AND a.status='active' AND a.category='revenue' AND (a.currency IS NULL OR a.currency=$4) AND c.status='active' AND c.base_currency=$4)",
+            5,
+        ),
+        (
+            COMMERCE_CURRENCY_SQL,
+            "SELECT currency FROM commerce_settings WHERE company_id=$1",
+            1,
+        ),
     ];
 
     #[test]
@@ -335,6 +544,10 @@ mod tests {
             JOURNAL_LINE_NET_SQL,
             BANK_MATCH_TARGET_SQL,
             MATCH_BANK_PAYOUT_SQL,
+            SETUP_CHART_CURRENCY_SQL,
+            SETUP_ACCOUNTS_SQL,
+            SERVICE_CHARGE_ACCOUNT_SQL,
+            COMMERCE_CURRENCY_SQL,
         ] {
             assert!(sql.contains("company_id=$"), "missing tenant predicate: {sql}");
         }
@@ -347,6 +560,10 @@ mod tests {
             MANUAL_JOURNAL_NET_SQL,
             JOURNAL_LINE_NET_SQL,
             BANK_MATCH_TARGET_SQL,
+            SETUP_CHART_CURRENCY_SQL,
+            SETUP_ACCOUNTS_SQL,
+            SERVICE_CHARGE_ACCOUNT_SQL,
+            COMMERCE_CURRENCY_SQL,
         ] {
             assert!(sql.starts_with("SELECT "), "{sql}");
             assert!(!sql.contains("INSERT"), "{sql}");
@@ -381,6 +598,67 @@ mod tests {
         assert!(require_company(&prepared, &same).is_ok());
         let error = require_company(&prepared, &other).unwrap_err();
         assert_eq!(error.code, "POS_SOURCE_INVALID");
+    }
+
+    #[test]
+    fn setup_account_ids_extracts_chart_and_accounts() {
+        let (chart, ids) = setup_account_ids(
+            r#"{"chartId":"chart-1","cash":"acct-cash","stripe":"acct-stripe","revenue":"acct-rev"}"#,
+        )
+        .unwrap();
+        assert_eq!(chart, "chart-1");
+        let mut sorted = ids;
+        sorted.sort();
+        assert_eq!(sorted, ["acct-cash", "acct-rev", "acct-stripe"]);
+    }
+
+    #[test]
+    fn setup_account_ids_rejects_bad_shapes() {
+        for input in [
+            r#"{"cash":"acct-cash"}"#,
+            r#"{"chartId":"","cash":"acct-cash"}"#,
+            r#"{"chartId":"chart-1"}"#,
+            r#"{"chartId":"chart-1","cash":""}"#,
+            r#"{"chartId":"chart-1","cash":7}"#,
+        ] {
+            let error = setup_account_ids(input).unwrap_err();
+            assert_eq!(error.code, "POS_ACCOUNT_INVALID", "input: {input}");
+        }
+        let error = setup_account_ids("not-json").unwrap_err();
+        assert_eq!(error.code, "POS_SOURCE_INVALID");
+        let error = setup_account_ids(r#"["chart-1"]"#).unwrap_err();
+        assert_eq!(error.code, "POS_SOURCE_INVALID");
+    }
+
+    #[test]
+    fn provider_stripe_account_extracts_chart_and_stripe() {
+        let (chart, stripe) = provider_stripe_account(
+            r#"{"chartId":"chart-1","stripe":"acct-stripe","cash":"acct-cash"}"#,
+        )
+        .unwrap();
+        assert_eq!(chart, "chart-1");
+        assert_eq!(stripe, "acct-stripe");
+        for input in [
+            r#"{"stripe":"acct-stripe"}"#,
+            r#"{"chartId":"chart-1"}"#,
+            r#"{"chartId":"chart-1","stripe":""}"#,
+            r#"{"chartId":"chart-1","stripe":true}"#,
+        ] {
+            let error = provider_stripe_account(input).unwrap_err();
+            assert_eq!(error.code, "POS_ACCOUNT_INVALID", "input: {input}");
+        }
+        let error = provider_stripe_account("not-json").unwrap_err();
+        assert_eq!(error.code, "POS_SOURCE_INVALID");
+    }
+
+    #[test]
+    fn validation_sql_locks_setup_reads() {
+        assert!(SETUP_CHART_CURRENCY_SQL.contains("status='active' FOR SHARE"));
+        assert!(SETUP_ACCOUNTS_SQL.contains("status='active'"));
+        assert!(SETUP_ACCOUNTS_SQL.contains("id=ANY($3)"));
+        assert!(SETUP_ACCOUNTS_SQL.contains("(currency IS NULL OR currency=$4)"));
+        assert!(SERVICE_CHARGE_ACCOUNT_SQL.contains("a.category='revenue'"));
+        assert!(SERVICE_CHARGE_ACCOUNT_SQL.contains("c.base_currency=$4"));
     }
 }
 

@@ -4,9 +4,9 @@ use dioxus::prelude::*;
 
 use crate::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, Family,
-    Invitation, Profile, ProfileSave, ProviderChoice, ProviderContext, RevokeInput,
-    RevokeScope, Revoked, RoleSelected, RoleSelection, RoleVersion, Security, SwitcherRole,
-    SwitcherWorkspace, reason_chars,
+    Invitation, Profile, ProfileSave, ProviderChoice, ProviderContext, QuickAccess,
+    QuickArea, QuickSave, RevokeInput, RevokeScope, Revoked, RoleSelected, RoleSelection,
+    RoleVersion, Security, SwitcherRole, SwitcherWorkspace, quick_from_ok, reason_chars,
 };
 
 const CSS: &str = include_str!("account.css");
@@ -256,6 +256,151 @@ pub fn role_selected_line(selected: &RoleSelected) -> String {
         Some(href) => format!("Role selected. Continue: {href}"),
         None => "Role selected. Return to your workspace to continue.".to_owned(),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuickItem {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub desc: Option<&'static str>,
+    pub href: &'static str,
+}
+
+pub fn quick_items(area: QuickArea, has_workspace: bool, has_roles: bool) -> Vec<QuickItem> {
+    match area {
+        QuickArea::MyAccess => {
+            let mut items = vec![
+                QuickItem {
+                    id: "roles",
+                    title: "Roles & permissions",
+                    desc: Some("Review your current assignments"),
+                    href: "/my-access?widget=account-roles",
+                },
+                QuickItem {
+                    id: "security",
+                    title: "Account security",
+                    desc: Some("Authenticator and sessions"),
+                    href: "/security",
+                },
+            ];
+            if has_workspace {
+                items.push(QuickItem {
+                    id: "workspace",
+                    title: "Open workspace",
+                    desc: None,
+                    href: "/",
+                });
+            }
+            items
+        }
+        QuickArea::Security => {
+            let mut items = vec![
+                QuickItem {
+                    id: "authenticator",
+                    title: "Authenticator & sessions",
+                    desc: Some("Manage sign-in protection"),
+                    href: "/security?widget=account-security-controls",
+                },
+                QuickItem {
+                    id: "access",
+                    title: "My access",
+                    desc: Some("Roles and permissions"),
+                    href: "/my-access",
+                },
+            ];
+            if has_workspace {
+                items.push(QuickItem {
+                    id: "workspace",
+                    title: "Open workspace",
+                    desc: None,
+                    href: "/",
+                });
+            }
+            items
+        }
+        QuickArea::WorkRole => {
+            let mut items = Vec::new();
+            if has_roles {
+                items.push(QuickItem {
+                    id: "choose-role",
+                    title: "Choose a role",
+                    desc: Some("Select an active work assignment"),
+                    href: "#role-picker",
+                });
+            }
+            if has_workspace {
+                items.push(QuickItem {
+                    id: "workspaces",
+                    title: "Available workspaces",
+                    desc: None,
+                    href: "#available-workspaces",
+                });
+            }
+            items.push(QuickItem {
+                id: "access",
+                title: "My access",
+                desc: Some("Review your assignments"),
+                href: "/my-access",
+            });
+            items.push(QuickItem {
+                id: "security",
+                title: "Account security",
+                desc: None,
+                href: "/security",
+            });
+            items
+        }
+    }
+}
+
+pub fn quick_pins(pref: &QuickAccess) -> Vec<String> {
+    pref.pinned_ids.clone().unwrap_or_default()
+}
+
+pub fn quick_row(item: &QuickItem) -> Row {
+    Row {
+        id: item.id.to_owned(),
+        title: item.title.to_owned(),
+        sub: item.desc.unwrap_or(item.href).to_owned(),
+        amount: item.href.to_owned(),
+    }
+}
+
+pub fn toggle_pin(selected: &[String], pin: &str) -> Vec<String> {
+    let mut next = selected.to_vec();
+    if let Some(pos) = next.iter().position(|seen| seen == pin) {
+        next.remove(pos);
+    } else if next.len() < 6 {
+        next.push(pin.to_owned());
+    }
+    next
+}
+
+pub fn quick_issue(pins: &[String], items: &[QuickItem]) -> Option<String> {
+    if pins.len() > 6 {
+        return Some("Choose at most 6 shortcuts.".to_owned());
+    }
+    let mut seen: Vec<&String> = Vec::with_capacity(pins.len());
+    for pin in pins {
+        let length = pin.encode_utf16().count();
+        if length == 0
+            || length > 200
+            || seen.contains(&pin)
+            || !items.iter().any(|item| item.id == pin.as_str())
+        {
+            return Some("Review your selected shortcuts.".to_owned());
+        }
+        seen.push(pin);
+    }
+    None
+}
+
+pub fn quick_dirty(saved: &[String], selected: &[String]) -> bool {
+    saved != selected
+}
+
+pub fn quick_saved_line(pref: &QuickAccess) -> String {
+    format!("Shortcuts saved. Version {}.", pref.version)
 }
 
 pub fn first_admin_created_line(created: &CreatedFirstAdmin) -> String {
@@ -1510,6 +1655,233 @@ pub fn RoleContext(port: Arc<dyn AccountPort>) -> Element {
                             onclick: move |_| retry_write.call(()),
                             "Retry role selection"
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct QuickAttempt {
+    input: QuickSave,
+}
+
+#[allow(non_snake_case)]
+pub fn QuickAccessShelf(
+    port: Arc<dyn AccountPort>,
+    area: QuickArea,
+    from: Option<String>,
+    has_workspace: bool,
+    has_roles: bool,
+) -> Element {
+    let items = quick_items(area, has_workspace, has_roles);
+    let gated = !quick_from_ok(area, from.as_deref());
+    let first = port.clone();
+    let load_from = from.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        let f = load_from.clone();
+        async move { p.get_quick_access(area, f.as_deref()).await }
+    });
+    let attempt = use_signal(|| None::<QuickAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let notice = use_signal(|| None::<String>);
+    let selected = use_signal(|| None::<Vec<String>>);
+    let write_port = port.clone();
+    let save_write = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let current = attempt.read().clone();
+            match current {
+                Some(current) => Some((
+                    current.input.key.clone(),
+                    p.save_quick_access(&current.input).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*save_write.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.input.key {
+            return;
+        }
+        match result {
+            Ok(saved) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut n = notice;
+                n.set(Some(quick_saved_line(&saved)));
+                let mut f = failed;
+                f.set(None);
+                let mut s = selected;
+                s.set(None);
+                let mut r = load;
+                r.restart();
+            }
+            Err(error) => {
+                let conflict = matches!(error, AccountError::Conflict(_));
+                if !retryable(&error) || conflict {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                if conflict {
+                    let mut s = selected;
+                    s.set(None);
+                    let mut r = load;
+                    r.restart();
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let got = load.read();
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let notice_now = notice.read().clone();
+    let selected_now = selected.read().clone();
+    let retry_load = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = save_write;
+        w.restart();
+    });
+    rsx! {
+        section { class: "acc-card", aria_label: "Quick access",
+            p { class: "acc-empty-title", "Quick access" }
+            if gated {
+                p { class: "acc-muted", "Select a current workspace to save your shortcuts." }
+            }
+            if !gated {
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_load),
+                    View::Ready(current) => {
+                        let saved_pins: Vec<String> = quick_pins(current)
+                            .into_iter()
+                            .filter(|pin| items.iter().any(|item| item.id == pin.as_str()))
+                            .collect();
+                        let eff = selected_now.clone().unwrap_or_else(|| saved_pins.clone());
+                        let dirty_now = quick_dirty(&saved_pins, &eff);
+                        let issue_now = quick_issue(&eff, &items);
+                        let toggles: Vec<(Row, bool, Callback<()>)> = items
+                            .iter()
+                            .map(|item| {
+                                let on = eff.iter().any(|pin| pin == item.id);
+                                let base = eff.clone();
+                                let id = item.id.to_owned();
+                                let cb = Callback::new(move |_: ()| {
+                                    let mut s = selected;
+                                    s.set(Some(toggle_pin(&base, &id)));
+                                    let mut f = failed;
+                                    f.set(None);
+                                    let mut n = notice;
+                                    n.set(None);
+                                });
+                                (quick_row(item), on, cb)
+                            })
+                            .collect();
+                        let submit = {
+                            let version = current.version;
+                            let submit_from = from.clone();
+                            Callback::new(move |_: ()| {
+                                if attempt.read().is_some() {
+                                    return;
+                                }
+                                let pins = selected.read().clone().unwrap_or_default();
+                                let catalogue = quick_items(area, has_workspace, has_roles);
+                                if let Some(message) = quick_issue(&pins, &catalogue) {
+                                    let mut f = failed;
+                                    f.set(Some(AccountError::Invalid(message)));
+                                    return;
+                                }
+                                let Some(key) = mint_key(
+                                    "account-quick-access",
+                                    &[area.wire(), submit_from.as_deref().unwrap_or("")],
+                                ) else {
+                                    let mut f = failed;
+                                    f.set(Some(AccountError::Unavailable(
+                                        SECURE_KEY_TEXT.to_owned(),
+                                    )));
+                                    return;
+                                };
+                                let mut a = attempt;
+                                a.set(Some(QuickAttempt {
+                                    input: QuickSave {
+                                        area,
+                                        from: submit_from.clone(),
+                                        pinned_ids: Some(pins),
+                                        expected_version: version,
+                                        key,
+                                    },
+                                }));
+                                let mut f = failed;
+                                f.set(None);
+                                let mut n = notice;
+                                n.set(None);
+                            })
+                        };
+                        rsx! {
+                            div { class: "acc-rows",
+                                for (row, on, on_toggle) in toggles {
+                                    div { class: "acc-row", key: "{row.id}",
+                                        input {
+                                            class: "acc-check",
+                                            r#type: "checkbox",
+                                            checked: on,
+                                            disabled: busy || held,
+                                            aria_label: "{row.title}",
+                                            onchange: move |_| on_toggle.call(()),
+                                        }
+                                        span { class: "acc-row-title", "{row.title}" }
+                                        span { class: "acc-row-sub", "{row.sub}" }
+                                        span { class: "acc-row-amount", "{row.amount}" }
+                                    }
+                                }
+                            }
+                            div { class: "acc-tools",
+                                button {
+                                    class: "acc-btn",
+                                    disabled: busy || held || !dirty_now || issue_now.is_some(),
+                                    onclick: move |_| submit.call(()),
+                                    "Save shortcuts"
+                                }
+                            }
+                            if dirty_now {
+                                if let Some(message) = &issue_now {
+                                    p { class: "acc-error", role: "alert", "{message}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if busy {
+                p { class: "acc-muted", role: "status", "Working…" }
+            }
+            if let Some(error) = &failed_now {
+                p { class: "acc-error", role: "alert", "{error_line(error)}" }
+            }
+            if let Some(message) = &notice_now {
+                p { class: "acc-muted", role: "status", "{message}" }
+            }
+            if held {
+                div { class: "acc-tools",
+                    button {
+                        class: "acc-btn acc-btn-ghost",
+                        onclick: move |_| retry_write.call(()),
+                        "Retry original shortcut save"
                     }
                 }
             }
