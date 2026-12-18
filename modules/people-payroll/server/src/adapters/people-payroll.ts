@@ -250,7 +250,7 @@ function context(provided?: SqlDatabase, actor?: WorkContext): PeoplePayrollPort
         readApprovePayrollAccountMappingRow(mappingId: string, companyId: string) {
             return one<{ id: string; pay_group_id: string; created_by: string; status: string; version: number }>('people_payroll_rd_payroll_account_mapping_row', [mappingId, companyId]);
         },
-        guard141(...args) { return payrollIdentityFacts(database).guard141(...args); },
+        guard141(...args) { return payrollIdentityFacts(database, actor).guard141(...args); },
         stageApprovePayrollAccountMappingEffect(now: number, companyId: string, pay_group_id: string) { return nativePpStatement('people_payroll_stmt_28').bind(now, companyId, pay_group_id); },
         stageApprovePayrollAccountMappingEffect2(userId: string, now: number, mappingId: string) { return nativePpStatement('people_payroll_stmt_29').bind(userId, now, mappingId); },
         readPreparePayrollAccrualRun(runId: string, companyId: string) {
@@ -321,7 +321,7 @@ function context(provided?: SqlDatabase, actor?: WorkContext): PeoplePayrollPort
         readApprovePaymentBatchBatch(batchId: string, companyId: string) {
             return one<{ status: string; version: number; source_type: string; created_by: string; retry_requested_by: string | null }>('people_payroll_rd_payment_batch_approve', [batchId, companyId]);
         },
-        guard195(...args) { return payrollIdentityFacts(database).guard195(...args); },
+        guard195(...args) { return payrollIdentityFacts(database, actor).guard195(...args); },
         stageApprovePaymentBatchEffect(userId: string, now: number, batchId: string, companyId: string, expectedVersion: number) { return nativePpStatement('people_payroll_stmt_40').bind(userId, now, batchId, companyId, expectedVersion); },
         stageApprovePaymentBatchEffect2(...args) { return payrollWorkflowFacts(database).stageApprovePaymentBatchEffect2(...args); },
         readExportPaymentBatchV2Batch(batchId: string, companyId: string) {
