@@ -280,6 +280,7 @@ pub enum PosError {
     Unauthorized,
     Forbidden,
     NotFound,
+    Conflict(String),
     Unavailable(String),
     Invalid(String),
 }
@@ -290,6 +291,7 @@ impl fmt::Display for PosError {
             PosError::Unauthorized => write!(f, "unauthorized"),
             PosError::Forbidden => write!(f, "forbidden"),
             PosError::NotFound => write!(f, "not found"),
+            PosError::Conflict(message) => write!(f, "conflict: {message}"),
             PosError::Unavailable(message) => write!(f, "unavailable: {message}"),
             PosError::Invalid(message) => write!(f, "invalid request: {message}"),
         }
@@ -379,6 +381,14 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Resuming the sale is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn cancel_sale<'a>(&'a self, sale: &'a str, version: i64) -> Fut<'a, ()> {
+        let _ = (sale, version);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Sale cancellation is not available on this connection.".to_owned(),
             ))
         })
     }
@@ -1003,6 +1013,7 @@ fn map_status(status: u16, body: &str) -> PosError {
         403 => PosError::Forbidden,
         404 => PosError::NotFound,
         400 | 422 => PosError::Invalid(message),
+        409 => PosError::Conflict(message),
         _ => PosError::Unavailable(message),
     }
 }
@@ -1021,11 +1032,11 @@ fn line_of(row: &Value) -> Option<Line> {
         } else {
             name
         },
-        quantity_milli: minor_of(row, &["quantity_milli", "quantityMilli"]),
-        returned_milli: minor_of(row, &["returned_milli", "returnedMilli"]),
-        price_minor: minor_of(row, &["price_minor", "priceMinor"]),
-        discount_minor: minor_of(row, &["discount_minor", "discountMinor"]),
-        subtotal_minor: minor_of(row, &["subtotal_minor", "subtotalMinor"]),
+        quantity_milli: present_minor(row, &["quantity_milli", "quantityMilli"])?,
+        returned_milli: present_minor(row, &["returned_milli", "returnedMilli"])?,
+        price_minor: present_minor(row, &["price_minor", "priceMinor"])?,
+        discount_minor: present_minor(row, &["discount_minor", "discountMinor"])?,
+        subtotal_minor: present_minor(row, &["subtotal_minor", "subtotalMinor"])?,
     })
 }
 
@@ -1061,7 +1072,7 @@ fn refund_of(row: &Value) -> Option<Refund> {
         id,
         sale_id,
         state,
-        amount_minor: minor_of(row, &["amount_minor", "amountMinor"]),
+        amount_minor: present_minor(row, &["amount_minor", "amountMinor"])?,
         currency: text_of(row, &["currency"]),
         reason: text_of(row, &["reason"]),
         created_at: minor_of(row, &["created_at", "createdAt"]),
@@ -1077,8 +1088,8 @@ fn pay_of(row: &Value) -> Option<Pay> {
     Some(Pay {
         state: text_of(row, &["state", "status"]),
         method: text_of(row, &["method"]),
-        amount_minor: minor_of(row, &["amount_minor", "amountMinor"]),
-        refunded_minor: minor_of(row, &["refunded_minor", "refundedMinor"]),
+        amount_minor: present_minor(row, &["amount_minor", "amountMinor"])?,
+        refunded_minor: present_minor(row, &["refunded_minor", "refundedMinor"])?,
     })
 }
 
@@ -1127,6 +1138,11 @@ fn minor_of(row: &Value, keys: &[&str]) -> i64 {
         .unwrap_or(0)
 }
 
+fn present_minor(row: &Value, keys: &[&str]) -> Option<i64> {
+    keys.iter()
+        .find_map(|key| row.get(*key).and_then(Value::as_i64))
+}
+
 fn opt_minor_of(row: &Value, key: &str) -> Option<i64> {
     row.get(key).and_then(Value::as_i64)
 }
@@ -1141,7 +1157,7 @@ fn sale_of(row: &Value) -> Option<Sale> {
         id,
         number,
         state: text_of(row, &["state", "status"]),
-        total_minor: minor_of(row, &["total_minor", "totalMinor"]),
+        total_minor: present_minor(row, &["total_minor", "totalMinor"])?,
         currency: text_of(row, &["currency"]),
         business_date: text_of(row, &["business_date", "businessDate"]),
     })
@@ -1155,7 +1171,7 @@ fn shift_of(row: &Value) -> Option<Shift> {
         register_name: text_of(row, &["register_name", "registerName"]),
         business_date: text_of(row, &["business_date", "businessDate"]),
         state: text_of(row, &["state", "status"]),
-        opening_minor: minor_of(row, &["opening_minor", "openingMinor"]),
+        opening_minor: present_minor(row, &["opening_minor", "openingMinor"])?,
         counted_minor: opt_minor_of(row, "counted_minor")
             .or_else(|| opt_minor_of(row, "countedMinor")),
         expected_minor: opt_minor_of(row, "expected_minor")
@@ -1373,11 +1389,29 @@ fn payment_receipt(body: &str, sale: &str, version: i64) -> Result<(), PosError>
     Err(PosError::Unavailable("payment receipt mismatch".to_owned()))
 }
 
-fn refund_receipt(body: &str) -> Result<(), PosError> {
+fn refund_receipt(body: &str, sale: &str) -> Result<(), PosError> {
     let data = data_of(body)?;
+    let mismatch = || PosError::Unavailable("refund receipt mismatch".to_owned());
+    if !data.is_object() {
+        return Err(mismatch());
+    }
     let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
     if id.is_empty() {
-        return Err(PosError::Unavailable("refund receipt mismatch".to_owned()));
+        return Err(mismatch());
+    }
+    for key in ["state", "status"] {
+        if let Some(found) = data.get(key) {
+            if found.as_str() != Some("requested") {
+                return Err(mismatch());
+            }
+        }
+    }
+    for key in ["saleId", "sale_id"] {
+        if let Some(found) = data.get(key) {
+            if found.as_str() != Some(sale) {
+                return Err(mismatch());
+            }
+        }
     }
     Ok(())
 }
@@ -2741,6 +2775,26 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
         })
     }
 
+    fn cancel_sale<'a>(&'a self, sale: &'a str, version: i64) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if sale.is_empty() {
+                return Err(PosError::Invalid("sale id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("ticket version is required".into()));
+            }
+            let body = serde_json::json!({
+                "id": sale,
+                "expectedVersion": version
+            });
+            let version_text = version.to_string();
+            let key = command_key("pos.sale.cancel", &[sale, &version_text]);
+            let reply = self.post_cmd("sale.cancel", &body, &key)?;
+            sale_receipt(&reply.body, sale, version)?;
+            Ok(())
+        })
+    }
+
     fn record_cash_payment<'a>(
         &'a self,
         sale: &'a str,
@@ -2862,7 +2916,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 body["payoutShiftId"] = Value::String(shift.to_owned());
             }
             let reply = self.post_cmd("refund.request", &body, nonce)?;
-            refund_receipt(&reply.body)?;
+            refund_receipt(&reply.body, sale)?;
             Ok(())
         })
     }
@@ -3441,5 +3495,152 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let reply = self.post_cmd("settings.service_policy", &body, &key)?;
             policy_receipt(&reply.body, company.as_deref(), version)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn status_409_maps_to_conflict() {
+        let body = r#"{"error":{"code":"POS_VERSION_CONFLICT","message":"Reload this ticket."}}"#;
+        assert_eq!(
+            map_status(409, body),
+            PosError::Conflict("Reload this ticket.".to_owned())
+        );
+        assert_eq!(
+            map_status(409, "{}"),
+            PosError::Conflict("http 409".to_owned())
+        );
+    }
+
+    #[test]
+    fn other_statuses_keep_their_mapping() {
+        assert_eq!(map_status(401, "{}"), PosError::Unauthorized);
+        assert_eq!(map_status(403, "{}"), PosError::Forbidden);
+        assert_eq!(map_status(404, "{}"), PosError::NotFound);
+        assert_eq!(
+            map_status(422, r#"{"error":{"message":"bad fields"}}"#),
+            PosError::Invalid("bad fields".to_owned())
+        );
+        assert_eq!(
+            map_status(503, r#"{"error":{"message":"down"}}"#),
+            PosError::Unavailable("down".to_owned())
+        );
+    }
+
+    #[test]
+    fn sale_money_requires_present_total() {
+        let missing = json!({"id": "sale-1", "state": "open", "currency": "THB"});
+        assert!(sale_of(&missing).is_none());
+        let null_total = json!({"id": "sale-1", "state": "open", "total_minor": null});
+        assert!(sale_of(&null_total).is_none());
+        let snake = json!({"id": "sale-1", "state": "open", "total_minor": 12345});
+        assert_eq!(sale_of(&snake).map(|sale| sale.total_minor), Some(12345));
+        let camel = json!({"id": "sale-1", "state": "open", "totalMinor": 500});
+        assert_eq!(sale_of(&camel).map(|sale| sale.total_minor), Some(500));
+    }
+
+    #[test]
+    fn line_money_requires_present_values() {
+        let full = json!({
+            "id": "line-1", "quantity_milli": 2000, "returned_milli": 0,
+            "price_minor": 5000, "discount_minor": 250, "subtotal_minor": 9500
+        });
+        let line = line_of(&full).expect("complete line parses");
+        assert_eq!(line.subtotal_minor, 9500);
+        assert_eq!(line.discount_minor, 250);
+        for key in [
+            "quantity_milli",
+            "returned_milli",
+            "price_minor",
+            "discount_minor",
+            "subtotal_minor",
+        ] {
+            let mut partial = full.clone();
+            partial.as_object_mut().expect("row object").remove(key);
+            assert!(line_of(&partial).is_none(), "missing {key} must fail");
+        }
+    }
+
+    #[test]
+    fn pay_money_requires_present_amount_and_refunded() {
+        let full = json!({
+            "state": "succeeded", "method": "cash",
+            "amount_minor": 10000, "refunded_minor": 2500
+        });
+        let pay = pay_of(&full).expect("complete payment parses");
+        assert_eq!(pay.refunded_minor, 2500);
+        let no_refunded = json!({
+            "state": "succeeded", "method": "cash", "amount_minor": 10000
+        });
+        assert!(pay_of(&no_refunded).is_none());
+        let no_amount = json!({
+            "state": "succeeded", "method": "cash", "refunded_minor": 0
+        });
+        assert!(pay_of(&no_amount).is_none());
+    }
+
+    #[test]
+    fn refund_and_shift_money_require_present_values() {
+        let refund = json!({
+            "id": "r-1", "sale_id": "sale-1", "state": "requested",
+            "amount_minor": 1000, "version": 1
+        });
+        let parsed = refund_of(&refund).expect("complete refund parses");
+        assert_eq!(parsed.amount_minor, 1000);
+        let mut no_amount = refund.clone();
+        no_amount.as_object_mut().expect("row object").remove("amount_minor");
+        assert!(refund_of(&no_amount).is_none());
+        let shift = json!({"id": "sh-1", "state": "open", "opening_minor": 10000});
+        assert_eq!(
+            shift_of(&shift).map(|found| found.opening_minor),
+            Some(10000)
+        );
+        let no_opening = json!({"id": "sh-1", "state": "open"});
+        assert!(shift_of(&no_opening).is_none());
+    }
+
+    #[test]
+    fn refund_receipt_binds_echoed_sale_and_state() {
+        let ok = r#"{"data":{"id":"r-1","saleId":"sale-1","state":"requested"},"context":{}}"#;
+        assert!(refund_receipt(ok, "sale-1").is_ok());
+        let id_only = r#"{"data":{"id":"r-1"},"context":{}}"#;
+        assert!(refund_receipt(id_only, "sale-1").is_ok());
+        let wrong_sale = r#"{"data":{"id":"r-1","saleId":"sale-2","state":"requested"},"context":{}}"#;
+        assert_eq!(
+            refund_receipt(wrong_sale, "sale-1"),
+            Err(PosError::Unavailable("refund receipt mismatch".to_owned()))
+        );
+        let snake_wrong_sale =
+            r#"{"data":{"id":"r-1","sale_id":"sale-2"},"context":{}}"#;
+        assert!(refund_receipt(snake_wrong_sale, "sale-1").is_err());
+        let wrong_state = r#"{"data":{"id":"r-1","saleId":"sale-1","state":"approved"},"context":{}}"#;
+        assert_eq!(
+            refund_receipt(wrong_state, "sale-1"),
+            Err(PosError::Unavailable("refund receipt mismatch".to_owned()))
+        );
+        let empty_id = r#"{"data":{"saleId":"sale-1"},"context":{}}"#;
+        assert!(refund_receipt(empty_id, "sale-1").is_err());
+    }
+
+    #[test]
+    fn reject_receipt_does_not_demand_version() {
+        let no_version = r#"{"data":{"id":"r-1"},"context":{}}"#;
+        assert!(refund_reject_receipt(no_version, "r-1").is_ok());
+        let with_version = r#"{"data":{"id":"r-1","version":2},"context":{}}"#;
+        assert!(refund_reject_receipt(with_version, "r-1").is_ok());
+        let wrong_id = r#"{"data":{"id":"r-2"},"context":{}}"#;
+        assert!(refund_reject_receipt(wrong_id, "r-1").is_err());
+    }
+
+    #[test]
+    fn approve_receipt_still_demands_next_version() {
+        let ok = r#"{"data":{"id":"r-1","version":2},"context":{}}"#;
+        assert!(refund_approve_receipt(ok, "r-1", 1).is_ok());
+        let no_version = r#"{"data":{"id":"r-1"},"context":{}}"#;
+        assert!(refund_approve_receipt(no_version, "r-1", 1).is_err());
     }
 }

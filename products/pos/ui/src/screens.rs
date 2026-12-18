@@ -6,7 +6,7 @@ use serde_json::Value as JsonValue;
 
 use crate::port::{
     CashMovement, CatalogEdit, CatalogItem, DayClose, DayClosePage, DayReport, KitchenItem,
-    KitchenPage, Line, OpsPage, PosError, PosPort, Refund, Sale, SalePage, ServicePolicy,
+    KitchenPage, Line, OpsPage, Pay, PosError, PosPort, Refund, Sale, SalePage, ServicePolicy,
     SettingsPage, SettingsRegister, Shift, ShiftPage, Ticket,
 };
 
@@ -65,6 +65,7 @@ pub fn error_line(error: &PosError) -> String {
         PosError::Unauthorized => SIGN_IN_TEXT.to_owned(),
         PosError::Forbidden => "You don't have permission to do this in this workspace. Ask an administrator if you need access.".to_owned(),
         PosError::NotFound => "That record was not found.".to_owned(),
+        PosError::Conflict(message) => message.clone(),
         PosError::Unavailable(message) => message.clone(),
         PosError::Invalid(message) => message.clone(),
     }
@@ -175,16 +176,21 @@ pub fn qty_text(milli: i64) -> String {
     format!("{sign}{whole}.{text}")
 }
 
-fn paid_minor(ticket: &Ticket) -> i64 {
+fn net_minor(pay: &Pay) -> Option<i64> {
+    pay.amount_minor
+        .checked_sub(pay.refunded_minor)
+        .filter(|net| *net >= 0)
+}
+
+fn paid_minor(ticket: &Ticket) -> Option<i64> {
     ticket
         .payments
         .iter()
         .filter(|pay| pay.state == "succeeded")
-        .map(|pay| (pay.amount_minor - pay.refunded_minor).max(0))
-        .sum()
+        .try_fold(0i64, |total, pay| total.checked_add(net_minor(pay)?))
 }
 
-pub fn due_minor(ticket: &Ticket) -> i64 {
+pub fn due_minor(ticket: &Ticket) -> Option<i64> {
     let reserved: i64 = ticket
         .payments
         .iter()
@@ -194,9 +200,12 @@ pub fn due_minor(ticket: &Ticket) -> i64 {
                 "requested" | "pending" | "succeeded" | "exception"
             )
         })
-        .map(|pay| (pay.amount_minor - pay.refunded_minor).max(0))
-        .sum();
-    (ticket.sale.total_minor - reserved).max(0)
+        .try_fold(0i64, |total, pay| total.checked_add(net_minor(pay)?))?;
+    ticket
+        .sale
+        .total_minor
+        .checked_sub(reserved)
+        .filter(|due| *due >= 0)
 }
 
 pub fn returnable_milli(line: &Line) -> i64 {
@@ -302,8 +311,33 @@ pub fn hold_landed(ticket: &Ticket, held: &HoldAct) -> bool {
     ticket.version > held.1 && ticket.sale.state == target
 }
 
+pub fn cancellable(ticket: &Ticket) -> bool {
+    ticket.can_sell
+        && ticket.version >= 1
+        && matches!(ticket.sale.state.as_str(), "open" | "held")
+        && !pay_started(ticket)
+        && ticket.lines.iter().all(|line| {
+            matches!(
+                line.fulfillment_state.as_str(),
+                "draft" | "queued" | "cancelled"
+            )
+        })
+}
+
+pub fn cancel_landed(ticket: &Ticket, held_version: i64) -> bool {
+    ticket.version > held_version && ticket.sale.state == "cancelled"
+}
+
+pub fn cancel_done_text() -> &'static str {
+    "Sale cancelled."
+}
+
 pub fn uncertain(error: &PosError) -> bool {
     matches!(error, PosError::Unavailable(_))
+}
+
+pub fn conflict(error: &PosError) -> bool {
+    matches!(error, PosError::Conflict(_))
 }
 
 pub type QtyAct = (String, i64, i64, i64);
@@ -317,7 +351,11 @@ pub fn qty_landed(ticket: &Ticket, held: &QtyAct) -> bool {
 }
 
 pub fn pay_landed(ticket: &Ticket, held: &PayAct) -> bool {
-    ticket.version > held.0 && paid_minor(ticket) >= held.2 + held.1
+    let Some(target) = held.2.checked_add(held.1) else {
+        return false;
+    };
+    ticket.version > held.0
+        && paid_minor(ticket).is_some_and(|paid| paid >= target)
 }
 
 pub fn done_landed(ticket: &Ticket, held_version: i64) -> bool {
@@ -411,10 +449,21 @@ pub fn refund_review_done_text(approve: bool) -> &'static str {
 }
 
 pub fn refund_review_landed(ticket: &Ticket, held: &RevAct) -> bool {
-    match ticket.refunds.iter().find(|refund| refund.id == held.1) {
-        None => true,
-        Some(refund) => refund.version > held.2,
+    if !ticket.refunds_known {
+        return false;
     }
+    let Some(refund) = ticket.refunds.iter().find(|refund| refund.id == held.1) else {
+        return false;
+    };
+    let expected = if held.0 {
+        matches!(
+            refund.state.as_str(),
+            "approved" | "processing" | "completed" | "succeeded"
+        )
+    } else {
+        refund.state == "rejected"
+    };
+    refund.version > held.2 && expected
 }
 
 pub fn day_text(millis: i64) -> String {
@@ -1340,7 +1389,7 @@ pub fn blockers(ticket: &Ticket, dirty: bool) -> Vec<&'static str> {
     {
         out.push("Wait for the payment result before checkout.");
     }
-    if paid_minor(ticket) != ticket.sale.total_minor {
+    if paid_minor(ticket) != Some(ticket.sale.total_minor) {
         out.push("Payment is incomplete.");
     }
     out
@@ -1371,6 +1420,18 @@ fn head(title: &str, slug: &str) -> Element {
     }
 }
 
+fn retry_or_refresh(
+    error: &PosError,
+    retry: Callback<()>,
+    refresh: Callback<()>,
+) -> Callback<()> {
+    if conflict(error) {
+        refresh
+    } else {
+        retry
+    }
+}
+
 fn fail_block(error: &PosError, retry: Callback<()>) -> Element {
     if *error == PosError::Forbidden {
         rsx! {
@@ -1393,6 +1454,17 @@ fn fail_block(error: &PosError, retry: Callback<()>) -> Element {
                     class: "pos-btn pos-btn-ghost",
                     onclick: move |_| retry.call(()),
                     "Try again"
+                }
+            }
+        }
+    } else if conflict(error) {
+        rsx! {
+            div { class: "pos-load-error",
+                p { class: "pos-error", role: "alert", "{error_line(error)}" }
+                button {
+                    class: "pos-btn pos-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Refresh status"
                 }
             }
         }
@@ -1721,6 +1793,23 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             }
         }
     });
+    let mut cancel_act = use_signal(|| None::<i64>);
+    let mut cancel_ask = use_signal(|| false);
+    let tenth = port.clone();
+    let cancel_id = id.clone();
+    let cancelled = use_resource(move || {
+        let p = tenth.clone();
+        let cancel_id = cancel_id.clone();
+        async move {
+            match cancel_act.read().clone() {
+                Some(version) => {
+                    p.cancel_sale(&cancel_id, version).await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
     let mut add_product = use_signal(|| String::new());
     let mut add_note = use_signal(|| String::new());
     let mut add_qty = use_signal(|| 1000_i64);
@@ -1791,6 +1880,13 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     let ret_uncertain_now =
         ret_act.read().is_some() && ret_error.as_ref().is_some_and(ret_uncertain);
     let ret_locked = ret_uncertain_now || returned_now;
+    let ret_confirmed_now = returned_now
+        && ready.as_ref().is_some_and(|found| {
+            ret_act
+                .read()
+                .as_ref()
+                .is_some_and(|held| ret_reconciled(found, held))
+        });
     let got_rev = rev.read();
     let reviewed_now = matches!(view((*got_rev).as_ref()), View::Ready(Some(_)));
     let rev_approve_now = reviewed_now
@@ -1819,8 +1915,19 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     };
     let add_uncertain_now =
         add_act.read().is_some() && add_error.as_ref().is_some_and(uncertain);
-    let checkout_locked =
-        pay_uncertain_now || done_uncertain_now || hold_uncertain_now || add_uncertain_now;
+    let got_cancel = cancelled.read();
+    let cancel_now = matches!(view((*got_cancel).as_ref()), View::Ready(Some(())));
+    let cancel_error = match view((*got_cancel).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let cancel_uncertain_now =
+        cancel_act.read().is_some() && cancel_error.as_ref().is_some_and(uncertain);
+    let checkout_locked = pay_uncertain_now
+        || done_uncertain_now
+        || hold_uncertain_now
+        || add_uncertain_now
+        || cancel_uncertain_now;
     let qty_locked = qty_uncertain_now || rm_uncertain_now || checkout_locked;
     let rows: Vec<(Line, i64, bool, String, String, String, String, String)> = ready
         .as_ref()
@@ -1863,9 +1970,11 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         .as_ref()
         .map(|found| blockers(found, dirty))
         .unwrap_or_default();
-    let paid = ready.as_ref().map(|found| paid_minor(found)).unwrap_or(0);
+    let paid_opt = ready.as_ref().and_then(paid_minor);
+    let paid = paid_opt.unwrap_or(0);
     let version = ready.as_ref().map(|found| found.version).unwrap_or(0);
-    let due = ready.as_ref().map(due_minor).unwrap_or(0);
+    let due_opt = ready.as_ref().and_then(due_minor);
+    let due = due_opt.unwrap_or(0);
     let can_pay = ready
         .as_ref()
         .map(|found| {
@@ -1876,7 +1985,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                     "open" | "held" | "payment_pending"
                 )
                 && !dirty
-                && due > 0
+                && due_opt.is_some_and(|value| value > 0)
                 && !found
                     .payments
                     .iter()
@@ -1891,6 +2000,19 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         .as_ref()
         .map(|found| resumable(found) && !dirty)
         .unwrap_or(false);
+    let can_cancel = ready
+        .as_ref()
+        .map(|found| cancellable(found) && !dirty)
+        .unwrap_or(false);
+    let cancel_pay_started = ready.as_ref().is_some_and(|found| pay_started(found));
+    let cancel_kitchen_active = ready.as_ref().is_some_and(|found| {
+        found.lines.iter().any(|line| {
+            !matches!(
+                line.fulfillment_state.as_str(),
+                "draft" | "queued" | "cancelled"
+            )
+        })
+    });
     let completed_sale = ready
         .as_ref()
         .map(|found| found.sale.state == "completed")
@@ -1969,7 +2091,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             found.can_sell
                 && found.version >= 1
                 && completed_sale
-                && paid > 0
+                && paid_opt.is_some_and(|value| value > 0)
                 && !picked.is_empty()
                 && reason_ok
                 && payout_ok
@@ -2030,11 +2152,13 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         "Sale held."
     } else if resumed_now {
         "Sale resumed."
+    } else if cancel_now {
+        cancel_done_text()
     } else if paid_now {
         "Payment recorded."
     } else if reviewed_now {
         refund_review_done_text(rev_approve_now)
-    } else if returned_now {
+    } else if ret_confirmed_now {
         "Return requested."
     } else if added_now {
         "Line added."
@@ -2052,6 +2176,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         || (hold_act.read().is_some() && (*got_hold).is_none())
         || (rev_act.read().is_some() && (*got_rev).is_none())
         || (add_act.read().is_some() && (*got_add).is_none())
+        || (cancel_act.read().is_some() && (*got_cancel).is_none())
         || (ret_act.read().is_some() && (*got_ret).is_none());
     let retry_ticket = Callback::new(move |_: ()| {
         let mut r = ticket;
@@ -2093,6 +2218,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         let mut r = added;
         r.restart();
     });
+    let retry_cancel = Callback::new(move |_: ()| {
+        let mut r = cancelled;
+        r.restart();
+    });
     let reload_line = saved_line.clone();
     let rm_line = removed_line.clone();
     let ret_keep = ret_locked;
@@ -2103,6 +2232,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     let hold_keep = hold_uncertain_now;
     let rev_keep = rev_uncertain_now;
     let add_keep = add_uncertain_now;
+    let cancel_keep = cancel_uncertain_now;
     let reload = Callback::new(move |_: ()| {
         if let Some(line) = reload_line.clone() {
             pending.write().retain(|(line_id, _)| line_id != &line);
@@ -2135,6 +2265,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             add_qty.set(1000);
             add_msg.set(None);
         }
+        if !cancel_keep {
+            cancel_act.set(None);
+        }
+        cancel_ask.set(false);
         rev_ask.set(None);
         rev_target.set(None);
         rev_reason.set(String::new());
@@ -2161,6 +2295,9 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         let landed = ret_reconciled(&fresh, &held);
         let settled = matches!((*ret.read()).as_ref(), Some(Ok(Some(()))))
             && ret_request_resolved(&fresh, &held);
+        if landed {
+            recovered.set(Some("Return requested."));
+        }
         if landed || settled {
             ret_act.set(None);
             ret_sel.set(Vec::new());
@@ -2230,6 +2367,14 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                 add_qty.set(1000);
                 add_msg.set(None);
                 recovered.set(Some("Line added."));
+            }
+        }
+        let held = cancel_act.read().clone();
+        if let Some(held) = held {
+            if cancel_landed(&fresh, held) {
+                cancel_act.set(None);
+                cancel_ask.set(false);
+                recovered.set(Some(cancel_done_text()));
             }
         }
     });
@@ -2427,7 +2572,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         p { class: "pos-muted", "Save the quantity change first." }
                     }
                     if let Some(error) = &add_error {
-                        {fail_block(error, retry_add)}
+                        {fail_block(error, retry_or_refresh(error, retry_add, refresh_ticket.clone()))}
                     }
                     if add_uncertain_now {
                         p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same line once — it will not add it twice. Refresh the status to check whether it landed; adding stays locked until the outcome is known." }
@@ -2468,10 +2613,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         }
                     }
                     if !found.can_sell {
-                        p { class: "pos-muted", "Your role cannot save quantities, hold or resume, or complete sales on this ticket." }
+                        p { class: "pos-muted", "Your role cannot save quantities, hold or resume, cancel, or complete sales on this ticket." }
                     }
                     if let Some(error) = &save_error {
-                        {fail_block(error, retry_save)}
+                        {fail_block(error, retry_or_refresh(error, retry_save, refresh_ticket.clone()))}
                     }
                     if qty_uncertain_now {
                         p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same quantity change once — it will not apply it twice. Refresh the status to check whether it landed; quantity stays locked until the outcome is known." }
@@ -2483,7 +2628,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         }
                     }
                     if let Some(error) = &done_error {
-                        {fail_block(error, retry_done)}
+                        {fail_block(error, retry_or_refresh(error, retry_done, refresh_ticket.clone()))}
                     }
                     if done_uncertain_now {
                         p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same completion once — it will not complete the sale twice. Refresh the status to check whether it landed; checkout stays locked until the outcome is known." }
@@ -2495,7 +2640,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         }
                     }
                     if let Some(error) = &pay_error {
-                        {fail_block(error, retry_pay)}
+                        {fail_block(error, retry_or_refresh(error, retry_pay, refresh_ticket.clone()))}
                     }
                     if pay_uncertain_now {
                         p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same payment once — it will not take the money twice. Refresh the status to check whether it landed; checkout stays locked until the outcome is known." }
@@ -2507,7 +2652,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         }
                     }
                     if let Some(error) = &rm_error {
-                        {fail_block(error, retry_rm)}
+                        {fail_block(error, retry_or_refresh(error, retry_rm, refresh_ticket.clone()))}
                     }
                     if rm_uncertain_now {
                         p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same line removal once — it will not remove it twice. Refresh the status to check whether it landed; removal stays locked until the outcome is known." }
@@ -2519,10 +2664,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         }
                     }
                     if let Some(error) = &ret_error {
-                        {fail_block(error, retry_ret)}
+                        {fail_block(error, retry_or_refresh(error, retry_ret, refresh_ticket.clone()))}
                     }
                     if let Some(error) = &hold_error {
-                        {fail_block(error, retry_hold)}
+                        {fail_block(error, retry_or_refresh(error, retry_hold, refresh_ticket.clone()))}
                     }
                     if hold_uncertain_now {
                         p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same hold or resume once — it will not apply it twice. Refresh the status to check whether it landed; checkout stays locked until the outcome is known." }
@@ -2533,7 +2678,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                             "Refresh status"
                         }
                     }
-                    if saved_line.is_some() || completed_now || paid_now || returned_now || reviewed_now || removed_now || added_now || held_now || resumed_now || recovered.read().is_some() {
+                    if saved_line.is_some() || completed_now || paid_now || ret_confirmed_now || reviewed_now || removed_now || added_now || held_now || resumed_now || cancel_now || recovered.read().is_some() {
                         div { class: "pos-done", role: "status",
                             p { class: "pos-muted", "{done_text}" }
                             button {
@@ -2579,6 +2724,63 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         disabled: busy || done_uncertain_now || !issues.is_empty(),
                         onclick: move |_| { recovered.set(None); done_act.set(Some(version)) },
                         if found.sale.state == "completed" { "Completed" } else { "Complete sale" }
+                    }
+                }
+                section { class: "pos-ready", aria_label: "Cancel sale",
+                    h3 { class: "pos-h3", "Cancel sale" }
+                    p { class: "pos-muted", "Cancelling closes this bill without payment. Items still waiting in the kitchen are cancelled with it." }
+                    if !found.can_sell {
+                        p { class: "pos-muted", "Your role cannot cancel this sale." }
+                    }
+                    if cancel_pay_started {
+                        p { class: "pos-muted", "This bill already has a payment, so it cannot be cancelled." }
+                    }
+                    if cancel_kitchen_active {
+                        p { class: "pos-muted", "Items already being prepared must be cancelled in the kitchen first." }
+                    }
+                    if dirty {
+                        p { class: "pos-muted", "Save the quantity change first." }
+                    }
+                    if let Some(error) = &cancel_error {
+                        {fail_block(error, retry_or_refresh(error, retry_cancel, refresh_ticket.clone()))}
+                    }
+                    if cancel_uncertain_now {
+                        p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same cancellation once — it will not cancel the sale twice. Refresh the status to check whether it landed; cancelling stays locked until the outcome is known." }
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            onclick: move |_| refresh_ticket.call(()),
+                            "Refresh status"
+                        }
+                    }
+                    if can_cancel && !cancel_now && !cancel_uncertain_now {
+                        if cancel_ask.read().clone() {
+                            p { class: "pos-muted", "Cancel this bill? This cannot be undone." }
+                            button {
+                                class: "pos-btn",
+                                type: "button",
+                                disabled: busy,
+                                aria_label: "Confirm cancelling this sale",
+                                onclick: move |_| { recovered.set(None); cancel_act.set(Some(version)); },
+                                "Confirm cancel sale"
+                            }
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                disabled: busy,
+                                onclick: move |_| cancel_ask.set(false),
+                                "Keep sale"
+                            }
+                        } else {
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                disabled: busy,
+                                aria_label: "Cancel this sale",
+                                onclick: move |_| cancel_ask.set(true),
+                                "Cancel sale"
+                            }
+                        }
                     }
                 }
                 if completed_sale {
@@ -2684,7 +2886,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                             p { class: "pos-muted", "Your role cannot approve or reject this return. A reviewer with approval permission checks it on this ticket." }
                         }
                         if let Some(error) = &rev_error {
-                            {fail_block(error, retry_rev)}
+                            {fail_block(error, retry_or_refresh(error, retry_rev, refresh_ticket.clone()))}
                         }
                         if rev_uncertain_now {
                             p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same review once — it will not approve or reject it twice. Refresh the status to check whether it landed; the review stays locked until the outcome is known." }
@@ -6075,5 +6277,169 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sale(total_minor: i64) -> Sale {
+        Sale {
+            id: "sale-1".to_owned(),
+            number: "N-1".to_owned(),
+            state: "open".to_owned(),
+            total_minor,
+            currency: "THB".to_owned(),
+            business_date: "2026-12-16".to_owned(),
+        }
+    }
+
+    fn pay(amount_minor: i64, refunded_minor: i64) -> Pay {
+        Pay {
+            state: "succeeded".to_owned(),
+            method: "cash".to_owned(),
+            amount_minor,
+            refunded_minor,
+        }
+    }
+
+    fn ticket(
+        total_minor: i64,
+        payments: Vec<Pay>,
+        refunds: Vec<Refund>,
+        refunds_known: bool,
+    ) -> Ticket {
+        Ticket {
+            sale: sale(total_minor),
+            lines: Vec::new(),
+            payments,
+            shifts: Vec::new(),
+            version: 5,
+            can_sell: true,
+            can_approve: true,
+            refunds,
+            refunds_known,
+        }
+    }
+
+    fn refund(state: &str, version: i64) -> Refund {
+        Refund {
+            id: "r-1".to_owned(),
+            sale_id: "sale-1".to_owned(),
+            state: state.to_owned(),
+            amount_minor: 1000,
+            currency: "THB".to_owned(),
+            reason: "Cold food".to_owned(),
+            created_at: 1766000000000,
+            version,
+            lines: vec![("line-1".to_owned(), 1000, true)],
+        }
+    }
+
+    #[test]
+    fn conflict_is_definite_not_uncertain_or_retryable() {
+        let moved = PosError::Conflict("Reload this ticket.".to_owned());
+        assert!(conflict(&moved));
+        assert!(!uncertain(&moved));
+        assert!(!retryable(&moved));
+        assert_eq!(error_line(&moved), "Reload this ticket.");
+        let lost = PosError::Unavailable("connection lost".to_owned());
+        assert!(uncertain(&lost));
+        assert!(retryable(&lost));
+        assert!(!conflict(&lost));
+    }
+
+    #[test]
+    fn refund_review_landed_fails_closed() {
+        let approve_held: RevAct = (true, "r-1".to_owned(), 1, "checked".to_owned());
+        let reject_held: RevAct = (false, "r-1".to_owned(), 1, "no".to_owned());
+        let unknown = ticket(10000, Vec::new(), vec![refund("approved", 2)], false);
+        assert!(!refund_review_landed(&unknown, &approve_held));
+        let missing = ticket(10000, Vec::new(), Vec::new(), true);
+        assert!(!refund_review_landed(&missing, &approve_held));
+        assert!(!refund_review_landed(&missing, &reject_held));
+        for state in ["requested", "rejected", "exception", "failed", ""] {
+            let held_ticket = ticket(10000, Vec::new(), vec![refund(state, 2)], true);
+            assert!(
+                !refund_review_landed(&held_ticket, &approve_held),
+                "approve held must not land on {state}"
+            );
+        }
+        let same_version = ticket(10000, Vec::new(), vec![refund("approved", 1)], true);
+        assert!(!refund_review_landed(&same_version, &approve_held));
+        for state in ["approved", "processing", "completed", "succeeded"] {
+            let landed = ticket(10000, Vec::new(), vec![refund(state, 2)], true);
+            assert!(
+                refund_review_landed(&landed, &approve_held),
+                "approve held must land on {state}"
+            );
+        }
+        let rejected = ticket(10000, Vec::new(), vec![refund("rejected", 2)], true);
+        assert!(refund_review_landed(&rejected, &reject_held));
+        assert!(!refund_review_landed(&rejected, &approve_held));
+        let approved = ticket(10000, Vec::new(), vec![refund("approved", 2)], true);
+        assert!(!refund_review_landed(&approved, &reject_held));
+        let reject_same_version = ticket(10000, Vec::new(), vec![refund("rejected", 1)], true);
+        assert!(!refund_review_landed(&reject_same_version, &reject_held));
+        let other_id = ticket(
+            10000,
+            Vec::new(),
+            vec![Refund {
+                id: "r-2".to_owned(),
+                ..refund("approved", 2)
+            }],
+            true,
+        );
+        assert!(!refund_review_landed(&other_id, &approve_held));
+    }
+
+    #[test]
+    fn due_minor_signals_malformed_money() {
+        let partial = ticket(10000, vec![pay(10000, 2500)], Vec::new(), true);
+        assert_eq!(due_minor(&partial), Some(2500));
+        assert_eq!(paid_minor(&partial), Some(7500));
+        let unpaid = ticket(10000, Vec::new(), Vec::new(), true);
+        assert_eq!(due_minor(&unpaid), Some(10000));
+        let over_refunded = ticket(10000, vec![pay(10000, 15000)], Vec::new(), true);
+        assert_eq!(due_minor(&over_refunded), None);
+        assert_eq!(paid_minor(&over_refunded), None);
+        let overflow = ticket(
+            10000,
+            vec![pay(i64::MAX, 0), pay(i64::MAX, 0)],
+            Vec::new(),
+            true,
+        );
+        assert_eq!(due_minor(&overflow), None);
+        assert_eq!(paid_minor(&overflow), None);
+        let over_reserved = ticket(10000, vec![pay(20000, 0)], Vec::new(), true);
+        assert_eq!(due_minor(&over_reserved), None);
+        assert_eq!(paid_minor(&over_reserved), Some(20000));
+    }
+
+    #[test]
+    fn pay_landed_uses_checked_targets() {
+        let settled = ticket(10000, vec![pay(10000, 0)], Vec::new(), true);
+        assert!(pay_landed(&settled, &(3, 10000, 0)));
+        assert!(!pay_landed(&settled, &(5, 10000, 0)));
+        assert!(!pay_landed(&settled, &(3, i64::MAX, 1)));
+        let malformed = ticket(10000, vec![pay(10000, 15000)], Vec::new(), true);
+        assert!(!pay_landed(&malformed, &(3, 10000, 0)));
+    }
+
+    #[test]
+    fn blockers_flag_malformed_payment_money() {
+        let mut found = ticket(10000, vec![pay(10000, 15000)], Vec::new(), true);
+        found.lines = vec![Line {
+            id: "line-1".to_owned(),
+            fulfillment_state: "draft".to_owned(),
+            name: "Rice".to_owned(),
+            quantity_milli: 1000,
+            returned_milli: 0,
+            price_minor: 10000,
+            discount_minor: 0,
+            subtotal_minor: 10000,
+        }];
+        assert!(blockers(&found, false).contains(&"Payment is incomplete."));
     }
 }
