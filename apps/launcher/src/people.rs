@@ -4,10 +4,10 @@ use dioxus::prelude::*;
 use erpx_people_product_ui::{
     BenefitPlanRecord, BenefitRecord, BenefitsEnrollmentsList, BenefitsList, ClearanceRecord,
     EvaluationGraph, HoldingTemplatesList, HttpPeoplePort, LeaveAdmin, LeaveList, LifecycleManage,
-    LifecycleOpen, MyBenefitsList, OvertimeList, PayrollMonthRecord, PayslipList, PayslipRecord,
-    PeopleHome, PeoplePort, PersonList, PersonRecord, RunList, RunPayslipList, RunRecord,
-    UsersAccessOrganizations, UsersAccessRoles, UsersAccessTeams, UsersAccessUsers,
-    payroll_month_ok,
+    LifecycleOpen, MoveReview, MyBenefitsList, OvertimeList, PayrollMonthRecord, PayslipList,
+    PayslipRecord, PeopleHome, PeoplePort, PersonList, PersonRecord, RunList, RunPayslipList,
+    RunRecord, UsersAccessOrganizations, UsersAccessRoles, UsersAccessTeams, UsersAccessUsers,
+    move_review_supported, payroll_month_ok,
 };
 
 #[derive(Clone)]
@@ -47,10 +47,11 @@ enum Screen {
     AccessRoles,
     AccessTeams,
     AccessOrganizations,
+    MoveReview,
 }
 
 impl Screen {
-    fn all() -> [Screen; 26] {
+    fn all() -> [Screen; 27] {
         [
             Screen::Home,
             Screen::People,
@@ -78,6 +79,7 @@ impl Screen {
             Screen::AccessRoles,
             Screen::AccessTeams,
             Screen::AccessOrganizations,
+            Screen::MoveReview,
         ]
     }
 
@@ -109,6 +111,7 @@ impl Screen {
             Screen::AccessRoles => "people-access-roles",
             Screen::AccessTeams => "people-access-teams",
             Screen::AccessOrganizations => "people-access-organizations",
+            Screen::MoveReview => "people-move-review",
         }
     }
 
@@ -140,6 +143,7 @@ impl Screen {
             Screen::AccessRoles => "Access roles",
             Screen::AccessTeams => "Access teams",
             Screen::AccessOrganizations => "Access organizations",
+            Screen::MoveReview => "Move review",
         }
     }
 }
@@ -164,6 +168,14 @@ fn clean_id(text: &str) -> Option<String> {
 
 fn month_ok(text: &str) -> bool {
     payroll_month_ok(text.trim())
+}
+
+fn move_review_ok(kind: &str, id: &str, target_kind: &str, target_id: &str) -> bool {
+    id_ok(kind)
+        && id_ok(id)
+        && id_ok(target_kind)
+        && id_ok(target_id)
+        && move_review_supported(kind.trim(), target_kind.trim())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -358,6 +370,18 @@ fn PayrollMonthView(port: Port, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn MoveReviewView(
+    port: Port,
+    slug: String,
+    kind: String,
+    id: String,
+    target_kind: String,
+    target_id: String,
+) -> Element {
+    MoveReview(port.0, slug, kind, id, target_kind, target_id)
+}
+
+#[component]
 fn AccessUsersView(port: Port, slug: String) -> Element {
     UsersAccessUsers(port.0, slug)
 }
@@ -474,6 +498,11 @@ pub fn PeopleStandalone() -> Element {
     let mut clearance_id = use_signal(|| None::<String>);
     let mut payroll_month_text = use_signal(String::new);
     let mut payroll_month_id = use_signal(|| None::<String>);
+    let mut move_kind_text = use_signal(String::new);
+    let mut move_id_text = use_signal(String::new);
+    let mut move_target_kind_text = use_signal(String::new);
+    let mut move_target_id_text = use_signal(String::new);
+    let mut move_review_held = use_signal(|| None::<(String, String, String, String)>);
     let active = *screen.read();
     let open_person = person_id.read().clone();
     let open_run = run_id.read().clone();
@@ -483,6 +512,12 @@ pub fn PeopleStandalone() -> Element {
     let open_benefit_plan = benefit_plan_id.read().clone();
     let open_clearance = clearance_id.read().clone();
     let open_payroll_month = payroll_month_id.read().clone();
+    let open_move_review = move_review_held.read().clone();
+    let move_kind = move_kind_text.read().clone();
+    let move_id = move_id_text.read().clone();
+    let move_target_kind = move_target_kind_text.read().clone();
+    let move_target_id = move_target_id_text.read().clone();
+    let move_review_gate = move_review_ok(&move_kind, &move_id, &move_target_kind, &move_target_id);
     let view = Port(port.clone());
     if entry == Entry::Unavailable {
         return rsx! {
@@ -651,6 +686,76 @@ pub fn PeopleStandalone() -> Element {
                 AccessOrganizationsView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::MoveReview => rsx! {
+            div { class: "ppl-root",
+                section { class: "ppl-card", aria_label: "Move review",
+                    h2 { class: "ppl-h", "Move review" }
+                    div { class: "ppl-form-actions",
+                        input {
+                            class: "ppl-input",
+                            type: "text",
+                            value: "{move_kind}",
+                            placeholder: "Move kind",
+                            aria_label: "Move kind",
+                            oninput: move |evt| move_kind_text.set(evt.value()),
+                        }
+                        input {
+                            class: "ppl-input",
+                            type: "text",
+                            value: "{move_id}",
+                            placeholder: "Move ID",
+                            aria_label: "Move ID",
+                            oninput: move |evt| move_id_text.set(evt.value()),
+                        }
+                        input {
+                            class: "ppl-input",
+                            type: "text",
+                            value: "{move_target_kind}",
+                            placeholder: "Target kind",
+                            aria_label: "Target kind",
+                            oninput: move |evt| move_target_kind_text.set(evt.value()),
+                        }
+                        input {
+                            class: "ppl-input",
+                            type: "text",
+                            value: "{move_target_id}",
+                            placeholder: "Target ID",
+                            aria_label: "Target ID",
+                            oninput: move |evt| move_target_id_text.set(evt.value()),
+                        }
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            type: "button",
+                            disabled: !move_review_gate,
+                            onclick: move |_| {
+                                let kind = move_kind_text.read().trim().to_owned();
+                                let id = move_id_text.read().trim().to_owned();
+                                let target_kind = move_target_kind_text.read().trim().to_owned();
+                                let target_id = move_target_id_text.read().trim().to_owned();
+                                if move_review_ok(&kind, &id, &target_kind, &target_id) {
+                                    move_review_held.set(Some((kind, id, target_kind, target_id)));
+                                }
+                            },
+                            "Open"
+                        }
+                    }
+                }
+            }
+            if let Some((kind, id, target_kind, target_id)) = &open_move_review {
+                if move_review_ok(kind, id, target_kind, target_id) {
+                    div { key: "people-move-review-{kind}-{id}-{target_kind}-{target_id}",
+                        MoveReviewView {
+                            port: view.clone(),
+                            slug: slug.clone(),
+                            kind: kind.clone(),
+                            id: id.clone(),
+                            target_kind: target_kind.clone(),
+                            target_id: target_id.clone(),
+                        }
+                    }
+                }
+            }
+        },
     };
     rsx! {
         nav { class: "ppl-form-actions", aria_label: "People screens",
@@ -676,7 +781,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 26);
+        assert_eq!(all.len(), 27);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));

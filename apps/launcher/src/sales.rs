@@ -3,7 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_sales_product_ui::{
     FollowupList, FollowupRecord, HttpSalesPort, OrderList, OrderRecord, PricingList,
-    PricingRecord, QuoteList, QuoteRecord, SalesHome, SalesPort, ServiceCatalogue,
+    PricingRecord, QuoteList, QuoteRecord, SalesCustomers, SalesHome, SalesPort, SalesReturns,
+    ServiceCatalogue,
 };
 
 #[derive(Clone)]
@@ -27,10 +28,12 @@ enum Screen {
     Services,
     Followups,
     Followup,
+    Customers,
+    Returns,
 }
 
 impl Screen {
-    fn all() -> [Screen; 10] {
+    fn all() -> [Screen; 12] {
         [
             Screen::Home,
             Screen::Quotes,
@@ -42,6 +45,8 @@ impl Screen {
             Screen::Services,
             Screen::Followups,
             Screen::Followup,
+            Screen::Customers,
+            Screen::Returns,
         ]
     }
 
@@ -57,6 +62,8 @@ impl Screen {
             Screen::Services => "sal-services",
             Screen::Followups => "sal-followups",
             Screen::Followup => "sal-followup",
+            Screen::Customers => "sal-customers",
+            Screen::Returns => "sal-returns",
         }
     }
 
@@ -72,6 +79,8 @@ impl Screen {
             Screen::Services => "Services",
             Screen::Followups => "Follow-ups",
             Screen::Followup => "Follow-up",
+            Screen::Customers => "Customers",
+            Screen::Returns => "Returns",
         }
     }
 }
@@ -273,6 +282,16 @@ fn FollowupView(port: Port, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn SalesCustomersView(port: Port, slug: String) -> Element {
+    SalesCustomers(port.0, slug)
+}
+
+#[component]
+fn SalesReturnsView(port: Port, slug: String) -> Element {
+    SalesReturns(port.0, slug)
+}
+
+#[component]
 pub fn SalesStandalone() -> Element {
     let stand = crate::select::stand("SALES");
     let mut http = HttpSalesPort::new(
@@ -398,6 +417,16 @@ pub fn SalesStandalone() -> Element {
                 }
             }
         },
+        Screen::Customers => rsx! {
+            div { key: "{active.key()}",
+                SalesCustomersView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Returns => rsx! {
+            div { key: "{active.key()}",
+                SalesReturnsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { aria_label: "Sales screens",
@@ -423,7 +452,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 10);
+        assert_eq!(all.len(), 12);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));

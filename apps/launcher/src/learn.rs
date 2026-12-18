@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_learn_product_ui::{
     AssignmentList, AssignmentRecord, CourseList, CourseRecord, HttpLearnPort, LearnHome,
-    LearnPort, LearnerRecord, LearnerSettings, MineList,
+    LearnPort, LearnerRecordPaneSection, LearnerSettings, MineList,
 };
 
 #[derive(Clone)]
@@ -203,7 +203,7 @@ fn SettingsView(port: Port, slug: String) -> Element {
 
 #[component]
 fn LearnerView(port: Port, slug: String, id: String) -> Element {
-    LearnerRecord(port.0, slug, id)
+    LearnerRecordPaneSection(port.0, slug, id, None)
 }
 
 #[component]
