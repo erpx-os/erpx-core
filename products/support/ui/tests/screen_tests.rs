@@ -241,6 +241,34 @@ impl SupportPort for Mock {
     }
 }
 
+struct Bare;
+
+impl SupportPort for Bare {
+    fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable("bare port".to_owned()))
+        })
+    }
+
+    fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable("bare port".to_owned()))
+        })
+    }
+
+    fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable("bare port".to_owned()))
+        })
+    }
+
+    fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable("bare port".to_owned()))
+        })
+    }
+}
+
 #[test]
 fn mock_ticket_list_then_record_selection() {
     let mock = Mock::sample();
@@ -438,7 +466,7 @@ fn mock_failure_surfaces_error() {
 
 #[test]
 fn port_defaults_fail_closed_without_fabricated_detail() {
-    let mock = Mock::sample();
+    let mock = Bare;
     let err = run(mock.ticket_workspace()).expect_err("workspace must fail closed");
     assert_eq!(
         err,

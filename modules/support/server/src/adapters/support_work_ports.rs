@@ -521,7 +521,7 @@ impl<'c> PgTicketPorts<'c> {
             .bind(plan.source_record_json.as_deref())
             .execute(&mut *self.connection)
             .await?;
-        sqlx::query("INSERT INTO support_ticket_events(id,ticket_id,version,action,actor_id,reason,owner_id,due_date,status,created_at,evidence_json) SELECT $1,id,version,'report',$2,$3,owner_id,due_date,status,updated_at,$4::jsonb FROM support_tickets WHERE id=$5")
+        sqlx::query("INSERT INTO support_ticket_events(id,ticket_id,version,action,actor_id,reason,owner_id,due_date,status,created_at,evidence_json) SELECT $1,id,version,'create',$2,$3,owner_id,due_date,status,updated_at,$4::jsonb FROM support_tickets WHERE id=$5")
             .bind(&event_id)
             .bind(&plan.created_by)
             .bind(&plan.issue)
@@ -2046,7 +2046,7 @@ mod tests {
                         created_by: "agent-user".into(),
                         created_at: NOW,
                         updated_at: NOW,
-                        event_action: "report",
+                        event_action: "create",
                     },
                     &serde_json::json!({}),
                 )
@@ -2498,7 +2498,7 @@ mod tests {
             use crate::domain::ticket::{TicketCreate, plan_create};
             let actor = ticket_actor();
 
-            // General creation: triage row + report event + triage
+            // General creation: triage row + create event + triage
             // notifications to eligible managers other than creator.
             let mut transaction = connection.begin().await.unwrap();
             let mut ports = PgTicketPorts::new(&mut transaction, "a-agent", "support-role", NOW);
@@ -2525,7 +2525,7 @@ mod tests {
             .fetch_one(&mut *ports.connection)
             .await
             .unwrap();
-            assert_eq!(event, ("report".into(), 1));
+            assert_eq!(event, ("create".into(), 1));
             let notified: Vec<String> = sqlx::query_scalar(
                 "SELECT user_id FROM staff_notifications WHERE record_id='ticket-create-general-1' ORDER BY user_id",
             )

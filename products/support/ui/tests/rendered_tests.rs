@@ -130,10 +130,15 @@ fn text(m: &Mutations) -> String {
 }
 
 fn settle(dom: &mut VirtualDom) -> String {
-    dom.rebuild_in_place();
-    let mut s = String::new();
-    for _ in 0..16 {
-        s.push_str(&text(&dom.render_immediate_to_vec()));
+    let mut s = text(&dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        s.push_str(&text(&mutations));
+        if done {
+            break;
+        }
     }
     s
 }

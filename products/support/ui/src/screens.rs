@@ -3,16 +3,24 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    BindEvidence, ContactNote, CreateIncident, CreatePortalBinding, CreateSession, CreateSlaPolicy,
-    CreateTicket, EVIDENCE_MAX_BYTES, EvidenceItem, EvidencePurpose, EvidenceUploadFile,
+    BindEvidence, ContactNote, CreateDeskRequest, CreateIncident, CreatePortalBinding,
+    CreateSession, CreateSlaPolicy, CreateTicket, DeskRequestItem, DeskRequestParent,
+    EVIDENCE_MAX_BYTES, EvidenceItem, EvidencePurpose,
+    EvidenceUploadFile,
+    FieldSupportRead,
     EvidenceWorkspace, Incident, IncidentChangeInput, evidence_media_ok,
     IncidentDetail, IncidentEvent, IncidentPage, IncidentTicketSource, IncidentWorkspace,
     OrderSource,
+    CustomerPortalItem, CustomerPortalWorkspace, PortalAcknowledge,
     PortalBinding, PortalDecisionInput, PortalRespond, PortalWorkspace, RevokeEvidence,
-    ServiceTeam, ServiceTeamInput, ServiceTeamOptions, SessionChangeInput, SessionDetail,
-    SessionTicketSource, SessionWorkspace, SlaAcknowledge, SlaAlert, SlaAttach, SlaCalendar,
+    ServiceTeam, ServiceTeamInput, ServiceTeamOptions, ServiceTeamRevision, SessionChangeInput,
+    SessionDetail,
+    SessionCapability, SessionCapabilityEvent, SessionContext, SessionContextEvidence,
+    SessionHistoryEvent, SessionReview, SessionReviewEvent, SessionTicketSource,
+    SessionWorkspace, SlaAcknowledge, SlaAlert,
+    SlaAttach, SlaCalendar,
     SlaClockItem, SlaPolicyChangeInput, SlaPolicyDetail, SlaPolicyRecord, SlaPolicySpec,
-    SlaPolicyWorkItem, SlaWorkspace,
+    SlaPolicyWorkItem, SlaWorkspace, SourceLink,
     SupportError, SupportPort, SupportSession, TeamCoverageRow, TeamHandler, Ticket,
     TicketChangeInput, TicketClock, TicketContext, TicketDetail, TicketEvent,
     TicketIncidentLink, TicketPage, TicketResult, TicketWorkspace,
@@ -442,12 +450,16 @@ pub fn sla_clock_row(item: &SlaClockItem, now: i64) -> Row {
     }
 }
 
-pub fn ticket_row(ticket: &Ticket) -> Row {
-    let owner = if ticket.owner_name.trim().is_empty() {
-        ticket.owner_id.clone()
+pub fn owner_label(name: &str, id: &str) -> String {
+    if name.trim().is_empty() {
+        id.to_owned()
     } else {
-        ticket.owner_name.clone()
-    };
+        name.to_owned()
+    }
+}
+
+pub fn ticket_row(ticket: &Ticket) -> Row {
+    let owner = owner_label(&ticket.owner_name, &ticket.owner_id);
     Row {
         id: ticket.id.clone(),
         title: ticket.title.clone(),
@@ -477,6 +489,44 @@ pub fn ticket_event_row(event: &TicketEvent) -> Row {
         title: join_bits(&[&event.action, &event.status]),
         sub: join_bits(&[&event.reason, &event.actor_id, &created, evidence]),
         tag: format!("v{}", event.version),
+    }
+}
+
+pub fn field_support_message(read: &FieldSupportRead) -> &'static str {
+    if read.managed {
+        "This case is managed in Field Service. Continue its service order to change its state."
+    } else {
+        "Support case readback. Continue in the Support workspace to manage this case."
+    }
+}
+
+pub fn field_support_history_rows(read: &FieldSupportRead) -> Vec<Row> {
+    read.history.iter().map(ticket_event_row).collect()
+}
+
+fn field_support_block(read: &FieldSupportRead) -> Element {
+    let rows = field_support_history_rows(read);
+    rsx! {
+        h2 { class: "sup-h2", "{read.title}" }
+        p { class: "sup-muted", "Support case · {read.status} · Version {read.version}" }
+        p { class: "sup-muted", "{read.issue}" }
+        p { role: "status", "{field_support_message(read)}" }
+        p { class: "sup-empty-title", "History" }
+        if rows.is_empty() {
+            p { class: "sup-muted", "No recorded events yet." }
+        } else {
+            div { class: "sup-rows",
+                for row in rows {
+                    div { key: "{row.id}", class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -511,6 +561,104 @@ pub fn session_row(session: &SupportSession) -> Row {
         title,
         sub: join_bits(&[&session.effective_status, &who]),
         tag: session.order_number.clone(),
+    }
+}
+
+pub fn session_capability_row(capability: &SessionCapability) -> Row {
+    let issued_by = capability.issued_by.trim();
+    let issuer = if issued_by.is_empty() {
+        String::new()
+    } else {
+        format!("Issued by {issued_by}")
+    };
+    Row {
+        id: capability.id.clone(),
+        title: capability.code.clone(),
+        sub: join_bits(&[&capability.status, &capability.reason, &issuer]),
+        tag: format!("v{}", capability.version),
+    }
+}
+
+pub fn session_history_row(event: &SessionHistoryEvent) -> Row {
+    Row {
+        id: event.id.clone(),
+        title: join_bits(&[&event.action, &event.status]),
+        sub: event.reason.clone(),
+        tag: format!("v{}", event.version),
+    }
+}
+
+pub fn session_review_event_row(event: &SessionReviewEvent) -> Row {
+    let created = expiry_label(event.created_at);
+    Row {
+        id: event.id.clone(),
+        title: join_bits(&[&event.action, &event.status]),
+        sub: join_bits(&[&event.reason, &event.actor_id, &created]),
+        tag: format!("v{}", event.version),
+    }
+}
+
+pub fn session_context_evidence_row(item: &SessionContextEvidence) -> Row {
+    let created = expiry_label(item.created_at);
+    let size = format!("{} bytes", item.bytes);
+    Row {
+        id: item.id.clone(),
+        title: item.original_name.clone(),
+        sub: join_bits(&[&item.media_type, &size, &item.checksum_sha256, &created]),
+        tag: item.media_type.clone(),
+    }
+}
+
+pub fn session_context_rows(context: &SessionContext) -> (Vec<Row>, Vec<Row>) {
+    let case_title = if context.title.trim().is_empty() {
+        context.ticket_id.clone()
+    } else {
+        context.title.clone()
+    };
+    let order = join_bits(&[&context.order_number, &context.order_kind, &context.order_state]);
+    let fields = vec![
+        Row {
+            id: "case".to_owned(),
+            title: "Case".to_owned(),
+            sub: case_title,
+            tag: context.ticket_status.clone(),
+        },
+        Row {
+            id: "order".to_owned(),
+            title: "Order".to_owned(),
+            sub: order,
+            tag: context.currency_code.clone(),
+        },
+        Row {
+            id: "due".to_owned(),
+            title: "Due".to_owned(),
+            sub: context.due_date.clone(),
+            tag: expiry_label(context.expires_at),
+        },
+    ];
+    let evidence = context
+        .evidence
+        .iter()
+        .map(session_context_evidence_row)
+        .collect();
+    (fields, evidence)
+}
+
+pub fn session_capability_event_row(
+    event: &SessionCapabilityEvent,
+    capabilities: &[SessionCapability],
+) -> Row {
+    let code = capabilities
+        .iter()
+        .find(|item| item.id == event.capability_id)
+        .map(|item| item.code.clone())
+        .unwrap_or_else(|| event.capability_id.clone());
+    let created = expiry_label(event.created_at);
+    Row {
+        id: event.id.clone(),
+        title: join_bits(&[&code, &event.action]),
+        sub: join_bits(&[&event.reason, &event.actor_id, &created]),
+        tag: format!("v{}", event.version),
     }
 }
 
@@ -586,7 +734,7 @@ pub fn ticket_contact_rows(detail: &TicketDetail) -> Vec<Row> {
     detail.notes.iter().map(contact_note_row).collect()
 }
 
-pub const QUEUE_PAGE_SIZE: usize = 25;
+pub const QUEUE_PAGE_SIZE: usize = 30;
 
 pub const QUEUE_LIMIT: usize = 200;
 
@@ -1405,6 +1553,15 @@ pub fn source_kind_label(kind: &str) -> &'static str {
     }
 }
 
+pub fn source_link_row(link: &SourceLink) -> Row {
+    Row {
+        id: link.id.clone(),
+        title: source_kind_label(&link.kind).to_owned(),
+        sub: link.id.clone(),
+        tag: format!("v{}", link.version),
+    }
+}
+
 pub fn build_create_from_source(
     link: &SourceTicketLink,
     title: &str,
@@ -1417,6 +1574,256 @@ pub fn build_create_from_source(
         title,
         issue,
     )
+}
+
+pub const DESK_REQUEST_KINDS: [(&str, &str); 3] = [
+    ("service", "Service request"),
+    ("equipment", "Equipment request"),
+    ("purchase", "Purchase request"),
+];
+
+pub const DESK_REQUEST_CATEGORIES: [(&str, &str); 10] = [
+    ("it", "IT support"),
+    ("engineering", "Engineering"),
+    ("maintenance", "Maintenance"),
+    ("facilities", "Facilities"),
+    ("housekeeping", "Housekeeping"),
+    ("people", "People & HR"),
+    ("finance", "Accounts & Finance"),
+    ("purchasing", "Purchasing"),
+    ("operations", "Warehouse & Operations"),
+    ("sales", "Sales & Customer Support"),
+];
+
+pub const DESK_REQUEST_IMPACTS: [(&str, &str); 3] = [
+    ("normal", "Normal"),
+    ("urgent", "Urgent"),
+    ("critical", "Critical"),
+];
+
+pub fn desk_request_kind(value: &str) -> Option<&'static str> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Some("purchase");
+    }
+    DESK_REQUEST_KINDS
+        .iter()
+        .find(|(id, _)| *id == trimmed)
+        .map(|(id, _)| *id)
+}
+
+pub fn desk_request_kind_label(kind: &str) -> &'static str {
+    DESK_REQUEST_KINDS
+        .iter()
+        .find(|(id, _)| *id == kind.trim())
+        .map(|(_, label)| *label)
+        .unwrap_or("Request")
+}
+
+pub fn desk_request_category(kind: &str, category: &str) -> String {
+    match kind.trim() {
+        "equipment" => "operations".to_owned(),
+        "purchase" => "purchasing".to_owned(),
+        _ => category.trim().to_owned(),
+    }
+}
+
+fn desk_quantity_ok(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (value, None),
+    };
+    !whole.is_empty()
+        && whole.chars().count() <= 9
+        && whole.bytes().all(|b| b.is_ascii_digit())
+        && fraction.is_none_or(|f| {
+            !f.is_empty() && f.chars().count() <= 3 && f.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+fn desk_cost_ok(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (value, None),
+    };
+    !whole.is_empty()
+        && whole.chars().count() <= 12
+        && whole.bytes().all(|b| b.is_ascii_digit())
+        && fraction.is_none_or(|f| {
+            !f.is_empty() && f.chars().count() <= 2 && f.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+fn desk_date_ok(value: &str) -> bool {
+    let chars: Vec<char> = value.chars().collect();
+    chars.len() == 10
+        && chars[4] == '-'
+        && chars[7] == '-'
+        && chars
+            .iter()
+            .enumerate()
+            .all(|(index, c)| matches!(index, 4 | 7) || c.is_ascii_digit())
+        && {
+            let month: u32 = value[5..7].parse().unwrap_or(0);
+            let day: u32 = value[8..10].parse().unwrap_or(0);
+            (1..=12).contains(&month) && (1..=31).contains(&day)
+        }
+}
+
+fn desk_optional_id(value: &str, max: usize) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+    .filter(|id| id.chars().count() <= max)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_create_desk_request(
+    kind: &str,
+    category: &str,
+    title: &str,
+    description: &str,
+    location: &str,
+    impact: &str,
+    branch_id: &str,
+    department_id: &str,
+    needed_date: &str,
+    currency: &str,
+    items: &[DeskRequestItem],
+    parent_request_id: &str,
+) -> Result<CreateDeskRequest, String> {
+    let Some(kind) = desk_request_kind(kind) else {
+        return Err("Choose a request type.".to_owned());
+    };
+    if !DESK_REQUEST_CATEGORIES
+        .iter()
+        .any(|(id, _)| *id == category.trim())
+    {
+        return Err("Choose a request category.".to_owned());
+    }
+    if !DESK_REQUEST_IMPACTS.iter().any(|(id, _)| *id == impact.trim()) {
+        return Err("Choose a request impact.".to_owned());
+    }
+    if !bounded_text(title, 0, 200) {
+        return Err("Shorten the request title.".to_owned());
+    }
+    if !bounded_text(description, 0, 10_000) {
+        return Err("Shorten the request description.".to_owned());
+    }
+    if !bounded_text(location, 0, 300) {
+        return Err("Shorten the request location.".to_owned());
+    }
+    let needed_date = needed_date.trim();
+    if !needed_date.is_empty() && !desk_date_ok(needed_date) {
+        return Err("Provide a valid needed date.".to_owned());
+    }
+    let currency = currency.trim();
+    if !currency.is_empty()
+        && (currency.chars().count() != 3
+            || !currency.bytes().all(|byte| byte.is_ascii_uppercase()))
+    {
+        return Err("Use a three-letter currency.".to_owned());
+    }
+    if items.len() > 20 {
+        return Err("Use at most 20 items.".to_owned());
+    }
+    if !branch_id.trim().is_empty() && desk_optional_id(branch_id, 200).is_none() {
+        return Err("Provide a valid request reference.".to_owned());
+    }
+    if !department_id.trim().is_empty() && desk_optional_id(department_id, 200).is_none() {
+        return Err("Provide a valid request reference.".to_owned());
+    }
+    if !parent_request_id.trim().is_empty() && desk_optional_id(parent_request_id, 180).is_none() {
+        return Err("Provide a valid request reference.".to_owned());
+    }
+    let mut cleaned = Vec::with_capacity(items.len());
+    for item in items {
+        if !bounded_text(&item.description, 0, 500) {
+            return Err("Shorten an item description.".to_owned());
+        }
+        let unit = item.unit.trim();
+        if unit.is_empty() || unit.chars().count() > 30 {
+            return Err("Use a valid item unit.".to_owned());
+        }
+        if !desk_quantity_ok(item.quantity.trim()) {
+            return Err("Use a valid item quantity.".to_owned());
+        }
+        if !desk_cost_ok(item.estimated_cost.trim()) {
+            return Err("Use a valid estimated cost.".to_owned());
+        }
+        cleaned.push(DeskRequestItem {
+            description: item.description.trim().to_owned(),
+            quantity: item.quantity.trim().to_owned(),
+            unit: unit.to_owned(),
+            estimated_cost: item.estimated_cost.trim().to_owned(),
+        });
+    }
+    Ok(CreateDeskRequest {
+        kind: kind.to_owned(),
+        category: desk_request_category(kind, category),
+        title: title.trim().to_owned(),
+        description: description.trim().to_owned(),
+        location: location.trim().to_owned(),
+        impact: impact.trim().to_owned(),
+        branch_id: desk_optional_id(branch_id, 200),
+        department_id: desk_optional_id(department_id, 200),
+        needed_date: needed_date.to_owned(),
+        currency: currency.to_owned(),
+        items: cleaned,
+        parent_request_id: desk_optional_id(parent_request_id, 180),
+    })
+}
+
+pub fn same_create_desk_request(a: &CreateDeskRequest, b: &CreateDeskRequest) -> bool {
+    a.kind == b.kind
+        && a.category == b.category
+        && a.title == b.title
+        && a.description == b.description
+        && a.location == b.location
+        && a.impact == b.impact
+        && a.branch_id == b.branch_id
+        && a.department_id == b.department_id
+        && a.needed_date == b.needed_date
+        && a.currency == b.currency
+        && a.items == b.items
+        && a.parent_request_id == b.parent_request_id
+}
+
+pub fn desk_parent_allows(parent: &DeskRequestParent, kind: &str) -> bool {
+    parent.kind.trim() == "service" && kind.trim() != "service"
+}
+
+pub fn source_support_href(base: &str, link: &SourceTicketLink) -> String {
+    format!(
+        "{}/support?sourceKind={}&sourceId={}&sourceVersion={}&new=1",
+        base.trim_end_matches('/'),
+        erpx_client::wire::escape(&link.kind),
+        erpx_client::wire::escape(&link.id),
+        link.version
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceRecordChoice {
+    pub id: String,
+    pub version: i64,
+    pub label: String,
+}
+
+pub fn find_source_record<'a>(
+    records: &'a [SourceRecordChoice],
+    id: &str,
+) -> Option<&'a SourceRecordChoice> {
+    records.iter().find(|record| record.id == id)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2067,6 +2474,23 @@ pub fn service_team_row(team: &ServiceTeam) -> Row {
     }
 }
 
+pub fn service_team_revision_row(team_id: &str, revision: &ServiceTeamRevision) -> Row {
+    let counts = format!(
+        "{} members · {} coverage",
+        revision.members, revision.coverage
+    );
+    Row {
+        id: format!("{team_id}-v{}", revision.version),
+        title: format!("Revision v{}", revision.version),
+        sub: join_bits(&[
+            &revision.actor_id,
+            &expiry_label(revision.created_at),
+            &counts,
+        ]),
+        tag: format!("v{}", revision.version),
+    }
+}
+
 pub fn service_team_ready(options: &ServiceTeamOptions) -> bool {
     options.owner
 }
@@ -2633,6 +3057,113 @@ pub fn same_portal_respond(a: &PortalRespond, b: &PortalRespond) -> bool {
         && a.reason == b.reason
 }
 
+pub fn customer_portal_ready(workspace: &CustomerPortalWorkspace) -> bool {
+    workspace.schema_available
+}
+
+pub fn customer_portal_row(item: &CustomerPortalItem) -> Row {
+    let title = if item.subject.trim().is_empty() {
+        item.id.clone()
+    } else {
+        item.subject.clone()
+    };
+    let state = if item.acknowledged_at.is_some() {
+        "Acknowledged"
+    } else if item.response.is_some() {
+        "Response published"
+    } else {
+        "No response yet"
+    };
+    Row {
+        id: item.id.clone(),
+        title,
+        sub: join_bits(&[&item.customer_name, state]),
+        tag: format!("v{}", item.version),
+    }
+}
+
+pub fn customer_portal_can_acknowledge(item: &CustomerPortalItem, now: Option<i64>) -> bool {
+    let Some(now) = now else {
+        return false;
+    };
+    item.version > 0
+        && item.expires_at > now
+        && item.acknowledged_at.is_none()
+        && item
+            .response
+            .as_ref()
+            .is_some_and(|response| response.version > 0 && !response.id.trim().is_empty())
+}
+
+pub fn build_portal_acknowledge(
+    item: &CustomerPortalItem,
+    note: &str,
+) -> Result<PortalAcknowledge, String> {
+    if item.response.is_none() {
+        return Err("The Company has not published a response yet.".to_owned());
+    }
+    if item.acknowledged_at.is_some() {
+        return Err("This response was already acknowledged.".to_owned());
+    }
+    if !customer_portal_can_acknowledge(item, now_ms()) {
+        return Err(
+            "This customer access is no longer available. Reload the page before trying again."
+                .to_owned(),
+        );
+    }
+    if !bounded_text(note, 0, 500) {
+        return Err("Keep the note short.".to_owned());
+    }
+    let Some(response) = item.response.as_ref() else {
+        return Err("The Company has not published a response yet.".to_owned());
+    };
+    Ok(PortalAcknowledge {
+        expected_binding_version: item.version,
+        response_id: response.id.clone(),
+        response_version: response.version,
+        note: note.trim().to_owned(),
+    })
+}
+
+pub fn same_portal_acknowledge(a: &PortalAcknowledge, b: &PortalAcknowledge) -> bool {
+    a.expected_binding_version == b.expected_binding_version
+        && a.response_id == b.response_id
+        && a.response_version == b.response_version
+        && a.note == b.note
+}
+
+pub fn filter_customer_portal(
+    items: &[CustomerPortalItem],
+    query: &str,
+) -> Vec<CustomerPortalItem> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return items.to_vec();
+    }
+    items
+        .iter()
+        .filter(|item| {
+            let message = item.response.as_ref().map_or("", |response| response.message.as_str());
+            item.subject.to_lowercase().contains(&query)
+                || item.summary.to_lowercase().contains(&query)
+                || item.customer_name.to_lowercase().contains(&query)
+                || message.to_lowercase().contains(&query)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn find_customer_portal_item<'a>(
+    items: &'a [CustomerPortalItem],
+    id: &str,
+) -> Option<&'a CustomerPortalItem> {
+    let want = id.trim();
+    if want.is_empty() {
+        return None;
+    }
+    items.iter().find(|item| item.id == want)
+}
+
 pub fn expiry_ms(value: &str) -> Option<i64> {
     let bytes = value.trim().as_bytes();
     if bytes.len() != 16 && bytes.len() != 19 {
@@ -2808,7 +3339,7 @@ fn ticket_detail(ticket: &Ticket) -> Element {
                 div { class: "sup-field", dt { "Issue" } dd { "{ticket.issue}" } }
                 div { class: "sup-field", dt { "Status" } dd { "{ticket.status}" } }
                 div { class: "sup-field", dt { "Due" } dd { "{ticket.due_date}" } }
-                div { class: "sup-field", dt { "Owner" } dd { "{ticket.owner_name}" } }
+                div { class: "sup-field", dt { "Owner" } dd { "{owner_label(&ticket.owner_name, &ticket.owner_id)}" } }
                 div { class: "sup-field", dt { "Customer" } dd { "{ticket.customer_name}" } }
                 div { class: "sup-field", dt { "Order" } dd { "{ticket.order_number}" } }
                 div { class: "sup-field", dt { "Resolution" } dd { "{ticket.resolution}" } }
@@ -2844,17 +3375,24 @@ fn ticket_contact_block(detail: &TicketDetail) -> Element {
 }
 
 #[component]
-fn TicketContextPanel(port: TicketPort, ticket_id: String) -> Element {
-    ticket_context_panel(port.0, ticket_id)
+fn TicketContextPanel(port: TicketPort, ticket_id: String, version: i64) -> Element {
+    ticket_context_panel(port.0, ticket_id, version)
 }
 
-fn ticket_context_panel(port: Arc<dyn SupportPort>, ticket_id: String) -> Element {
+fn ticket_context_panel(port: Arc<dyn SupportPort>, ticket_id: String, version: i64) -> Element {
+    let mut epoch = use_signal(|| version);
+    if *epoch.peek() != version {
+        epoch.set(version);
+    }
     let first = port.clone();
     let load_id = ticket_id.clone();
     let load = use_resource(move || {
         let p = first.clone();
         let load_id = load_id.clone();
-        async move { p.ticket_context(&load_id).await }
+        async move {
+            let _ = epoch.read().clone();
+            p.ticket_context(&load_id).await
+        }
     });
     let retry = Callback::new(move |_: ()| {
         let mut r = load;
@@ -2899,17 +3437,24 @@ fn ticket_context_panel(port: Arc<dyn SupportPort>, ticket_id: String) -> Elemen
 }
 
 #[component]
-fn TicketHistoryPanel(port: TicketPort, ticket_id: String) -> Element {
-    ticket_history_panel(port.0, ticket_id)
+fn TicketHistoryPanel(port: TicketPort, ticket_id: String, version: i64) -> Element {
+    ticket_history_panel(port.0, ticket_id, version)
 }
 
-fn ticket_history_panel(port: Arc<dyn SupportPort>, ticket_id: String) -> Element {
+fn ticket_history_panel(port: Arc<dyn SupportPort>, ticket_id: String, version: i64) -> Element {
+    let mut epoch = use_signal(|| version);
+    if *epoch.peek() != version {
+        epoch.set(version);
+    }
     let first = port.clone();
     let load_id = ticket_id.clone();
     let load = use_resource(move || {
         let p = first.clone();
         let load_id = load_id.clone();
-        async move { p.ticket_history(&load_id).await }
+        async move {
+            let _ = epoch.read().clone();
+            p.ticket_history(&load_id).await
+        }
     });
     let retry = Callback::new(move |_: ()| {
         let mut r = load;
@@ -2948,17 +3493,78 @@ fn ticket_history_panel(port: Arc<dyn SupportPort>, ticket_id: String) -> Elemen
 }
 
 #[component]
-fn IncidentHistoryPanel(port: TicketPort, incident_id: String) -> Element {
-    incident_history_panel(port.0, incident_id)
+fn TicketSourcePanel(port: TicketPort, ticket_id: String, version: i64) -> Element {
+    ticket_source_panel(port.0, ticket_id, version)
 }
 
-fn incident_history_panel(port: Arc<dyn SupportPort>, incident_id: String) -> Element {
+fn ticket_source_panel(port: Arc<dyn SupportPort>, ticket_id: String, version: i64) -> Element {
+    let mut epoch = use_signal(|| version);
+    if *epoch.peek() != version {
+        epoch.set(version);
+    }
+    let first = port.clone();
+    let load_id = ticket_id.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        let load_id = load_id.clone();
+        async move {
+            let _ = epoch.read().clone();
+            p.ticket_source_link(&load_id).await
+        }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    let got = load.read();
+    rsx! {
+        match view((*got).as_ref()) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => rsx! {
+                p { class: "sup-empty-title", "Linked source record" }
+                {fail_block(error, retry)}
+            },
+            View::Ready(None) => rsx! {},
+            View::Ready(Some(link)) => {
+                let row = source_link_row(link);
+                rsx! {
+                    p { class: "sup-empty-title", "Linked source record" }
+                    div { class: "sup-rows",
+                        div {
+                            key: "{row.id}",
+                            class: "sup-row",
+                            span {
+                                span { class: "sup-row-title", "{row.title}" }
+                                span { class: "sup-row-sub", "{row.sub}" }
+                            }
+                            span { class: "sup-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+            },
+        }
+    }
+}
+
+#[component]
+fn IncidentHistoryPanel(port: TicketPort, incident_id: String, version: i64) -> Element {
+    incident_history_panel(port.0, incident_id, version)
+}
+
+fn incident_history_panel(port: Arc<dyn SupportPort>, incident_id: String, version: i64) -> Element {
+    let mut epoch = use_signal(|| version);
+    if *epoch.peek() != version {
+        epoch.set(version);
+    }
     let first = port.clone();
     let load_id = incident_id.clone();
     let load = use_resource(move || {
         let p = first.clone();
         let load_id = load_id.clone();
-        async move { p.incident_history(&load_id).await }
+        async move {
+            let _ = epoch.read().clone();
+            p.incident_history(&load_id).await
+        }
     });
     let retry = Callback::new(move |_: ()| {
         let mut r = load;
@@ -3012,10 +3618,22 @@ fn TicketDetailBlock(port: TicketPort, detail: TicketDetail, on_refresh: Callbac
         TicketContextPanel {
             port: port.clone(),
             ticket_id: detail.ticket.id.clone(),
+            version: detail.ticket.version,
         }
         TicketHistoryPanel {
             port: port.clone(),
             ticket_id: detail.ticket.id.clone(),
+            version: detail.ticket.version,
+        }
+        if matches!(
+            detail.ticket.source_kind.as_str(),
+            "pos_sale" | "pms_record" | "asset"
+        ) {
+            TicketSourcePanel {
+                port: port.clone(),
+                ticket_id: detail.ticket.id.clone(),
+                version: detail.ticket.version,
+            }
         }
         {ticket_contact_block(&detail)}
         EvidencePanel {
@@ -3359,6 +3977,7 @@ fn IncidentDetailBlock(
         IncidentHistoryPanel {
             port: port.clone(),
             incident_id: detail.incident.id.clone(),
+            version: detail.incident.version,
         }
         IncidentActionPanel {
             port: port,
@@ -3637,11 +4256,7 @@ fn session_fields(session: &SupportSession) -> Element {
     } else {
         session.title.as_str()
     };
-    let who = if session.requested_for_name.trim().is_empty() {
-        session.requested_for.as_str()
-    } else {
-        session.requested_for_name.as_str()
-    };
+    let who = owner_label(&session.requested_for_name, &session.requested_for);
     let expires = expiry_label(session.expires_at);
     rsx! {
         dl { class: "sup-fields",
@@ -3660,43 +4275,214 @@ fn session_fields(session: &SupportSession) -> Element {
 }
 
 fn session_extra(detail: &SessionDetail) -> Element {
+    let rows: Vec<Row> = detail
+        .capabilities
+        .iter()
+        .map(session_capability_row)
+        .collect();
     rsx! {
         p { class: "sup-empty-title", "Capabilities" }
-        if detail.capabilities.is_empty() {
+        if rows.is_empty() {
             p { class: "sup-muted", "No capabilities have been issued." }
         } else {
             div { class: "sup-rows",
-                for item in detail.capabilities.clone() {
+                for row in rows {
                     div {
-                        key: "{item.id}",
+                        key: "{row.id}",
                         class: "sup-row",
                         span {
-                            span { class: "sup-row-title", "{item.code}" }
-                            span { class: "sup-row-sub", "{join_bits(&[&item.status, &item.reason])}" }
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
                         }
-                        span { class: "sup-row-tag", "v{item.version}" }
+                        span { class: "sup-row-tag", "{row.tag}" }
                     }
                 }
             }
         }
+    }
+}
+
+fn session_review_rows(review: &SessionReview, detail: &SessionDetail) -> (Vec<Row>, Vec<Row>) {
+    let history = if review.history.is_empty() {
+        detail.history.iter().map(session_history_row).collect()
+    } else {
+        review.history.iter().map(session_review_event_row).collect()
+    };
+    let capability_history = review
+        .capability_history
+        .iter()
+        .map(|event| session_capability_event_row(event, &detail.capabilities))
+        .collect();
+    (history, capability_history)
+}
+
+fn session_review_fallback(detail: &SessionDetail) -> Vec<Row> {
+    detail.history.iter().map(session_history_row).collect()
+}
+
+fn session_review_block(
+    history: &[Row],
+    capability_history: &[Row],
+    failed: Option<&SupportError>,
+    retry: Callback<()>,
+) -> Element {
+    rsx! {
         p { class: "sup-empty-title", "Session history" }
-        if detail.history.is_empty() {
+        if history.is_empty() {
             p { class: "sup-muted", "No recorded events yet." }
         } else {
             div { class: "sup-rows",
-                for event in detail.history.clone() {
+                for row in history {
                     div {
-                        key: "{event.id}-v{event.version}",
+                        key: "{row.id}-{row.tag}",
                         class: "sup-row",
                         span {
-                            span { class: "sup-row-title", "{event.action} · {event.status}" }
-                            span { class: "sup-row-sub", "{event.reason}" }
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
                         }
-                        span { class: "sup-row-tag", "v{event.version}" }
+                        span { class: "sup-row-tag", "{row.tag}" }
                     }
                 }
             }
         }
+        if let Some(error) = failed {
+            {fail_block(error, retry)}
+        }
+        if !capability_history.is_empty() {
+            p { class: "sup-empty-title", "Capability history" }
+            div { class: "sup-rows",
+                for row in capability_history {
+                    div {
+                        key: "{row.id}-{row.tag}",
+                        class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SessionReviewPanel(port: TicketPort, detail: SessionDetail) -> Element {
+    session_review_panel(port.0, detail)
+}
+
+fn session_review_panel(port: Arc<dyn SupportPort>, detail: SessionDetail) -> Element {
+    let version = detail.session.version;
+    let mut epoch = use_signal(|| version);
+    if *epoch.peek() != version {
+        epoch.set(version);
+    }
+    let first = port.clone();
+    let load_id = detail.session.id.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        let load_id = load_id.clone();
+        async move {
+            let _ = epoch.read().clone();
+            p.get_session_review(&load_id).await
+        }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    let got = load.read();
+    match view((*got).as_ref()) {
+        View::Wait => session_review_block(
+            &session_review_fallback(&detail),
+            &[],
+            None,
+            retry,
+        ),
+        View::Fail(error) => session_review_block(
+            &session_review_fallback(&detail),
+            &[],
+            Some(error),
+            retry,
+        ),
+        View::Ready(None) => session_review_block(
+            &session_review_fallback(&detail),
+            &[],
+            None,
+            retry,
+        ),
+        View::Ready(Some(review)) => {
+            let (history, capability_history) = session_review_rows(review, &detail);
+            session_review_block(&history, &capability_history, None, retry)
+        }
+    }
+}
+
+fn session_context_block(context: &SessionContext) -> Element {
+    let (fields, evidence) = session_context_rows(context);
+    rsx! {
+        p { class: "sup-empty-title", "Session context" }
+        p { class: "sup-muted", "Order and evidence metadata shared with this approved session. Access ends when the session expires or its capability is revoked." }
+        div { class: "sup-rows",
+            for row in fields {
+                div {
+                    key: "{row.id}",
+                    class: "sup-row",
+                    span {
+                        span { class: "sup-row-title", "{row.title}" }
+                        span { class: "sup-row-sub", "{row.sub}" }
+                    }
+                    span { class: "sup-row-tag", "{row.tag}" }
+                }
+            }
+        }
+        if evidence.is_empty() {
+            p { class: "sup-muted", "No evidence metadata is shared with this session." }
+        } else {
+            p { class: "sup-empty-title", "Evidence metadata" }
+            div { class: "sup-rows",
+                for row in evidence {
+                    div {
+                        key: "{row.id}",
+                        class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SessionContextPanel(port: TicketPort, detail: SessionDetail) -> Element {
+    session_context_panel(port.0, detail)
+}
+
+fn session_context_panel(port: Arc<dyn SupportPort>, detail: SessionDetail) -> Element {
+    let version = detail.session.version;
+    let mut epoch = use_signal(|| version);
+    if *epoch.peek() != version {
+        epoch.set(version);
+    }
+    let first = port.clone();
+    let load_id = detail.session.id.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        let load_id = load_id.clone();
+        async move {
+            let _ = epoch.read().clone();
+            p.get_session_context(&load_id).await
+        }
+    });
+    let got = load.read();
+    match view((*got).as_ref()) {
+        View::Ready(Some(context)) => session_context_block(context),
+        _ => rsx! {},
     }
 }
 
@@ -3709,6 +4495,14 @@ fn SessionDetailBlock(
     rsx! {
         {session_fields(&detail.session)}
         {session_extra(&detail)}
+        SessionReviewPanel {
+            port: port.clone(),
+            detail: detail.clone(),
+        }
+        SessionContextPanel {
+            port: port.clone(),
+            detail: detail.clone(),
+        }
         SessionActionPanel {
             port: port,
             detail: detail,
@@ -4859,6 +5653,185 @@ fn portal_panel(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn CustomerPortalPanel(
+    port: TicketPort,
+    item: CustomerPortalItem,
+    on_refresh: Callback<()>,
+) -> Element {
+    customer_portal_panel(port.0, item, on_refresh)
+}
+
+fn customer_portal_panel(
+    port: Arc<dyn SupportPort>,
+    item: CustomerPortalItem,
+    on_refresh: Callback<()>,
+) -> Element {
+    let mut note = use_signal(String::new);
+    let mut intent = use_signal(|| None::<PortalAcknowledge>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let binding_id = item.id.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        let binding_id = binding_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(input) => {
+                    let held = key.read().clone();
+                    p.acknowledge_customer_portal_with_key(&binding_id, &input, &held)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let note_now = note.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let refresh_for_retry = on_refresh.clone();
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if held_uncertain {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            key.set(String::new());
+            let mut s = submit;
+            s.restart();
+            refresh_for_retry.call(());
+        }
+    });
+    let item_for_submit = item.clone();
+    let can_ack = customer_portal_can_acknowledge(&item, now_ms());
+    let note_id = format!("sup-customer-ack-note-{}", item.id);
+    let expires_line = expiry_label(item.expires_at);
+    rsx! {
+        section { class: "sup-card", aria_label: "Support request",
+            h3 { class: "sup-h2", "{item.subject}" }
+            p { class: "sup-muted", "{item.customer_name} · Access expires {expires_line}" }
+            p { "{item.summary}" }
+            if !item.shared_files.is_empty() {
+                p { class: "sup-form-label", "Approved file previews" }
+                for file in item.shared_files.clone() {
+                    p { class: "sup-muted", key: "{file.link_id}", "· {file.label} · sanitized preview" }
+                }
+            }
+            if let Some(response) = &item.response {
+                p { class: "sup-form-label", "Company response · revision {response.version}" }
+                p { "{response.message}" }
+                p { class: "sup-muted", "Published {expiry_label(response.published_at)}" }
+            }
+            if let Some(acknowledged_at) = item.acknowledged_at {
+                p { class: "sup-muted", role: "status", "Acknowledged {expiry_label(acknowledged_at)}. This records your acknowledgement of this exact response; it does not close the staff Support ticket." }
+            } else if item.response.is_none() {
+                p { class: "sup-muted", "The Company has not published a response yet." }
+            } else if !can_ack {
+                p { class: "sup-muted", role: "status", "This customer access is no longer available. Reload the page before trying again." }
+            } else if let Some(done) = &receipt_done {
+                div { class: "sup-done", role: "status",
+                    p { class: "sup-empty-title", "Acknowledgement recorded" }
+                    p { class: "sup-muted", "Response revision {done.response_version} acknowledged {expiry_label(done.created_at)}. This does not close the staff Support ticket." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            intent.set(None);
+                            key.set(String::new());
+                            note.set(String::new());
+                            validation.set(None);
+                            let mut s = submit;
+                            s.restart();
+                            on_refresh.call(());
+                        },
+                        "Reload requests"
+                    }
+                }
+            } else {
+                p { class: "sup-muted", "This records your acknowledgement of this exact published response. It does not close the staff Support ticket." }
+                label { class: "sup-form-label", for: "{note_id}",
+                    "Optional acknowledgement note"
+                    input {
+                        id: "{note_id}",
+                        class: "sup-input",
+                        value: "{note_now}",
+                        oninput: move |event| note.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "sup-error", role: "alert", "{message}" }
+                }
+                if held_uncertain {
+                    {outcome_unknown_block()}
+                }
+                if let Some(error) = &submit_error {
+                    {fail_block(error, retry_submit)}
+                }
+                button {
+                    class: "sup-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        match build_portal_acknowledge(&item_for_submit, &note.read()) {
+                            Ok(input) => {
+                                validation.set(None);
+                                let held = intent.read().clone();
+                                match held {
+                                    Some(prev)
+                                        if held_uncertain
+                                            && !key.read().is_empty()
+                                            && same_portal_acknowledge(&input, &prev) =>
+                                    {
+                                        intent.set(Some(prev));
+                                    }
+                                    Some(prev)
+                                        if held_uncertain
+                                            && !key.read().is_empty()
+                                            && !same_portal_acknowledge(&input, &prev) =>
+                                    {
+                                        validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                        return;
+                                    }
+                                    _ => {
+                                        let next = seq.read().saturating_add(1);
+                                        match mint("customer-portal-ack", next) {
+                                            Some(fresh) => {
+                                                seq.set(next);
+                                                key.set(fresh);
+                                            }
+                                            None => {
+                                                validation.set(Some(ENTROPY_ERROR.to_owned()));
+                                                return;
+                                            }
+                                        }
+                                        intent.set(Some(input));
+                                    }
+                                }
+                                let mut s = submit;
+                                s.restart();
+                            }
+                            Err(message) => validation.set(Some(message)),
+                        }
+                    },
+                    "Acknowledge this response"
                 }
             }
         }
@@ -7663,6 +8636,575 @@ pub fn TicketNewFromSource(
     }
 }
 
+#[component]
+pub fn SourceSupportLink(base: String, kind: String, id: String, version: i64) -> Element {
+    source_support_link(base, kind, id, version)
+}
+
+fn source_support_link(base: String, kind: String, id: String, version: i64) -> Element {
+    let Ok(link) = build_source_ticket_link(&kind, &id, &version.to_string()) else {
+        return rsx! {};
+    };
+    let href = source_support_href(&base, &link);
+    rsx! {
+        a { href: "{href}", "Report an issue with this record" }
+    }
+}
+
+#[component]
+pub fn SourceSupportChooser(
+    base: String,
+    records: Vec<SourceRecordChoice>,
+    selected_id: String,
+) -> Element {
+    source_support_chooser(base, records, selected_id)
+}
+
+fn source_support_chooser(
+    base: String,
+    records: Vec<SourceRecordChoice>,
+    selected_id: String,
+) -> Element {
+    let mut picked = use_signal(|| selected_id.clone());
+    if records.is_empty() {
+        return rsx! {};
+    }
+    let selected_now = picked.read().clone();
+    let chosen = find_source_record(&records, &selected_now).cloned();
+    rsx! {
+        div {
+            label { class: "sup-form-label", for: "sup-source-chooser",
+                "Report a hotel issue"
+                select {
+                    id: "sup-source-chooser",
+                    class: "sup-input",
+                    value: "{selected_now}",
+                    onchange: move |event| picked.set(event.value()),
+                    option { value: "", "Choose an affected hotel record" }
+                    for record in records.clone() {
+                        option { key: "{record.id}", value: "{record.id}", "{record.label}" }
+                    }
+                }
+            }
+            if let Some(record) = chosen {
+                SourceSupportLink {
+                    base: base.clone(),
+                    kind: "pms_record".to_owned(),
+                    id: record.id.clone(),
+                    version: record.version,
+                }
+            }
+        }
+    }
+}
+
+fn empty_desk_item() -> DeskRequestItem {
+    DeskRequestItem {
+        description: String::new(),
+        quantity: "1".to_owned(),
+        unit: "each".to_owned(),
+        estimated_cost: String::new(),
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn DeskNew(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    kind: String,
+    from: String,
+) -> Element {
+    let resolved = desk_request_kind(&kind);
+    let kind_key = resolved.unwrap_or_default().to_owned();
+    let parent_id = from.trim().to_owned();
+    let mut category = use_signal(|| "it".to_owned());
+    let mut title = use_signal(String::new);
+    let mut description = use_signal(String::new);
+    let mut location = use_signal(String::new);
+    let mut impact = use_signal(|| "normal".to_owned());
+    let mut branch_id = use_signal(String::new);
+    let mut department_id = use_signal(String::new);
+    let mut needed_date = use_signal(String::new);
+    let mut currency = use_signal(String::new);
+    let mut items_sig = use_signal(|| vec![empty_desk_item()]);
+    let mut intent = use_signal(|| None::<CreateDeskRequest>);
+    let mut validation = use_signal(|| None::<String>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let mut seeded_opts = use_signal(|| false);
+    let mut seeded_parent = use_signal(|| false);
+    let first = port.clone();
+    let options_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.desk_request_options().await }
+    });
+    let second = port.clone();
+    let parent_want = parent_id.clone();
+    let parent_res = use_resource(move || {
+        let p = second.clone();
+        let want = parent_want.clone();
+        async move {
+            if want.trim().is_empty() {
+                Ok(None)
+            } else {
+                p.get_desk_request_parent(want.trim()).await
+            }
+        }
+    });
+    let third = port.clone();
+    let submit = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match intent.read().clone() {
+                Some(input) => {
+                    let held = key.read().clone();
+                    p.create_desk_request_with_key(&input, &held).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let got_parent = parent_res.read();
+    let parent_now = (*got_parent).clone();
+    let got_options = options_res.read();
+    let options_now = (*got_options).clone();
+    if resolved.is_some() && !*seeded_opts.peek() {
+        if let Some(Ok(opts)) = &options_now {
+            if branch_id.peek().is_empty() {
+                branch_id.set(opts.branch_id.clone().unwrap_or_default());
+            }
+            if department_id.peek().is_empty() {
+                department_id.set(opts.department_id.clone().unwrap_or_default());
+            }
+            if currency.peek().is_empty() {
+                currency.set(opts.currency.clone());
+            }
+            if location.peek().is_empty() {
+                let branch_now = branch_id.peek().clone();
+                if let Some(node) = opts
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == branch_now && node.kind == "branch")
+                {
+                    location.set(node.display_name.clone());
+                }
+            }
+            seeded_opts.set(true);
+        }
+    }
+    if resolved.is_some() && !parent_id.is_empty() && !*seeded_parent.peek() {
+        if let Some(Ok(Some(parent))) = &parent_now {
+            if let Some(branch) = &parent.branch_id {
+                branch_id.set(branch.clone());
+            }
+            if let Some(department) = &parent.department_id {
+                department_id.set(department.clone());
+            }
+            seeded_parent.set(true);
+        }
+    }
+    let parent_waiting = parent_now.is_none();
+    let (parent_error, parent_row) = match &parent_now {
+        None => (None, None),
+        Some(Ok(row)) => (None, row.clone()),
+        Some(Err(error)) => (Some(error.clone()), None),
+    };
+    let parent_missing = !parent_id.is_empty()
+        && (matches!(&parent_now, Some(Ok(None)))
+            || matches!(&parent_error, Some(SupportError::NotFound))
+            || parent_row
+                .as_ref()
+                .is_some_and(|row| !desk_parent_allows(row, &kind_key)));
+    let parent_failed = parent_row.is_none()
+        && parent_error
+            .as_ref()
+            .is_some_and(|error| *error != SupportError::NotFound);
+    let options_waiting = options_now.is_none();
+    let (options_error, options_row) = match &options_now {
+        None => (None, None),
+        Some(Ok(opts)) => (None, Some(opts.clone())),
+        Some(Err(error)) => (Some(error.clone()), None),
+    };
+    let branches: Vec<(String, String)> = options_row
+        .as_ref()
+        .map(|opts| {
+            opts.nodes
+                .iter()
+                .filter(|node| node.kind == "branch")
+                .map(|node| (node.id.clone(), node.display_name.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let departments: Vec<(String, String)> = options_row
+        .as_ref()
+        .map(|opts| {
+            opts.nodes
+                .iter()
+                .filter(|node| node.kind == "department")
+                .map(|node| (node.id.clone(), node.display_name.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let forced_category = matches!(kind_key.as_str(), "equipment" | "purchase");
+    let category_now = category.read().clone();
+    let impact_now = impact.read().clone();
+    let branch_now = branch_id.read().clone();
+    let department_now = department_id.read().clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let retry_options = Callback::new(move |_: ()| {
+        let mut r = options_res;
+        r.restart();
+    });
+    let retry_parent = Callback::new(move |_: ()| {
+        let mut r = parent_res;
+        r.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+    });
+    let receipt_done = receipt.clone();
+    let validation_now = validation.read().clone();
+    let title_now = title.read().clone();
+    let description_now = description.read().clone();
+    let location_now = location.read().clone();
+    let needed_now = needed_date.read().clone();
+    let currency_now = currency.read().clone();
+    let items_now = items_sig.read().clone();
+    let kind_for_submit = kind_key.clone();
+    let parent_for_submit = parent_id.clone();
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head(desk_request_kind_label(&kind_key), &holding_slug)}
+            if resolved.is_none() || parent_missing {
+                section { class: "sup-card", aria_label: "New request",
+                    div { class: "sup-empty",
+                        p { class: "sup-empty-title", "That record was not found." }
+                        p { class: "sup-muted", "Return to your work list and open the request again." }
+                    }
+                }
+            }
+            if resolved.is_some() && !parent_missing {
+                if parent_waiting || options_waiting && options_row.is_none() && options_error.is_none() {
+                    section { class: "sup-card", aria_label: "New request",
+                        p { class: "sup-muted", "Loading…" }
+                    }
+                }
+                if parent_failed {
+                    section { class: "sup-card", aria_label: "New request",
+                        if let Some(error) = &parent_error {
+                            {fail_block(error, retry_parent)}
+                        }
+                    }
+                }
+                if !parent_waiting && !parent_failed && options_error.is_some() {
+                    section { class: "sup-card", aria_label: "New request",
+                        if let Some(error) = &options_error {
+                            {fail_block(error, retry_options)}
+                        }
+                    }
+                }
+            }
+            if resolved.is_some() && !parent_missing && !parent_waiting && !parent_failed && options_row.is_some() && options_error.is_none() {
+                section { class: "sup-card", aria_label: "New request",
+                    h2 { class: "sup-h2", "{desk_request_kind_label(&kind_key)}" }
+                    p { class: "sup-muted", "Describe what you need and where it is needed." }
+                    label { class: "sup-form-label", for: "sup-desk-title",
+                        "Title"
+                        input {
+                            id: "sup-desk-title",
+                            class: "sup-input",
+                            value: "{title_now}",
+                            oninput: move |event| title.set(event.value()),
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-desk-description",
+                        "Description"
+                        input {
+                            id: "sup-desk-description",
+                            class: "sup-input",
+                            value: "{description_now}",
+                            oninput: move |event| description.set(event.value()),
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-desk-location",
+                        "Location"
+                        input {
+                            id: "sup-desk-location",
+                            class: "sup-input",
+                            value: "{location_now}",
+                            oninput: move |event| location.set(event.value()),
+                        }
+                    }
+                    if forced_category {
+                        p { class: "sup-field", "Category: {desk_request_category(&kind_key, &category_now)}" }
+                    }
+                    if !forced_category {
+                        label { class: "sup-form-label", for: "sup-desk-category",
+                            "Category"
+                            select {
+                                id: "sup-desk-category",
+                                class: "sup-input",
+                                value: "{category_now}",
+                                onchange: move |event| category.set(event.value()),
+                                for (id, label) in DESK_REQUEST_CATEGORIES {
+                                    option { key: "{id}", value: "{id}", "{label}" }
+                                }
+                            }
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-desk-impact",
+                        "Impact"
+                        select {
+                            id: "sup-desk-impact",
+                            class: "sup-input",
+                            value: "{impact_now}",
+                            onchange: move |event| impact.set(event.value()),
+                            for (id, label) in DESK_REQUEST_IMPACTS {
+                                option { key: "{id}", value: "{id}", "{label}" }
+                            }
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-desk-branch",
+                        "Branch"
+                        select {
+                            id: "sup-desk-branch",
+                            class: "sup-input",
+                            value: "{branch_now}",
+                            onchange: move |event| branch_id.set(event.value()),
+                            option { value: "", "My workspace (default)" }
+                            for (id, label) in branches.clone() {
+                                option { key: "b-{id}", value: "{id}", "{label}" }
+                            }
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-desk-department",
+                        "Department"
+                        select {
+                            id: "sup-desk-department",
+                            class: "sup-input",
+                            value: "{department_now}",
+                            onchange: move |event| department_id.set(event.value()),
+                            option { value: "", "My workspace (default)" }
+                            for (id, label) in departments.clone() {
+                                option { key: "d-{id}", value: "{id}", "{label}" }
+                            }
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-desk-needed",
+                        "Needed by"
+                        input {
+                            id: "sup-desk-needed",
+                            class: "sup-input",
+                            type: "date",
+                            value: "{needed_now}",
+                            oninput: move |event| needed_date.set(event.value()),
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-desk-currency",
+                        "Currency"
+                        input {
+                            id: "sup-desk-currency",
+                            class: "sup-input",
+                            value: "{currency_now}",
+                            oninput: move |event| currency.set(event.value()),
+                        }
+                    }
+                    p { class: "sup-empty-title", "Requested items" }
+                    for (idx, item) in items_now.iter().enumerate() {
+                        div { key: "item-{idx}", class: "sup-card",
+                            label { class: "sup-form-label", for: "sup-desk-item-desc-{idx}",
+                                "Item"
+                                input {
+                                    id: "sup-desk-item-desc-{idx}",
+                                    class: "sup-input",
+                                    value: "{item.description}",
+                                    oninput: move |event| {
+                                        let mut next = items_sig.read().clone();
+                                        if let Some(row) = next.get_mut(idx) {
+                                            row.description = event.value();
+                                        }
+                                        items_sig.set(next);
+                                    },
+                                }
+                            }
+                            label { class: "sup-form-label", for: "sup-desk-item-qty-{idx}",
+                                "Quantity"
+                                input {
+                                    id: "sup-desk-item-qty-{idx}",
+                                    class: "sup-input",
+                                    value: "{item.quantity}",
+                                    oninput: move |event| {
+                                        let mut next = items_sig.read().clone();
+                                        if let Some(row) = next.get_mut(idx) {
+                                            row.quantity = event.value();
+                                        }
+                                        items_sig.set(next);
+                                    },
+                                }
+                            }
+                            label { class: "sup-form-label", for: "sup-desk-item-unit-{idx}",
+                                "Unit"
+                                input {
+                                    id: "sup-desk-item-unit-{idx}",
+                                    class: "sup-input",
+                                    value: "{item.unit}",
+                                    oninput: move |event| {
+                                        let mut next = items_sig.read().clone();
+                                        if let Some(row) = next.get_mut(idx) {
+                                            row.unit = event.value();
+                                        }
+                                        items_sig.set(next);
+                                    },
+                                }
+                            }
+                            label { class: "sup-form-label", for: "sup-desk-item-cost-{idx}",
+                                "Estimated cost"
+                                input {
+                                    id: "sup-desk-item-cost-{idx}",
+                                    class: "sup-input",
+                                    value: "{item.estimated_cost}",
+                                    oninput: move |event| {
+                                        let mut next = items_sig.read().clone();
+                                        if let Some(row) = next.get_mut(idx) {
+                                            row.estimated_cost = event.value();
+                                        }
+                                        items_sig.set(next);
+                                    },
+                                }
+                            }
+                            if items_now.len() > 1 {
+                                button {
+                                    class: "sup-btn sup-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        let mut next = items_sig.read().clone();
+                                        if idx < next.len() {
+                                            next.remove(idx);
+                                        }
+                                        items_sig.set(next);
+                                    },
+                                    "Remove item"
+                                }
+                            }
+                        }
+                    }
+                    if items_now.len() < 20 {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                let mut next = items_sig.read().clone();
+                                if next.len() < 20 {
+                                    next.push(empty_desk_item());
+                                }
+                                items_sig.set(next);
+                            },
+                            "Add item"
+                        }
+                    }
+                    if let Some(message) = &validation_now {
+                        p { class: "sup-error", role: "alert", "{message}" }
+                    }
+                    if held_uncertain {
+                        {outcome_unknown_block()}
+                    }
+                    if let Some(error) = &submit_error {
+                        {fail_block(error, retry_submit)}
+                    }
+                    if let Some(done) = receipt_done.clone() {
+                        div { class: "sup-done", role: "status",
+                            p { class: "sup-empty-title", "Request draft saved" }
+                            p { class: "sup-muted", "Request {done.id} is {done.state} (version {done.version})." }
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    intent.set(None);
+                                    key.set(String::new());
+                                    validation.set(None);
+                                    let mut s = submit;
+                                    s.restart();
+                                },
+                                "Create another draft"
+                            }
+                        }
+                    } else {
+                        button {
+                            class: "sup-btn",
+                            type: "button",
+                            disabled: submitting,
+                            onclick: move |_| {
+                                match build_create_desk_request(
+                                    &kind_for_submit,
+                                    &category.read(),
+                                    &title.read(),
+                                    &description.read(),
+                                    &location.read(),
+                                    &impact.read(),
+                                    &branch_id.read(),
+                                    &department_id.read(),
+                                    &needed_date.read(),
+                                    &currency.read(),
+                                    &items_sig.read(),
+                                    &parent_for_submit,
+                                ) {
+                                    Ok(input) => {
+                                        validation.set(None);
+                                        if key.read().is_empty()
+                                            || intent.read().as_ref() != Some(&input)
+                                        {
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && intent
+                                                    .read()
+                                                    .as_ref()
+                                                    .is_some_and(|prev| prev != &input)
+                                            {
+                                                validation.set(Some(
+                                                    EDIT_AFTER_UNCERTAIN.to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let next = seq.read().saturating_add(1);
+                                            match mint("desk-request", next) {
+                                                Some(fresh) => {
+                                                    seq.set(next);
+                                                    key.set(fresh);
+                                                }
+                                                None => {
+                                                    validation.set(Some(
+                                                        ENTROPY_ERROR.to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        intent.set(Some(input));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => validation.set(Some(message)),
+                                }
+                            },
+                            "Save request draft"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -8195,13 +9737,7 @@ fn ticket_record_screen(
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_ticket_detail(&want).await
-            }
-        }
+        async move { p.get_ticket_detail(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -8242,6 +9778,40 @@ fn ticket_record_screen(
                         Kind::Case => "Case not found",
                         Kind::All => "Ticket not found",
                     }),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FieldSupportRecord(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_field_support(&want).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Support case", &holding_slug)}
+            section { class: "sup-card", aria_label: "Support case record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(read)) => rsx! { {field_support_block(read)} },
+                    View::Ready(None) => not_found("Support case not found"),
                 }
             }
         }
@@ -8488,13 +10058,7 @@ pub fn IncidentRecord(
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_incident_detail(&want).await
-            }
-        }
+        async move { p.get_incident_detail(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -8768,13 +10332,7 @@ pub fn SessionRecord(
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_session_detail(&want).await
-            }
-        }
+        async move { p.get_session_detail(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -9310,13 +10868,7 @@ pub fn SlaRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: String) -
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_sla_policy(&want).await
-            }
-        }
+        async move { p.get_sla_policy(&want).await }
     });
     let second = port.clone();
     let list = use_resource(move || {
@@ -9624,13 +11176,7 @@ pub fn PortalRecord(
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_portal_binding(&want).await
-            }
-        }
+        async move { p.get_portal_binding(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -9654,6 +11200,214 @@ pub fn PortalRecord(
                     },
                     View::Ready(None) => not_found("Customer access not found"),
                 }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CustomerPortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.customer_portal_workspace().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut q_query = use_signal(String::new);
+    let mut q_page = use_signal(|| 0usize);
+    let got = list.read();
+    let (items, list_error, ready) = match view((*got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None, customer_portal_ready(page)),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+        View::Wait => (Vec::new(), None, false),
+    };
+    let waiting = (*got).is_none();
+    let query_now = q_query.read().clone();
+    let returned = items.len();
+    let filtered = filter_customer_portal(&items, &query_now);
+    let (window_items, page_now, pages_now) =
+        queue_window(&filtered, *q_page.read(), QUEUE_PAGE_SIZE);
+    let rows: Vec<Row> = window_items.iter().map(customer_portal_row).collect();
+    let filtering = !query_now.trim().is_empty();
+    let mut count_line = format!("Support requests returned: {returned}");
+    if filtered.len() != returned {
+        count_line.push_str(&format!(" · {} matching", filtered.len()));
+    }
+    if pages_now > 0 {
+        count_line.push_str(&format!(" · page {} of {}", page_now + 1, pages_now));
+    }
+    if returned >= QUEUE_LIMIT {
+        count_line.push_str(&format!(" · first {QUEUE_LIMIT} returned"));
+    }
+    let want = picked.read().clone();
+    let picked_item = match &want {
+        Some(id) => find_customer_portal_item(&items, id).cloned(),
+        None => None,
+    };
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("My support requests", &holding_slug)}
+            p { class: "sup-muted", "Only the customer-facing summary and response approved for you appear here. Acknowledging a response does not close your Support ticket." }
+            section { class: "sup-card", aria_label: "My support requests",
+                h2 { class: "sup-h2", "My support requests" }
+                if waiting {
+                    p { class: "sup-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if returned > 0 {
+                    div { class: "sup-queue-controls",
+                        label { class: "sup-form-label", for: "sup-customer-portal-search",
+                            "Search"
+                            input {
+                                id: "sup-customer-portal-search",
+                                class: "sup-input",
+                                value: "{query_now}",
+                                placeholder: "Subject, summary, response…",
+                                oninput: move |event| {
+                                    q_query.set(event.value());
+                                    q_page.set(0);
+                                    picked.set(None);
+                                },
+                            }
+                        }
+                    }
+                    p { class: "sup-muted", "{count_line}" }
+                    if filtering {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                q_query.set(String::new());
+                                q_page.set(0);
+                                picked.set(None);
+                            },
+                            "Clear search"
+                        }
+                    }
+                }
+                if !waiting && list_error.is_none() && !ready {
+                    p { class: "sup-muted", role: "status", "Customer ticket access is not ready. Contact your administrator to finish setup." }
+                }
+                if ready && returned == 0 {
+                    div { class: "sup-empty",
+                        p { class: "sup-empty-title", "No support requests yet" }
+                        p { class: "sup-muted", "Shared support responses will appear here as soon as they arrive." }
+                    }
+                }
+                if returned > 0 && filtered.is_empty() {
+                    div { class: "sup-empty",
+                        p { class: "sup-empty-title", "No support requests match this search" }
+                        p { class: "sup-muted", "Try a different search." }
+                    }
+                }
+                div { class: "sup-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "sup-row-title", "{row.title}" }
+                                span { class: "sup-row-sub", "{row.sub}" }
+                            }
+                            span { class: "sup-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+                if pages_now > 1 {
+                    div { class: "sup-queue-nav",
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: page_now == 0,
+                            onclick: move |_| {
+                                q_page.set(page_now.saturating_sub(1));
+                                picked.set(None);
+                            },
+                            "Previous"
+                        }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: page_now + 1 >= pages_now,
+                            onclick: move |_| {
+                                q_page.set(page_now + 1);
+                                picked.set(None);
+                            },
+                            "Next"
+                        }
+                    }
+                }
+            }
+            if let Some(item) = &picked_item {
+                CustomerPortalPanel {
+                    key: "customer-{item.id}-v{item.version}",
+                    port: TicketPort(port.clone()),
+                    item: item.clone(),
+                    on_refresh: refresh.clone(),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CustomerPortalRecord(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        async move { p.customer_portal_workspace().await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("My support requests", &holding_slug)}
+            match view((*got).as_ref()) {
+                View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry),
+                View::Ready(page) => rsx! {
+                    if !customer_portal_ready(page) {
+                        section { class: "sup-card", aria_label: "Support request",
+                            p { class: "sup-muted", role: "status", "Customer ticket access is not ready. Contact your administrator to finish setup." }
+                        }
+                    } else if let Some(item) = find_customer_portal_item(&page.items, &id) {
+                        CustomerPortalPanel {
+                            key: "customer-{item.id}-v{item.version}",
+                            port: TicketPort(port.clone()),
+                            item: item.clone(),
+                            on_refresh: refresh.clone(),
+                        }
+                    } else {
+                        section { class: "sup-card", aria_label: "Support request",
+                            {not_found("Support request not found")}
+                        }
+                    }
+                },
             }
         }
     }
@@ -10347,6 +12101,59 @@ fn service_team_record_block(options: &ServiceTeamOptions, team: &ServiceTeam) -
     }
 }
 
+#[component]
+fn ServiceTeamRevisionsPanel(port: TicketPort, team_id: String) -> Element {
+    service_team_revisions_panel(port.0, team_id)
+}
+
+fn service_team_revisions_panel(port: Arc<dyn SupportPort>, team_id: String) -> Element {
+    let first = port.clone();
+    let load_id = team_id.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        let load_id = load_id.clone();
+        async move { p.service_team_revisions(&load_id).await }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    let got = load.read();
+    let rows: Vec<Row> = match view((*got).as_ref()) {
+        View::Ready(Some(revisions)) => revisions
+            .iter()
+            .map(|revision| service_team_revision_row(&team_id, revision))
+            .collect(),
+        _ => Vec::new(),
+    };
+    rsx! {
+        p { class: "sup-empty-title", "Revision history" }
+        p { class: "sup-muted", "Saved configurations for this team, newest first. Existing jobs keep their team until an explicit repair." }
+        match view((*got).as_ref()) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(_) if rows.is_empty() => rsx! {
+                p { class: "sup-muted", "No revisions recorded." }
+            },
+            View::Ready(_) => rsx! {
+                div { class: "sup-rows",
+                    for row in rows.clone() {
+                        div {
+                            key: "{row.id}",
+                            class: "sup-row",
+                            span {
+                                span { class: "sup-row-title", "{row.title}" }
+                                span { class: "sup-row-sub", "{row.sub}" }
+                            }
+                            span { class: "sup-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+            },
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn ServiceTeamRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
@@ -10356,7 +12163,7 @@ pub fn ServiceTeamRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: S
         let want = want.clone();
         async move {
             if want.trim().is_empty() {
-                Ok(None)
+                Err(SupportError::Invalid("team id is required".into()))
             } else {
                 p.service_team_options().await.map(Some)
             }
@@ -10392,6 +12199,11 @@ pub fn ServiceTeamRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: S
                                         team: Some(team.clone()),
                                         on_refresh: refresh.clone(),
                                     }
+                                    ServiceTeamRevisionsPanel {
+                                        key: "revisions-{team.id}-v{team.version}",
+                                        port: TicketPort(port.clone()),
+                                        team_id: team.id.clone(),
+                                    }
                                 } else {
                                     p { class: "sup-muted", role: "status", "Only a company owner can change service teams." }
                                 }
@@ -10408,6 +12220,7 @@ pub fn ServiceTeamRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::port::Fut;
 
     fn inc(id: &str, severity: &str, status: &str, owner_id: &str) -> Incident {
         Incident {
@@ -10511,18 +12324,19 @@ mod tests {
     #[test]
     fn queue_window_slices_clamps_and_defaults_size() {
         let items: Vec<i32> = (1..=60).collect();
-        let (page_items, page, pages) = queue_window(&items, 0, 25);
-        assert_eq!(page_items.len(), 25);
+        let (page_items, page, pages) = queue_window(&items, 0, 30);
+        assert_eq!(page_items.len(), 30);
         assert_eq!(page_items[0], 1);
-        assert_eq!((page, pages), (0, 3));
-        let (last, page, pages) = queue_window(&items, 99, 25);
-        assert_eq!(last.len(), 10);
-        assert_eq!(last[0], 51);
-        assert_eq!((page, pages), (2, 3));
+        assert_eq!((page, pages), (0, 2));
+        let (last, page, pages) = queue_window(&items, 99, 30);
+        assert_eq!(last.len(), 30);
+        assert_eq!(last[0], 31);
+        assert_eq!((page, pages), (1, 2));
         let (defaulted, _, _) = queue_window(&items, 1, 0);
-        assert_eq!(defaulted.len(), 25);
-        assert_eq!(defaulted[0], 26);
-        let (empty, page, pages) = queue_window::<i32>(&[], 4, 25);
+        assert_eq!(defaulted.len(), 30);
+        assert_eq!(defaulted[0], 31);
+        assert_eq!(QUEUE_PAGE_SIZE, 30);
+        let (empty, page, pages) = queue_window::<i32>(&[], 4, 30);
         assert!(empty.is_empty());
         assert_eq!((page, pages), (0, 0));
     }
@@ -11180,6 +12994,59 @@ mod tests {
         assert_eq!(rows[1].title, "email");
     }
 
+    fn field_read(managed: bool, history: Vec<TicketEvent>) -> FieldSupportRead {
+        FieldSupportRead {
+            id: "t1".to_owned(),
+            title: "Pump down".to_owned(),
+            issue: "Pump stopped".to_owned(),
+            status: "in_progress".to_owned(),
+            source_kind: if managed {
+                "field_service".to_owned()
+            } else {
+                "general".to_owned()
+            },
+            version: 3,
+            managed,
+            history,
+        }
+    }
+
+    fn field_event(id: &str, action: &str, version: i64) -> TicketEvent {
+        TicketEvent {
+            id: id.to_owned(),
+            ticket_id: "t1".to_owned(),
+            version,
+            action: action.to_owned(),
+            actor_id: "u1".to_owned(),
+            reason: "Reported".to_owned(),
+            owner_id: None,
+            due_date: None,
+            status: "triage".to_owned(),
+            created_at: 10,
+            has_evidence: false,
+        }
+    }
+
+    #[test]
+    fn field_support_message_and_history_rows_follow_readback() {
+        let managed = field_read(true, vec![field_event("e1", "create", 1)]);
+        assert_eq!(
+            field_support_message(&managed),
+            "This case is managed in Field Service. Continue its service order to change its state."
+        );
+        let rows = field_support_history_rows(&managed);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "e1");
+        assert!(rows[0].title.contains("create"), "{}", rows[0].title);
+        assert_eq!(rows[0].tag, "v1");
+        let plain = field_read(false, Vec::new());
+        assert_eq!(
+            field_support_message(&plain),
+            "Support case readback. Continue in the Support workspace to manage this case."
+        );
+        assert!(field_support_history_rows(&plain).is_empty());
+    }
+
     fn team_options() -> ServiceTeamOptions {
         ServiceTeamOptions {
             owner: true,
@@ -11226,6 +13093,28 @@ mod tests {
         assert_eq!(service_team_member_name(&options, "u9"), "u9");
         assert_eq!(service_team_node_name(&options, "br-1"), "Central branch");
         assert_eq!(service_team_node_name(&options, "br-9"), "br-9");
+    }
+
+    #[test]
+    fn service_team_revision_row_shows_actor_date_and_counts() {
+        let revision = ServiceTeamRevision {
+            version: 3,
+            actor_id: "owner1".to_owned(),
+            created_at: 1_793_757_600_000,
+            members: 2,
+            coverage: 1,
+        };
+        let row = service_team_revision_row("team1", &revision);
+        assert_eq!(row.id, "team1-v3");
+        assert_eq!(row.title, "Revision v3");
+        assert_eq!(row.tag, "v3");
+        assert_eq!(
+            row.sub,
+            format!(
+                "owner1 · {} · 2 members · 1 coverage",
+                expiry_label(1_793_757_600_000)
+            )
+        );
     }
 
     #[test]
@@ -11336,5 +13225,1175 @@ mod tests {
         let (rows, clock_line) = ticket_context_rows(&empty);
         assert!(rows.is_empty());
         assert_eq!(clock_line, None);
+    }
+
+    fn capability(id: &str, code: &str, issued_by: &str) -> SessionCapability {
+        SessionCapability {
+            id: id.to_owned(),
+            code: code.to_owned(),
+            status: "active".to_owned(),
+            reason: "View order".to_owned(),
+            issued_by: issued_by.to_owned(),
+            version: 2,
+        }
+    }
+
+    #[test]
+    fn session_capability_row_shows_issuer_and_omits_empty_issuer() {
+        let row = session_capability_row(&capability("c1", "customer_order_context", "u2"));
+        assert_eq!(row.id, "c1");
+        assert_eq!(row.title, "customer_order_context");
+        assert!(row.sub.contains("active"), "{}", row.sub);
+        assert!(row.sub.contains("View order"), "{}", row.sub);
+        assert!(row.sub.contains("Issued by u2"), "{}", row.sub);
+        assert_eq!(row.tag, "v2");
+        let plain = session_capability_row(&capability("c2", "ticket_evidence_metadata", ""));
+        assert!(!plain.sub.contains("Issued by"), "{}", plain.sub);
+    }
+
+    #[test]
+    fn session_history_and_review_rows_show_actor_and_time() {
+        let legacy = SessionHistoryEvent {
+            id: "h1".to_owned(),
+            version: 2,
+            action: "approve".to_owned(),
+            reason: "Confirmed".to_owned(),
+            status: "approved".to_owned(),
+        };
+        let row = session_history_row(&legacy);
+        assert_eq!(row.title, "approve · approved");
+        assert_eq!(row.sub, "Confirmed");
+        assert_eq!(row.tag, "v2");
+        let enriched = SessionReviewEvent {
+            id: "h1".to_owned(),
+            version: 2,
+            action: "approve".to_owned(),
+            actor_id: "u9".to_owned(),
+            reason: "Confirmed".to_owned(),
+            status: "approved".to_owned(),
+            created_at: 1_767_225_600_000,
+        };
+        let row = session_review_event_row(&enriched);
+        assert_eq!(row.title, "approve · approved");
+        assert!(row.sub.contains("Confirmed"), "{}", row.sub);
+        assert!(row.sub.contains("u9"), "{}", row.sub);
+        assert!(row.sub.contains("UTC"), "{}", row.sub);
+        assert_eq!(row.tag, "v2");
+    }
+
+    #[test]
+    fn session_capability_event_row_resolves_code_else_id() {
+        let event = SessionCapabilityEvent {
+            id: "e1".to_owned(),
+            capability_id: "c1".to_owned(),
+            version: 1,
+            action: "issue".to_owned(),
+            actor_id: "u2".to_owned(),
+            reason: "Approved access".to_owned(),
+            status: "active".to_owned(),
+            created_at: 1_767_225_600_000,
+        };
+        let caps = vec![capability("c1", "customer_order_context", "u2")];
+        let row = session_capability_event_row(&event, &caps);
+        assert_eq!(row.title, "customer_order_context · issue");
+        assert!(row.sub.contains("Approved access"), "{}", row.sub);
+        assert!(row.sub.contains("u2"), "{}", row.sub);
+        assert!(row.sub.contains("UTC"), "{}", row.sub);
+        let orphan = session_capability_event_row(&event, &[]);
+        assert_eq!(orphan.title, "c1 · issue");
+    }
+
+    #[test]
+    fn session_review_rows_prefer_enriched_else_fallback() {
+        let detail = SessionDetail {
+            session: sess("s1", "approved", "Acme Co"),
+            capabilities: vec![capability("c1", "customer_order_context", "u2")],
+            history: vec![SessionHistoryEvent {
+                id: "h1".to_owned(),
+                version: 1,
+                action: "request".to_owned(),
+                reason: "Needs remote help".to_owned(),
+                status: "pending".to_owned(),
+            }],
+        };
+        let empty = SessionReview {
+            history: Vec::new(),
+            capability_history: Vec::new(),
+        };
+        let (history, capability_history) = session_review_rows(&empty, &detail);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].sub, "Needs remote help");
+        assert!(capability_history.is_empty());
+        let enriched = SessionReview {
+            history: vec![SessionReviewEvent {
+                id: "h2".to_owned(),
+                version: 2,
+                action: "approve".to_owned(),
+                actor_id: "u9".to_owned(),
+                reason: "Manager confirmed".to_owned(),
+                status: "approved".to_owned(),
+                created_at: 1_767_225_600_000,
+            }],
+            capability_history: vec![SessionCapabilityEvent {
+                id: "e1".to_owned(),
+                capability_id: "c1".to_owned(),
+                version: 1,
+                action: "issue".to_owned(),
+                actor_id: "u2".to_owned(),
+                reason: "Approved access".to_owned(),
+                status: "active".to_owned(),
+                created_at: 1_767_225_600_000,
+            }],
+        };
+        let (history, capability_history) = session_review_rows(&enriched, &detail);
+        assert_eq!(history.len(), 1);
+        assert!(history[0].sub.contains("Manager confirmed"), "{}", history[0].sub);
+        assert!(history[0].sub.contains("u9"), "{}", history[0].sub);
+        assert_eq!(capability_history.len(), 1);
+        assert_eq!(capability_history[0].title, "customer_order_context · issue");
+    }
+
+    #[derive(Clone)]
+    struct ReviewProps {
+        port: Arc<dyn SupportPort>,
+    }
+
+    fn session_record_root(props: ReviewProps) -> Element {
+        SessionRecord(props.port, "acme".to_owned(), "s1".to_owned())
+    }
+
+    struct ReviewStub {
+        detail: SessionDetail,
+        review: Option<SessionReview>,
+    }
+
+    impl SupportPort for ReviewStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_session_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SessionDetail>> {
+            let found = self.detail.clone();
+            Box::pin(async move { Ok(Some(found)) })
+        }
+
+        fn get_session_review<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SessionReview>> {
+            match &self.review {
+                Some(review) => {
+                    let found = review.clone();
+                    Box::pin(async move { Ok(Some(found)) })
+                }
+                None => Box::pin(async move {
+                    Err(SupportError::Unavailable(
+                        "support session review is unavailable in this port".into(),
+                    ))
+                }),
+            }
+        }
+    }
+
+    fn review_detail() -> SessionDetail {
+        SessionDetail {
+            session: sess("s1", "approved", "Acme Co"),
+            capabilities: vec![capability("c1", "customer_order_context", "u2")],
+            history: vec![SessionHistoryEvent {
+                id: "h1".to_owned(),
+                version: 1,
+                action: "request".to_owned(),
+                reason: "Needs remote help".to_owned(),
+                status: "pending".to_owned(),
+            }],
+        }
+    }
+
+    fn review_text(mutations: &dioxus::dioxus_vdom::Mutations) -> String {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation};
+        let mut text = String::new();
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value }
+                    if value.len() <= 512 =>
+                {
+                    text.push_str(value);
+                    text.push('\n');
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } if value.len() <= 512 => {
+                    text.push_str(value);
+                    text.push('\n');
+                }
+                _ => {}
+            }
+        }
+        text
+    }
+
+    fn review_settle(dom: &mut dioxus::prelude::VirtualDom) -> String {
+        dom.rebuild_in_place();
+        let mut text = String::new();
+        for _ in 0..16 {
+            text.push_str(&review_text(&dom.render_immediate_to_vec()));
+        }
+        text
+    }
+
+    #[test]
+    fn session_record_renders_review_provenance() {
+        use dioxus::prelude::VirtualDom;
+        let stub = ReviewStub {
+            detail: review_detail(),
+            review: Some(SessionReview {
+                history: vec![SessionReviewEvent {
+                    id: "h2".to_owned(),
+                    version: 2,
+                    action: "approve".to_owned(),
+                    actor_id: "u9".to_owned(),
+                    reason: "Manager confirmed".to_owned(),
+                    status: "approved".to_owned(),
+                    created_at: 1_767_225_600_000,
+                }],
+                capability_history: vec![SessionCapabilityEvent {
+                    id: "e1".to_owned(),
+                    capability_id: "c1".to_owned(),
+                    version: 1,
+                    action: "issue".to_owned(),
+                    actor_id: "u2".to_owned(),
+                    reason: "Approved access".to_owned(),
+                    status: "active".to_owned(),
+                    created_at: 1_767_225_600_000,
+                }],
+            }),
+        };
+        let port: Arc<dyn SupportPort> = Arc::new(stub);
+        let mut dom = VirtualDom::new_with_props(session_record_root, ReviewProps { port });
+        let text = review_settle(&mut dom);
+        for needle in [
+            "Session history",
+            "Manager confirmed",
+            "u9",
+            "Capability history",
+            "customer_order_context · issue",
+            "Approved access",
+            "Issued by u2",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn session_record_falls_back_to_detail_history_without_review() {
+        use dioxus::prelude::VirtualDom;
+        let stub = ReviewStub {
+            detail: review_detail(),
+            review: None,
+        };
+        let port: Arc<dyn SupportPort> = Arc::new(stub);
+        let mut dom = VirtualDom::new_with_props(session_record_root, ReviewProps { port });
+        let text = review_settle(&mut dom);
+        assert!(text.contains("Session history"), "{text}");
+        assert!(text.contains("Needs remote help"), "{text}");
+        assert!(text.contains("customer_order_context"), "{text}");
+        assert!(!text.contains("Capability history"), "{text}");
+        assert!(!text.contains("Session context"), "{text}");
+    }
+
+    fn granted_context() -> SessionContext {
+        SessionContext {
+            session_id: "s1".to_owned(),
+            expires_at: 1_767_312_000_000,
+            ticket_id: "t1".to_owned(),
+            title: "Printer down".to_owned(),
+            ticket_status: "in_progress".to_owned(),
+            order_id: "o1".to_owned(),
+            order_number: "SO-9".to_owned(),
+            order_kind: "sales".to_owned(),
+            order_state: "confirmed".to_owned(),
+            due_date: "2026-01-10".to_owned(),
+            currency_code: "THB".to_owned(),
+            evidence: vec![SessionContextEvidence {
+                id: "a1".to_owned(),
+                original_name: "photo.png".to_owned(),
+                media_type: "image/png".to_owned(),
+                bytes: 2048,
+                checksum_sha256: "abc123".to_owned(),
+                created_at: 1_767_225_600_000,
+            }],
+        }
+    }
+
+    #[test]
+    fn session_context_rows_show_order_and_evidence_metadata() {
+        let (fields, evidence) = session_context_rows(&granted_context());
+        assert_eq!(fields.len(), 3);
+        assert_eq!(fields[0].sub, "Printer down");
+        assert_eq!(fields[0].tag, "in_progress");
+        assert!(fields[1].sub.contains("SO-9"), "{}", fields[1].sub);
+        assert!(fields[1].sub.contains("sales"), "{}", fields[1].sub);
+        assert!(fields[1].sub.contains("confirmed"), "{}", fields[1].sub);
+        assert_eq!(fields[1].tag, "THB");
+        assert_eq!(fields[2].sub, "2026-01-10");
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].title, "photo.png");
+        assert!(evidence[0].sub.contains("image/png"), "{}", evidence[0].sub);
+        assert!(evidence[0].sub.contains("2048 bytes"), "{}", evidence[0].sub);
+        assert!(evidence[0].sub.contains("abc123"), "{}", evidence[0].sub);
+        let bare = SessionContext {
+            title: String::new(),
+            evidence: Vec::new(),
+            ..granted_context()
+        };
+        let (fields, evidence) = session_context_rows(&bare);
+        assert_eq!(fields[0].sub, "t1");
+        assert!(evidence.is_empty());
+    }
+
+    struct ContextStub {
+        detail: SessionDetail,
+        context: Option<SessionContext>,
+    }
+
+    impl SupportPort for ContextStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_session_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SessionDetail>> {
+            let found = self.detail.clone();
+            Box::pin(async move { Ok(Some(found)) })
+        }
+
+        fn get_session_context<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SessionContext>> {
+            let found = self.context.clone();
+            Box::pin(async move { Ok(found) })
+        }
+    }
+
+    #[test]
+    fn session_record_renders_context_when_server_grants_it() {
+        use dioxus::prelude::VirtualDom;
+        let stub = ContextStub {
+            detail: review_detail(),
+            context: Some(granted_context()),
+        };
+        let port: Arc<dyn SupportPort> = Arc::new(stub);
+        let mut dom = VirtualDom::new_with_props(session_record_root, ReviewProps { port });
+        let text = review_settle(&mut dom);
+        for needle in [
+            "Session context",
+            "Printer down",
+            "SO-9",
+            "Evidence metadata",
+            "photo.png",
+            "abc123",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn session_record_hides_context_without_server_grant() {
+        use dioxus::prelude::VirtualDom;
+        let stub = ContextStub {
+            detail: review_detail(),
+            context: None,
+        };
+        let port: Arc<dyn SupportPort> = Arc::new(stub);
+        let mut dom = VirtualDom::new_with_props(session_record_root, ReviewProps { port });
+        let text = review_settle(&mut dom);
+        assert!(text.contains("Session history"), "{text}");
+        assert!(!text.contains("Session context"), "{text}");
+        assert!(!text.contains("photo.png"), "{text}");
+    }
+
+    struct VersionStub {
+        review_calls: Arc<std::sync::atomic::AtomicUsize>,
+        context_calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl SupportPort for VersionStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_session_review<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SessionReview>> {
+            self.review_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(Some(SessionReview {
+                    history: Vec::new(),
+                    capability_history: Vec::new(),
+                }))
+            })
+        }
+
+        fn get_session_context<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SessionContext>> {
+            self.context_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[derive(Clone)]
+    struct VersionProps {
+        port: Arc<dyn SupportPort>,
+        detail: SessionDetail,
+        slot: Arc<std::sync::Mutex<Option<Signal<i64>>>>,
+    }
+
+    #[component]
+    fn versioned_session_root(props: VersionProps) -> Element {
+        let version = use_signal(|| 1);
+        if let Ok(mut held) = props.slot.lock() {
+            *held = Some(version);
+        }
+        let mut detail = props.detail.clone();
+        detail.session.version = *version.read();
+        rsx! {
+            SessionDetailBlock {
+                port: TicketPort(props.port.clone()),
+                detail: detail,
+                on_refresh: Callback::new(|_: ()| {}),
+            }
+        }
+    }
+
+    #[test]
+    fn session_record_refetches_review_and_context_after_version_change() {
+        use dioxus::prelude::VirtualDom;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let review_calls = Arc::new(AtomicUsize::new(0));
+        let context_calls = Arc::new(AtomicUsize::new(0));
+        let stub = VersionStub {
+            review_calls: review_calls.clone(),
+            context_calls: context_calls.clone(),
+        };
+        let port: Arc<dyn SupportPort> = Arc::new(stub);
+        let slot: Arc<std::sync::Mutex<Option<Signal<i64>>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let props = VersionProps {
+            port,
+            detail: review_detail(),
+            slot: slot.clone(),
+        };
+        let mut dom = VirtualDom::new_with_props(versioned_session_root, props);
+        let _ = review_settle(&mut dom);
+        assert_eq!(review_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(context_calls.load(Ordering::SeqCst), 1);
+        {
+            let _guard = dioxus::dioxus_vdom::RuntimeGuard::new(dom.runtime());
+            let mut held = slot
+                .lock()
+                .expect("version slot")
+                .clone()
+                .expect("version signal captured");
+            held.set(2);
+        }
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            if mutations.edits.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(review_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(context_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn owner_label_falls_back_to_id_only_when_name_blank() {
+        assert_eq!(owner_label("Nok", "u1"), "Nok");
+        assert_eq!(owner_label("", "u1"), "u1");
+        assert_eq!(owner_label("   ", "u2"), "u2");
+        assert_eq!(owner_label("Nok", ""), "Nok");
+    }
+
+    #[test]
+    fn source_link_row_shows_label_id_and_version() {
+        let link = SourceLink {
+            kind: "pos_sale".to_owned(),
+            id: "sale-9".to_owned(),
+            version: 3,
+        };
+        let row = source_link_row(&link);
+        assert_eq!(row.id, "sale-9");
+        assert_eq!(row.title, "POS sale");
+        assert_eq!(row.sub, "sale-9");
+        assert_eq!(row.tag, "v3");
+        let other = SourceLink {
+            kind: "asset".to_owned(),
+            id: "asset-2".to_owned(),
+            version: 1,
+        };
+        let row = source_link_row(&other);
+        assert_eq!(row.title, "Asset");
+        assert_eq!(row.tag, "v1");
+    }
+
+    fn customer_item(id: &str) -> CustomerPortalItem {
+        CustomerPortalItem {
+            id: id.to_owned(),
+            ticket_id: "t1".to_owned(),
+            subject: "Printer updates".to_owned(),
+            summary: "Printer is down on floor 3".to_owned(),
+            customer_name: "Acme Co".to_owned(),
+            version: 2,
+            expires_at: 4_102_444_800_000,
+            response: Some(crate::port::PortalResponse {
+                id: "resp1".to_owned(),
+                version: 1,
+                message: "We replaced the fuser.".to_owned(),
+                published_at: 1_767_225_600_000,
+            }),
+            acknowledged_at: None,
+            shared_files: vec![crate::port::CustomerPortalFile {
+                link_id: "link1".to_owned(),
+                label: "Printer photo".to_owned(),
+                preview_available: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn build_portal_acknowledge_accepts_unacked_response() {
+        let item = customer_item("pb1");
+        let built = build_portal_acknowledge(&item, "  Thanks  ")
+            .expect("ack build must pass");
+        assert_eq!(built.expected_binding_version, 2);
+        assert_eq!(built.response_id, "resp1");
+        assert_eq!(built.response_version, 1);
+        assert_eq!(built.note, "Thanks");
+        let empty_note = build_portal_acknowledge(&item, "   ").expect("empty note must pass");
+        assert_eq!(empty_note.note, "");
+    }
+
+    #[test]
+    fn build_portal_acknowledge_denies_stale_states() {
+        let mut no_response = customer_item("pb1");
+        no_response.response = None;
+        assert!(build_portal_acknowledge(&no_response, "").is_err());
+        let mut acked = customer_item("pb1");
+        acked.acknowledged_at = Some(1_767_225_600_000);
+        assert!(build_portal_acknowledge(&acked, "").is_err());
+        let mut expired = customer_item("pb1");
+        expired.expires_at = 1;
+        assert!(build_portal_acknowledge(&expired, "").is_err());
+        assert!(build_portal_acknowledge(&customer_item("pb1"), &"x".repeat(501)).is_err());
+    }
+
+    #[test]
+    fn customer_portal_can_acknowledge_gates_on_expiry_and_acknowledgement() {
+        let item = customer_item("pb1");
+        assert!(customer_portal_can_acknowledge(&item, Some(1_000)));
+        assert!(!customer_portal_can_acknowledge(&item, None));
+        assert!(!customer_portal_can_acknowledge(&item, Some(item.expires_at)));
+        let mut acked = customer_item("pb1");
+        acked.acknowledged_at = Some(500);
+        assert!(!customer_portal_can_acknowledge(&acked, Some(1_000)));
+        let mut bare = customer_item("pb1");
+        bare.response = None;
+        assert!(!customer_portal_can_acknowledge(&bare, Some(1_000)));
+    }
+
+    #[test]
+    fn customer_portal_row_filter_and_find() {
+        let mut second = customer_item("pb2");
+        second.subject = "VPN slow".to_owned();
+        second.response = None;
+        let items = vec![customer_item("pb1"), second];
+        let row = customer_portal_row(&items[0]);
+        assert_eq!(row.title, "Printer updates");
+        assert!(row.sub.contains("Response published"), "{}", row.sub);
+        assert_eq!(row.tag, "v2");
+        assert!(customer_portal_row(&items[1]).sub.contains("No response yet"));
+        assert_eq!(filter_customer_portal(&items, "fuser").len(), 1);
+        assert_eq!(filter_customer_portal(&items, "vpn").len(), 1);
+        assert_eq!(filter_customer_portal(&items, "").len(), 2);
+        assert!(filter_customer_portal(&items, "nothing").is_empty());
+        assert_eq!(find_customer_portal_item(&items, "pb2").map(|item| item.id.as_str()), Some("pb2"));
+        assert_eq!(find_customer_portal_item(&items, "  "), None);
+        assert_eq!(find_customer_portal_item(&items, "gone"), None);
+        let mut acked = customer_item("pb1");
+        acked.acknowledged_at = Some(1_767_225_600_000);
+        assert!(customer_portal_row(&acked).sub.contains("Acknowledged"));
+    }
+
+    #[test]
+    fn same_portal_acknowledge_compares_every_field() {
+        let first = build_portal_acknowledge(&customer_item("pb1"), "Thanks").expect("build");
+        assert!(same_portal_acknowledge(&first, &first.clone()));
+        assert!(!same_portal_acknowledge(
+            &first,
+            &PortalAcknowledge { note: "Different".to_owned(), ..first.clone() }
+        ));
+        assert!(!same_portal_acknowledge(
+            &first,
+            &PortalAcknowledge { response_version: 2, ..first.clone() }
+        ));
+    }
+
+    struct CustomerStub {
+        workspace: CustomerPortalWorkspace,
+    }
+
+    impl SupportPort for CustomerStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn customer_portal_workspace<'a>(&'a self) -> Fut<'a, CustomerPortalWorkspace> {
+            let found = self.workspace.clone();
+            Box::pin(async move { Ok(found) })
+        }
+    }
+
+    #[derive(Clone)]
+    struct CustomerProps {
+        port: Arc<dyn SupportPort>,
+    }
+
+    #[component]
+    fn customer_record_root(props: CustomerProps) -> Element {
+        CustomerPortalRecord(props.port.clone(), "acme".to_owned(), "pb1".to_owned())
+    }
+
+    fn customer_workspace(item: CustomerPortalItem) -> CustomerPortalWorkspace {
+        CustomerPortalWorkspace {
+            schema_available: true,
+            context_key: "ctx-1".to_owned(),
+            items: vec![item],
+        }
+    }
+
+    #[test]
+    fn customer_record_renders_response_and_acknowledge_action() {
+        use dioxus::prelude::VirtualDom;
+        let stub = CustomerStub {
+            workspace: customer_workspace(customer_item("pb1")),
+        };
+        let port: Arc<dyn SupportPort> = Arc::new(stub);
+        let mut dom = VirtualDom::new_with_props(
+            customer_record_root,
+            CustomerProps { port },
+        );
+        let text = review_settle(&mut dom);
+        for needle in [
+            "Printer updates",
+            "We replaced the fuser.",
+            "Printer photo",
+            "Acknowledge this response",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn customer_record_hides_acknowledge_without_response_or_when_acknowledged() {
+        use dioxus::prelude::VirtualDom;
+        let mut no_response = customer_item("pb1");
+        no_response.response = None;
+        let stub = CustomerStub {
+            workspace: customer_workspace(no_response),
+        };
+        let port: Arc<dyn SupportPort> = Arc::new(stub);
+        let mut dom = VirtualDom::new_with_props(
+            customer_record_root,
+            CustomerProps { port },
+        );
+        let text = review_settle(&mut dom);
+        assert!(text.contains("has not published a response yet"), "{text}");
+        assert!(!text.contains("Acknowledge this response"), "{text}");
+        let mut acked = customer_item("pb1");
+        acked.acknowledged_at = Some(1_767_225_600_000);
+        let stub = CustomerStub {
+            workspace: customer_workspace(acked),
+        };
+        let port: Arc<dyn SupportPort> = Arc::new(stub);
+        let mut dom = VirtualDom::new_with_props(
+            customer_record_root,
+            CustomerProps { port },
+        );
+        let text = review_settle(&mut dom);
+        assert!(text.contains("Acknowledged"), "{text}");
+        assert!(!text.contains("Acknowledge this response"), "{text}");
+    }
+
+    fn desk_item(description: &str) -> DeskRequestItem {
+        DeskRequestItem {
+            description: description.to_owned(),
+            quantity: "1".to_owned(),
+            unit: "each".to_owned(),
+            estimated_cost: String::new(),
+        }
+    }
+
+    #[test]
+    fn desk_kind_defaults_and_rejects_unknown() {
+        assert_eq!(desk_request_kind(""), Some("purchase"));
+        assert_eq!(desk_request_kind(" purchase "), Some("purchase"));
+        assert_eq!(desk_request_kind("service"), Some("service"));
+        assert_eq!(desk_request_kind("ticket"), None);
+        assert_eq!(desk_request_kind_label("equipment"), "Equipment request");
+        assert_eq!(desk_request_kind_label("bogus"), "Request");
+    }
+
+    #[test]
+    fn build_desk_request_forces_kind_category_and_trims() {
+        let built = build_create_desk_request(
+            "purchase",
+            "it",
+            "  Laptops ",
+            " Two ",
+            " Office ",
+            "normal",
+            "",
+            "",
+            "",
+            "THB",
+            &[desk_item(" Laptop ")],
+            "",
+        )
+        .expect("built");
+        assert_eq!(built.category, "purchasing");
+        assert_eq!(built.title, "Laptops");
+        assert_eq!(built.items[0].description, "Laptop");
+        assert!(built.branch_id.is_none());
+        let equipment = build_create_desk_request(
+            "equipment",
+            "sales",
+            "Forklift",
+            "",
+            "",
+            "urgent",
+            "bkk",
+            "ops",
+            "2026-12-31",
+            "",
+            &[],
+            "request-9",
+        )
+        .expect("equipment");
+        assert_eq!(equipment.category, "operations");
+        assert_eq!(equipment.branch_id.as_deref(), Some("bkk"));
+        assert_eq!(equipment.parent_request_id.as_deref(), Some("request-9"));
+        assert!(same_create_desk_request(&built, &built));
+        let mut changed = built.clone();
+        changed.title = "Other".to_owned();
+        assert!(!same_create_desk_request(&built, &changed));
+    }
+
+    #[test]
+    fn build_desk_request_rejects_server_bounds() {
+        let base = |kind: &str, category: &str, impact: &str, date: &str, currency: &str| {
+            build_create_desk_request(
+                kind,
+                category,
+                "Title",
+                "",
+                "",
+                impact,
+                "",
+                "",
+                date,
+                currency,
+                &[desk_item("Item")],
+                "",
+            )
+        };
+        assert!(base("ticket", "it", "normal", "", "").is_err());
+        assert!(base("service", "bogus", "normal", "", "").is_err());
+        assert!(base("service", "it", "high", "", "").is_err());
+        assert!(base("service", "it", "normal", "2026-13-01", "").is_err());
+        assert!(base("service", "it", "normal", "30-12-2026", "").is_err());
+        assert!(base("service", "it", "normal", "", "thb").is_err());
+        assert!(base("service", "it", "normal", "", "THBX").is_err());
+        let bad_qty = build_create_desk_request(
+            "purchase",
+            "purchasing",
+            "T",
+            "",
+            "",
+            "normal",
+            "",
+            "",
+            "",
+            "",
+            &[DeskRequestItem {
+                description: "X".to_owned(),
+                quantity: "1.0001".to_owned(),
+                unit: "each".to_owned(),
+                estimated_cost: String::new(),
+            }],
+            "",
+        );
+        assert!(bad_qty.is_err());
+        let no_unit = build_create_desk_request(
+            "purchase",
+            "purchasing",
+            "T",
+            "",
+            "",
+            "normal",
+            "",
+            "",
+            "",
+            "",
+            &[DeskRequestItem {
+                description: "X".to_owned(),
+                quantity: "1".to_owned(),
+                unit: " ".to_owned(),
+                estimated_cost: String::new(),
+            }],
+            "",
+        );
+        assert!(no_unit.is_err());
+        let many: Vec<DeskRequestItem> = (0..21).map(|_| desk_item("X")).collect();
+        assert!(
+            build_create_desk_request(
+                "purchase", "purchasing", "T", "", "", "normal", "", "", "", "", &many, "",
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn desk_parent_inheritance_matches_legacy_rule() {
+        let parent = DeskRequestParent {
+            id: "request-1".to_owned(),
+            kind: "service".to_owned(),
+            branch_id: Some("bkk".to_owned()),
+            department_id: None,
+        };
+        assert!(desk_parent_allows(&parent, "purchase"));
+        assert!(desk_parent_allows(&parent, "equipment"));
+        assert!(!desk_parent_allows(&parent, "service"));
+        let purchase_parent = DeskRequestParent {
+            kind: "purchase".to_owned(),
+            ..parent.clone()
+        };
+        assert!(!desk_parent_allows(&purchase_parent, "purchase"));
+    }
+
+    #[test]
+    fn source_href_and_record_lookup() {
+        let link = SourceTicketLink {
+            kind: "pms_record".to_owned(),
+            id: "hotel 1".to_owned(),
+            version: 3,
+        };
+        let href = source_support_href("/holdings/acme", &link);
+        assert!(href.starts_with("/holdings/acme/support?sourceKind=pms_record"), "{href}");
+        assert!(href.contains("sourceVersion=3"), "{href}");
+        assert!(href.ends_with("&new=1"), "{href}");
+        let records = vec![SourceRecordChoice {
+            id: "h1".to_owned(),
+            version: 2,
+            label: "Hotel One".to_owned(),
+        }];
+        assert_eq!(find_source_record(&records, "h1").map(|r| r.version), Some(2));
+        assert!(find_source_record(&records, "zz").is_none());
+    }
+
+    struct DeskStub {
+        options: crate::port::DeskRequestOptions,
+        parent: Option<DeskRequestParent>,
+        fail_options: bool,
+    }
+
+    impl SupportPort for DeskStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Ok(TicketPage { items: Vec::new() }) })
+        }
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Ok(IncidentPage { items: Vec::new() }) })
+        }
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn desk_request_options<'a>(
+            &'a self,
+        ) -> Fut<'a, crate::port::DeskRequestOptions> {
+            let fail = self.fail_options;
+            let options = self.options.clone();
+            Box::pin(async move {
+                if fail {
+                    Err(SupportError::Denied("no records.read".to_owned()))
+                } else {
+                    Ok(options)
+                }
+            })
+        }
+        fn get_desk_request_parent<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> Fut<'a, Option<DeskRequestParent>> {
+            let parent = self.parent.clone();
+            Box::pin(async move { Ok(parent) })
+        }
+        fn create_desk_request_with_key<'a>(
+            &'a self,
+            _input: &'a CreateDeskRequest,
+            key: &'a str,
+        ) -> Fut<'a, crate::port::DeskRequestResult> {
+            let held = key.to_owned();
+            Box::pin(async move {
+                if held.is_empty() {
+                    return Err(SupportError::Invalid("key required".to_owned()));
+                }
+                Ok(crate::port::DeskRequestResult {
+                    id: "request-1".to_owned(),
+                    state: "draft".to_owned(),
+                    version: 1,
+                })
+            })
+        }
+    }
+
+    fn desk_stub() -> DeskStub {
+        DeskStub {
+            options: crate::port::DeskRequestOptions {
+                nodes: vec![
+                    crate::port::DeskRequestNode {
+                        id: "bkk".to_owned(),
+                        kind: "branch".to_owned(),
+                        display_name: "Bangkok".to_owned(),
+                        branch_id: None,
+                    },
+                    crate::port::DeskRequestNode {
+                        id: "ops".to_owned(),
+                        kind: "department".to_owned(),
+                        display_name: "Operations".to_owned(),
+                        branch_id: Some("bkk".to_owned()),
+                    },
+                ],
+                branch_id: Some("bkk".to_owned()),
+                department_id: None,
+                currency: "THB".to_owned(),
+            },
+            parent: None,
+            fail_options: false,
+        }
+    }
+
+    fn desk_settle(dom: &mut dioxus::prelude::VirtualDom) -> String {
+        let mut text = review_text(&dom.rebuild_to_vec());
+        for _ in 0..24 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            text.push_str(&review_text(&mutations));
+            if done {
+                break;
+            }
+        }
+        text
+    }
+
+    #[derive(Clone)]
+    struct DeskProps {
+        port: Arc<dyn SupportPort>,
+        kind: String,
+        from: String,
+    }
+
+    #[component]
+    fn desk_new_root(props: DeskProps) -> Element {
+        DeskNew(props.port, "acme".to_owned(), props.kind, props.from)
+    }
+
+    #[test]
+    fn desk_new_renders_form_for_valid_kind_and_denied_options() {
+        use dioxus::prelude::VirtualDom;
+        let port: Arc<dyn SupportPort> = Arc::new(desk_stub());
+        let mut dom = VirtualDom::new_with_props(
+            desk_new_root,
+            DeskProps {
+                port,
+                kind: "purchase".to_owned(),
+                from: String::new(),
+            },
+        );
+        let text = desk_settle(&mut dom);
+        assert!(text.contains("Purchase request"), "{text}");
+        assert!(text.contains("Save request draft"), "{text}");
+        assert!(text.contains("Requested items"), "{text}");
+        let mut denied = desk_stub();
+        denied.fail_options = true;
+        let port: Arc<dyn SupportPort> = Arc::new(denied);
+        let mut dom = VirtualDom::new_with_props(
+            desk_new_root,
+            DeskProps {
+                port,
+                kind: "purchase".to_owned(),
+                from: String::new(),
+            },
+        );
+        let text = desk_settle(&mut dom);
+        assert!(text.contains("no records.read"), "{text}");
+        assert!(!text.contains("Save request draft"), "{text}");
+    }
+
+    #[test]
+    fn desk_new_unknown_kind_and_bad_parent_are_not_found() {
+        use dioxus::prelude::VirtualDom;
+        let port: Arc<dyn SupportPort> = Arc::new(desk_stub());
+        let mut dom = VirtualDom::new_with_props(
+            desk_new_root,
+            DeskProps {
+                port,
+                kind: "ticket".to_owned(),
+                from: String::new(),
+            },
+        );
+        let text = desk_settle(&mut dom);
+        assert!(text.contains("That record was not found."), "{text}");
+        let mut wrong_parent = desk_stub();
+        wrong_parent.parent = Some(DeskRequestParent {
+            id: "request-1".to_owned(),
+            kind: "purchase".to_owned(),
+            branch_id: None,
+            department_id: None,
+        });
+        let port: Arc<dyn SupportPort> = Arc::new(wrong_parent);
+        let mut dom = VirtualDom::new_with_props(
+            desk_new_root,
+            DeskProps {
+                port,
+                kind: "purchase".to_owned(),
+                from: "request-1".to_owned(),
+            },
+        );
+        let text = desk_settle(&mut dom);
+        assert!(text.contains("That record was not found."), "{text}");
+    }
+
+    #[derive(Clone)]
+    struct SourceLinkProps {
+        base: String,
+        kind: String,
+        id: String,
+        version: i64,
+    }
+
+    #[component]
+    fn source_link_root(props: SourceLinkProps) -> Element {
+        source_support_link(props.base, props.kind, props.id, props.version)
+    }
+
+    #[derive(Clone)]
+    struct SourceChooserProps {
+        base: String,
+        records: Vec<SourceRecordChoice>,
+        selected_id: String,
+    }
+
+    #[component]
+    fn source_chooser_root(props: SourceChooserProps) -> Element {
+        source_support_chooser(props.base, props.records, props.selected_id)
+    }
+
+    #[test]
+    fn source_link_and_chooser_render_only_valid_records() {
+        use dioxus::prelude::VirtualDom;
+        let mut dom = VirtualDom::new_with_props(
+            source_link_root,
+            SourceLinkProps {
+                base: "/holdings/acme".to_owned(),
+                kind: "pos_sale".to_owned(),
+                id: "sale-1".to_owned(),
+                version: 2,
+            },
+        );
+        let text = desk_settle(&mut dom);
+        assert!(text.contains("Report an issue with this record"), "{text}");
+        assert!(text.contains("sourceKind=pos_sale"), "{text}");
+        let mut dom = VirtualDom::new_with_props(
+            source_link_root,
+            SourceLinkProps {
+                base: "/holdings/acme".to_owned(),
+                kind: "bogus".to_owned(),
+                id: "sale-1".to_owned(),
+                version: 2,
+            },
+        );
+        let text = desk_settle(&mut dom);
+        assert!(!text.contains("Report an issue with this record"), "{text}");
+        let mut dom = VirtualDom::new_with_props(
+            source_chooser_root,
+            SourceChooserProps {
+                base: "/holdings/acme".to_owned(),
+                records: Vec::new(),
+                selected_id: String::new(),
+            },
+        );
+        let text = desk_settle(&mut dom);
+        assert!(!text.contains("Report a hotel issue"), "{text}");
+        let mut dom = VirtualDom::new_with_props(
+            source_chooser_root,
+            SourceChooserProps {
+                base: "/holdings/acme".to_owned(),
+                records: vec![SourceRecordChoice {
+                    id: "h1".to_owned(),
+                    version: 1,
+                    label: "Hotel One".to_owned(),
+                }],
+                selected_id: "h1".to_owned(),
+            },
+        );
+        let text = desk_settle(&mut dom);
+        assert!(text.contains("Report a hotel issue"), "{text}");
+        assert!(text.contains("Report an issue with this record"), "{text}");
     }
 }

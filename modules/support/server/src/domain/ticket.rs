@@ -433,7 +433,7 @@ pub fn plan_create(
                 None,
                 None,
                 TicketStatus::Triage,
-                "report",
+                "create",
                 None,
             ),
             TicketCreate::Order {
@@ -460,7 +460,7 @@ pub fn plan_create(
                 None,
                 None,
                 TicketStatus::Triage,
-                "report",
+                "create",
                 Some(
                     serde_json::to_string(&SourceRecord {
                         kind: &source.kind,
@@ -903,7 +903,7 @@ mod tests {
             panic!()
         };
         assert_eq!(plan.status, TicketStatus::Triage);
-        assert_eq!(plan.event_action, "report");
+        assert_eq!(plan.event_action, "create");
         assert_eq!(plan.created_by, "agent");
     }
 
