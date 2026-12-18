@@ -3410,6 +3410,10 @@ fn local_web_bundle_router(root: std::path::PathBuf) -> Result<Router, &'static 
                 axum::routing::get(local_web_bundle_index),
             )
             .route(
+                &format!("/{prefix}/"),
+                axum::routing::get(local_web_bundle_index),
+            )
+            .route(
                 &format!("/{prefix}/{{*path}}"),
                 axum::routing::get(local_web_bundle_file),
             )
