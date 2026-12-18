@@ -61,6 +61,25 @@ pub struct Reservation {
     pub expires_at: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueAllocation {
+    pub lot_id: String,
+    pub quantity_milli: i64,
+    pub balance_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub reservation_id: String,
+    pub consumption_id: String,
+    pub journal_id: String,
+    pub quantity_milli: i64,
+    pub cost_minor: i64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct JobDetail {
     pub job: Job,
@@ -1017,6 +1036,25 @@ pub trait ServicePort: Send + Sync {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn issue_part<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reservation_id: &'a str,
+        _quantity_milli: i64,
+        _entry_date: Option<&'a str>,
+        _allocations: &'a [IssueAllocation],
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, IssueReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Issuing a spare part is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
     fn dispatch_roster<'a>(&'a self) -> Fut<'a, DispatchRoster>;
 
     #[allow(clippy::too_many_arguments)]
@@ -1704,6 +1742,28 @@ impl<T: Transport> HttpServicePort<T> {
             reservation_of(&row)
                 .ok_or_else(|| ServiceError::Unavailable("malformed reservation".into()))?,
         ))
+    }
+
+    fn issue_now(
+        &self,
+        id: &str,
+        key: &str,
+        want: &IssueWant,
+    ) -> Result<Option<IssueReceipt>, ServiceError> {
+        self.check_record(id, "job id is required")?;
+        let suffix = format!("/{}/issues/{}", escape(id), escape(key));
+        let Some(reply) = self.get_opt(&suffix, &["NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| ServiceError::Unavailable(error.to_string()))?;
+        issue_readback_of(
+            &root,
+            key,
+            want,
+            self.context.as_ref().map(|context| context.company()),
+        )
+        .map(Some)
     }
 
     fn exception_detail_now(&self, id: &str) -> Result<Option<ExceptionDetail>, ServiceError> {
@@ -5253,6 +5313,179 @@ fn reserve_body(
     .to_string())
 }
 
+fn issue_body(
+    id: &str,
+    expected_version: i64,
+    reservation_id: &str,
+    quantity_milli: i64,
+    entry_date: Option<&str>,
+    allocations: &[IssueAllocation],
+    reason: &str,
+) -> Result<String, ServiceError> {
+    if id.is_empty() {
+        return Err(ServiceError::Invalid("job id is required".into()));
+    }
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the job before continuing.".into(),
+        ));
+    }
+    let reservation_id = reservation_id.trim();
+    if reservation_id.is_empty() {
+        return Err(ServiceError::Invalid("Choose a reserved spare part.".into()));
+    }
+    if !(1..=9_007_199_254_740_991).contains(&quantity_milli) {
+        return Err(ServiceError::Invalid(
+            "Enter a quantity greater than zero.".into(),
+        ));
+    }
+    let entry_date = match entry_date {
+        Some(value) => {
+            let value = value.trim();
+            if !count_date_ok(value) {
+                return Err(ServiceError::Invalid(
+                    "Choose the date this spare part was used.".into(),
+                ));
+            }
+            Some(value)
+        }
+        None => None,
+    };
+    if allocations.len() > 200 {
+        return Err(ServiceError::Invalid(
+            "Allocate fewer lots or serials.".into(),
+        ));
+    }
+    let mut lots = Vec::with_capacity(allocations.len());
+    for allocation in allocations {
+        let lot_id = allocation.lot_id.trim();
+        if lot_id.is_empty()
+            || !(1..=9_007_199_254_740_991).contains(&allocation.quantity_milli)
+            || !(1..=9_007_199_254_740_991).contains(&allocation.balance_version)
+            || lots.iter().any(|held: &String| held == lot_id)
+        {
+            return Err(ServiceError::Invalid(
+                "Allocate each lot or serial once with a positive quantity.".into(),
+            ));
+        }
+        lots.push(lot_id.to_owned());
+    }
+    let Some(reason) = reason_ok(reason) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    let allocations: Vec<Value> = allocations
+        .iter()
+        .map(|allocation| {
+            serde_json::json!({
+                "lotId": allocation.lot_id.trim(),
+                "quantityMilli": allocation.quantity_milli,
+                "balanceVersion": allocation.balance_version,
+            })
+        })
+        .collect();
+    let mut body = serde_json::json!({
+        "id": id,
+        "action": "issue-part",
+        "expectedVersion": expected_version,
+        "reservationId": reservation_id,
+        "quantityMilli": quantity_milli,
+        "allocations": allocations,
+        "reason": reason,
+    });
+    if let Some(entry_date) = entry_date {
+        body["entryDate"] = Value::String(entry_date.to_owned());
+    }
+    Ok(body.to_string())
+}
+
+fn issue_receipt_err() -> ServiceError {
+    ServiceError::Unavailable(
+        "Saved, but the spare-part issue receipt could not be verified. Refresh the job."
+            .into(),
+    )
+}
+
+struct IssueWant {
+    id: String,
+    expected_version: i64,
+    reservation_id: String,
+    quantity_milli: i64,
+    reason: String,
+}
+
+fn issue_readback_of(
+    root: &Value,
+    key: &str,
+    want: &IssueWant,
+    company: Option<&str>,
+) -> Result<IssueReceipt, ServiceError> {
+    let err = issue_receipt_err;
+    if !agreement_readback_context_ok(root, company) {
+        return Err(err());
+    }
+    let receipt_row = root
+        .get("receipt")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let order_row = root
+        .get("order")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let event = root
+        .get("event")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let reservation_row = root
+        .get("reservation")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let stock = root
+        .get("stock")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let receipt = agreement_receipt_block(receipt_row).ok_or_else(err)?;
+    let order = agreement_receipt_block(order_row).ok_or_else(err)?;
+    let reservation = reservation_of(reservation_row).ok_or_else(err)?;
+    let expected_version = want.expected_version + 1;
+    let consumption_id = format!("operational-part-{key}");
+    let journal_id = req_text(event, "journalId").filter(|value| !value.is_empty());
+    let cost_minor = req_int(event, "costMinor");
+    if receipt != (want.id.clone(), "in_visit".to_owned(), expected_version)
+        || order.0 != want.id
+        || order.2 < expected_version
+        || req_int(event, "version") != Some(expected_version)
+        || req_text(event, "status").as_deref() != Some("in_visit")
+        || req_text(event, "reason").as_deref() != Some(want.reason.as_str())
+        || req_text(event, "actorId").is_none_or(|value| value.is_empty())
+        || req_text(event, "reservationId").as_deref() != Some(want.reservation_id.as_str())
+        || req_text(event, "consumptionId").as_deref() != Some(consumption_id.as_str())
+        || journal_id.is_none()
+        || req_int(event, "quantityMilli") != Some(want.quantity_milli)
+        || !cost_minor.is_some_and(|value| value >= 1)
+        || reservation.id != want.reservation_id
+        || reservation.order_id != want.id
+        || reservation.consumed_milli < want.quantity_milli
+        || req_text(stock, "warehouseId").as_deref() != Some(reservation.warehouse_id.as_str())
+        || req_text(stock, "productId").as_deref() != Some(reservation.product_id.as_str())
+        || !req_int(stock, "quantityMilli").is_some_and(|value| value >= 0)
+        || !req_int(stock, "version").is_some_and(|value| value >= 1)
+    {
+        return Err(err());
+    }
+    Ok(IssueReceipt {
+        id: receipt.0,
+        status: receipt.1,
+        version: receipt.2,
+        reservation_id: reservation.id,
+        consumption_id,
+        journal_id: journal_id.unwrap_or_default(),
+        quantity_milli: want.quantity_milli,
+        cost_minor: cost_minor.unwrap_or_default(),
+    })
+}
+
 fn reservation_of(row: &Value) -> Option<Reservation> {
     let object = row.as_object()?;
     if object.len() != 8 {
@@ -5960,6 +6193,61 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                     Ok(reservation)
                 }
                 _ => Err(saved_err()),
+            }
+        })
+    }
+
+    fn issue_part<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reservation_id: &'a str,
+        quantity_milli: i64,
+        entry_date: Option<&'a str>,
+        allocations: &'a [IssueAllocation],
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, IssueReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "job id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = issue_body(
+                id,
+                expected_version,
+                reservation_id,
+                quantity_milli,
+                entry_date,
+                allocations,
+                reason,
+            )?;
+            let trimmed_key = key.trim();
+            let reply = self.post("", &body, trimmed_key)?;
+            let data = data_of(&reply.body)?;
+            if data.as_object().map(|object| object.len()) != Some(3)
+                || req_text(&data, "id").as_deref() != Some(id)
+                || req_text(&data, "status").as_deref() != Some("in_visit")
+                || req_int(&data, "version") != Some(expected_version + 1)
+            {
+                return Err(issue_receipt_err());
+            }
+            let want = IssueWant {
+                id: id.to_owned(),
+                expected_version,
+                reservation_id: reservation_id.trim().to_owned(),
+                quantity_milli,
+                reason: reason.trim().to_owned(),
+            };
+            let saved_err = || {
+                ServiceError::Unavailable(
+                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                        .into(),
+                )
+            };
+            match self.issue_now(id, trimmed_key, &want)? {
+                Some(receipt) => Ok(receipt),
+                None => Err(saved_err()),
             }
         })
     }
@@ -8627,6 +8915,264 @@ mod tests {
         assert!(matches!(err, ServiceError::Unavailable(_)));
     }
 
+    fn issue_readback_text(consumption_id: &str, consumed_milli: i64) -> String {
+        format!(
+            r#"{{"context":{{"companyId":"company1"}},"order":{{"id":"job1","status":"in_visit","version":5}},"receipt":{{"id":"job1","status":"in_visit","version":5}},"event":{{"version":5,"actorId":"tech1","reason":"Fitted valve","status":"in_visit","reservationId":"res1","consumptionId":"{consumption_id}","journalId":"journal-1","quantityMilli":1000,"costMinor":500}},"reservation":{{"id":"res1","orderId":"job1","warehouseId":"wh1","productId":"p1","quantityMilli":2500,"consumedMilli":{consumed_milli},"releasedMilli":0,"expiresAt":1800000000000}},"stock":{{"warehouseId":"wh1","productId":"p1","quantityMilli":9000,"version":3}}}}"#
+        )
+    }
+
+    fn issue_lot(lot_id: &str, quantity_milli: i64, balance_version: i64) -> IssueAllocation {
+        IssueAllocation {
+            lot_id: lot_id.to_owned(),
+            quantity_milli,
+            balance_version,
+        }
+    }
+
+    #[test]
+    fn issue_body_field_shapes() {
+        let allocations = vec![issue_lot(" lot1 ", 600, 2), issue_lot("lot2", 400, 1)];
+        let body = issue_body(
+            "job1",
+            4,
+            " res1 ",
+            1000,
+            Some("2026-01-15"),
+            &allocations,
+            "  Fitted valve  ",
+        )
+        .expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["id"], "job1");
+        assert_eq!(value["action"], "issue-part");
+        assert_eq!(value["expectedVersion"], 4);
+        assert_eq!(value["reservationId"], "res1");
+        assert_eq!(value["quantityMilli"], 1000);
+        assert_eq!(value["entryDate"], "2026-01-15");
+        assert_eq!(value["allocations"][0]["lotId"], "lot1");
+        assert_eq!(value["allocations"][0]["quantityMilli"], 600);
+        assert_eq!(value["allocations"][0]["balanceVersion"], 2);
+        assert_eq!(value["allocations"][1]["lotId"], "lot2");
+        assert_eq!(value["reason"], "Fitted valve");
+        assert_eq!(value.as_object().map(|object| object.len()), Some(8));
+        let plain =
+            issue_body("job1", 4, "res1", 1000, None, &[], "Fitted valve").expect("body");
+        let value: Value = serde_json::from_str(&plain).expect("json");
+        assert_eq!(value["allocations"], serde_json::json!([]));
+        assert!(value.get("entryDate").is_none());
+        assert_eq!(value.as_object().map(|object| object.len()), Some(7));
+    }
+
+    #[test]
+    fn issue_body_rejects_local_gaps() {
+        let good = vec![issue_lot("lot1", 1000, 1)];
+        for body in [
+            issue_body("", 4, "res1", 1000, None, &good, "Fitted valve"),
+            issue_body("job1", 0, "res1", 1000, None, &good, "Fitted valve"),
+            issue_body("job1", 4, "  ", 1000, None, &good, "Fitted valve"),
+            issue_body("job1", 4, "res1", 0, None, &good, "Fitted valve"),
+            issue_body("job1", 4, "res1", 1000, Some("2026-02-30"), &good, "Fitted valve"),
+            issue_body("job1", 4, "res1", 1000, Some(""), &good, "Fitted valve"),
+            issue_body("job1", 4, "res1", 1000, None, &good, "no"),
+            issue_body(
+                "job1",
+                4,
+                "res1",
+                1000,
+                None,
+                &[issue_lot("lot1", 500, 1), issue_lot(" lot1 ", 500, 1)],
+                "Fitted valve",
+            ),
+            issue_body(
+                "job1",
+                4,
+                "res1",
+                1000,
+                None,
+                &[issue_lot("lot1", 0, 1)],
+                "Fitted valve",
+            ),
+            issue_body(
+                "job1",
+                4,
+                "res1",
+                1000,
+                None,
+                &[issue_lot("lot1", 1000, 0)],
+                "Fitted valve",
+            ),
+        ] {
+            assert!(matches!(body, Err(ServiceError::Invalid(_))));
+        }
+        let many: Vec<IssueAllocation> = (0..201)
+            .map(|index| issue_lot(&format!("lot{index}"), 1, 1))
+            .collect();
+        assert!(matches!(
+            issue_body("job1", 4, "res1", 1000, None, &many, "Fitted valve"),
+            Err(ServiceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn issue_part_posts_verifies_receipt_and_reads_back() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#,
+            ),
+            (200, &issue_readback_text("operational-part-k1", 1000)),
+        ]);
+        let allocations = vec![issue_lot("lot1", 1000, 2)];
+        let receipt = run(seq_port(stub.clone()).issue_part(
+            "job1",
+            4,
+            "res1",
+            1000,
+            Some("2026-01-15"),
+            &allocations,
+            "Fitted valve",
+            "k1",
+        ))
+        .expect("receipt");
+        assert_eq!(receipt.id, "job1");
+        assert_eq!(receipt.status, "in_visit");
+        assert_eq!(receipt.version, 5);
+        assert_eq!(receipt.reservation_id, "res1");
+        assert_eq!(receipt.consumption_id, "operational-part-k1");
+        assert_eq!(receipt.journal_id, "journal-1");
+        assert_eq!(receipt.quantity_milli, 1000);
+        assert_eq!(receipt.cost_minor, 500);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+        );
+        assert!(
+            calls[0]
+                .2
+                .iter()
+                .any(|(name, value)| name == "idempotency-key" && value == "k1")
+        );
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "issue-part");
+        assert_eq!(sent["reservationId"], "res1");
+        assert_eq!(sent["entryDate"], "2026-01-15");
+        assert_eq!(calls[1].0, "GET");
+        assert_eq!(
+            calls[1].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/job1/issues/k1"
+        );
+    }
+
+    #[test]
+    fn issue_part_rejects_receipt_mismatch_without_readback() {
+        let stub = StubSeq::new(&[(
+            200,
+            r#"{"data":{"id":"job1","status":"in_visit","version":9},"context":{}}"#,
+        )]);
+        let err = run(seq_port(stub.clone()).issue_part(
+            "job1",
+            4,
+            "res1",
+            1000,
+            None,
+            &[],
+            "Fitted valve",
+            "k1",
+        ))
+        .expect_err("receipt mismatch");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(stub.calls().len(), 1);
+    }
+
+    #[test]
+    fn issue_part_rejects_readback_mismatch() {
+        for (consumption, consumed) in [("operational-part-other", 1000), ("operational-part-k1", 0)] {
+            let stub = StubSeq::new(&[
+                (
+                    200,
+                    r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#,
+                ),
+                (200, &issue_readback_text(consumption, consumed)),
+            ]);
+            let err = run(seq_port(stub).issue_part(
+                "job1",
+                4,
+                "res1",
+                1000,
+                None,
+                &[],
+                "Fitted valve",
+                "k1",
+            ))
+            .expect_err("readback mismatch");
+            assert!(matches!(err, ServiceError::Unavailable(_)));
+        }
+    }
+
+    #[test]
+    fn issue_part_forbidden_and_local_validation_stop_network() {
+        let stub = StubSeq::new(&[(
+            403,
+            r#"{"error":{"code":"FIELD_SERVICE_OWNER_REQUIRED","message":"The technician or an eligible reviewer must perform this action."}}"#,
+        )]);
+        let err = run(seq_port(stub.clone()).issue_part(
+            "job1",
+            4,
+            "res1",
+            1000,
+            None,
+            &[],
+            "Fitted valve",
+            "k1",
+        ))
+        .expect_err("forbidden");
+        assert_eq!(err, ServiceError::Forbidden);
+        assert_eq!(stub.calls().len(), 1);
+        let quiet = StubSeq::new(&[]);
+        let err = run(seq_port(quiet.clone()).issue_part(
+            "job1",
+            4,
+            "res1",
+            0,
+            None,
+            &[],
+            "Fitted valve",
+            "k1",
+        ))
+        .expect_err("local validation");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert_eq!(quiet.calls().len(), 0);
+    }
+
+    #[test]
+    fn issue_part_replay_same_key_same_receipt() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#,
+            ),
+            (200, &issue_readback_text("operational-part-k1", 1000)),
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#,
+            ),
+            (200, &issue_readback_text("operational-part-k1", 1000)),
+        ]);
+        let port = seq_port(stub.clone());
+        let first = run(port.issue_part("job1", 4, "res1", 1000, None, &[], "Fitted valve", "k1"))
+            .expect("first");
+        let second =
+            run(port.issue_part("job1", 4, "res1", 1000, None, &[], "Fitted valve", "k1"))
+                .expect("second");
+        assert_eq!(first, second);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[0].3, calls[2].3);
+    }
+
     #[test]
     fn job_detail_parses_can_use_parts_fail_closed() {
         let allowed = Stub::new(200, &reserve_detail_text(2, true));
@@ -9042,7 +9588,10 @@ mod tests {
             .expect_err("conflict must map");
         assert_eq!(
             err,
-            ServiceError::Conflict("Refresh the collaboration record.".to_owned(), None)
+            ServiceError::Conflict(
+                "Refresh the collaboration record.".to_owned(),
+                Some("COLLABORATION_SOURCE_CHANGED".to_owned())
+            )
         );
     }
 
@@ -9483,7 +10032,10 @@ mod tests {
                 .expect_err("conflict");
         assert_eq!(
             err,
-            ServiceError::Conflict("Configure the posting mapping first.".to_owned(), None)
+            ServiceError::Conflict(
+                "Configure the posting mapping first.".to_owned(),
+                Some("SERVICE_INITIAL_PHYSICAL_STOCK_SETUP_REQUIRED".to_owned())
+            )
         );
     }
 
