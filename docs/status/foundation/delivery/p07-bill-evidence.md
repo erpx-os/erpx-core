@@ -1,7 +1,7 @@
 # P07-BILL evidence · Auditable AI charge simulation and creator/admin licensing boundary
 
 **Scope of this lane:** independent verification only. Sources read were
-[GOAL.md](../../../GOAL.md), [AGENTS.md](../../../AGENTS.md),
+[GOAL.md](../../../../GOAL.md), [AGENTS.md](../../../../AGENTS.md),
 [p07-bill.md](p07-bill.md), the contract in
 [extensions.md](../contracts/extensions.md), `CONTEXT.md`, billing and agent code
 under `modules/agent/server` and `modules/billing/server`, and the cited
@@ -135,7 +135,7 @@ the in-memory rating boundary on read rows, not end-to-end persistence.
 
 ## 2. Creator/admin licensing boundary
 
-The product direction is in [GOAL.md](../../../GOAL.md):33 — "License
+The product direction is in [GOAL.md](../../../../GOAL.md):33 — "License
 automation creators and administrators. The organization owns automations" —
 and cross-company automation is Enterprise even on a shared database. Verifying
 that boundary in the rating code gives a split result.

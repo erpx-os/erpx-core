@@ -114,7 +114,7 @@ The inward `erpx-platform-composition` → `erpx-catalog` edge stands as designe
 
 ## Caller test results (cited, not rerun)
 
-No broad suite was rerun in this lane, per the focused-checks policy in [GOAL.md](../../GOAL.md). The citations in [p03-quality.md](p03-quality.md) section (d) from [verification.md](verification.md) stand as recorded (Batch C reproduce set, `catalog_verify_http` 11/11, composition/root checks, Batch D shadow matrix). A clean-tree rerun is outstanding; see G3. No `cargo test` was invoked here, so no fresh pass count is claimed.
+No broad suite was rerun in this lane, per the focused-checks policy in [GOAL.md](../../../../GOAL.md). The citations in [p03-quality.md](p03-quality.md) section (d) from [verification.md](verification.md) stand as recorded (Batch C reproduce set, `catalog_verify_http` 11/11, composition/root checks, Batch D shadow matrix). A clean-tree rerun is outstanding; see G3. No `cargo test` was invoked here, so no fresh pass count is claimed.
 
 ## GitHub permission and sync claims (correction)
 
@@ -132,9 +132,9 @@ No GitHub write of any kind was made in this lane. The queue in this repository 
 
 - G1 — Inventory/maintenance points (blocks Code quality). `python3 scripts/docs/foundation-crates.py --check` exits 1: `crates.csv` (47 rows, regen `806486f27b`) vs 72 metadata members; 25 crates absent, 18 rows changed (3 dependency adds dirty-only, the rest at clean HEAD). Unblock: lead regenerates `crates.csv` on a settled tree and reruns `--check` to exit 0. Not done here (single-file scope).
 - G2 — No-added-comments, repo-wide reading. Five-crate gate passes; `f037456033` files net 0. Still open: 1 added line in the last 10 commits (`a78379e53e`, `modules/commercial/server/src/adapters/platform_overview.rs`), and 245 net adds since `f037456033^` (83 attributable to the `d44d6e25ec` rename of `private_development_api.rs`). Unblock: lead ruling on scope (five-crate vs repo-wide) and, if repo-wide, a removal assignment. Not done here.
-- G3 — Caller suites. Verification.md results are cited, not rerun; no fresh `cargo test` evidence in this lane. Unblock: clean-tree focused rerun by the lead, with broad suites deferred to the final P08 CI gate per [GOAL.md](../../GOAL.md).
+- G3 — Caller suites. Verification.md results are cited, not rerun; no fresh `cargo test` evidence in this lane. Unblock: clean-tree focused rerun by the lead, with broad suites deferred to the final P08 CI gate per [GOAL.md](../../../../GOAL.md).
 - G4 — Live adapter proof. Real-service adapter swapping, the remaining platform matrix, and release bundle size stay unchecked in [p03.md](p03.md) (P03-QUALITY item 2); [PR #60](https://github.com/erpx-os/erpx-core/pull/60) is open at HEAD with no reported checks, so final-CI certification remains owed at the P08 gate. Unblock: live swap exercise and matrix/bundle evidence under their owning tasks.
-- G5 — GitHub sync ritual (lead-owned remainder only). Permission and project existence now pass and `sync.py plan` shows 0 pending; outstanding are the lead-only steps per [AGENTS.md](../../AGENTS.md): execute a sync batch when a delta exists, verify remote state independently afterward, and maintainer configuration of the fifteen UI-only views in `docs/community/views.md` (not inspected in this lane). No external blocker remains on this clause.
+- G5 — GitHub sync ritual (lead-owned remainder only). Permission and project existence now pass and `sync.py plan` shows 0 pending; outstanding are the lead-only steps per [AGENTS.md](../../../../AGENTS.md): execute a sync batch when a delta exists, verify remote state independently afterward, and maintainer configuration of the fifteen UI-only views in `docs/community/views.md` (not inspected in this lane). No external blocker remains on this clause.
 
 ## Method limits
 
