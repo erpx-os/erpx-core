@@ -367,6 +367,149 @@ pub struct BrandLockChange {
     pub version: i64,
 }
 
+pub const BILLING_LIMIT: usize = 500;
+pub const BILLING_AUDIT_LIMIT: usize = 100;
+pub const BILLING_REASON_LIMIT: usize = 1000;
+pub const BILLING_VERSION_LIMIT: i64 = 9_007_199_254_740_991;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingAccount {
+    pub holding_id: String,
+    pub version: i64,
+    pub customer_id: Option<String>,
+    pub payment_mode: String,
+    pub consent_at: Option<i64>,
+    pub setup_state: Option<String>,
+    pub card_present: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingEnrollment {
+    pub id: String,
+    pub plan_id: String,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub pending_plan: Option<String>,
+    pub pending_end: bool,
+    pub effective_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingPlan {
+    pub id: String,
+    pub revision: i64,
+    pub name: String,
+    pub support_satang: i64,
+    pub effective_month: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingPeriod {
+    pub id: String,
+    pub month: String,
+    pub start_at: i64,
+    pub end_at: i64,
+    pub plan_id: String,
+    pub plan_revision: i64,
+    pub support_satang: i64,
+    pub costs_complete: bool,
+    pub closed_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingCost {
+    pub id: String,
+    pub period_id: String,
+    pub category: String,
+    pub amount_satang: i64,
+    pub service_start: i64,
+    pub service_end: i64,
+    pub note: String,
+    pub simulated: bool,
+    pub evidence_id: Option<String>,
+    pub invoice_id: Option<String>,
+    pub original_invoice_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingInvoice {
+    pub id: String,
+    pub period_id: String,
+    pub kind: String,
+    pub status: String,
+    pub total_satang: i64,
+    pub line_count: i64,
+    pub stripe_id: Option<String>,
+    pub has_hosted_url: bool,
+    pub has_pdf_url: bool,
+    pub due_at: Option<i64>,
+    pub payment_state: Option<String>,
+    pub created_at: i64,
+    pub original_invoice_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingAudit {
+    pub id: String,
+    pub actor: String,
+    pub action: String,
+    pub reason: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingJob {
+    pub id: String,
+    pub state: String,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingLegacy {
+    pub status: String,
+    pub subscription_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingWorkspace {
+    pub now: i64,
+    pub account: Option<BillingAccount>,
+    pub enrollment: Option<BillingEnrollment>,
+    pub plans: Vec<BillingPlan>,
+    pub periods: Vec<BillingPeriod>,
+    pub costs: Vec<BillingCost>,
+    pub invoices: Vec<BillingInvoice>,
+    pub audit: Vec<BillingAudit>,
+    pub jobs: Vec<BillingJob>,
+    pub legacy: Option<BillingLegacy>,
+    pub can_manage: bool,
+}
+
+impl BillingWorkspace {
+    pub fn account_version(&self) -> Option<i64> {
+        self.account.as_ref().map(|row| row.version)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingCostDraft {
+    pub period_id: String,
+    pub cost_id: Option<String>,
+    pub category: String,
+    pub amount_satang: i64,
+    pub service_start: i64,
+    pub service_end: i64,
+    pub note: String,
+    pub simulated: bool,
+    pub evidence_id: Option<String>,
+    pub original_invoice_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingChange {
+    pub ok: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolAction {
     ReplaceMembers,
@@ -572,6 +715,10 @@ impl RecordKind {
         matches!(self, Self::BrandDraft | Self::BrandVersion)
     }
 
+    pub fn billing_kind(self) -> bool {
+        matches!(self, Self::BillingCost | Self::BillingStatement)
+    }
+
     pub fn parse(value: &str) -> Option<Self> {
         KINDS.iter().copied().find(|kind| kind.as_str() == value)
     }
@@ -614,6 +761,8 @@ pub enum RecordDetail {
     IamAssignment(IamAssignment),
     BrandDraft(BrandDraft),
     BrandVersion(BrandVersion),
+    BillingCost(BillingCost),
+    BillingStatement(BillingInvoice),
 }
 
 impl RecordDetail {
@@ -627,6 +776,8 @@ impl RecordDetail {
             Self::IamAssignment(row) => &row.id,
             Self::BrandDraft(row) => &row.id,
             Self::BrandVersion(row) => &row.id,
+            Self::BillingCost(row) => &row.id,
+            Self::BillingStatement(row) => &row.id,
         }
     }
 }
@@ -979,6 +1130,81 @@ pub trait AdminPort: Send + Sync {
             ))
         })
     }
+
+    fn get_billing_workspace<'a>(&'a self) -> Fut<'a, BillingWorkspace> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "billing workspace read is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn get_billing_cost<'a>(&'a self, id: &'a str) -> Fut<'a, Option<BillingCost>> {
+        Box::pin(async move {
+            match self.get_record(RecordKind::BillingCost, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::BillingCost(row)) => Ok(Some(row)),
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in Billing response".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_billing_statement<'a>(&'a self, id: &'a str) -> Fut<'a, Option<BillingInvoice>> {
+        Box::pin(async move {
+            match self.get_record(RecordKind::BillingStatement, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::BillingStatement(row)) => Ok(Some(row)),
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in Billing response".into(),
+                )),
+            }
+        })
+    }
+
+    fn record_billing_cost<'a>(
+        &'a self,
+        _draft: &'a BillingCostDraft,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, BillingChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "billing cost record is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn delete_billing_cost<'a>(
+        &'a self,
+        _cost_id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, BillingChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "billing cost delete is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn complete_billing_costs<'a>(
+        &'a self,
+        _period_id: &'a str,
+        _complete: bool,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, BillingChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "billing cost review complete is not available in this workspace.".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -1083,6 +1309,15 @@ impl<T: Transport> HttpAdminPort<T> {
         )
     }
 
+    fn billing_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/billing{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
     fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
         self.send_url(&self.url(suffix))
     }
@@ -1175,6 +1410,26 @@ impl<T: Transport> HttpAdminPort<T> {
         };
         let data = data_of(&reply.body)?;
         brand_workspace_of(&data)
+    }
+
+    fn billing_workspace(&self) -> Result<BillingWorkspace, AdminError> {
+        if self.slug.is_empty() {
+            return Err(AdminError::Invalid("holding slug is required".into()));
+        }
+        let reply = match self.send_url(&self.billing_url("")) {
+            Ok(reply) => reply,
+            Err(error) => return Err(error.into_error()),
+        };
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| AdminError::Unavailable(error.to_string()))?;
+        let data = root
+            .get("data")
+            .cloned()
+            .ok_or_else(|| AdminError::Unavailable("missing data envelope".into()))?;
+        let can_manage = billing_context_manage(&root).ok_or_else(|| {
+            AdminError::Unavailable("malformed billing workspace context".into())
+        })?;
+        billing_workspace_of(&data, can_manage)
     }
 
     fn post_command(&self, body: &Value, key: &str) -> Result<Value, AdminError> {
@@ -1296,6 +1551,23 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                         .into_iter()
                         .find(|row| row.id == id)
                         .map(RecordDetail::BrandVersion),
+                    _ => unreachable!(),
+                });
+            }
+            if kind.billing_kind() {
+                self.check_record(id, "record id is required")?;
+                let workspace = self.billing_workspace()?;
+                return Ok(match kind {
+                    RecordKind::BillingCost => workspace
+                        .costs
+                        .into_iter()
+                        .find(|row| row.id == id)
+                        .map(RecordDetail::BillingCost),
+                    RecordKind::BillingStatement => workspace
+                        .invoices
+                        .into_iter()
+                        .find(|row| row.id == id)
+                        .map(RecordDetail::BillingStatement),
                     _ => unreachable!(),
                 });
             }
@@ -1921,18 +2193,146 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
             brand_lock_change_of(&data, category, locked, expected_version)
         })
     }
+
+    fn get_billing_workspace<'a>(&'a self) -> Fut<'a, BillingWorkspace> {
+        Box::pin(async move { self.billing_workspace() })
+    }
+
+    fn record_billing_cost<'a>(
+        &'a self,
+        draft: &'a BillingCostDraft,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, BillingChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            if !(0..=BILLING_VERSION_LIMIT).contains(&expected_version) {
+                return Err(AdminError::Invalid(
+                    "Review the current billing account version.".into(),
+                ));
+            }
+            let checked = billing_draft_checked(draft)?;
+            let reason = billing_reason_checked(reason)?;
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let body = serde_json::json!({
+                "version": expected_version,
+                "reason": reason,
+                "periodId": checked.period_id,
+                "costId": checked.cost_id,
+                "category": checked.category,
+                "amountSatang": checked.amount_satang,
+                "serviceStart": checked.service_start,
+                "serviceEnd": checked.service_end,
+                "note": checked.note,
+                "simulated": checked.simulated,
+                "evidenceId": checked.evidence_id,
+                "originalInvoiceId": checked.original_invoice_id,
+            });
+            let data = self.post_to(&self.billing_url("/costs/record"), &body, key, true)?;
+            billing_change_of(&data)
+        })
+    }
+
+    fn delete_billing_cost<'a>(
+        &'a self,
+        cost_id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, BillingChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            if !text(cost_id, 200) {
+                return Err(AdminError::Invalid("billing cost id is required".into()));
+            }
+            if !(0..=BILLING_VERSION_LIMIT).contains(&expected_version) {
+                return Err(AdminError::Invalid(
+                    "Review the current billing account version.".into(),
+                ));
+            }
+            let reason = billing_reason_checked(reason)?;
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let body = serde_json::json!({
+                "version": expected_version,
+                "reason": reason,
+                "costId": cost_id,
+            });
+            let data = self.post_to(&self.billing_url("/costs/delete"), &body, key, true)?;
+            billing_change_of(&data)
+        })
+    }
+
+    fn complete_billing_costs<'a>(
+        &'a self,
+        period_id: &'a str,
+        complete: bool,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, BillingChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            if !text(period_id, 200) {
+                return Err(AdminError::Invalid("billing period id is required".into()));
+            }
+            if !(0..=BILLING_VERSION_LIMIT).contains(&expected_version) {
+                return Err(AdminError::Invalid(
+                    "Review the current billing account version.".into(),
+                ));
+            }
+            let reason = billing_reason_checked(reason)?;
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let body = serde_json::json!({
+                "version": expected_version,
+                "reason": reason,
+                "periodId": period_id,
+                "complete": complete,
+            });
+            let data = self.post_to(&self.billing_url("/costs/complete"), &body, key, true)?;
+            billing_change_of(&data)
+        })
+    }
 }
 
 fn access_of_body(body: &str) -> Option<Access> {
     let root: Value = serde_json::from_str(body).ok()?;
     let context = root.get("context")?;
-    let permissions = context.get("permissions")?.as_array()?;
-    let has = |name: &str| permissions.iter().any(|item| item.as_str() == Some(name));
+    if let Some(permissions) = context.get("permissions").and_then(Value::as_array) {
+        let has = |name: &str| permissions.iter().any(|item| item.as_str() == Some(name));
+        return Some(Access {
+            read: has("records.read") || has("iam.read"),
+            manage: has("ai.manage") || has("iam.manage"),
+            role: req_text(context, "role", 200).filter(|value| !value.is_empty()),
+        });
+    }
+    let platform = context.get("platform")?.as_bool()?;
+    let role = req_text(context, "role", 200).filter(|value| !value.is_empty())?;
     Some(Access {
-        read: has("records.read") || has("iam.read"),
-        manage: has("ai.manage") || has("iam.manage"),
-        role: req_text(context, "role", 200).filter(|value| !value.is_empty()),
+        read: (platform && matches!(role.as_str(), "platform_admin" | "platform_auditor"))
+            || role == "holding_owner",
+        manage: platform && role == "platform_admin",
+        role: Some(role),
     })
+}
+
+fn billing_context_manage(root: &Value) -> Option<bool> {
+    let context = root.get("context")?;
+    let platform = context.get("platform")?.as_bool()?;
+    let role = req_text(context, "role", 200).filter(|value| !value.is_empty())?;
+    Some(platform && role == "platform_admin")
 }
 
 fn session_change_of(
@@ -2709,7 +3109,10 @@ fn brand_change_of(
             "brand change version mismatch".into(),
         ));
     }
-    let published_id = opt_text(data, "publishedId", 200).ok_or_else(malformed)?;
+    let published_id = match data.get("publishedId") {
+        None => None,
+        Some(_) => opt_text(data, "publishedId", 200).ok_or_else(malformed)?,
+    };
     let revision = match data.get("revision") {
         None => None,
         Some(_) => Some(req_version(data, "revision", 1).ok_or_else(malformed)?),
@@ -3088,5 +3491,478 @@ fn brand_workspace_of(data: &Value) -> Result<BrandWorkspace, AdminError> {
             .get("can_lock")
             .and_then(Value::as_bool)
             .ok_or_else(malformed)?,
+    })
+}
+
+fn billing_multiline_text(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= max
+        && !value.chars().any(|character| {
+            character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+        })
+}
+
+fn billing_reason_checked(reason: &str) -> Result<String, AdminError> {
+    let reason = reason.trim();
+    if !(3..=BILLING_REASON_LIMIT).contains(&reason.chars().count())
+        || reason
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+    {
+        return Err(AdminError::Invalid(
+            "Provide a Billing change reason.".into(),
+        ));
+    }
+    Ok(reason.to_owned())
+}
+
+fn billing_draft_checked(draft: &BillingCostDraft) -> Result<BillingCostDraft, AdminError> {
+    if !text(&draft.period_id, 200) {
+        return Err(AdminError::Invalid("billing period id is required".into()));
+    }
+    if draft
+        .cost_id
+        .as_deref()
+        .is_some_and(|value| !text(value, 200))
+    {
+        return Err(AdminError::Invalid("billing cost id is invalid".into()));
+    }
+    if !matches!(
+        draft.category.as_str(),
+        "hosting" | "storage" | "provider_ai" | "adjustment"
+    ) {
+        return Err(AdminError::Invalid("Choose a Billing cost category.".into()));
+    }
+    if !(-100_000_000..=100_000_000).contains(&draft.amount_satang) {
+        return Err(AdminError::Invalid("Enter a Billing amount in satang.".into()));
+    }
+    if draft.category != "adjustment" && draft.amount_satang < 0 {
+        return Err(AdminError::Invalid("Only adjustments may be negative.".into()));
+    }
+    if draft.service_start < 0 || draft.service_end <= draft.service_start {
+        return Err(AdminError::Invalid(
+            "Service dates must be inside the original service period.".into(),
+        ));
+    }
+    let note = draft.note.trim();
+    if !billing_multiline_text(note, 2000) {
+        return Err(AdminError::Invalid("Provide a Billing cost note.".into()));
+    }
+    if draft
+        .evidence_id
+        .as_deref()
+        .is_some_and(|value| !text(value, 200))
+    {
+        return Err(AdminError::Invalid("billing evidence id is invalid".into()));
+    }
+    if draft
+        .original_invoice_id
+        .as_deref()
+        .is_some_and(|value| !text(value, 200))
+    {
+        return Err(AdminError::Invalid("billing original invoice id is invalid".into()));
+    }
+    if draft.category == "adjustment" && draft.original_invoice_id.is_none() {
+        return Err(AdminError::Invalid(
+            "An adjustment must reference the original invoice.".into(),
+        ));
+    }
+    if !draft.simulated && draft.evidence_id.is_none() {
+        return Err(AdminError::Invalid(
+            "Attach private evidence for an actual provider cost, or explicitly label a simulated fixture.".into(),
+        ));
+    }
+    Ok(BillingCostDraft {
+        period_id: draft.period_id.clone(),
+        cost_id: draft.cost_id.clone(),
+        category: draft.category.clone(),
+        amount_satang: draft.amount_satang,
+        service_start: draft.service_start,
+        service_end: draft.service_end,
+        note: note.to_owned(),
+        simulated: draft.simulated,
+        evidence_id: draft.evidence_id.clone(),
+        original_invoice_id: draft.original_invoice_id.clone(),
+    })
+}
+
+fn billing_change_of(data: &Value) -> Result<BillingChange, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed billing change row".into());
+    let object = data.as_object().ok_or_else(malformed)?;
+    if object.len() != 1 || object.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(malformed());
+    }
+    Ok(BillingChange { ok: true })
+}
+
+fn billing_plan_id(value: &str) -> bool {
+    matches!(
+        value,
+        "infrastructure" | "standard" | "priority" | "platform_usage"
+    )
+}
+
+fn billing_month(value: &str) -> bool {
+    let chars: Vec<char> = value.chars().collect();
+    chars.len() == 7
+        && chars[4] == '-'
+        && chars[..4].iter().all(|character| character.is_ascii_digit())
+        && matches!(
+            &chars[5..],
+            ['0', '1']
+                | ['0', '2']
+                | ['0', '3']
+                | ['0', '4']
+                | ['0', '5']
+                | ['0', '6']
+                | ['0', '7']
+                | ['0', '8']
+                | ['0', '9']
+                | ['1', '0']
+                | ['1', '1']
+                | ['1', '2']
+        )
+}
+
+fn billing_account_of(row: &Value) -> Option<BillingAccount> {
+    let payment_mode = req_text(row, "payment_mode", 7)?;
+    if !matches!(payment_mode.as_str(), "manual" | "auto") {
+        return None;
+    }
+    let card_present = match row.get("card_json")? {
+        Value::Null => false,
+        Value::String(value) => {
+            if value.chars().count() > 16 * 1024 {
+                return None;
+            }
+            !value.is_empty()
+        }
+        _ => return None,
+    };
+    let setup_state = opt_text(row, "setup_state", 80)?;
+    if setup_state.as_deref().is_some_and(|value| value.is_empty()) {
+        return None;
+    }
+    Some(BillingAccount {
+        holding_id: req_text(row, "holding_id", 200)?,
+        version: req_int(row, "version", 0)?,
+        customer_id: opt_text(row, "customer_id", 200)?,
+        payment_mode,
+        consent_at: opt_int(row, "consent_at")?,
+        setup_state,
+        card_present,
+    })
+}
+
+fn billing_enrollment_of(row: &Value) -> Option<BillingEnrollment> {
+    let plan_id = req_text(row, "plan_id", 32)?;
+    if !billing_plan_id(&plan_id) {
+        return None;
+    }
+    let pending_plan = opt_text(row, "pending_plan", 32)?;
+    if pending_plan
+        .as_deref()
+        .is_some_and(|value| !billing_plan_id(value))
+    {
+        return None;
+    }
+    Some(BillingEnrollment {
+        id: req_text(row, "id", 200)?,
+        plan_id,
+        started_at: req_int(row, "started_at", 0)?,
+        ended_at: opt_int(row, "ended_at")?,
+        pending_plan,
+        pending_end: row.get("pending_end")?.as_bool()?,
+        effective_at: opt_int(row, "effective_at")?,
+    })
+}
+
+fn billing_plan_of(row: &Value) -> Option<BillingPlan> {
+    let id = req_text(row, "id", 32)?;
+    if !billing_plan_id(&id) {
+        return None;
+    }
+    let support = req_int(row, "support_satang", 0)?;
+    if support > 100_000_000 {
+        return None;
+    }
+    let effective_month = req_text(row, "effective_month", 7)?;
+    if !billing_month(&effective_month) {
+        return None;
+    }
+    Some(BillingPlan {
+        id,
+        revision: req_int(row, "revision", 1)?,
+        name: req_text(row, "name", 160)?,
+        support_satang: support,
+        effective_month,
+    })
+}
+
+fn billing_period_of(row: &Value) -> Option<BillingPeriod> {
+    let month = req_text(row, "month", 7)?;
+    if !billing_month(&month) {
+        return None;
+    }
+    let plan_id = req_text(row, "plan_id", 32)?;
+    if !billing_plan_id(&plan_id) {
+        return None;
+    }
+    let start_at = req_int(row, "start_at", 0)?;
+    let end_at = req_int(row, "end_at", 0)?;
+    if end_at <= start_at {
+        return None;
+    }
+    Some(BillingPeriod {
+        id: req_text(row, "id", 200)?,
+        month,
+        start_at,
+        end_at,
+        plan_id,
+        plan_revision: req_int(row, "plan_revision", 1)?,
+        support_satang: req_int(row, "support_satang", 0)?,
+        costs_complete: row.get("costs_complete")?.as_bool()?,
+        closed_at: opt_int(row, "closed_at")?,
+    })
+}
+
+fn billing_cost_of(row: &Value) -> Option<BillingCost> {
+    let category = req_text(row, "category", 16)?;
+    if !matches!(category.as_str(), "hosting" | "storage" | "provider_ai" | "adjustment") {
+        return None;
+    }
+    let amount = row.get("amount_satang")?.as_i64()?;
+    if !(-100_000_000..=100_000_000).contains(&amount)
+        || (category != "adjustment" && amount < 0)
+    {
+        return None;
+    }
+    let note = req_text(row, "note", 2000)?;
+    if !billing_multiline_text(&note, 2000) {
+        return None;
+    }
+    let service_start = req_int(row, "service_start", 0)?;
+    let service_end = req_int(row, "service_end", 0)?;
+    if service_end <= service_start {
+        return None;
+    }
+    Some(BillingCost {
+        id: req_text(row, "id", 200)?,
+        period_id: req_text(row, "period_id", 200)?,
+        category,
+        amount_satang: amount,
+        service_start,
+        service_end,
+        note,
+        simulated: row.get("simulated")?.as_bool()?,
+        evidence_id: opt_text(row, "evidence_id", 200)?,
+        invoice_id: opt_text(row, "invoice_id", 200)?,
+        original_invoice_id: opt_text(row, "original_invoice_id", 200)?,
+    })
+}
+
+fn billing_invoice_of(row: &Value) -> Option<BillingInvoice> {
+    let kind = req_text(row, "kind", 16)?;
+    if !matches!(kind.as_str(), "main" | "adjustment") {
+        return None;
+    }
+    let lines_raw = req_text(row, "lines_json", 4096 * 1024)?;
+    let lines: Value = serde_json::from_str(&lines_raw).ok()?;
+    let line_count = lines.as_array()?.len();
+    if line_count > 4096 {
+        return None;
+    }
+    let hosted_url = opt_text(row, "hosted_url", 2048)?;
+    let pdf_url = opt_text(row, "pdf_url", 2048)?;
+    Some(BillingInvoice {
+        id: req_text(row, "id", 200)?,
+        period_id: req_text(row, "period_id", 200)?,
+        kind,
+        status: req_text(row, "status", 40)?,
+        total_satang: req_int(row, "total_satang", 0)?,
+        line_count: line_count as i64,
+        stripe_id: opt_text(row, "stripe_id", 200)?,
+        has_hosted_url: hosted_url.is_some_and(|value| !value.is_empty()),
+        has_pdf_url: pdf_url.is_some_and(|value| !value.is_empty()),
+        due_at: opt_int(row, "due_at")?,
+        payment_state: opt_text(row, "payment_state", 80)?,
+        created_at: req_int(row, "created_at", 0)?,
+        original_invoice_id: opt_text(row, "original_invoice_id", 200)?,
+    })
+}
+
+fn billing_audit_of(row: &Value) -> Option<BillingAudit> {
+    let reason = req_text(row, "reason", BILLING_REASON_LIMIT)?;
+    if !billing_multiline_text(&reason, BILLING_REASON_LIMIT) {
+        return None;
+    }
+    Some(BillingAudit {
+        id: req_text(row, "id", 200)?,
+        actor: req_text(row, "actor", 200)?,
+        action: req_text(row, "action", 80)?,
+        reason,
+        created_at: req_int(row, "created_at", 0)?,
+    })
+}
+
+fn billing_job_of(row: &Value) -> Option<BillingJob> {
+    Some(BillingJob {
+        id: req_text(row, "id", 200)?,
+        state: req_text(row, "state", 40)?,
+        last_error: opt_text(row, "last_error", 4000)?,
+    })
+}
+
+fn billing_legacy_of(row: &Value) -> Option<BillingLegacy> {
+    Some(BillingLegacy {
+        status: req_text(row, "status", 80)?,
+        subscription_id: opt_text(row, "subscription_id", 200)?,
+    })
+}
+
+fn billing_workspace_of(data: &Value, can_manage: bool) -> Result<BillingWorkspace, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed billing workspace".into());
+    if data.get("sandbox").and_then(Value::as_bool) != Some(true) {
+        return Err(malformed());
+    }
+    let raw_plans = data
+        .get("plans")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_periods = data
+        .get("periods")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_costs = data
+        .get("costs")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_invoices = data
+        .get("invoices")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_audit = data
+        .get("audit")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_jobs = data
+        .get("jobs")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if raw_plans.len() > BILLING_LIMIT
+        || raw_periods.len() > BILLING_LIMIT
+        || raw_costs.len() > BILLING_LIMIT
+        || raw_invoices.len() > BILLING_LIMIT
+        || raw_jobs.len() > BILLING_LIMIT
+        || raw_audit.len() > BILLING_AUDIT_LIMIT
+    {
+        return Err(malformed());
+    }
+    let account = match data.get("account").ok_or_else(malformed)? {
+        Value::Null => None,
+        row => Some(
+            billing_account_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed billing account row".into()))?,
+        ),
+    };
+    let enrollment = match data.get("enrollment").ok_or_else(malformed)? {
+        Value::Null => None,
+        row => Some(
+            billing_enrollment_of(row).ok_or_else(|| {
+                AdminError::Unavailable("malformed billing enrollment row".into())
+            })?,
+        ),
+    };
+    let legacy = match data.get("legacy").ok_or_else(malformed)? {
+        Value::Null => None,
+        row => Some(
+            billing_legacy_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed billing legacy row".into()))?,
+        ),
+    };
+    let mut plans = Vec::with_capacity(raw_plans.len());
+    for row in raw_plans {
+        plans.push(
+            billing_plan_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed billing plan row".into()))?,
+        );
+    }
+    let mut periods = Vec::with_capacity(raw_periods.len());
+    for row in raw_periods {
+        periods.push(
+            billing_period_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed billing period row".into()))?,
+        );
+    }
+    let mut costs = Vec::with_capacity(raw_costs.len());
+    for row in raw_costs {
+        costs.push(
+            billing_cost_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed billing cost row".into()))?,
+        );
+    }
+    let mut invoices = Vec::with_capacity(raw_invoices.len());
+    for row in raw_invoices {
+        invoices.push(
+            billing_invoice_of(row).ok_or_else(|| {
+                AdminError::Unavailable("malformed billing invoice row".into())
+            })?,
+        );
+    }
+    let mut audit = Vec::with_capacity(raw_audit.len());
+    for row in raw_audit {
+        audit.push(
+            billing_audit_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed billing audit row".into()))?,
+        );
+    }
+    let mut jobs = Vec::with_capacity(raw_jobs.len());
+    for row in raw_jobs {
+        jobs.push(
+            billing_job_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed billing job row".into()))?,
+        );
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !periods.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !costs.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !invoices.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !audit.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !jobs.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    if !costs
+        .iter()
+        .all(|cost| periods.iter().any(|period| period.id == cost.period_id))
+        || !invoices
+            .iter()
+            .all(|invoice| periods.iter().any(|period| period.id == invoice.period_id))
+    {
+        return Err(malformed());
+    }
+    Ok(BillingWorkspace {
+        now: req_int(data, "now", 0).ok_or_else(malformed)?,
+        account,
+        enrollment,
+        plans,
+        periods,
+        costs,
+        invoices,
+        audit,
+        jobs,
+        legacy,
+        can_manage,
     })
 }

@@ -4,15 +4,20 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_admin_product_ui::port::{
     Access, AdminError, AdminPort, Agent, AgentAction, AgentChange, AgentVersion, Assignment,
-    AssignmentChange, BrandActive, BrandCategory, BrandDraft, BrandEvent, BrandIdentity,
-    BrandLock, BrandMedia, BrandVersion, BrandWorkspace, EvidenceWorkspace, Fut,
-    GovernanceWorkspace, HttpAdminPort, IamAssignment, IamChange, IamRole, IamWorkspace,
-    Invocation, KINDS, Pool, PoolAction, PoolChange, RecordDetail, RecordKind, Session,
-    SessionAction, SessionChange, VersionAction, VersionChange,
+    AssignmentChange, BillingAccount, BillingAudit, BillingCost, BillingCostDraft,
+    BillingEnrollment, BillingInvoice, BillingJob, BillingPeriod, BillingPlan, BillingWorkspace,
+    BrandActive, BrandCategory, BrandDraft, BrandEvent, BrandIdentity, BrandLock, BrandMedia,
+    BrandVersion, BrandWorkspace, EvidenceWorkspace, Fut, GovernanceWorkspace, HttpAdminPort,
+    IamAssignment, IamChange, IamRole, IamWorkspace, Invocation, KINDS, Pool, PoolAction,
+    PoolChange, RecordDetail, RecordKind, Session, SessionAction, SessionChange, VersionAction,
+    VersionChange,
 };
 use erpx_admin_product_ui::screens::{
     agent_action_key, agent_action_note, agent_create_key, agent_create_ready, agent_row,
-    assignment_action_key, assignment_action_note, brand_cancel_key, brand_cancel_note,
+    assignment_action_key, assignment_action_note, billing_complete_key, billing_complete_note,
+    billing_cost_note, billing_cost_row, billing_delete_key, billing_invoice_row, billing_money,
+    billing_period_ready, billing_period_row, billing_reason_ready, billing_record_key,
+    billing_record_note, billing_record_ready, billing_rows, brand_cancel_key, brand_cancel_note,
     brand_draft_row, brand_event_row, brand_identity_ready, brand_lock_key, brand_lock_note,
     brand_lock_row, brand_media_row, brand_publish_key, brand_publish_note, brand_reason_ready,
     brand_rollback_key, brand_rollback_note, brand_save_key, brand_save_note, brand_version_row,
@@ -394,6 +399,7 @@ fn http_unsupported_kinds_fail_closed_without_transport() {
         if kind.evidence_kind().is_some()
             || kind.governance_kind()
             || kind.brand_kind()
+            || kind.billing_kind()
             || kind == RecordKind::IamAssignment
         {
             continue;
@@ -3387,17 +3393,31 @@ fn brand_active_text() -> String {
     )
 }
 
+fn brand_event_text() -> String {
+    "{\"id\":\"ev-1\",\"company_id\":\"co1\",\"record_id\":\"bd-1\",\"action\":\"brand.identity.save\",\"version\":3,\"actor_id\":\"u2\",\"reason\":\"Saved the reviewed draft\",\"details_json\":\"{}\",\"created_at\":1730001000000}".to_owned()
+}
+
 fn brand_workspace_body(
     drafts: &[String],
     versions: &[String],
     active: &str,
 ) -> String {
+    brand_workspace_body_with_history(drafts, versions, &[brand_event_text()], active)
+}
+
+fn brand_workspace_body_with_history(
+    drafts: &[String],
+    versions: &[String],
+    history: &[String],
+    active: &str,
+) -> String {
     let drafts = drafts.join(",");
     let versions = versions.join(",");
+    let history = history.join(",");
     let snapshot = brand_escaped(&brand_identity_text("Acme Two", "Current goods", "#445566", Some("logo-1")));
     let initial = brand_identity_text("Acme Two", "Current goods", "#445566", Some("logo-1"));
     format!(
-        "{{\"data\":{{\"drafts\":[{drafts}],\"versions\":[{versions}],\"locks\":[{{\"company_id\":\"co1\",\"category\":\"identity\",\"locked\":true,\"approved_snapshot_json\":\"{snapshot}\",\"version\":2,\"updated_by\":\"owner-1\",\"reason\":\"Protect the approved identity\",\"updated_at\":1730000500000}},{{\"company_id\":\"co1\",\"category\":\"visual\",\"locked\":false,\"approved_snapshot_json\":\"{{}}\",\"version\":1,\"updated_by\":\"owner-1\",\"reason\":\"Keep the visual category open\",\"updated_at\":1730000500000}}],\"history\":[{{\"id\":\"ev-1\",\"company_id\":\"co1\",\"record_id\":\"bd-1\",\"action\":\"brand.identity.save\",\"version\":3,\"actor_id\":\"u2\",\"reason\":\"Saved the reviewed draft\",\"details_json\":\"{{}}\",\"created_at\":1730001000000}}],\"active\":{active},\"initial\":{initial},\"media\":[{{\"id\":\"logo-1\",\"name\":\"Acme logo\"}},{{\"id\":\"logo-2\",\"name\":null}}],\"actor_id\":\"admin-1\",\"can_manage\":true,\"can_lock\":true}}}}"
+        "{{\"data\":{{\"drafts\":[{drafts}],\"versions\":[{versions}],\"locks\":[{{\"company_id\":\"co1\",\"category\":\"identity\",\"locked\":true,\"approved_snapshot_json\":\"{snapshot}\",\"version\":2,\"updated_by\":\"owner-1\",\"reason\":\"Protect the approved identity\",\"updated_at\":1730000500000}},{{\"company_id\":\"co1\",\"category\":\"visual\",\"locked\":false,\"approved_snapshot_json\":\"{{}}\",\"version\":1,\"updated_by\":\"owner-1\",\"reason\":\"Keep the visual category open\",\"updated_at\":1730000500000}}],\"history\":[{history}],\"active\":{active},\"initial\":{initial},\"media\":[{{\"id\":\"logo-1\",\"name\":\"Acme logo\"}},{{\"id\":\"logo-2\",\"name\":null}}],\"actor_id\":\"admin-1\",\"can_manage\":true,\"can_lock\":true}}}}"
     )
 }
 
@@ -3553,7 +3573,10 @@ fn http_get_brand_workspace_reads_all_lists() {
 
 #[test]
 fn http_brand_workspace_empty_lists_are_ready() {
-    let rec = Rec::new(200, &brand_workspace_body(&[], &[], "null"));
+    let rec = Rec::new(
+        200,
+        &brand_workspace_body_with_history(&[], &[], &[], "null"),
+    );
     let port = http(rec.clone());
     let page = run(port.get_brand_workspace()).expect("empty brand workspace is ready");
     assert!(page.drafts.is_empty());
@@ -4118,6 +4141,520 @@ fn mock_brand_workspace_and_commands_fail_closed() {
         .expect_err("mock brand lock must fail closed"),
         AdminError::Unavailable(
             "brand category lock change is not available in this workspace.".into()
+        )
+    );
+}
+
+fn billing_workspace_body(context: &str) -> String {
+    format!(
+        "{{\"data\":{{\"sandbox\":true,\"now\":1733000000000,\"account\":{{\"holding_id\":\"h001\",\"version\":7,\"customer_id\":\"cus_1\",\"payment_mode\":\"manual\",\"consent_at\":1730000000000,\"setup_state\":\"ready\",\"card_json\":\"{{\\\"brand\\\":\\\"visa\\\"}}\"}},\"enrollment\":{{\"id\":\"enr-1\",\"plan_id\":\"standard\",\"started_at\":1730000000000,\"ended_at\":null,\"pending_plan\":null,\"pending_end\":false,\"effective_at\":null}},\"plans\":[{{\"id\":\"standard\",\"revision\":2,\"name\":\"Standard\",\"support_satang\":9900,\"effective_month\":\"2026-01\"}}],\"periods\":[{{\"id\":\"per-1\",\"month\":\"2026-11\",\"start_at\":1730000000000,\"end_at\":1733000000000,\"plan_id\":\"standard\",\"plan_revision\":2,\"support_satang\":9900,\"costs_complete\":false,\"closed_at\":null}}],\"costs\":[{{\"id\":\"bc-1\",\"period_id\":\"per-1\",\"category\":\"hosting\",\"amount_satang\":12500,\"service_start\":1730000000000,\"service_end\":1731000000000,\"note\":\"November hosting\",\"simulated\":false,\"evidence_id\":\"ev-1\",\"invoice_id\":null,\"original_invoice_id\":null}},{{\"id\":\"bc-2\",\"period_id\":\"per-1\",\"category\":\"adjustment\",\"amount_satang\":-500,\"service_start\":1730000000000,\"service_end\":1731000000000,\"note\":\"Hosting correction\",\"simulated\":true,\"evidence_id\":null,\"invoice_id\":\"inv-1\",\"original_invoice_id\":\"inv-1\"}}],\"invoices\":[{{\"id\":\"inv-1\",\"period_id\":\"per-1\",\"kind\":\"main\",\"status\":\"open\",\"total_satang\":22400,\"lines_json\":\"[{{\\\"label\\\":\\\"support\\\"}},{{\\\"label\\\":\\\"hosting\\\"}}]\",\"stripe_id\":\"in_1\",\"hosted_url\":\"https://example.test/h/inv-1\",\"pdf_url\":null,\"due_at\":1734000000000,\"payment_state\":null,\"created_at\":1732000000000,\"original_invoice_id\":null}}],\"audit\":[{{\"id\":\"au-1\",\"actor\":\"admin-1\",\"action\":\"cost\",\"reason\":\"Recorded November hosting\",\"created_at\":1731000000000}}],\"jobs\":[{{\"id\":\"job-1\",\"state\":\"idle\",\"last_error\":null}}],\"legacy\":null}},\"context\":{context}}}"
+    )
+}
+
+const BILLING_ADMIN_CONTEXT: &str =
+    r#"{"userId":"admin-1","holdingId":"h001","platform":true,"role":"platform_admin","assignmentId":"asg-1","expiresAt":null}"#;
+
+fn sample_billing_period() -> BillingPeriod {
+    BillingPeriod {
+        id: "per-1".into(),
+        month: "2026-11".into(),
+        start_at: 1730000000000,
+        end_at: 1733000000000,
+        plan_id: "standard".into(),
+        plan_revision: 2,
+        support_satang: 9900,
+        costs_complete: false,
+        closed_at: None,
+    }
+}
+
+fn sample_billing_cost() -> BillingCost {
+    BillingCost {
+        id: "bc-1".into(),
+        period_id: "per-1".into(),
+        category: "hosting".into(),
+        amount_satang: 12500,
+        service_start: 1730000000000,
+        service_end: 1731000000000,
+        note: "November hosting".into(),
+        simulated: false,
+        evidence_id: Some("ev-1".into()),
+        invoice_id: None,
+        original_invoice_id: None,
+    }
+}
+
+fn sample_billing_workspace() -> BillingWorkspace {
+    BillingWorkspace {
+        now: 1733000000000,
+        account: Some(BillingAccount {
+            holding_id: "h001".into(),
+            version: 7,
+            customer_id: Some("cus_1".into()),
+            payment_mode: "manual".into(),
+            consent_at: Some(1730000000000),
+            setup_state: Some("ready".into()),
+            card_present: true,
+        }),
+        enrollment: Some(BillingEnrollment {
+            id: "enr-1".into(),
+            plan_id: "standard".into(),
+            started_at: 1730000000000,
+            ended_at: None,
+            pending_plan: None,
+            pending_end: false,
+            effective_at: None,
+        }),
+        plans: vec![BillingPlan {
+            id: "standard".into(),
+            revision: 2,
+            name: "Standard".into(),
+            support_satang: 9900,
+            effective_month: "2026-01".into(),
+        }],
+        periods: vec![sample_billing_period()],
+        costs: vec![
+            sample_billing_cost(),
+            BillingCost {
+                id: "bc-2".into(),
+                category: "adjustment".into(),
+                amount_satang: -500,
+                note: "Hosting correction".into(),
+                simulated: true,
+                evidence_id: None,
+                invoice_id: Some("inv-1".into()),
+                original_invoice_id: Some("inv-1".into()),
+                ..sample_billing_cost()
+            },
+        ],
+        invoices: vec![BillingInvoice {
+            id: "inv-1".into(),
+            period_id: "per-1".into(),
+            kind: "main".into(),
+            status: "open".into(),
+            total_satang: 22400,
+            line_count: 2,
+            stripe_id: Some("in_1".into()),
+            has_hosted_url: true,
+            has_pdf_url: false,
+            due_at: Some(1734000000000),
+            payment_state: None,
+            created_at: 1732000000000,
+            original_invoice_id: None,
+        }],
+        audit: vec![BillingAudit {
+            id: "au-1".into(),
+            actor: "admin-1".into(),
+            action: "cost".into(),
+            reason: "Recorded November hosting".into(),
+            created_at: 1731000000000,
+        }],
+        jobs: vec![BillingJob {
+            id: "job-1".into(),
+            state: "idle".into(),
+            last_error: None,
+        }],
+        legacy: None,
+        can_manage: true,
+    }
+}
+
+#[test]
+fn http_get_billing_workspace_reads_all_lists() {
+    let rec = Rec::new(200, &billing_workspace_body(BILLING_ADMIN_CONTEXT));
+    let port = http(rec.clone());
+    let page = run(port.get_billing_workspace()).expect("billing workspace read");
+    assert_eq!(page, sample_billing_workspace());
+    assert_eq!(page.account_version(), Some(7));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/billing"
+    );
+}
+
+#[test]
+fn http_billing_workspace_non_admin_contexts_cannot_manage() {
+    for context in [
+        r#"{"userId":"aud-1","holdingId":"h001","platform":true,"role":"platform_auditor","assignmentId":"asg-2","expiresAt":null}"#,
+        r#"{"userId":"own-1","holdingId":"h001","platform":false,"role":"holding_owner","assignmentId":"asg-3","expiresAt":null}"#,
+    ] {
+        let rec = Rec::new(200, &billing_workspace_body(context));
+        let port = http(rec);
+        let page = run(port.get_billing_workspace()).expect("billing read for non-admin role");
+        assert!(!page.can_manage);
+        assert_eq!(page.costs.len(), 2);
+    }
+}
+
+#[test]
+fn http_billing_workspace_empty_lists_are_ready() {
+    let body = r#"{"data":{"sandbox":true,"now":1733000000000,"account":null,"enrollment":null,"plans":[],"periods":[],"costs":[],"invoices":[],"audit":[],"jobs":[],"legacy":null},"context":{"userId":"admin-1","holdingId":"h001","platform":true,"role":"platform_admin","assignmentId":"asg-1","expiresAt":null}}"#;
+    let rec = Rec::new(200, body);
+    let port = http(rec);
+    let page = run(port.get_billing_workspace()).expect("empty billing workspace is ready");
+    assert!(page.account.is_none());
+    assert!(page.periods.is_empty());
+    assert!(page.costs.is_empty());
+    assert!(page.invoices.is_empty());
+    assert!(page.can_manage);
+    assert_eq!(page.account_version(), None);
+}
+
+#[test]
+fn http_billing_workspace_rejects_bad_shapes_without_fabricating_rows() {
+    let good = billing_workspace_body(BILLING_ADMIN_CONTEXT);
+    let mut cases: Vec<String> = Vec::new();
+    cases.push(good.replace("\"sandbox\":true", "\"sandbox\":false"));
+    cases.push(good.replace("\"category\":\"hosting\"", "\"category\":\"other\""));
+    cases.push(good.replace("\"amount_satang\":12500", "\"amount_satang\":-12500"));
+    cases.push(good.replace("\"period_id\":\"per-1\",\"category\":\"hosting\"", "\"period_id\":\"per-9\",\"category\":\"hosting\""));
+    cases.push(good.replace("\"lines_json\":\"[{\\\"label\\\":\\\"support\\\"},{\\\"label\\\":\\\"hosting\\\"}]\"", "\"lines_json\":\"{}\"" ));
+    cases.push(good.replace("\"month\":\"2026-11\"", "\"month\":\"2026-13\""));
+    cases.push(good.replace("\"id\":\"bc-1\"", "\"id\":\"bc-2\""));
+    cases.push(billing_workspace_body("{}"));
+    for body in cases {
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let err = run(port.get_billing_workspace()).expect_err("malformed billing workspace must fail");
+        assert!(
+            matches!(err, AdminError::Unavailable(_)),
+            "expected Unavailable, got {err:?} for {body}"
+        );
+    }
+}
+
+#[test]
+fn http_billing_workspace_errors_are_not_an_empty_workspace() {
+    let rec = Rec::new(403, DENIED_BODY);
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_billing_workspace()).expect_err("denied billing read must fail"),
+        AdminError::Forbidden
+    );
+    let rec = Rec::new(401, DENIED_BODY);
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_billing_workspace()).expect_err("unauthorized billing read must fail"),
+        AdminError::Unauthorized
+    );
+    let rec = Rec::new(404, GENERIC_404_BODY);
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_billing_workspace()).expect_err("missing billing workspace must fail"),
+        AdminError::NotFound
+    );
+    let rec = Rec::down("connection refused");
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_billing_workspace()).expect_err("down billing read must fail"),
+        AdminError::Unavailable("connection refused".into())
+    );
+}
+
+#[test]
+fn http_get_record_reads_billing_kinds_from_workspace() {
+    let rec = Rec::new(200, &billing_workspace_body(BILLING_ADMIN_CONTEXT));
+    let port = http(rec.clone());
+    let cost = run(port.get_billing_cost("bc-1")).expect("billing cost by id");
+    assert_eq!(cost, Some(sample_billing_cost()));
+    let statement = run(port.get_billing_statement("inv-1")).expect("billing statement by id");
+    assert_eq!(statement.as_ref().map(|row| row.id.as_str()), Some("inv-1"));
+    assert_eq!(statement.expect("some statement").line_count, 2);
+    let missing = run(port.get_record(RecordKind::BillingCost, "gone")).expect("missing billing cost");
+    assert!(missing.is_none());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls
+        .iter()
+        .all(|call| call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/billing"));
+}
+
+const BILLING_KEY: &str = "billing-cmd-key-0001";
+
+fn billing_reason() -> &'static str {
+    "Recorded the November hosting cost"
+}
+
+fn sample_billing_draft() -> BillingCostDraft {
+    BillingCostDraft {
+        period_id: "per-1".into(),
+        cost_id: None,
+        category: "hosting".into(),
+        amount_satang: 12500,
+        service_start: 1730000000000,
+        service_end: 1731000000000,
+        note: "November hosting".into(),
+        simulated: false,
+        evidence_id: Some("ev-1".into()),
+        original_invoice_id: None,
+    }
+}
+
+#[test]
+fn http_record_billing_cost_posts_and_parses() {
+    let rec = Rec::posting(200, r#"{"data":{"ok":true},"context":{}}"#);
+    let port = http(rec.clone());
+    let change = run(port.record_billing_cost(&sample_billing_draft(), 7, billing_reason(), BILLING_KEY))
+        .expect("record billing cost");
+    assert!(change.ok);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST {\"amountSatang\":12500"));
+    assert!(calls[0].0.contains("\"version\":7"));
+    assert!(calls[0].0.contains("\"periodId\":\"per-1\""));
+    assert!(calls[0].0.contains("\"costId\":null"));
+    assert!(calls[0].0.contains("\"category\":\"hosting\""));
+    assert!(calls[0].0.contains("\"amountSatang\":12500"));
+    assert!(calls[0].0.contains("\"serviceStart\":1730000000000"));
+    assert!(calls[0].0.contains("\"serviceEnd\":1731000000000"));
+    assert!(calls[0].0.contains("\"simulated\":false"));
+    assert!(calls[0].0.contains("\"evidenceId\":\"ev-1\""));
+    assert!(calls[0].0.contains("\"originalInvoiceId\":null"));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/billing/costs/record"
+    );
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(name, value)| name == "idempotency-key" && value == BILLING_KEY));
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(name, value)| name == "content-type" && value == "application/json"));
+}
+
+#[test]
+fn http_record_billing_cost_replay_posts_identical_body_and_key() {
+    let rec = Rec::posting(200, r#"{"data":{"ok":true}}"#);
+    let port = http(rec.clone());
+    let first = run(port.record_billing_cost(&sample_billing_draft(), 7, billing_reason(), BILLING_KEY))
+        .expect("first record");
+    let second = run(port.record_billing_cost(&sample_billing_draft(), 7, billing_reason(), BILLING_KEY))
+        .expect("record replay");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+}
+
+#[test]
+fn http_record_billing_cost_rejects_invalid_drafts_without_posting() {
+    let mut drafts: Vec<BillingCostDraft> = Vec::new();
+    drafts.push(BillingCostDraft {
+        amount_satang: -1,
+        ..sample_billing_draft()
+    });
+    drafts.push(BillingCostDraft {
+        category: "adjustment".into(),
+        ..sample_billing_draft()
+    });
+    drafts.push(BillingCostDraft {
+        evidence_id: None,
+        ..sample_billing_draft()
+    });
+    drafts.push(BillingCostDraft {
+        service_end: 1730000000000,
+        ..sample_billing_draft()
+    });
+    drafts.push(BillingCostDraft {
+        category: "other".into(),
+        ..sample_billing_draft()
+    });
+    drafts.push(BillingCostDraft {
+        note: "  ".into(),
+        ..sample_billing_draft()
+    });
+    for draft in drafts {
+        let rec = Rec::posting(200, r#"{"data":{"ok":true}}"#);
+        let port = http(rec.clone());
+        let err = run(port.record_billing_cost(&draft, 7, billing_reason(), BILLING_KEY))
+            .expect_err("invalid billing draft must fail");
+        assert!(matches!(err, AdminError::Invalid(_)), "got {err:?}");
+        assert!(rec.calls().is_empty());
+    }
+    let rec = Rec::posting(200, r#"{"data":{"ok":true}}"#);
+    let port = http(rec.clone());
+    let err = run(port.record_billing_cost(&sample_billing_draft(), -1, billing_reason(), BILLING_KEY))
+        .expect_err("negative billing version must fail");
+    assert!(matches!(err, AdminError::Invalid(_)), "got {err:?}");
+    assert!(rec.calls().is_empty());
+    let rec = Rec::posting(200, r#"{"data":{"ok":true}}"#);
+    let port = http(rec.clone());
+    let err = run(port.record_billing_cost(&sample_billing_draft(), 7, "no", BILLING_KEY))
+        .expect_err("short billing reason must fail");
+    assert!(matches!(err, AdminError::Invalid(_)), "got {err:?}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_delete_billing_cost_posts_and_parses() {
+    let rec = Rec::posting(200, r#"{"data":{"ok":true}}"#);
+    let port = http(rec.clone());
+    let change = run(port.delete_billing_cost("bc-1", 7, billing_reason(), BILLING_KEY))
+        .expect("delete billing cost");
+    assert!(change.ok);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST {\"costId\":\"bc-1\""));
+    assert!(calls[0].0.contains("\"version\":7"));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/billing/costs/delete"
+    );
+}
+
+#[test]
+fn http_complete_billing_costs_posts_and_parses() {
+    let rec = Rec::posting(200, r#"{"data":{"ok":true}}"#);
+    let port = http(rec.clone());
+    let change = run(port.complete_billing_costs("per-1", true, 7, billing_reason(), BILLING_KEY))
+        .expect("complete billing costs");
+    assert!(change.ok);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains("\"periodId\":\"per-1\""));
+    assert!(calls[0].0.contains("\"complete\":true"));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/billing/costs/complete"
+    );
+}
+
+#[test]
+fn http_billing_commands_reject_bad_receipts() {
+    for body in [r#"{"data":{"ok":false}}"#, r#"{"data":{}}"#, r#"{"data":{"ok":true,"extra":1}}"#] {
+        let rec = Rec::posting(200, body);
+        let port = http(rec);
+        let err = run(port.delete_billing_cost("bc-1", 7, billing_reason(), BILLING_KEY))
+            .expect_err("bad billing receipt must fail");
+        assert!(
+            matches!(err, AdminError::Unavailable(_)),
+            "expected Unavailable, got {err:?} for {body}"
+        );
+    }
+}
+
+#[test]
+fn billing_money_formats_satang() {
+    assert_eq!(billing_money(0), "0.00");
+    assert_eq!(billing_money(5), "0.05");
+    assert_eq!(billing_money(12500), "125.00");
+    assert_eq!(billing_money(-500), "-5.00");
+    assert_eq!(billing_money(-1), "-0.01");
+    assert_eq!(billing_money(100_000_000), "1000000.00");
+}
+
+#[test]
+fn billing_notes_match_server_roles() {
+    let page = sample_billing_workspace();
+    let row = &page.costs[0];
+    let issued = &page.costs[1];
+    let period = &page.periods[0];
+    assert!(billing_record_note(false, true, true).is_some());
+    assert!(billing_record_note(true, false, true)
+        .is_some_and(|note| note.contains("Enroll this Holding")));
+    assert!(billing_record_note(true, true, false)
+        .is_some_and(|note| note.contains("Choose a billing period")));
+    assert!(billing_record_note(true, true, true).is_none());
+    assert!(billing_cost_note(false, row).is_some());
+    assert!(billing_cost_note(true, row).is_none());
+    assert!(billing_cost_note(true, issued)
+        .is_some_and(|note| note.contains("Issued costs cannot be removed")));
+    assert!(billing_complete_note(false, period, true).is_some());
+    assert!(billing_complete_note(true, period, true).is_none());
+    assert!(billing_complete_note(true, period, false)
+        .is_some_and(|note| note.contains("not marked complete")));
+    let closed = BillingPeriod {
+        closed_at: Some(1733000000000),
+        ..period.clone()
+    };
+    assert!(billing_complete_note(true, &closed, true)
+        .is_some_and(|note| note.contains("closed")));
+}
+
+#[test]
+fn billing_record_and_period_ready_rules() {
+    assert!(billing_record_ready("hosting", 12500, false, "ev-1", "", "November hosting"));
+    assert!(billing_record_ready("adjustment", -500, true, "", "inv-1", "Correction"));
+    assert!(!billing_record_ready("hosting", -1, false, "ev-1", "", "Negative"));
+    assert!(!billing_record_ready("adjustment", -500, true, "", "", "Correction"));
+    assert!(!billing_record_ready("hosting", 100, false, "", "", "No evidence"));
+    assert!(!billing_record_ready("other", 100, true, "", "", "Bad category"));
+    assert!(!billing_record_ready("hosting", 100, true, "", "", "  "));
+    assert!(billing_reason_ready("Recorded the cost"));
+    assert!(!billing_reason_ready("no"));
+    let period = sample_billing_period();
+    assert!(billing_period_ready(&period, 1730000000000, 1731000000000));
+    assert!(!billing_period_ready(&period, 1729999999999, 1731000000000));
+    assert!(!billing_period_ready(&period, 1730000000000, 1733000000001));
+    assert!(!billing_period_ready(&period, 1731000000000, 1731000000000));
+}
+
+#[test]
+fn billing_keys_are_stable_and_distinct() {
+    let draft = sample_billing_draft();
+    let key = billing_record_key(&draft, 7, billing_reason());
+    assert_eq!(key, billing_record_key(&draft, 7, billing_reason()));
+    let other = BillingCostDraft {
+        amount_satang: 12600,
+        ..draft.clone()
+    };
+    assert_ne!(key, billing_record_key(&other, 7, billing_reason()));
+    assert_ne!(key, billing_record_key(&draft, 8, billing_reason()));
+    assert_eq!(
+        billing_delete_key("bc-1", 7, billing_reason()),
+        billing_delete_key("bc-1", 7, billing_reason())
+    );
+    assert_ne!(
+        billing_delete_key("bc-1", 7, billing_reason()),
+        billing_complete_key("per-1", true, 7, billing_reason())
+    );
+    assert!(billing_complete_key("per-1", true, 7, billing_reason())
+        != billing_complete_key("per-1", false, 7, billing_reason()));
+}
+
+#[test]
+fn billing_rows_map_workspace_lists() {
+    let page = sample_billing_workspace();
+    let (periods, costs, invoices, audit) = billing_rows(&page);
+    assert_eq!(periods.len(), 1);
+    assert_eq!(periods[0].title, "2026-11");
+    assert_eq!(periods[0].amount, "99.00");
+    assert_eq!(billing_period_row(&page.periods[0]).id, "per-1");
+    assert_eq!(costs[0].title, "hosting");
+    assert_eq!(costs[0].amount, "125.00");
+    assert_eq!(billing_cost_row(&page.costs[1]).amount, "-5.00");
+    assert_eq!(invoices[0].title, "main");
+    assert_eq!(invoices[0].amount, "224.00");
+    assert_eq!(billing_invoice_row(&page.invoices[0]).id, "inv-1");
+    assert_eq!(audit[0].title, "cost");
+}
+
+#[test]
+fn mock_billing_port_fails_closed() {
+    assert_eq!(
+        run(Mock.get_billing_workspace()).expect_err("mock billing workspace must fail closed"),
+        AdminError::Unavailable("billing workspace read is not available in this workspace.".into())
+    );
+    assert_eq!(
+        run(Mock.record_billing_cost(&sample_billing_draft(), 7, billing_reason(), BILLING_KEY))
+            .expect_err("mock billing record must fail closed"),
+        AdminError::Unavailable("billing cost record is not available in this workspace.".into())
+    );
+    assert_eq!(
+        run(Mock.delete_billing_cost("bc-1", 7, billing_reason(), BILLING_KEY))
+            .expect_err("mock billing delete must fail closed"),
+        AdminError::Unavailable("billing cost delete is not available in this workspace.".into())
+    );
+    assert_eq!(
+        run(Mock.complete_billing_costs("per-1", true, 7, billing_reason(), BILLING_KEY))
+            .expect_err("mock billing complete must fail closed"),
+        AdminError::Unavailable(
+            "billing cost review complete is not available in this workspace.".into()
         )
     );
 }

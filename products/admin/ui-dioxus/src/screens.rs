@@ -6,11 +6,12 @@ use erpx_client::wire::command_key as wire_command_key;
 
 use crate::port::{
     Access, AdminError, AdminPort, Agent, AgentAction, AgentChange, AgentVersion, Assignment,
-    AssignmentChange, BRAND_REASON_LIMIT, BrandCategory, BrandChange, BrandDraft, BrandIdentity,
-    BrandLock, BrandLockChange, BrandRollbackChange, BrandVersion, BrandWorkspace,
-    EvidenceWorkspace, GovernanceWorkspace, IAM_REASON_LIMIT, IamAssignment, IamChange, IamRole,
-    IamWorkspace, Invocation, Pool, PoolAction, PoolChange, RecordKind, Session, SessionAction,
-    SessionChange, VersionAction, VersionChange,
+    AssignmentChange, BILLING_REASON_LIMIT, BRAND_REASON_LIMIT, BillingChange, BillingCost,
+    BillingCostDraft, BillingInvoice, BillingPeriod, BillingWorkspace, BrandCategory,
+    BrandChange, BrandDraft, BrandIdentity, BrandLock, BrandLockChange, BrandRollbackChange,
+    BrandVersion, BrandWorkspace, EvidenceWorkspace, GovernanceWorkspace, IAM_REASON_LIMIT,
+    IamAssignment, IamChange, IamRole, IamWorkspace, Invocation, Pool, PoolAction, PoolChange,
+    RecordKind, Session, SessionAction, SessionChange, VersionAction, VersionChange,
 };
 
 const CSS: &str = include_str!("admin.css");
@@ -693,6 +694,214 @@ pub fn brand_lock_key(
             if locked { "locked" } else { "open" },
             &expected_version.to_string(),
             &expected_published_version.to_string(),
+            reason.trim(),
+        ],
+    )
+}
+
+pub fn billing_reason_ready(reason: &str) -> bool {
+    let reason = reason.trim();
+    (3..=BILLING_REASON_LIMIT).contains(&reason.chars().count())
+        && !reason
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+}
+
+pub fn billing_money(satang: i64) -> String {
+    let sign = if satang < 0 { "-" } else { "" };
+    let absolute = satang.unsigned_abs();
+    format!("{sign}{}.{:02}", absolute / 100, absolute % 100)
+}
+
+pub fn billing_period_row(row: &BillingPeriod) -> Row {
+    let state = if row.costs_complete {
+        "costs complete"
+    } else {
+        "costs open"
+    };
+    Row {
+        id: row.id.clone(),
+        title: row.month.clone(),
+        sub: join_bits(&[&row.plan_id, &row.id, state]),
+        amount: billing_money(row.support_satang),
+    }
+}
+
+pub fn billing_cost_row(row: &BillingCost) -> Row {
+    let kind = if row.simulated { "simulated" } else { "" };
+    Row {
+        id: row.id.clone(),
+        title: row.category.clone(),
+        sub: join_bits(&[&row.period_id, &row.id, kind]),
+        amount: billing_money(row.amount_satang),
+    }
+}
+
+pub fn billing_invoice_row(row: &BillingInvoice) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.kind.clone(),
+        sub: join_bits(&[&row.status, &row.period_id, &row.id]),
+        amount: billing_money(row.total_satang),
+    }
+}
+
+pub fn billing_audit_row(row: &crate::port::BillingAudit) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.action.clone(),
+        sub: join_bits(&[&row.reason, &row.actor]),
+        amount: row.created_at.to_string(),
+    }
+}
+
+pub fn billing_rows(
+    workspace: &BillingWorkspace,
+) -> (Vec<Row>, Vec<Row>, Vec<Row>, Vec<Row>) {
+    (
+        workspace.periods.iter().map(billing_period_row).collect(),
+        workspace.costs.iter().map(billing_cost_row).collect(),
+        workspace.invoices.iter().map(billing_invoice_row).collect(),
+        workspace.audit.iter().map(billing_audit_row).collect(),
+    )
+}
+
+pub fn billing_record_note(
+    can_manage: bool,
+    has_account: bool,
+    has_period: bool,
+) -> Option<String> {
+    if !can_manage {
+        return Some(
+            "Your role can view Billing but cannot record costs. Recording a Billing cost needs a platform administrator."
+                .to_owned(),
+        );
+    }
+    if !has_account {
+        return Some("Enroll this Holding before changing billing costs.".to_owned());
+    }
+    if !has_period {
+        return Some("Choose a billing period.".to_owned());
+    }
+    None
+}
+
+pub fn billing_cost_note(can_manage: bool, row: &BillingCost) -> Option<String> {
+    if !can_manage {
+        return Some(
+            "Your role can view Billing costs but cannot remove them. Removing a Billing cost needs a platform administrator."
+                .to_owned(),
+        );
+    }
+    if row.invoice_id.is_some() {
+        return Some("Issued costs cannot be removed.".to_owned());
+    }
+    None
+}
+
+pub fn billing_complete_note(
+    can_manage: bool,
+    row: &BillingPeriod,
+    complete: bool,
+) -> Option<String> {
+    if !can_manage {
+        return Some(
+            "Your role can view Billing periods but cannot mark cost reviews complete. That needs a platform administrator."
+                .to_owned(),
+        );
+    }
+    if row.closed_at.is_some() {
+        return Some("This billing period is closed.".to_owned());
+    }
+    if row.costs_complete == complete {
+        return Some(
+            if complete {
+                "This period's cost review is already complete.".to_owned()
+            } else {
+                "This period's cost review is not marked complete.".to_owned()
+            },
+        );
+    }
+    None
+}
+
+pub fn billing_record_ready(
+    category: &str,
+    amount_satang: i64,
+    simulated: bool,
+    evidence_id: &str,
+    original_invoice_id: &str,
+    note: &str,
+) -> bool {
+    let evidence_id = evidence_id.trim();
+    let original_invoice_id = original_invoice_id.trim();
+    let note = note.trim();
+    matches!(category, "hosting" | "storage" | "provider_ai" | "adjustment")
+        && (-100_000_000..=100_000_000).contains(&amount_satang)
+        && (category == "adjustment" || amount_satang >= 0)
+        && (category != "adjustment" || !original_invoice_id.is_empty())
+        && (simulated || !evidence_id.is_empty())
+        && evidence_id.chars().count() <= 200
+        && original_invoice_id.chars().count() <= 200
+        && !evidence_id.chars().any(char::is_control)
+        && !original_invoice_id.chars().any(char::is_control)
+        && !note.is_empty()
+        && note.chars().count() <= 2000
+        && !note
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+}
+
+pub fn billing_period_ready(period: &BillingPeriod, service_start: i64, service_end: i64) -> bool {
+    service_start >= 0
+        && service_start >= period.start_at
+        && service_end > service_start
+        && service_end <= period.end_at
+}
+
+pub fn billing_record_key(
+    draft: &BillingCostDraft,
+    expected_version: i64,
+    reason: &str,
+) -> String {
+    wire_command_key(
+        "admin-billing-cost-record",
+        &[
+            &draft.period_id,
+            draft.cost_id.as_deref().unwrap_or(""),
+            &draft.category,
+            &draft.amount_satang.to_string(),
+            &draft.service_start.to_string(),
+            &draft.service_end.to_string(),
+            draft.note.trim(),
+            if draft.simulated { "simulated" } else { "actual" },
+            draft.evidence_id.as_deref().unwrap_or(""),
+            draft.original_invoice_id.as_deref().unwrap_or(""),
+            &expected_version.to_string(),
+            reason.trim(),
+        ],
+    )
+}
+
+pub fn billing_delete_key(cost_id: &str, expected_version: i64, reason: &str) -> String {
+    wire_command_key(
+        "admin-billing-cost-delete",
+        &[cost_id, &expected_version.to_string(), reason.trim()],
+    )
+}
+
+pub fn billing_complete_key(
+    period_id: &str,
+    complete: bool,
+    expected_version: i64,
+    reason: &str,
+) -> String {
+    wire_command_key(
+        "admin-billing-costs-complete",
+        &[
+            period_id,
+            if complete { "complete" } else { "open" },
+            &expected_version.to_string(),
             reason.trim(),
         ],
     )
@@ -2753,6 +2962,129 @@ fn brand_workspace_view(workspace: &BrandWorkspace) -> Element {
     }
 }
 
+fn billing_workspace_view(workspace: &BillingWorkspace) -> Element {
+    let (periods, costs, invoices, audit) = billing_rows(workspace);
+    let jobs: Vec<Row> = workspace
+        .jobs
+        .iter()
+        .map(|row| Row {
+            id: row.id.clone(),
+            title: row.state.clone(),
+            sub: join_bits(&[row.last_error.as_deref().unwrap_or(""), &row.id]),
+            amount: String::new(),
+        })
+        .collect();
+    rsx! {
+        div {
+            h2 { class: "ad-h2", "Account" }
+            match &workspace.account {
+                Some(account) => rsx! {
+                    dl { class: "ad-fields",
+                        {field("Holding", &account.holding_id)}
+                        {field("Version", &account.version.to_string())}
+                        {field("Payment mode", &account.payment_mode)}
+                        {field("Card on file", if account.card_present { "Yes" } else { "No" })}
+                    }
+                },
+                None => rsx! {
+                    p { class: "ad-muted", "This Holding is not enrolled for Billing yet." }
+                },
+            }
+            match &workspace.enrollment {
+                Some(enrollment) => rsx! {
+                    dl { class: "ad-fields",
+                        {field("Plan", &enrollment.plan_id)}
+                        {field("Enrollment", &enrollment.id)}
+                    }
+                },
+                None => rsx! {
+                    p { class: "ad-muted", "No active Billing enrollment in this workspace." }
+                },
+            }
+            h2 { class: "ad-h2", "Periods" }
+            if periods.is_empty() {
+                p { class: "ad-muted", "No billing periods in this workspace." }
+            } else {
+                {row_list(&periods)}
+            }
+            h2 { class: "ad-h2", "Costs" }
+            if costs.is_empty() {
+                p { class: "ad-muted", "No billing costs in this workspace." }
+            } else {
+                {row_list(&costs)}
+            }
+            h2 { class: "ad-h2", "Statements" }
+            if invoices.is_empty() {
+                p { class: "ad-muted", "No billing statements in this workspace." }
+            } else {
+                {row_list(&invoices)}
+            }
+            h2 { class: "ad-h2", "Audit" }
+            if audit.is_empty() {
+                p { class: "ad-muted", "No billing audit entries in this workspace." }
+            } else {
+                {row_list(&audit)}
+            }
+            if !jobs.is_empty() {
+                h2 { class: "ad-h2", "Jobs" }
+                {row_list(&jobs)}
+            }
+            match &workspace.legacy {
+                Some(legacy) => rsx! {
+                    p { class: "ad-muted", "Legacy subscription · {legacy.status}" }
+                },
+                None => rsx! {
+                    p { class: "ad-muted", "No legacy subscription in this workspace." }
+                },
+            }
+        }
+    }
+}
+
+fn billing_cost_view(row: &BillingCost) -> Element {
+    let evidence = row.evidence_id.as_deref().unwrap_or("");
+    let invoice = row.invoice_id.as_deref().unwrap_or("");
+    let original = row.original_invoice_id.as_deref().unwrap_or("");
+    rsx! {
+        dl { class: "ad-fields",
+            {field("Category", &row.category)}
+            {field("Period", &row.period_id)}
+            {field("Amount", &billing_money(row.amount_satang))}
+            {field("Service start", &row.service_start.to_string())}
+            {field("Service end", &row.service_end.to_string())}
+            {field("Note", &row.note)}
+            {field("Simulated", if row.simulated { "Yes" } else { "No" })}
+            {field("Evidence", evidence)}
+            {field("Invoice", invoice)}
+            {field("Original invoice", original)}
+        }
+    }
+}
+
+fn billing_statement_view(row: &BillingInvoice) -> Element {
+    let stripe = row.stripe_id.as_deref().unwrap_or("");
+    let due = row.due_at.map(|value| value.to_string());
+    let due = due.as_deref().unwrap_or("");
+    let payment = row.payment_state.as_deref().unwrap_or("");
+    let original = row.original_invoice_id.as_deref().unwrap_or("");
+    rsx! {
+        dl { class: "ad-fields",
+            {field("Kind", &row.kind)}
+            {field("Status", &row.status)}
+            {field("Period", &row.period_id)}
+            {field("Total", &billing_money(row.total_satang))}
+            {field("Lines", &row.line_count.to_string())}
+            {field("Stripe", stripe)}
+            {field("Hosted invoice", if row.has_hosted_url { "Available" } else { "—" })}
+            {field("PDF", if row.has_pdf_url { "Available" } else { "—" })}
+            {field("Due", due)}
+            {field("Payment", payment)}
+            {field("Original invoice", original)}
+            {field("Created", &row.created_at.to_string())}
+        }
+    }
+}
+
 fn brand_draft_view(row: &BrandDraft) -> Element {
     rsx! {
         dl { class: "ad-fields",
@@ -4004,6 +4336,837 @@ pub fn BrandVersionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: St
     }
 }
 
+#[derive(Clone)]
+struct BillingRecordDraft {
+    draft: BillingCostDraft,
+    expected_version: i64,
+    reason: String,
+    key: String,
+}
+
+#[derive(Clone)]
+struct BillingCompleteDraft {
+    period_id: String,
+    complete: bool,
+    expected_version: i64,
+    reason: String,
+    key: String,
+}
+
+#[derive(Clone)]
+struct BillingDeleteDraft {
+    cost_id: String,
+    expected_version: i64,
+    reason: String,
+    key: String,
+}
+
+#[allow(non_snake_case)]
+pub fn BillingWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_billing_workspace().await }
+    });
+    let period_id = use_signal(String::new);
+    let complete_period = use_signal(String::new);
+    let complete_value = use_signal(|| "true".to_owned());
+    let category = use_signal(|| "hosting".to_owned());
+    let amount_text = use_signal(String::new);
+    let start_text = use_signal(String::new);
+    let end_text = use_signal(String::new);
+    let simulated = use_signal(|| false);
+    let evidence_text = use_signal(String::new);
+    let original_text = use_signal(String::new);
+    let note_text = use_signal(String::new);
+    let record_reason = use_signal(String::new);
+    let complete_reason = use_signal(String::new);
+    let seeded = use_signal(|| false);
+    let mut record_draft = use_signal(|| None::<BillingRecordDraft>);
+    let mut complete_draft = use_signal(|| None::<BillingCompleteDraft>);
+    let mut record_receipt = use_signal(|| None::<BillingChange>);
+    let mut complete_receipt = use_signal(|| None::<BillingChange>);
+    let mut failed_record = use_signal(|| None::<AdminError>);
+    let mut failed_complete = use_signal(|| None::<AdminError>);
+    let mut applied_record = use_signal(|| None::<String>);
+    let mut applied_complete = use_signal(|| None::<String>);
+    use_effect(move || {
+        let mut period_id = period_id;
+        let mut complete_period = complete_period;
+        let mut seeded = seeded;
+        if *seeded.read() {
+            return;
+        }
+        let got = workspace.read();
+        if let Some(Ok(page)) = (*got).as_ref() {
+            if let Some(first_period) = page.periods.first() {
+                period_id.set(first_period.id.clone());
+                complete_period.set(first_period.id.clone());
+            }
+            seeded.set(true);
+        }
+    });
+    let second = port.clone();
+    let record_write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = record_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.record_billing_cost(&want.draft, want.expected_version, &want.reason, &want.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut record_draft = record_draft;
+        let mut record_receipt = record_receipt;
+        let mut failed_record = failed_record;
+        let mut applied_record = applied_record;
+        let Some(key) = record_draft.read().as_ref().map(|want| want.key.clone()) else {
+            return;
+        };
+        let done = {
+            let got = record_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                if applied_record.read().as_deref() == Some(key.as_str()) {
+                    return;
+                }
+                applied_record.set(Some(key));
+                record_receipt.set(Some(change));
+                failed_record.set(None);
+                record_draft.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed_record.set(Some(error));
+                record_draft.set(None);
+            }
+        }
+    });
+
+    let third = port.clone();
+    let complete_write = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = complete_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.complete_billing_costs(
+                        &want.period_id,
+                        want.complete,
+                        want.expected_version,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut complete_draft = complete_draft;
+        let mut complete_receipt = complete_receipt;
+        let mut failed_complete = failed_complete;
+        let mut applied_complete = applied_complete;
+        let Some(key) = complete_draft.read().as_ref().map(|want| want.key.clone()) else {
+            return;
+        };
+        let done = {
+            let got = complete_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                if applied_complete.read().as_deref() == Some(key.as_str()) {
+                    return;
+                }
+                applied_complete.set(Some(key));
+                complete_receipt.set(Some(change));
+                failed_complete.set(None);
+                complete_draft.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed_complete.set(Some(error));
+                complete_draft.set(None);
+            }
+        }
+    });
+    let on_record = {
+        let mut record_draft = record_draft;
+        let mut record_receipt = record_receipt;
+        let mut failed_record = failed_record;
+        let complete_draft = complete_draft;
+        let workspace = workspace;
+        Callback::new(move |_: MouseEvent| {
+            let mut record_draft = record_draft;
+            let mut record_receipt = record_receipt;
+            let mut failed_record = failed_record;
+            if record_draft.read().is_some() || complete_draft.read().is_some() {
+                return;
+            }
+            let period_now = period_id.read().clone();
+            let category_now = category.read().clone();
+            let amount_now = amount_text.read().trim().parse::<i64>().ok();
+            let start_now = start_text.read().trim().parse::<i64>().ok();
+            let end_now = end_text.read().trim().parse::<i64>().ok();
+            let simulated_now = *simulated.read();
+            let evidence_now = evidence_text.read().clone();
+            let original_now = original_text.read().clone();
+            let note_now = note_text.read().clone();
+            let reason_now = record_reason.read().clone();
+            let Some(amount) = amount_now else { return };
+            let Some(service_start) = start_now else { return };
+            let Some(service_end) = end_now else { return };
+            if !billing_record_ready(&category_now, amount, simulated_now, &evidence_now, &original_now, &note_now)
+                || !billing_reason_ready(&reason_now)
+            {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok(page)) => Some(page.clone()),
+                    _ => None,
+                }
+            };
+            let Some(page) = held else { return };
+            let period = page.periods.iter().find(|row| row.id == period_now).cloned();
+            let has_period = period.is_some();
+            if billing_record_note(page.can_manage, page.account.is_some(), has_period).is_some() {
+                return;
+            }
+            let Some(period) = period else { return };
+            if !billing_period_ready(&period, service_start, service_end) {
+                return;
+            }
+            let Some(expected_version) = page.account_version() else {
+                return;
+            };
+            let evidence_trimmed = evidence_now.trim();
+            let original_trimmed = original_now.trim();
+            let draft = BillingCostDraft {
+                period_id: period_now.clone(),
+                cost_id: None,
+                category: category_now,
+                amount_satang: amount,
+                service_start,
+                service_end,
+                note: note_now.trim().to_owned(),
+                simulated: simulated_now,
+                evidence_id: if evidence_trimmed.is_empty() {
+                    None
+                } else {
+                    Some(evidence_trimmed.to_owned())
+                },
+                original_invoice_id: if original_trimmed.is_empty() {
+                    None
+                } else {
+                    Some(original_trimmed.to_owned())
+                },
+            };
+            let key = billing_record_key(&draft, expected_version, &reason_now);
+            record_receipt.set(None);
+            failed_record.set(None);
+            record_draft.set(Some(BillingRecordDraft {
+                draft,
+                expected_version,
+                reason: reason_now.trim().to_owned(),
+                key,
+            }));
+        })
+    };
+    let on_complete = {
+        let mut complete_draft = complete_draft;
+        let mut complete_receipt = complete_receipt;
+        let mut failed_complete = failed_complete;
+        let record_draft = record_draft;
+        let workspace = workspace;
+        Callback::new(move |_: MouseEvent| {
+            let mut complete_draft = complete_draft;
+            let mut complete_receipt = complete_receipt;
+            let mut failed_complete = failed_complete;
+            if record_draft.read().is_some() || complete_draft.read().is_some() {
+                return;
+            }
+            let period_now = complete_period.read().clone();
+            let complete_now = match complete_value.read().as_str() {
+                "true" => true,
+                "false" => false,
+                _ => return,
+            };
+            let reason_now = complete_reason.read().clone();
+            if !billing_reason_ready(&reason_now) {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok(page)) => Some(page.clone()),
+                    _ => None,
+                }
+            };
+            let Some(page) = held else { return };
+            let Some(period) = page.periods.iter().find(|row| row.id == period_now).cloned() else {
+                return;
+            };
+            if billing_complete_note(page.can_manage, &period, complete_now).is_some() {
+                return;
+            }
+            let Some(expected_version) = page.account_version() else {
+                return;
+            };
+            let key = billing_complete_key(&period_now, complete_now, expected_version, &reason_now);
+            complete_receipt.set(None);
+            failed_complete.set(None);
+            complete_draft.set(Some(BillingCompleteDraft {
+                period_id: period_now,
+                complete: complete_now,
+                expected_version,
+                reason: reason_now.trim().to_owned(),
+                key,
+            }));
+        })
+    };
+
+    let got = workspace.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+    });
+    let refresh = {
+        let failed_record = failed_record;
+        let failed_complete = failed_complete;
+        Callback::new(move |_: ()| {
+            let mut failed_record = failed_record;
+            failed_record.set(None);
+            let mut failed_complete = failed_complete;
+            failed_complete.set(None);
+            let mut w = workspace;
+            w.restart();
+        })
+    };
+    let period_now = period_id.read().clone();
+    let complete_period_now = complete_period.read().clone();
+    let complete_value_now = complete_value.read().clone();
+    let category_now = category.read().clone();
+    let amount_now = amount_text.read().clone();
+    let start_now = start_text.read().clone();
+    let end_now = end_text.read().clone();
+    let simulated_now = *simulated.read();
+    let evidence_now = evidence_text.read().clone();
+    let original_now = original_text.read().clone();
+    let note_now = note_text.read().clone();
+    let record_reason_now = record_reason.read().clone();
+    let complete_reason_now = complete_reason.read().clone();
+    let busy = record_draft.read().is_some() || complete_draft.read().is_some();
+    let record_receipt_now = record_receipt.read().clone();
+    let complete_receipt_now = complete_receipt.read().clone();
+    let failed_record_now = failed_record.read().clone();
+    let failed_complete_now = failed_complete.read().clone();
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Billing", &holding_slug)}
+            section { class: "ad-card", aria_label: "Billing workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(page) => {
+                        let amount_parsed = amount_now.trim().parse::<i64>().ok();
+                        let start_parsed = start_now.trim().parse::<i64>().ok();
+                        let end_parsed = end_now.trim().parse::<i64>().ok();
+                        let selected_period = page.periods.iter().find(|row| row.id == period_now);
+                        let record_ready = amount_parsed.is_some_and(|amount| {
+                            billing_record_ready(&category_now, amount, simulated_now, &evidence_now, &original_now, &note_now)
+                        }) && start_parsed.is_some()
+                            && end_parsed.is_some()
+                            && selected_period.is_some_and(|period| {
+                                billing_period_ready(period, start_parsed.unwrap_or(0), end_parsed.unwrap_or(0))
+                            })
+                            && billing_reason_ready(&record_reason_now);
+                        let record_note = billing_record_note(
+                            page.can_manage,
+                            page.account.is_some(),
+                            selected_period.is_some(),
+                        );
+                        let complete_period_row = page.periods.iter().find(|row| row.id == complete_period_now);
+                        let complete_now = complete_value_now == "true";
+                        let complete_ready = matches!(complete_value_now.as_str(), "true" | "false")
+                            && billing_reason_ready(&complete_reason_now);
+                        let complete_note = complete_period_row.and_then(|period| {
+                            billing_complete_note(page.can_manage, period, complete_now)
+                        });
+                        rsx! {
+                            {billing_workspace_view(page)}
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "Record cost" }
+                                label { class: "ad-label", for: "ad-billing-period", "Period" }
+                                select {
+                                    id: "ad-billing-period",
+                                    class: "ad-input",
+                                    disabled: busy,
+                                    onchange: move |event| {
+                                        let mut value = period_id;
+                                        value.set(event.value());
+                                    },
+                                    for period in &page.periods {
+                                        option {
+                                            value: "{period.id}",
+                                            selected: period_now == period.id,
+                                            "{period.month} · {period.id}"
+                                        }
+                                    }
+                                }
+                                label { class: "ad-label", for: "ad-billing-category", "Category" }
+                                select {
+                                    id: "ad-billing-category",
+                                    class: "ad-input",
+                                    disabled: busy,
+                                    onchange: move |event| {
+                                        let mut value = category;
+                                        value.set(event.value());
+                                    },
+                                    option { value: "hosting", selected: category_now == "hosting", "Hosting" }
+                                    option { value: "storage", selected: category_now == "storage", "Storage" }
+                                    option { value: "provider_ai", selected: category_now == "provider_ai", "Provider AI" }
+                                    option { value: "adjustment", selected: category_now == "adjustment", "Adjustment" }
+                                }
+                                label { class: "ad-label", for: "ad-billing-amount", "Amount (satang)" }
+                                input {
+                                    id: "ad-billing-amount",
+                                    class: "ad-input",
+                                    value: "{amount_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = amount_text;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-billing-start", "Service start (ms)" }
+                                input {
+                                    id: "ad-billing-start",
+                                    class: "ad-input",
+                                    value: "{start_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = start_text;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-billing-end", "Service end (ms)" }
+                                input {
+                                    id: "ad-billing-end",
+                                    class: "ad-input",
+                                    value: "{end_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = end_text;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-billing-simulated", "Simulated fixture" }
+                                input {
+                                    id: "ad-billing-simulated",
+                                    r#type: "checkbox",
+                                    checked: simulated_now,
+                                    disabled: busy,
+                                    onchange: move |event| {
+                                        let mut value = simulated;
+                                        value.set(event.checked());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-billing-evidence", "Evidence ID" }
+                                input {
+                                    id: "ad-billing-evidence",
+                                    class: "ad-input",
+                                    value: "{evidence_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = evidence_text;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-billing-original", "Original invoice" }
+                                select {
+                                    id: "ad-billing-original",
+                                    class: "ad-input",
+                                    disabled: busy,
+                                    onchange: move |event| {
+                                        let mut value = original_text;
+                                        value.set(event.value());
+                                    },
+                                    option { value: "", selected: original_now.is_empty(), "None" }
+                                    for invoice in page.invoices.iter().filter(|row| row.period_id == period_now) {
+                                        option {
+                                            value: "{invoice.id}",
+                                            selected: original_now == invoice.id,
+                                            "{invoice.kind} · {invoice.id}"
+                                        }
+                                    }
+                                }
+                                label { class: "ad-label", for: "ad-billing-note", "Note" }
+                                input {
+                                    id: "ad-billing-note",
+                                    class: "ad-input",
+                                    value: "{note_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = note_text;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-billing-record-reason", "Reason" }
+                                input {
+                                    id: "ad-billing-record-reason",
+                                    class: "ad-input",
+                                    value: "{record_reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = record_reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &record_note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn",
+                                        disabled: busy || !record_ready || record_note.is_some(),
+                                        onclick: on_record,
+                                        "Record cost"
+                                    }
+                                }
+                                if busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(error) = &failed_record_now {
+                                    {write_fail(error, refresh.clone())}
+                                }
+                                if record_receipt_now.is_some() {
+                                    p { class: "ad-muted", role: "status", "Billing cost recorded." }
+                                }
+                            }
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "Cost review" }
+                                label { class: "ad-label", for: "ad-billing-complete-period", "Period" }
+                                select {
+                                    id: "ad-billing-complete-period",
+                                    class: "ad-input",
+                                    disabled: busy,
+                                    onchange: move |event| {
+                                        let mut value = complete_period;
+                                        value.set(event.value());
+                                    },
+                                    for period in &page.periods {
+                                        option {
+                                            value: "{period.id}",
+                                            selected: complete_period_now == period.id,
+                                            "{period.month} · {period.id}"
+                                        }
+                                    }
+                                }
+                                label { class: "ad-label", for: "ad-billing-complete-value", "Cost review" }
+                                select {
+                                    id: "ad-billing-complete-value",
+                                    class: "ad-input",
+                                    disabled: busy,
+                                    onchange: move |event| {
+                                        let mut value = complete_value;
+                                        value.set(event.value());
+                                    },
+                                    option { value: "true", selected: complete_value_now == "true", "Mark complete" }
+                                    option { value: "false", selected: complete_value_now == "false", "Reopen" }
+                                }
+                                label { class: "ad-label", for: "ad-billing-complete-reason", "Reason" }
+                                input {
+                                    id: "ad-billing-complete-reason",
+                                    class: "ad-input",
+                                    value: "{complete_reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = complete_reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &complete_note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !complete_ready || complete_note.is_some(),
+                                        onclick: on_complete,
+                                        "Save cost review"
+                                    }
+                                }
+                                if let Some(error) = &failed_complete_now {
+                                    {write_fail(error, refresh)}
+                                }
+                                if complete_receipt_now.is_some() {
+                                    p { class: "ad-muted", role: "status", "Billing cost review updated." }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BillingCostRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let page = p.get_billing_workspace().await?;
+            let row = page.costs.iter().find(|row| row.id == want).cloned();
+            Ok((row, page))
+        }
+    });
+    let reason = use_signal(String::new);
+    let mut draft = use_signal(|| None::<BillingDeleteDraft>);
+    let mut receipt = use_signal(|| None::<BillingChange>);
+    let mut failed = use_signal(|| None::<AdminError>);
+    let mut applied = use_signal(|| None::<String>);
+    let second = port.clone();
+    let write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.delete_billing_cost(&want.cost_id, want.expected_version, &want.reason, &want.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut draft = draft;
+        let mut receipt = receipt;
+        let mut failed = failed;
+        let mut applied = applied;
+        let Some(key) = draft.read().as_ref().map(|want| want.key.clone()) else {
+            return;
+        };
+        let done = {
+            let got = write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                if applied.read().as_deref() == Some(key.as_str()) {
+                    return;
+                }
+                applied.set(Some(key));
+                receipt.set(Some(change));
+                failed.set(None);
+                draft.set(None);
+                let mut r = record;
+                r.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed.set(Some(error));
+                draft.set(None);
+            }
+        }
+    });
+    let on_delete = {
+        let mut draft = draft;
+        let mut receipt = receipt;
+        let mut failed = failed;
+        let reason = reason;
+        let record = record;
+        Callback::new(move |_: MouseEvent| {
+            let mut draft = draft;
+            let mut receipt = receipt;
+            let mut failed = failed;
+            let reason = reason;
+            if draft.read().is_some() {
+                return;
+            }
+            let reason_now = reason.read().clone();
+            if !billing_reason_ready(&reason_now) {
+                return;
+            }
+            let held = {
+                let got = record.read();
+                match (*got).as_ref() {
+                    Some(Ok((Some(row), page))) => Some((row.clone(), page.clone())),
+                    _ => None,
+                }
+            };
+            let Some((row, page)) = held else {
+                return;
+            };
+            if billing_cost_note(page.can_manage, &row).is_some() {
+                return;
+            }
+            let Some(expected_version) = page.account_version() else {
+                return;
+            };
+            let key = billing_delete_key(&row.id, expected_version, &reason_now);
+            receipt.set(None);
+            failed.set(None);
+            draft.set(Some(BillingDeleteDraft {
+                cost_id: row.id.clone(),
+                expected_version,
+                reason: reason_now.trim().to_owned(),
+                key,
+            }));
+        })
+    };
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh = {
+        let failed = failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut r = record;
+            r.restart();
+        })
+    };
+    let reason_now = reason.read().clone();
+    let busy = draft.read().is_some();
+    let receipt_now = receipt.read().clone();
+    let failed_now = failed.read().clone();
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Billing cost", &holding_slug)}
+            section { class: "ad-card", aria_label: "Billing cost record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready((Some(row), page)) => {
+                        let ready = billing_reason_ready(&reason_now);
+                        let note = billing_cost_note(page.can_manage, row);
+                        rsx! {
+                            {billing_cost_view(row)}
+                            div { class: "ad-actions",
+                                label { class: "ad-label", for: "ad-billing-delete-reason", "Remove reason" }
+                                input {
+                                    id: "ad-billing-delete-reason",
+                                    class: "ad-input",
+                                    value: "{reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !ready || note.is_some(),
+                                        onclick: on_delete,
+                                        "Remove this cost"
+                                    }
+                                }
+                                if busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(error) = &failed_now {
+                                    {write_fail(error, refresh)}
+                                }
+                                if receipt_now.is_some() {
+                                    p { class: "ad-muted", role: "status", "Billing cost removed." }
+                                }
+                            }
+                        }
+                    },
+                    View::Ready((None, _)) => not_found("Billing cost not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BillingStatementRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let page = p.get_billing_workspace().await?;
+            Ok(page.invoices.iter().find(|row| row.id == want).cloned())
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Billing statement", &holding_slug)}
+            section { class: "ad-card", aria_label: "Billing statement record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(row)) => rsx! {
+                        {billing_statement_view(row)}
+                    },
+                    View::Ready(None) => not_found("Billing statement not found"),
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn EvidenceSection(
     port: Arc<dyn AdminPort>,
@@ -4085,6 +5248,26 @@ pub fn BrandSection(
 }
 
 #[allow(non_snake_case)]
+pub fn BillingSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
+        return match kind {
+            RecordKind::BillingCost => BillingCostRecord(port, holding_slug, id),
+            RecordKind::BillingStatement => BillingStatementRecord(port, holding_slug, id),
+            _ => not_found_page("Billing record not found", &holding_slug),
+        };
+    }
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Billing record not found", &holding_slug);
+    }
+    BillingWorkspaceScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
 pub fn AdminSection(
     port: Arc<dyn AdminPort>,
     holding_slug: String,
@@ -4101,6 +5284,8 @@ pub fn AdminSection(
             RecordKind::IamAssignment => IamAssignmentRecord(port, holding_slug, id),
             RecordKind::BrandDraft => BrandDraftRecord(port, holding_slug, id),
             RecordKind::BrandVersion => BrandVersionRecord(port, holding_slug, id),
+            RecordKind::BillingCost => BillingCostRecord(port, holding_slug, id),
+            RecordKind::BillingStatement => BillingStatementRecord(port, holding_slug, id),
             _ => not_found_page("Record not found", &holding_slug),
         };
     }

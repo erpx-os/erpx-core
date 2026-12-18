@@ -3,13 +3,16 @@ use std::sync::Arc;
 use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::*;
 use erpx_admin_product_ui::port::{
-    Access, AdminError, AdminPort, Agent, AgentVersion, Assignment, BrandActive, BrandCategory,
-    BrandDraft, BrandEvent, BrandIdentity, BrandLock, BrandMedia, BrandVersion, BrandWorkspace,
-    EvidenceWorkspace, Fut, GovernanceWorkspace, IamAssignment, IamRole, IamWorkspace, Invocation,
-    Pool, RecordDetail, RecordKind, Session,
+    Access, AdminError, AdminPort, Agent, AgentVersion, Assignment, BillingAccount, BillingAudit,
+    BillingCost, BillingEnrollment, BillingInvoice, BillingJob, BillingPeriod, BillingPlan,
+    BillingWorkspace, BrandActive, BrandCategory, BrandDraft, BrandEvent, BrandIdentity,
+    BrandLock, BrandMedia, BrandVersion, BrandWorkspace, EvidenceWorkspace, Fut,
+    GovernanceWorkspace, IamAssignment, IamRole, IamWorkspace, Invocation, Pool, RecordDetail,
+    RecordKind, Session,
 };
 use erpx_admin_product_ui::screens::{
-    AgentRecord, AssignmentRecord, BrandDraftRecord, BrandVersionRecord, BrandWorkspaceScreen,
+    AgentRecord, AssignmentRecord, BillingCostRecord, BillingStatementRecord,
+    BillingWorkspaceScreen, BrandDraftRecord, BrandVersionRecord, BrandWorkspaceScreen,
     EvidenceWorkspaceScreen, GovernanceWorkspaceScreen, IamAssignmentRecord, IamWorkspaceScreen,
     InvocationRecord, PoolRecord, SessionRecord, VersionRecord,
 };
@@ -80,6 +83,18 @@ fn brand_draft_root(props: RootProps) -> Element {
 
 fn brand_version_root(props: RootProps) -> Element {
     BrandVersionRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn billing_workspace_root(props: RootProps) -> Element {
+    BillingWorkspaceScreen(props.port.0, props.holding_slug)
+}
+
+fn billing_cost_root(props: RootProps) -> Element {
+    BillingCostRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn billing_statement_root(props: RootProps) -> Element {
+    BillingStatementRecord(props.port.0, props.holding_slug, props.id)
 }
 
 #[derive(Default)]
@@ -432,12 +447,112 @@ fn sample_brand_workspace() -> BrandWorkspace {
     }
 }
 
+fn sample_billing_workspace() -> BillingWorkspace {
+    BillingWorkspace {
+        now: 1733000000000,
+        account: Some(BillingAccount {
+            holding_id: "h001".into(),
+            version: 7,
+            customer_id: Some("cus_1".into()),
+            payment_mode: "manual".into(),
+            consent_at: Some(1730000000000),
+            setup_state: Some("ready".into()),
+            card_present: true,
+        }),
+        enrollment: Some(BillingEnrollment {
+            id: "enr-1".into(),
+            plan_id: "standard".into(),
+            started_at: 1730000000000,
+            ended_at: None,
+            pending_plan: None,
+            pending_end: false,
+            effective_at: None,
+        }),
+        plans: vec![BillingPlan {
+            id: "standard".into(),
+            revision: 2,
+            name: "Standard".into(),
+            support_satang: 9900,
+            effective_month: "2026-01".into(),
+        }],
+        periods: vec![BillingPeriod {
+            id: "per-1".into(),
+            month: "2026-11".into(),
+            start_at: 1730000000000,
+            end_at: 1733000000000,
+            plan_id: "standard".into(),
+            plan_revision: 2,
+            support_satang: 9900,
+            costs_complete: false,
+            closed_at: None,
+        }],
+        costs: vec![
+            BillingCost {
+                id: "bc-1".into(),
+                period_id: "per-1".into(),
+                category: "hosting".into(),
+                amount_satang: 12500,
+                service_start: 1730000000000,
+                service_end: 1731000000000,
+                note: "November hosting".into(),
+                simulated: false,
+                evidence_id: Some("ev-1".into()),
+                invoice_id: None,
+                original_invoice_id: None,
+            },
+            BillingCost {
+                id: "bc-2".into(),
+                period_id: "per-1".into(),
+                category: "adjustment".into(),
+                amount_satang: -500,
+                service_start: 1730000000000,
+                service_end: 1731000000000,
+                note: "Hosting correction".into(),
+                simulated: true,
+                evidence_id: None,
+                invoice_id: Some("inv-1".into()),
+                original_invoice_id: Some("inv-1".into()),
+            },
+        ],
+        invoices: vec![BillingInvoice {
+            id: "inv-1".into(),
+            period_id: "per-1".into(),
+            kind: "main".into(),
+            status: "open".into(),
+            total_satang: 22400,
+            line_count: 2,
+            stripe_id: Some("in_1".into()),
+            has_hosted_url: true,
+            has_pdf_url: false,
+            due_at: Some(1734000000000),
+            payment_state: None,
+            created_at: 1732000000000,
+            original_invoice_id: None,
+        }],
+        audit: vec![BillingAudit {
+            id: "au-1".into(),
+            actor: "admin-1".into(),
+            action: "cost".into(),
+            reason: "Recorded November hosting".into(),
+            created_at: 1731000000000,
+        }],
+        jobs: vec![BillingJob {
+            id: "job-1".into(),
+            state: "idle".into(),
+            last_error: None,
+        }],
+        legacy: None,
+        can_manage: true,
+    }
+}
+
 #[derive(Clone)]
 struct Fake {
     evidence: Option<EvidenceWorkspace>,
     governance: Option<GovernanceWorkspace>,
     iam: Option<IamWorkspace>,
     brand: Option<BrandWorkspace>,
+    billing: Option<BillingWorkspace>,
     access: Access,
     fail: Option<AdminError>,
     pending: bool,
@@ -450,6 +565,7 @@ impl Fake {
             governance: Some(sample_governance()),
             iam: Some(sample_iam_workspace()),
             brand: Some(sample_brand_workspace()),
+            billing: Some(sample_billing_workspace()),
             access: Access {
                 read: true,
                 manage: true,
@@ -509,6 +625,19 @@ impl Fake {
                 actor_id: "admin-1".into(),
                 can_manage: true,
                 can_lock: true,
+            }),
+            billing: Some(BillingWorkspace {
+                now: 1733000000000,
+                account: None,
+                enrollment: None,
+                plans: Vec::new(),
+                periods: Vec::new(),
+                costs: Vec::new(),
+                invoices: Vec::new(),
+                audit: Vec::new(),
+                jobs: Vec::new(),
+                legacy: None,
+                can_manage: true,
             }),
             access: Access {
                 read: true,
@@ -577,6 +706,16 @@ impl AdminPort for Fake {
                 .as_ref()
                 .and_then(|page| page.versions.iter().find(|row| row.id == id).cloned())
                 .map(RecordDetail::BrandVersion),
+            RecordKind::BillingCost => self
+                .billing
+                .as_ref()
+                .and_then(|page| page.costs.iter().find(|row| row.id == id).cloned())
+                .map(RecordDetail::BillingCost),
+            RecordKind::BillingStatement => self
+                .billing
+                .as_ref()
+                .and_then(|page| page.invoices.iter().find(|row| row.id == id).cloned())
+                .map(RecordDetail::BillingStatement),
             _ => None,
         };
         let supported = matches!(
@@ -589,6 +728,8 @@ impl AdminPort for Fake {
                 | RecordKind::IamAssignment
                 | RecordKind::BrandDraft
                 | RecordKind::BrandVersion
+                | RecordKind::BillingCost
+                | RecordKind::BillingStatement
         );
         Box::pin(async move {
             if !supported {
@@ -683,6 +824,25 @@ impl AdminPort for Fake {
                 Some(page) => Ok(page),
                 None => Err(AdminError::Unavailable(
                     "brand identity workspace read is not available in this workspace.".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_billing_workspace<'a>(&'a self) -> Fut<'a, BillingWorkspace> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let fail = self.fail.clone();
+        let found = self.billing.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match found {
+                Some(page) => Ok(page),
+                None => Err(AdminError::Unavailable(
+                    "billing workspace read is not available in this workspace.".into(),
                 )),
             }
         })
@@ -1154,4 +1314,108 @@ fn brand_version_record_not_found_shows_empty_state() {
     assert_has(&rendered, "Brand version not found");
     assert_has(&rendered, "That record was not found.");
     assert_lacks(&rendered, "Restore this published version");
+}
+
+fn billing_view_only() -> Fake {
+    let mut fake = Fake::sample();
+    if let Some(page) = &mut fake.billing {
+        page.can_manage = false;
+    }
+    fake
+}
+
+#[test]
+fn billing_workspace_renders_lists_and_forms() {
+    let rendered = render(billing_workspace_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Billing");
+    assert_has(&rendered, "Periods");
+    assert_has(&rendered, "2026-11");
+    assert_has(&rendered, "hosting");
+    assert_has(&rendered, "125.00");
+    assert_has(&rendered, "Statements");
+    assert_has(&rendered, "224.00");
+    assert_has(&rendered, "Record cost");
+    assert_has(&rendered, "Save cost review");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn billing_workspace_empty_shows_empty_states() {
+    let rendered = render(billing_workspace_root, props(Fake::empty(), ""));
+    assert_has(&rendered, "Billing");
+    assert_has(&rendered, "not enrolled for Billing yet");
+    assert_has(&rendered, "No billing periods in this workspace.");
+    assert_has(&rendered, "No billing costs in this workspace.");
+    assert_has(&rendered, "Record cost");
+}
+
+#[test]
+fn billing_workspace_view_only_shows_permission_notes() {
+    let rendered = render(billing_workspace_root, props(billing_view_only(), ""));
+    assert_has(&rendered, "platform administrator");
+    assert_has(&rendered, "Record cost");
+}
+
+#[test]
+fn billing_workspace_unauthorized_shows_sign_in() {
+    let rendered = render(
+        billing_workspace_root,
+        props(Fake::failing(AdminError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+}
+
+#[test]
+fn billing_workspace_pending_shows_loading() {
+    let rendered = render(billing_workspace_root, props(Fake::hanging(), ""));
+    assert_has(&rendered, "Loading…");
+}
+
+#[test]
+fn billing_cost_record_renders_detail_and_remove() {
+    let rendered = render(billing_cost_root, props(Fake::sample(), "bc-1"));
+    assert_has(&rendered, "Billing cost");
+    assert_has(&rendered, "November hosting");
+    assert_has(&rendered, "125.00");
+    assert_has(&rendered, "Remove this cost");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn billing_cost_record_issued_shows_frozen_note() {
+    let rendered = render(billing_cost_root, props(Fake::sample(), "bc-2"));
+    assert_has(&rendered, "Billing cost");
+    assert_has(&rendered, "Issued costs cannot be removed.");
+    assert_has(&rendered, "Remove this cost");
+}
+
+#[test]
+fn billing_cost_record_view_only_shows_permission_note() {
+    let rendered = render(billing_cost_root, props(billing_view_only(), "bc-1"));
+    assert_has(&rendered, "Billing cost");
+    assert_has(&rendered, "platform administrator");
+    assert_has(&rendered, "Remove this cost");
+}
+
+#[test]
+fn billing_cost_record_not_found_shows_empty_state() {
+    let rendered = render(billing_cost_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Billing cost not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Remove this cost");
+}
+
+#[test]
+fn billing_statement_record_renders_detail() {
+    let rendered = render(billing_statement_root, props(Fake::sample(), "inv-1"));
+    assert_has(&rendered, "Billing statement");
+    assert_has(&rendered, "224.00");
+    assert_has(&rendered, "open");
+}
+
+#[test]
+fn billing_statement_record_not_found_shows_empty_state() {
+    let rendered = render(billing_statement_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Billing statement not found");
+    assert_has(&rendered, "That record was not found.");
 }
