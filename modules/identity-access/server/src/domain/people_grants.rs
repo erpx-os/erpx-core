@@ -752,7 +752,7 @@ pub struct GrantReceipt {
     pub operation: String,
     pub actor_id: String,
     pub record_id: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub authority_json: String,
 }
 

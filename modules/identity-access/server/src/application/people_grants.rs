@@ -186,8 +186,9 @@ fn receipt_value(
     {
         return Err(idempotency_conflict());
     }
+    let result_json = receipt.result_json.ok_or_else(readback_invalid)?;
     let parsed: Value =
-        serde_json::from_str(&receipt.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(&result_json).map_err(|_| readback_invalid())?;
     if parsed["id"].as_str() != Some(receipt.record_id.as_str()) {
         return Err(readback_invalid());
     }

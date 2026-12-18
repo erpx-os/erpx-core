@@ -42,8 +42,9 @@ fn receipt_value(
     {
         return Err(idempotency_conflict());
     }
+    let result_json = receipt.result_json.ok_or_else(readback_invalid)?;
     let parsed: AssignmentReceipt =
-        serde_json::from_str(&receipt.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(&result_json).map_err(|_| readback_invalid())?;
     if parsed.id != id || parsed.status != "revoked" || parsed.version < 2 {
         return Err(readback_invalid());
     }
@@ -562,9 +563,11 @@ mod tests {
         );
         let snapshot = |authority: String| ReceiptSnapshot {
             request_hash: digest_of(&identity),
-            result_json: AssignmentReceipt::revoked("assignment-target".into(), 2)
-                .to_wire()
-                .to_string(),
+            result_json: Some(
+                AssignmentReceipt::revoked("assignment-target".into(), 2)
+                    .to_wire()
+                    .to_string(),
+            ),
             operation: REVOKE_OPERATION.to_owned(),
             actor_id: "actor".into(),
             record_id: "assignment-target".into(),

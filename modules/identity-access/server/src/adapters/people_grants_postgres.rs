@@ -786,8 +786,7 @@ impl PeopleGrantRepository for PgPeopleGrants<'_> {
                 result_json: row
                     .try_get::<Option<String>, _>("result_json")
                     .ok()
-                    .flatten()
-                    .unwrap_or_default(),
+                    .flatten(),
                 authority_json: row
                     .try_get::<Option<String>, _>("authority_json")
                     .ok()

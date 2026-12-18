@@ -127,8 +127,9 @@ where
     {
         return Err(idempotency_conflict().into());
     }
+    let result_json = receipt.result_json.ok_or_else(readback_invalid)?;
     let parsed: Value =
-        serde_json::from_str(&receipt.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(&result_json).map_err(|_| readback_invalid())?;
     Ok(Some(parsed))
 }
 
@@ -698,7 +699,7 @@ mod tests {
         let identity = suspend_identity(&admin, key().as_str(), "target", &validated);
         let snapshot = |authority: String| ReceiptSnapshot {
             request_hash: digest_of(&identity),
-            result_json: json!({"suspended": true}).to_string(),
+            result_json: Some(json!({"suspended": true}).to_string()),
             operation: SUSPEND_OPERATION.to_owned(),
             actor_id: "actor".into(),
             record_id: "target".into(),
