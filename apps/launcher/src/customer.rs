@@ -2,11 +2,13 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_customer_product_ui::{
-    BookingPanel, BookingPort, CustomerHomeWithPorts, CustomerList, CustomerNotes, CustomerPort,
-    CustomerPublicRoute, CustomerRecord, CustomerRouteUnavailable, DocList, DocRecord, HomePorts,
-    HttpBookingPort, HttpCustomerPort, HttpLegalPortalPort, HttpPublicFormPort, LegalEnrollForm,
-    LegalPortalHome, LegalPortalPort, PublicCustomerForm, PublicFormConfig, PublicFormPort,
-    PublicRoute, PublicRouteError, TicketList, TicketPort, TicketRecord,
+    BookingPanel, BookingPort, CustomerDuplicates, CustomerHomeWithPorts, CustomerList,
+    CustomerNotes, CustomerPort, CustomerPublicRoute, CustomerRecord, CustomerRouteUnavailable,
+    DocList, DocRecord, DupReview, HomePorts, HttpBookingPort, HttpCustomerPort,
+    HttpLegalPortalPort, HttpPublicFormPort, LegalEnrollForm, LegalPortalHome,
+    LegalPortalHomePreselected, LegalPortalPort, PortalEnrollForm, PortalEnrollPort,
+    PublicCustomerForm, PublicFormConfig, PublicFormPort, PublicRoute, PublicRouteError,
+    TicketList, TicketPort, TicketRecord,
 };
 
 #[derive(Clone)]
@@ -54,6 +56,15 @@ impl PartialEq for Forms {
     }
 }
 
+#[derive(Clone)]
+struct Portal(Arc<dyn PortalEnrollPort>);
+
+impl PartialEq for Portal {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
     Home,
@@ -62,16 +73,20 @@ enum Screen {
     Notes,
     Documents,
     Document,
+    Duplicates,
+    DuplicateReview,
     Tickets,
     Ticket,
     Booking,
     ContactForm,
+    PortalEnroll,
     LegalPortal,
+    LegalShare,
     LegalEnroll,
 }
 
 impl Screen {
-    fn all() -> [Screen; 12] {
+    fn all() -> [Screen; 16] {
         [
             Screen::Home,
             Screen::Customers,
@@ -79,11 +94,15 @@ impl Screen {
             Screen::Notes,
             Screen::Documents,
             Screen::Document,
+            Screen::Duplicates,
+            Screen::DuplicateReview,
             Screen::Tickets,
             Screen::Ticket,
             Screen::Booking,
             Screen::ContactForm,
+            Screen::PortalEnroll,
             Screen::LegalPortal,
+            Screen::LegalShare,
             Screen::LegalEnroll,
         ]
     }
@@ -96,11 +115,15 @@ impl Screen {
             Screen::Notes => "cus-notes",
             Screen::Documents => "cus-documents",
             Screen::Document => "cus-document",
+            Screen::Duplicates => "cus-duplicates",
+            Screen::DuplicateReview => "cus-duplicate-review",
             Screen::Tickets => "cus-tickets",
             Screen::Ticket => "cus-ticket",
             Screen::Booking => "cus-booking",
             Screen::ContactForm => "cus-contact-form",
+            Screen::PortalEnroll => "cus-portal-enroll",
             Screen::LegalPortal => "cus-legal-portal",
+            Screen::LegalShare => "cus-legal-share",
             Screen::LegalEnroll => "cus-legal-enroll",
         }
     }
@@ -113,11 +136,15 @@ impl Screen {
             Screen::Notes => "Contact notes",
             Screen::Documents => "Documents",
             Screen::Document => "Document record",
+            Screen::Duplicates => "Duplicates",
+            Screen::DuplicateReview => "Duplicate review",
             Screen::Tickets => "Support tickets",
             Screen::Ticket => "Support ticket",
             Screen::Booking => "Book a stay",
             Screen::ContactForm => "Contact form",
+            Screen::PortalEnroll => "Portal enrolment",
             Screen::LegalPortal => "Legal portal",
+            Screen::LegalShare => "Legal share",
             Screen::LegalEnroll => "Legal enrolment",
         }
     }
@@ -148,6 +175,18 @@ impl Screen {
 
     fn enroll_lookup(self) -> bool {
         matches!(self, Screen::LegalEnroll)
+    }
+
+    fn duplicate_lookup(self) -> bool {
+        matches!(self, Screen::DuplicateReview)
+    }
+
+    fn portal_lookup(self) -> bool {
+        matches!(self, Screen::PortalEnroll)
+    }
+
+    fn share_lookup(self) -> bool {
+        matches!(self, Screen::LegalShare)
     }
 }
 
@@ -249,6 +288,26 @@ fn EnrollView(port: Legal, token: String) -> Element {
 }
 
 #[component]
+fn DuplicatesView(port: Port, slug: String) -> Element {
+    CustomerDuplicates(port.0, slug)
+}
+
+#[component]
+fn DuplicateReviewView(port: Port, id: String, on_refresh: Callback<()>) -> Element {
+    DupReview(port.0, id, on_refresh)
+}
+
+#[component]
+fn PortalView(port: Portal, token: String) -> Element {
+    PortalEnrollForm(port.0, token)
+}
+
+#[component]
+fn LegalShareView(port: Legal, slug: String, share: Option<String>) -> Element {
+    LegalPortalHomePreselected(port.0, slug, share)
+}
+
+#[component]
 fn LookupPanel(
     heading: &'static str,
     field_label: &'static str,
@@ -325,12 +384,21 @@ pub fn CustomerStandalone() -> Element {
     let form_id = use_signal(|| None::<String>);
     let token_text = use_signal(String::new);
     let token = use_signal(|| None::<String>);
+    let dup_text = use_signal(String::new);
+    let dup_id = use_signal(|| None::<String>);
+    let dup_epoch = use_signal(|| 0u32);
+    let portal_text = use_signal(String::new);
+    let portal_token = use_signal(|| None::<String>);
+    let share_text = use_signal(String::new);
+    let share_id = use_signal(|| None::<String>);
     let tickets_source = port.clone();
     let tickets_memo = use_signal(move || tickets_source.ticket_port());
     let legal_source = port.clone();
     let legal_memo = use_signal(move || legal_source.legal_port());
     let forms_source = port.clone();
     let forms_memo = use_signal(move || forms_source.form_port());
+    let portal_source = port.clone();
+    let portal_memo = use_signal(move || portal_source.portal_enroll_port());
     let booking_source = port.clone();
     let booking_stand = crate::select::Stand {
         slug: stand.slug.clone(),
@@ -362,9 +430,17 @@ pub fn CustomerStandalone() -> Element {
     let open_form = form_id.read().clone();
     let token_value = token_text.read().clone();
     let open_token = token.read().clone();
+    let dup_value = dup_text.read().clone();
+    let open_dup = dup_id.read().clone();
+    let dup_epoch_value = *dup_epoch.read();
+    let portal_value_text = portal_text.read().clone();
+    let open_portal = portal_token.read().clone();
+    let share_value = share_text.read().clone();
+    let open_share = share_id.read().clone();
     let tickets_value = tickets_memo.read().clone();
     let legal_value = legal_memo.read().clone();
     let forms_value = forms_memo.read().clone();
+    let portal_value = portal_memo.read().clone();
     let booking_value = booking_memo.read().clone();
     let enroll_value = enroll_memo.read().clone();
     let view = Port(port.clone());
@@ -415,6 +491,29 @@ pub fn CustomerStandalone() -> Element {
                 rsx! {
                     div { key: "cus-document-{id}",
                         DocumentView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        }
+        Screen::Duplicates => rsx! {
+            div { key: "{Screen::Duplicates.key()}",
+                DuplicatesView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::DuplicateReview => {
+            if let Some(id) = &open_dup {
+                rsx! {
+                    div { key: "cus-duplicate-review-{id}-{dup_epoch_value}",
+                        DuplicateReviewView {
+                            port: view.clone(),
+                            id: id.clone(),
+                            on_refresh: Callback::new(move |_: ()| {
+                                let mut epoch = dup_epoch;
+                                epoch.set(epoch.read().wrapping_add(1));
+                            }),
+                        }
                     }
                 }
             } else {
@@ -477,11 +576,37 @@ pub fn CustomerStandalone() -> Element {
                 rsx! {}
             }
         }
+        Screen::PortalEnroll => {
+            if let (Some(tok), Some(portal)) = (&open_portal, &portal_value) {
+                rsx! {
+                    div { key: "{Screen::PortalEnroll.key()}",
+                        PortalView { port: Portal(portal.clone()), token: tok.clone() }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        }
         Screen::LegalPortal => {
             if let Some(legal) = &legal_value {
                 rsx! {
                     div { key: "{Screen::LegalPortal.key()}",
                         LegalView { port: Legal(legal.clone()), slug: slug.clone() }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        }
+        Screen::LegalShare => {
+            if let Some(legal) = &legal_value {
+                rsx! {
+                    div { key: "{Screen::LegalShare.key()}",
+                        LegalShareView {
+                            port: Legal(legal.clone()),
+                            slug: slug.clone(),
+                            share: open_share.clone(),
+                        }
                     }
                 }
             } else {
@@ -508,7 +633,7 @@ pub fn CustomerStandalone() -> Element {
     };
     match entry {
         Entry::Public(route) => {
-            let ports = route_ports(&stand, &route);
+            let ports = route_ports(&stand, &port, &route);
             rsx! {
                 { CustomerPublicRoute(port, ports, slug, route) }
             }
@@ -689,12 +814,84 @@ pub fn CustomerStandalone() -> Element {
                     }),
                 }
             }
+            if active.duplicate_lookup() {
+                LookupPanel {
+                    heading: "Duplicate review",
+                    field_label: "Review ID",
+                    button: "Open review",
+                    field_id: "cus-lookup-duplicate",
+                    value: dup_value.clone(),
+                    ready: lookup_ready(&dup_value),
+                    secret: false,
+                    oninput: Callback::new(move |value: String| {
+                        let mut text = dup_text;
+                        text.set(value);
+                    }),
+                    onsubmit: Callback::new(move |_: ()| {
+                        let query = dup_text.read().trim().to_owned();
+                        if lookup_ready(&query) {
+                            let mut opened = dup_id;
+                            opened.set(Some(query));
+                        }
+                    }),
+                }
+            }
+            if active.portal_lookup() {
+                LookupPanel {
+                    heading: "Portal enrolment",
+                    field_label: "Enrolment token",
+                    button: "Open enrolment",
+                    field_id: "cus-lookup-portal-token",
+                    value: portal_value_text.clone(),
+                    ready: token_ready(&portal_value_text),
+                    secret: true,
+                    oninput: Callback::new(move |value: String| {
+                        let mut text = portal_text;
+                        text.set(value);
+                    }),
+                    onsubmit: Callback::new(move |_: ()| {
+                        let query = portal_text.read().trim().to_owned();
+                        if token_ready(&query) {
+                            let mut opened = portal_token;
+                            opened.set(Some(query));
+                        }
+                    }),
+                }
+            }
+            if active.share_lookup() {
+                LookupPanel {
+                    heading: "Legal share",
+                    field_label: "Share ID (optional)",
+                    button: "Open legal share",
+                    field_id: "cus-lookup-share",
+                    value: share_value.clone(),
+                    ready: share_value.trim().is_empty() || lookup_ready(&share_value),
+                    secret: false,
+                    oninput: Callback::new(move |value: String| {
+                        let mut text = share_text;
+                        text.set(value);
+                    }),
+                    onsubmit: Callback::new(move |_: ()| {
+                        let query = share_text.read().trim().to_owned();
+                        let mut opened = share_id;
+                        if lookup_ready(&query) {
+                            opened.set(Some(query));
+                        } else if query.is_empty() {
+                            opened.set(None);
+                        }
+                    }),
+                }
+            }
             { body }
         },
     }
 }
 
-fn route_ports(stand: &crate::select::Stand, route: &PublicRoute) -> HomePorts {
+fn route_ports(
+    stand: &crate::select::Stand,
+    port: &Arc<dyn CustomerPort>,
+    route: &PublicRoute,
+) -> HomePorts {
     let mut ports = HomePorts::none();
     match route {
         PublicRoute::BookingCatalog { holding_slug }
@@ -702,6 +899,21 @@ fn route_ports(stand: &crate::select::Stand, route: &PublicRoute) -> HomePorts {
         | PublicRoute::BookingManage { holding_slug } => {
             if let Some(booking) = booking_port(stand, holding_slug) {
                 ports = ports.with_booking(booking);
+            }
+        }
+        PublicRoute::TicketList { .. } => {
+            if let Some(tickets) = port.ticket_port() {
+                ports = ports.with_tickets(tickets);
+            }
+        }
+        PublicRoute::LegalPortal { .. } | PublicRoute::LegalContinue { .. } => {
+            if let Some(legal) = port.legal_port() {
+                ports = ports.with_legal(legal);
+            }
+        }
+        PublicRoute::PortalEnroll { .. } => {
+            if let Some(enroll) = port.portal_enroll_port() {
+                ports = ports.with_portal_enroll(enroll);
             }
         }
         PublicRoute::PublicForm {
@@ -826,11 +1038,15 @@ fn base_origin(base: &str) -> Option<String> {
 
 #[cfg(test)]
 mod screen_tests {
+    use std::sync::Arc;
+
     use super::{
-        Entry, Screen, entry_for, lookup_ready, public_headers, synthesized_form_route,
-        token_ready,
+        Entry, Screen, entry_for, lookup_ready, public_headers, route_ports,
+        synthesized_form_route, token_ready,
     };
-    use erpx_customer_product_ui::PublicRoute;
+    use erpx_customer_product_ui::{
+        CustomerPort, EnrollToken, HttpCustomerPort, PublicRoute,
+    };
 
     fn stand(slug: &str) -> crate::select::Stand {
         crate::select::Stand {
@@ -843,7 +1059,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 12);
+        assert_eq!(all.len(), 16);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -892,6 +1108,82 @@ mod screen_tests {
             entry_for(&stand, Some("/book//acme".to_owned())),
             Entry::Unavailable
         );
+    }
+
+    #[test]
+    fn entry_routes_portal_tickets_and_legal_links() {
+        let stand = stand("acme");
+        assert_eq!(
+            entry_for(&stand, Some("/customer-portal/acme/tickets".to_owned())),
+            Entry::Public(PublicRoute::ticket_list("acme").expect("ticket route"))
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/customer-portal/enroll#token=invite-1".to_owned())),
+            Entry::Public(PublicRoute::PortalEnroll {
+                token: Some(EnrollToken::new("invite-1").expect("token")),
+            })
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/legal-portal/acme?share=share-1".to_owned())),
+            Entry::Public(PublicRoute::legal_portal("acme", Some("share-1")).expect("legal route"))
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/legal-portal/continue?holding=acme&share=share-1".to_owned())
+            ),
+            Entry::Public(PublicRoute::legal_continue("acme", "share-1").expect("continue route"))
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/customer-portal/other/tickets".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/legal-portal/other?share=share-1".to_owned())),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn route_ports_supply_real_subports() {
+        let stand = crate::select::Stand {
+            slug: "acme".to_owned(),
+            base: "https://api.example.test".to_owned(),
+            headers: Vec::new(),
+        };
+        let port: Arc<dyn CustomerPort> = Arc::new(HttpCustomerPort::new(
+            stand.base.clone(),
+            stand.slug.clone(),
+            Vec::new(),
+            erpx_ui::live_transport(),
+        ));
+        let tickets = route_ports(
+            &stand,
+            &port,
+            &PublicRoute::ticket_list("acme").expect("tickets route"),
+        );
+        assert!(tickets.tickets.is_some());
+        let legal = route_ports(
+            &stand,
+            &port,
+            &PublicRoute::legal_portal("acme", Some("share-1")).expect("legal route"),
+        );
+        assert!(legal.legal.is_some());
+        let continued = route_ports(
+            &stand,
+            &port,
+            &PublicRoute::legal_continue("acme", "share-1").expect("continue route"),
+        );
+        assert!(continued.legal.is_some());
+        let portal = route_ports(&stand, &port, &PublicRoute::portal_enroll(None));
+        assert!(portal.portal_enroll.is_some());
+        let form = route_ports(
+            &stand,
+            &port,
+            &PublicRoute::public_form("acme", "form-1").expect("form route"),
+        );
+        assert!(form.forms.is_some());
+        assert!(form.form_config.is_some());
     }
 
     #[test]
