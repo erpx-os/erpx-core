@@ -686,9 +686,492 @@ pub struct TransitActReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandedCost {
+    pub id: String,
+    pub number: String,
+    pub status: String,
+    pub version: i64,
+    pub fulfillment_id: String,
+    pub fulfillment_number: String,
+    pub order_id: String,
+    pub order_number: String,
+    pub cost_date: String,
+    pub description: String,
+    pub allocation_method: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub credit_account_id: String,
+    pub warehouse_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandedCostLine {
+    pub id: String,
+    pub product_id: String,
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub quantity_milli: i64,
+    pub receipt_value_minor: i64,
+    pub allocated_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandedCostLot {
+    pub id: String,
+    pub lot_id: String,
+    pub lot_code: String,
+    pub serial_number: String,
+    pub quantity_milli: i64,
+    pub allocated_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandedCostEvent {
+    pub id: String,
+    pub action: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandedCostDetail {
+    pub cost: LandedCost,
+    pub lines: Vec<LandedCostLine>,
+    pub lots: Vec<LandedCostLot>,
+    pub events: Vec<LandedCostEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandedFulfillment {
+    pub id: String,
+    pub number: String,
+    pub fulfillment_date: String,
+    pub order_number: String,
+    pub warehouse_id: String,
+    pub currency: String,
+    pub chart_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandedAccount {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandedOptions {
+    pub fulfillment: LandedFulfillment,
+    pub accounts: Vec<LandedAccount>,
+    pub blocker: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandedCreateInput {
+    pub fulfillment_id: String,
+    pub cost_date: String,
+    pub description: String,
+    pub allocation_method: String,
+    pub amount: String,
+    pub credit_account_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandedTransitionInput {
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandedReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub journal_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseOrder {
+    pub id: String,
+    pub number: String,
+    pub state: String,
+    pub version: i64,
+    pub party_name: String,
+    pub warehouse_id: String,
+    pub currency: String,
+    pub order_date: String,
+    pub due_date: String,
+    pub subtotal_minor: i64,
+    pub tax_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseOrderPage {
+    pub items: Vec<PurchaseOrder>,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseOrderDetailLine {
+    pub id: String,
+    pub product_id: String,
+    pub description: String,
+    pub sku: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub item_type: String,
+    pub quantity_milli: i64,
+    pub fulfilled_milli: i64,
+    pub price_minor: i64,
+    pub tax_bps: i64,
+    pub subtotal_minor: i64,
+    pub tax_minor: i64,
+    pub ordinal: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseOrderDetail {
+    pub id: String,
+    pub number: String,
+    pub state: String,
+    pub version: i64,
+    pub party_id: String,
+    pub party_name: String,
+    pub warehouse_id: Option<String>,
+    pub currency: String,
+    pub order_date: String,
+    pub due_date: String,
+    pub note: String,
+    pub subtotal_minor: i64,
+    pub tax_minor: i64,
+    pub discount_approval_required: bool,
+    pub lines: Vec<PurchaseOrderDetailLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseOrderTransitionInput {
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseOrderTransitionReceipt {
+    pub id: String,
+    pub state: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Supplier {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub currency: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplierPage {
+    pub items: Vec<Supplier>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromiseReceipt {
     pub id: String,
     pub promise_id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityDecision {
+    pub can_inspect: bool,
+    pub can_release: bool,
+    pub can_cancel: bool,
+    pub can_review_cancellation: bool,
+    pub can_disposition: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityHoldRow {
+    pub id: String,
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub product_name: String,
+    pub product_unit: String,
+    pub tracking_mode: String,
+    pub warehouse_name: String,
+    pub lot_id: Option<String>,
+    pub lot_code: String,
+    pub serial_number: String,
+    pub expiry_date: String,
+    pub reason: String,
+    pub due_date: String,
+    pub status: String,
+    pub version: i64,
+    pub last_result: Option<String>,
+    pub held_quantity_milli: Option<i64>,
+    pub quantity_scope: String,
+    pub spec_id: Option<String>,
+    pub eligible_count: i64,
+    pub decision: QualityDecision,
+    pub next_action: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityStockOption {
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub quantity_milli: i64,
+    pub version: i64,
+    pub product_name: String,
+    pub tracking_mode: String,
+    pub warehouse_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityLotOption {
+    pub id: String,
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub quantity_milli: i64,
+    pub balance_version: i64,
+    pub product_name: String,
+    pub warehouse_name: String,
+    pub tracking_mode: String,
+    pub lot_code: String,
+    pub serial_number: String,
+    pub expiry_date: String,
+    pub quality_held: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityProductOption {
+    pub id: String,
+    pub sku: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualitySpec {
+    pub id: String,
+    pub product_id: String,
+    pub name: String,
+    pub status: String,
+    pub version: i64,
+    pub sku: String,
+    pub product_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityMetric {
+    pub id: String,
+    pub code: String,
+    pub label: String,
+    pub unit: String,
+    pub minimum: Option<String>,
+    pub maximum: Option<String>,
+    pub ordinal: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityWorkspace {
+    pub holds: Vec<QualityHoldRow>,
+    pub stock: Vec<QualityStockOption>,
+    pub lots: Vec<QualityLotOption>,
+    pub products: Vec<QualityProductOption>,
+    pub specifications: Vec<QualitySpec>,
+    pub spec_metrics: Vec<QualityMetric>,
+    pub can_hold: bool,
+    pub can_manage_specs: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityInspection {
+    pub id: String,
+    pub result: String,
+    pub evidence: String,
+    pub inspected_by: String,
+    pub spec_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityDetail {
+    pub hold: QualityHoldRow,
+    pub inspections: Vec<QualityInspection>,
+    pub spec_metrics: Vec<QualityMetric>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityHoldCreateInput {
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub lot_id: Option<String>,
+    pub expected_stock_version: i64,
+    pub expected_lot_version: Option<i64>,
+    pub due_date: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityMeasurementInput {
+    pub metric_id: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityInspectInput {
+    pub expected_version: i64,
+    pub result: Option<String>,
+    pub evidence: String,
+    pub measurements: Vec<QualityMeasurementInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityReleaseInput {
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityCancelInput {
+    pub expected_version: i64,
+    pub action: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub result: Option<String>,
+    pub hold_id: Option<String>,
+    pub cancellation_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingChart {
+    pub id: String,
+    pub name: String,
+    pub base_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingAccount {
+    pub id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+    pub control_kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingConfiguration {
+    pub chart_id: String,
+    pub currency: String,
+    pub receivable_account_id: String,
+    pub payable_account_id: String,
+    pub revenue_account_id: String,
+    pub inventory_account_id: String,
+    pub clearing_account_id: String,
+    pub cogs_account_id: String,
+    pub input_tax_account_id: String,
+    pub output_tax_account_id: String,
+    pub cash_account_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingSetupView {
+    pub company_id: String,
+    pub available: bool,
+    pub configured: Option<bool>,
+    pub version: Option<i64>,
+    pub can_configure: bool,
+    pub context_key: Option<String>,
+    pub configuration: Option<PostingConfiguration>,
+    pub charts: Vec<PostingChart>,
+    pub accounts: Vec<PostingAccount>,
+    pub unavailable_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingSetupInput {
+    pub context_key: String,
+    pub chart_id: String,
+    pub currency: String,
+    pub reason: String,
+    pub receivable_account_id: String,
+    pub payable_account_id: String,
+    pub revenue_account_id: String,
+    pub inventory_account_id: String,
+    pub clearing_account_id: String,
+    pub cogs_account_id: String,
+    pub input_tax_account_id: String,
+    pub output_tax_account_id: String,
+    pub cash_account_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReorderPolicy {
+    pub id: String,
+    pub warehouse_id: String,
+    pub warehouse_name: String,
+    pub branch_id: String,
+    pub product_id: String,
+    pub sku: String,
+    pub product_name: String,
+    pub unit: String,
+    pub current_reorder_point_milli: Option<i64>,
+    pub proposed_reorder_point_milli: Option<i64>,
+    pub requested_by: String,
+    pub approved_by: Option<String>,
+    pub retired_at: Option<i64>,
+    pub version: i64,
+    pub last_decision: Option<String>,
+    pub last_review_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReorderPage {
+    pub items: Vec<ReorderPolicy>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReorderSaveInput {
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub reorder_point: String,
+    pub reason: String,
+    pub expected_version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReorderActionInput {
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReorderReceipt {
+    pub id: String,
+    pub status: String,
     pub version: i64,
 }
 
@@ -945,6 +1428,195 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "acting on stock in transit is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_landed_cost_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<LandedCostDetail>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "landed cost details are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_landed_options<'a>(&'a self, _id: &'a str) -> Fut<'a, LandedOptions> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "landed cost options are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_landed_for_order<'a>(&'a self, _id: &'a str) -> Fut<'a, Vec<LandedCost>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "landed costs for an order are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn create_landed_cost<'a>(
+        &'a self,
+        _input: &'a LandedCreateInput,
+        _key: &'a str,
+    ) -> Fut<'a, LandedReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "creating landed costs is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn transition_landed_cost<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a LandedTransitionInput,
+        _key: &'a str,
+    ) -> Fut<'a, LandedReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "reviewing landed costs is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_purchase_orders<'a>(&'a self) -> Fut<'a, PurchaseOrderPage> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "purchase orders are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_purchase_order_detail<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Fut<'a, Option<PurchaseOrderDetail>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "purchase order details are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn transition_purchase_order<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a PurchaseOrderTransitionInput,
+        _key: &'a str,
+    ) -> Fut<'a, PurchaseOrderTransitionReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "transitioning purchase orders is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_suppliers<'a>(&'a self) -> Fut<'a, SupplierPage> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "suppliers are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_quality_workspace<'a>(&'a self) -> Fut<'a, QualityWorkspace> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "quality workspace is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_quality_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<QualityDetail>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "quality hold details are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn create_quality_hold<'a>(
+        &'a self,
+        _input: &'a QualityHoldCreateInput,
+        _key: &'a str,
+    ) -> Fut<'a, QualityReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "creating quality holds is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn inspect_quality_hold<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a QualityInspectInput,
+        _key: &'a str,
+    ) -> Fut<'a, QualityReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "inspecting quality holds is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn release_quality_hold<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a QualityReleaseInput,
+        _key: &'a str,
+    ) -> Fut<'a, QualityReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "releasing quality holds is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn cancel_quality_hold<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a QualityCancelInput,
+        _key: &'a str,
+    ) -> Fut<'a, QualityReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "cancelling quality holds is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_posting_setup<'a>(&'a self) -> Fut<'a, PostingSetupView> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "posting setup is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn initialize_posting_setup<'a>(
+        &'a self,
+        _input: &'a PostingSetupInput,
+        _key: &'a str,
+    ) -> Fut<'a, PostingReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "initializing posting setup is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_reorder_policies<'a>(&'a self) -> Fut<'a, ReorderPage> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "reorder policies are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn save_reorder_policy<'a>(
+        &'a self,
+        _input: &'a ReorderSaveInput,
+        _key: &'a str,
+    ) -> Fut<'a, ReorderReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "proposing reorder points is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn transition_reorder_policy<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a ReorderActionInput,
+        _key: &'a str,
+    ) -> Fut<'a, ReorderReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "reviewing reorder policies is not supported by this port".to_owned(),
             ))
         })
     }
@@ -3397,6 +4069,1276 @@ fn array_of<'a>(data: &'a Value, key: &str, label: &str) -> Result<(), SupplyErr
     }
 }
 
+fn opt_num_text(row: &Value, key: &str) -> Option<String> {
+    match row.get(key) {
+        Some(Value::Null) | None => None,
+        Some(Value::String(text)) if !text.is_empty() && text.len() <= 200 => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn landed_of(row: &Value) -> Option<LandedCost> {
+    let id = req_text(row, "id")?;
+    let status = req_text(row, "status")?;
+    if !valid_stock_id(&id)
+        || !matches!(status.as_str(), "submitted" | "approved" | "rejected" | "posted" | "cancelled")
+    {
+        return None;
+    }
+    let item = LandedCost {
+        id,
+        number: req_text(row, "number")?,
+        status,
+        version: req_minor(row, "version")?,
+        fulfillment_id: req_text(row, "fulfillment_id")?,
+        fulfillment_number: opt_num_text(row, "fulfillment_number").unwrap_or_default(),
+        order_id: opt_num_text(row, "order_id").unwrap_or_default(),
+        order_number: opt_num_text(row, "order_number").unwrap_or_default(),
+        cost_date: req_text(row, "cost_date")?,
+        description: req_text(row, "description")?,
+        allocation_method: req_text(row, "allocation_method")?,
+        amount_minor: req_minor(row, "amount_minor")?,
+        currency: req_text(row, "currency")?,
+        credit_account_id: req_text(row, "credit_account_id")?,
+        warehouse_name: opt_num_text(row, "warehouse_name").unwrap_or_default(),
+    };
+    if item.number.is_empty()
+        || item.fulfillment_id.is_empty()
+        || !valid_date(&item.cost_date)
+        || !matches!(item.allocation_method.as_str(), "quantity" | "receipt_value")
+        || !(1..=MAX_SAFE).contains(&item.version)
+        || !(1..=MAX_SAFE).contains(&item.amount_minor)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn landed_line_of(row: &Value) -> Option<LandedCostLine> {
+    let item = LandedCostLine {
+        id: req_text(row, "id")?,
+        product_id: req_text(row, "product_id")?,
+        sku: opt_num_text(row, "sku").unwrap_or_default(),
+        name: opt_num_text(row, "name").unwrap_or_default(),
+        unit: opt_num_text(row, "unit").unwrap_or_default(),
+        tracking_mode: opt_num_text(row, "tracking_mode").unwrap_or_default(),
+        quantity_milli: req_minor(row, "quantity_milli")?,
+        receipt_value_minor: req_minor(row, "receipt_value_minor")?,
+        allocated_minor: req_minor(row, "allocated_minor")?,
+    };
+    if !valid_stock_id(&item.id)
+        || !valid_stock_id(&item.product_id)
+        || !(1..=MAX_SAFE).contains(&item.quantity_milli)
+        || !bounded_at_least_zero(item.receipt_value_minor)
+        || !bounded_at_least_zero(item.allocated_minor)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn landed_lot_of(row: &Value) -> Option<LandedCostLot> {
+    let item = LandedCostLot {
+        id: req_text(row, "id")?,
+        lot_id: req_text(row, "lot_id")?,
+        lot_code: opt_num_text(row, "lot_code").unwrap_or_default(),
+        serial_number: opt_num_text(row, "serial_number").unwrap_or_default(),
+        quantity_milli: req_minor(row, "quantity_milli")?,
+        allocated_minor: req_minor(row, "allocated_minor")?,
+    };
+    if !valid_stock_id(&item.id)
+        || !valid_stock_id(&item.lot_id)
+        || !(1..=MAX_SAFE).contains(&item.quantity_milli)
+        || !bounded_at_least_zero(item.allocated_minor)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn landed_event_of(row: &Value) -> Option<LandedCostEvent> {
+    let item = LandedCostEvent {
+        id: req_text(row, "id")?,
+        action: req_text(row, "action")?,
+        actor_id: opt_num_text(row, "actor_id").unwrap_or_default(),
+        reason: opt_num_text(row, "reason").unwrap_or_default(),
+        created_at: req_minor(row, "created_at").unwrap_or(0),
+    };
+    if !valid_stock_id(&item.id) || item.action.is_empty() || item.action.len() > 40 {
+        return None;
+    }
+    Some(item)
+}
+
+fn landed_next_status(action: &str) -> Option<&'static str> {
+    match action {
+        "approve" => Some("approved"),
+        "reject" => Some("rejected"),
+        "cancel" => Some("cancelled"),
+        "post" => Some("posted"),
+        _ => None,
+    }
+}
+
+fn landed_receipt_of(
+    data: &Value,
+    id: Option<&str>,
+    input: Option<&LandedTransitionInput>,
+) -> Result<LandedReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed landed cost receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let status = req_text(data, "status").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    if !valid_stock_id(&rid)
+        || !matches!(status.as_str(), "submitted" | "approved" | "rejected" | "posted" | "cancelled")
+        || !(1..=MAX_SAFE).contains(&version)
+    {
+        return Err(bad());
+    }
+    if let Some(want) = id {
+        if rid != want {
+            return Err(bad());
+        }
+    }
+    if let Some(input) = input {
+        if landed_next_status(&input.action) != Some(status.as_str())
+            || input.expected_version.checked_add(1) != Some(version)
+        {
+            return Err(bad());
+        }
+    }
+    let journal_id = match data.get("journalId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if !text.is_empty() && text.len() <= 200 => Some(text.clone()),
+        _ => return Err(bad()),
+    };
+    Ok(LandedReceipt { id: rid, status, version, journal_id })
+}
+
+fn landed_create_body(input: &LandedCreateInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !valid_stock_id(&input.fulfillment_id) {
+        return Err(invalid("Choose a posted purchase receipt."));
+    }
+    if !valid_date(&input.cost_date) {
+        return Err(invalid("Choose a valid landed cost date."));
+    }
+    let description = input.description.trim();
+    if !(5..=500).contains(&description.chars().count()) {
+        return Err(invalid("Describe the landed cost between five and five hundred characters."));
+    }
+    if !matches!(input.allocation_method.as_str(), "quantity" | "receipt_value") {
+        return Err(invalid("Choose the quantity or receipt-value allocation basis."));
+    }
+    let amount = input.amount.trim();
+    let amount_ok = valid_quantity_shape(amount)
+        && amount.split_once('.').is_none_or(|(_, tail)| tail.len() <= 2)
+        && amount.bytes().any(|b| (b'1'..=b'9').contains(&b));
+    if !amount_ok {
+        return Err(invalid("Enter a positive landed cost amount with at most two decimal places."));
+    }
+    if !valid_stock_id(&input.credit_account_id) {
+        return Err(invalid("Choose a credit account."));
+    }
+    Ok(serde_json::json!({
+        "fulfillmentId": input.fulfillment_id,
+        "costDate": input.cost_date,
+        "description": description,
+        "allocationMethod": input.allocation_method,
+        "amount": input.amount.trim(),
+        "creditAccountId": input.credit_account_id,
+    })
+    .to_string())
+}
+
+fn landed_transition_body(input: &LandedTransitionInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if landed_next_status(&input.action).is_none() {
+        return Err(invalid("Choose a landed cost action."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid("Refresh the landed cost before reviewing."));
+    }
+    let reason = input.reason.trim();
+    if !(3..=1000).contains(&reason.chars().count()) {
+        return Err(invalid("Record a review reason between three and one thousand characters."));
+    }
+    Ok(serde_json::json!({
+        "expectedVersion": input.expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn landed_options_of(data: &Value) -> Result<LandedOptions, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed landed cost options".into());
+    let raw = data.get("fulfillment").filter(|value| value.is_object()).ok_or_else(bad)?;
+    let fulfillment = LandedFulfillment {
+        id: req_text(raw, "id").ok_or_else(bad)?,
+        number: req_text(raw, "number").ok_or_else(bad)?,
+        fulfillment_date: req_text(raw, "fulfillment_date").ok_or_else(bad)?,
+        order_number: req_text(raw, "order_number").ok_or_else(bad)?,
+        warehouse_id: req_text(raw, "warehouse_id").ok_or_else(bad)?,
+        currency: req_text(raw, "currency").ok_or_else(bad)?,
+        chart_id: req_text(raw, "chart_id").ok_or_else(bad)?,
+    };
+    if !valid_stock_id(&fulfillment.id)
+        || fulfillment.number.is_empty()
+        || !valid_date(&fulfillment.fulfillment_date)
+        || !valid_stock_id(&fulfillment.warehouse_id)
+        || fulfillment.chart_id.is_empty()
+    {
+        return Err(bad());
+    }
+    let rows = data.get("accounts").and_then(Value::as_array).ok_or_else(bad)?;
+    let mut accounts = Vec::new();
+    for row in rows {
+        let item = LandedAccount {
+            id: req_text(row, "id").ok_or_else(bad)?,
+            code: req_text(row, "code").ok_or_else(bad)?,
+            name: req_text(row, "name").ok_or_else(bad)?,
+            category: req_text(row, "category").ok_or_else(bad)?,
+        };
+        if !valid_stock_id(&item.id) || !matches!(item.category.as_str(), "expense" | "liability") {
+            return Err(bad());
+        }
+        accounts.push(item);
+    }
+    let blocker = match data.get("blocker") {
+        Some(Value::Null) | None => None,
+        Some(Value::String(text)) if !text.is_empty() && text.chars().count() <= 500 => {
+            Some(text.clone())
+        }
+        _ => return Err(bad()),
+    };
+    Ok(LandedOptions { fulfillment, accounts, blocker })
+}
+
+fn opt_milli_of(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(text)) => {
+            let value: i64 = text.trim().parse().ok()?;
+            if (1..=MAX_SAFE).contains(&value) {
+                Some(Some(value))
+            } else {
+                None
+            }
+        }
+        Some(Value::Number(number)) => {
+            let value = number.as_i64()?;
+            if (1..=MAX_SAFE).contains(&value) {
+                Some(Some(value))
+            } else {
+                None
+            }
+        }
+        Some(_) => None,
+    }
+}
+
+fn reorder_of(row: &Value) -> Option<ReorderPolicy> {
+    let id = req_text(row, "id")?;
+    let warehouse_id = req_text(row, "warehouse_id")?;
+    let product_id = req_text(row, "product_id")?;
+    let branch_id = req_text(row, "branch_id")?;
+    let requested_by = req_text(row, "requested_by")?;
+    if !valid_stock_id(&id)
+        || !valid_stock_id(&warehouse_id)
+        || !valid_stock_id(&product_id)
+        || !valid_stock_id(&branch_id)
+        || requested_by.is_empty()
+        || requested_by.len() > 200
+    {
+        return None;
+    }
+    let retired_at = match row.get("retired_at") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => Some(number.as_i64()?),
+        Some(Value::String(text)) => Some(text.trim().parse().ok()?),
+        Some(_) => return None,
+    };
+    let item = ReorderPolicy {
+        id,
+        warehouse_id,
+        warehouse_name: opt_num_text(row, "warehouse_name").unwrap_or_default(),
+        branch_id,
+        product_id,
+        sku: opt_num_text(row, "sku").unwrap_or_default(),
+        product_name: opt_num_text(row, "product_name").unwrap_or_default(),
+        unit: opt_num_text(row, "unit").unwrap_or_default(),
+        current_reorder_point_milli: opt_milli_of(row, "current_reorder_point_milli")?,
+        proposed_reorder_point_milli: opt_milli_of(row, "proposed_reorder_point_milli")?,
+        requested_by,
+        approved_by: opt_num_text(row, "approved_by"),
+        retired_at,
+        version: req_minor(row, "version")?,
+        last_decision: opt_num_text(row, "last_decision"),
+        last_review_reason: opt_num_text(row, "last_review_reason"),
+    };
+    if !(1..=MAX_SAFE).contains(&item.version) {
+        return None;
+    }
+    if let Some(decision) = &item.last_decision {
+        if !matches!(decision.as_str(), "approved" | "rejected" | "retired") {
+            return None;
+        }
+    }
+    Some(item)
+}
+
+fn reorder_action_ok(action: &str) -> bool {
+    matches!(action, "approve" | "reject" | "withdraw" | "retire")
+}
+
+fn reorder_save_receipt_of(
+    data: &Value,
+    input: &ReorderSaveInput,
+) -> Result<ReorderReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed reorder policy receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let status = req_text(data, "status").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let want_version = match input.expected_version {
+        Some(expected) => expected.checked_add(1),
+        None => Some(1),
+    };
+    if !valid_stock_id(&rid) || status != "pending" || Some(version) != want_version {
+        return Err(bad());
+    }
+    Ok(ReorderReceipt {
+        id: rid,
+        status,
+        version,
+    })
+}
+
+fn reorder_action_receipt_of(
+    data: &Value,
+    id: &str,
+    input: &ReorderActionInput,
+) -> Result<ReorderReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed reorder policy receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let status = req_text(data, "status").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let status_ok = match input.action.as_str() {
+        "approve" => status == "approved",
+        "retire" => status == "retired",
+        "reject" | "withdraw" => matches!(status.as_str(), "approved" | "unconfigured"),
+        _ => false,
+    };
+    if rid != id
+        || !valid_stock_id(&rid)
+        || !status_ok
+        || input.expected_version.checked_add(1) != Some(version)
+    {
+        return Err(bad());
+    }
+    Ok(ReorderReceipt {
+        id: rid,
+        status,
+        version,
+    })
+}
+
+fn reorder_save_body(input: &ReorderSaveInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !valid_stock_id(&input.warehouse_id) {
+        return Err(invalid("Choose a warehouse."));
+    }
+    if !valid_stock_id(&input.product_id) {
+        return Err(invalid("Choose a product."));
+    }
+    let point = input.reorder_point.trim();
+    let point_ok = valid_quantity_shape(point)
+        && point.bytes().any(|byte| (b'1'..=b'9').contains(&byte));
+    if !point_ok {
+        return Err(invalid(
+            "Enter a positive reorder point with up to three decimal places.",
+        ));
+    }
+    let reason = input.reason.trim();
+    if !(5..=2000).contains(&reason.chars().count()) {
+        return Err(invalid(
+            "Record a reorder reason between five and two thousand characters.",
+        ));
+    }
+    if let Some(expected) = input.expected_version {
+        if !(1..=MAX_SAFE).contains(&expected) {
+            return Err(invalid("Refresh the reorder policies before proposing."));
+        }
+    }
+    let mut body = serde_json::json!({
+        "warehouseId": input.warehouse_id,
+        "productId": input.product_id,
+        "reorderPoint": point,
+        "reason": reason,
+    });
+    if let Some(expected) = input.expected_version {
+        body["expectedVersion"] = serde_json::json!(expected);
+    }
+    Ok(body.to_string())
+}
+
+fn reorder_action_body(input: &ReorderActionInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !reorder_action_ok(&input.action) {
+        return Err(invalid("Choose a reorder action."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid("Refresh the reorder policy before continuing."));
+    }
+    let reason = input.reason.trim();
+    if !(5..=2000).contains(&reason.chars().count()) {
+        return Err(invalid(
+            "Record a review reason between five and two thousand characters.",
+        ));
+    }
+    Ok(serde_json::json!({
+        "action": input.action,
+        "expectedVersion": input.expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn purchase_order_of(row: &Value) -> Option<PurchaseOrder> {
+    let id = req_text(row, "id")?;
+    if !valid_stock_id(&id) || req_text(row, "kind")? != "purchase" {
+        return None;
+    }
+    let item = PurchaseOrder {
+        id,
+        number: req_text(row, "number")?,
+        state: req_text(row, "state")?,
+        version: req_minor(row, "version")?,
+        party_name: opt_num_text(row, "party_name").unwrap_or_default(),
+        warehouse_id: req_text(row, "warehouse_id")?,
+        currency: req_text(row, "currency")?,
+        order_date: req_text(row, "order_date")?,
+        due_date: req_text(row, "due_date")?,
+        subtotal_minor: req_minor(row, "subtotal_minor")?,
+        tax_minor: req_minor(row, "tax_minor")?,
+    };
+    if item.number.is_empty()
+        || item.state.is_empty()
+        || !valid_date(&item.order_date)
+        || !valid_date(&item.due_date)
+        || !(1..=MAX_SAFE).contains(&item.version)
+        || !bounded_at_least_zero(item.subtotal_minor)
+        || !bounded_at_least_zero(item.tax_minor)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn po_next_status(action: &str) -> Option<&'static str> {
+    match action {
+        "submit" => Some("submitted"),
+        "approve" => Some("confirmed"),
+        "return" => Some("draft"),
+        "cancel" => Some("cancelled"),
+        _ => None,
+    }
+}
+
+fn po_transition_body(input: &PurchaseOrderTransitionInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if po_next_status(&input.action).is_none() {
+        return Err(invalid("Choose a purchase order action."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid("Refresh the purchase order before continuing."));
+    }
+    let reason = input
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = reason {
+        if value.chars().count() > 1000 {
+            return Err(invalid("Reason needs at most 1000 characters."));
+        }
+    }
+    let mut body = serde_json::json!({
+        "action": input.action,
+        "expectedVersion": input.expected_version,
+    });
+    if let Some(value) = reason {
+        body["reason"] = Value::String(value.to_owned());
+    }
+    Ok(body.to_string())
+}
+
+fn po_transition_receipt_of(
+    data: &Value,
+    id: &str,
+    input: &PurchaseOrderTransitionInput,
+) -> Result<PurchaseOrderTransitionReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed purchase order transition receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let state = req_text(data, "state").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let sales_ok = matches!(data.get("salesId"), None | Some(Value::Null));
+    if rid != id
+        || po_next_status(&input.action) != Some(state.as_str())
+        || input.expected_version.checked_add(1) != Some(version)
+        || !sales_ok
+    {
+        return Err(bad());
+    }
+    Ok(PurchaseOrderTransitionReceipt { id: rid, state, version })
+}
+
+fn po_line_of(row: &Value, order_id: &str) -> Option<PurchaseOrderDetailLine> {
+    let item = PurchaseOrderDetailLine {
+        id: req_text(row, "id")?,
+        product_id: req_text(row, "product_id")?,
+        description: req_text(row, "description").unwrap_or_default(),
+        sku: req_text(row, "sku").unwrap_or_default(),
+        unit: req_text(row, "unit").unwrap_or_default(),
+        tracking_mode: req_text(row, "tracking_mode")?,
+        item_type: req_text(row, "item_type")?,
+        quantity_milli: req_minor(row, "quantity_milli")?,
+        fulfilled_milli: req_minor(row, "fulfilled_milli")?,
+        price_minor: req_minor(row, "price_minor")?,
+        tax_bps: req_minor(row, "tax_bps")?,
+        subtotal_minor: req_minor(row, "subtotal_minor")?,
+        tax_minor: req_minor(row, "tax_minor")?,
+        ordinal: req_minor(row, "ordinal")?,
+    };
+    if !valid_stock_id(&item.id)
+        || req_text(row, "order_id").as_deref() != Some(order_id)
+        || !valid_stock_id(&item.product_id)
+        || item.description.chars().count() > 2000
+        || item.sku.chars().count() > 64
+        || item.unit.chars().count() > 30
+        || !matches!(item.tracking_mode.as_str(), "none" | "lot" | "serial")
+        || !matches!(item.item_type.as_str(), "stock" | "service")
+        || (item.item_type == "service" && item.tracking_mode != "none")
+        || !(1..=MAX_SAFE).contains(&item.quantity_milli)
+        || !(0..=MAX_SAFE).contains(&item.fulfilled_milli)
+        || item.fulfilled_milli > item.quantity_milli
+        || !bounded_at_least_zero(item.price_minor)
+        || !(0..=10_000).contains(&item.tax_bps)
+        || !bounded_at_least_zero(item.subtotal_minor)
+        || !bounded_at_least_zero(item.tax_minor)
+        || !(0..=MAX_SAFE).contains(&item.ordinal)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn purchase_order_detail_of(data: &Value, want: &str) -> Result<PurchaseOrderDetail, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed purchase order detail".into());
+    let order = data.get("order").filter(|value| value.is_object()).ok_or_else(bad)?;
+    let id = req_text(order, "id").ok_or_else(bad)?;
+    let state = req_text(order, "state").ok_or_else(bad)?;
+    if id != want
+        || !valid_stock_id(&id)
+        || req_text(order, "kind").as_deref() != Some("purchase")
+        || !matches!(
+            state.as_str(),
+            "draft" | "submitted" | "confirmed" | "partially_fulfilled" | "fulfilled" | "converted" | "cancelled"
+        )
+    {
+        return Err(bad());
+    }
+    let warehouse_id = match order.get("warehouse_id") {
+        Some(Value::Null) | None => None,
+        Some(Value::String(value)) if valid_stock_id(value) => Some(value.clone()),
+        _ => return Err(bad()),
+    };
+    let discount = req_minor(order, "discount_approval_required").ok_or_else(bad)?;
+    let detail = PurchaseOrderDetail {
+        id: id.clone(),
+        number: req_text(order, "number").ok_or_else(bad)?,
+        state,
+        version: req_minor(order, "version").ok_or_else(bad)?,
+        party_id: req_text(order, "party_id").ok_or_else(bad)?,
+        party_name: req_text(order, "party_name").unwrap_or_default(),
+        warehouse_id,
+        currency: req_text(order, "currency").ok_or_else(bad)?,
+        order_date: req_text(order, "order_date").ok_or_else(bad)?,
+        due_date: req_text(order, "due_date").ok_or_else(bad)?,
+        note: req_text(order, "note").unwrap_or_default(),
+        subtotal_minor: req_minor(order, "subtotal_minor").ok_or_else(bad)?,
+        tax_minor: req_minor(order, "tax_minor").ok_or_else(bad)?,
+        discount_approval_required: discount == 1,
+        lines: Vec::new(),
+    };
+    if detail.number.is_empty()
+        || detail.number.chars().count() > 64
+        || !valid_stock_id(&detail.party_id)
+        || detail.party_name.trim().is_empty()
+        || detail.party_name.chars().count() > 2000
+        || detail.currency.is_empty()
+        || detail.currency.chars().count() > 32
+        || !valid_date(&detail.order_date)
+        || !valid_date(&detail.due_date)
+        || detail.due_date < detail.order_date
+        || detail.note.chars().count() > 2000
+        || !(1..=MAX_SAFE).contains(&detail.version)
+        || !bounded_at_least_zero(detail.subtotal_minor)
+        || !bounded_at_least_zero(detail.tax_minor)
+        || !matches!(discount, 0 | 1)
+    {
+        return Err(bad());
+    }
+    let rows = data.get("lines").and_then(Value::as_array).ok_or_else(bad)?;
+    if rows.is_empty() || rows.len() > 200 {
+        return Err(bad());
+    }
+    let mut lines = Vec::new();
+    let mut subtotal: i64 = 0;
+    let mut tax: i64 = 0;
+    let mut previous: Option<i64> = None;
+    for row in rows {
+        let line = po_line_of(row, &detail.id).ok_or_else(bad)?;
+        if lines.iter().any(|seen: &PurchaseOrderDetailLine| seen.id == line.id || seen.product_id == line.product_id) {
+            return Err(bad());
+        }
+        if previous.is_some_and(|value| line.ordinal <= value) {
+            return Err(bad());
+        }
+        previous = Some(line.ordinal);
+        subtotal = subtotal.checked_add(line.subtotal_minor).ok_or_else(bad)?;
+        tax = tax.checked_add(line.tax_minor).ok_or_else(bad)?;
+        lines.push(line);
+    }
+    if subtotal != detail.subtotal_minor
+        || tax != detail.tax_minor
+        || (lines.iter().any(|line| line.item_type == "stock") && detail.warehouse_id.is_none())
+    {
+        return Err(bad());
+    }
+    Ok(PurchaseOrderDetail { lines, ..detail })
+}
+
+fn supplier_of(row: &Value) -> Option<Supplier> {
+    let id = req_text(row, "id")?;
+    if !valid_stock_id(&id) || req_text(row, "kind")? != "supplier" {
+        return None;
+    }
+    let item = Supplier {
+        id,
+        code: req_text(row, "code")?,
+        name: req_text(row, "name")?,
+        currency: req_text(row, "currency")?,
+        status: req_text(row, "status")?,
+        version: req_minor(row, "version")?,
+    };
+    if item.name.is_empty() || !(1..=MAX_SAFE).contains(&item.version) {
+        return None;
+    }
+    Some(item)
+}
+
+fn commerce_overview(data: &Value) -> Result<(Vec<Value>, Vec<Value>, String), SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed commerce overview".into());
+    let currency = req_text(data, "currency").ok_or_else(bad)?;
+    let orders = data.get("orders").and_then(Value::as_array).cloned().ok_or_else(bad)?;
+    let parties = data.get("parties").and_then(Value::as_array).cloned().ok_or_else(bad)?;
+    Ok((orders, parties, currency))
+}
+
+fn quality_decision_of(row: &Value) -> Option<QualityDecision> {
+    let raw = row.get("decision")?.as_object()?;
+    let flag = |key: &str| match raw.get(key) {
+        Some(Value::Bool(value)) => Some(*value),
+        _ => None,
+    };
+    Some(QualityDecision {
+        can_inspect: flag("canInspect")?,
+        can_release: flag("canRelease")?,
+        can_cancel: flag("canCancel")?,
+        can_review_cancellation: flag("canReviewCancellation")?,
+        can_disposition: flag("canDisposition")?,
+    })
+}
+
+fn quality_hold_of(row: &Value) -> Option<QualityHoldRow> {
+    let id = req_text(row, "id")?;
+    let status = req_text(row, "status")?;
+    if !valid_stock_id(&id)
+        || !matches!(
+            status.as_str(),
+            "held" | "awaiting_release" | "released" | "cancel_pending" | "cancelled"
+                | "disposition_pending" | "disposed"
+        )
+    {
+        return None;
+    }
+    let item = QualityHoldRow {
+        id,
+        warehouse_id: req_text(row, "warehouseId")?,
+        product_id: req_text(row, "productId")?,
+        product_name: opt_num_text(row, "productName").unwrap_or_default(),
+        product_unit: opt_num_text(row, "productUnit").unwrap_or_default(),
+        tracking_mode: opt_num_text(row, "trackingMode").unwrap_or_default(),
+        warehouse_name: opt_num_text(row, "warehouseName").unwrap_or_default(),
+        lot_id: opt_num_text(row, "lotId"),
+        lot_code: opt_num_text(row, "lotCode").unwrap_or_default(),
+        serial_number: opt_num_text(row, "serialNumber").unwrap_or_default(),
+        expiry_date: opt_num_text(row, "expiryDate").unwrap_or_default(),
+        reason: req_text(row, "reason")?,
+        due_date: req_text(row, "dueDate")?,
+        status,
+        version: req_minor(row, "version")?,
+        last_result: match row.get("lastResult") {
+            Some(Value::Null) | None => None,
+            Some(Value::String(text)) if matches!(text.as_str(), "pass" | "fail") => {
+                Some(text.clone())
+            }
+            _ => return None,
+        },
+        held_quantity_milli: match row.get("heldQuantityMilli") {
+            Some(Value::Null) | None => None,
+            Some(Value::Number(value)) => Some(value.as_i64()?),
+            _ => return None,
+        },
+        quantity_scope: opt_num_text(row, "quantityScope").unwrap_or_default(),
+        spec_id: opt_num_text(row, "specId"),
+        eligible_count: req_minor(row, "eligibleCount").unwrap_or(0),
+        decision: quality_decision_of(row)?,
+        next_action: opt_num_text(row, "nextAction").unwrap_or_default(),
+    };
+    if !valid_stock_id(&item.warehouse_id)
+        || !valid_stock_id(&item.product_id)
+        || !valid_date(&item.due_date)
+        || !(1..=MAX_SAFE).contains(&item.version)
+        || !bounded_at_least_zero(item.eligible_count)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn quality_stock_of(row: &Value) -> Option<QualityStockOption> {
+    let item = QualityStockOption {
+        warehouse_id: req_text(row, "warehouseId")?,
+        product_id: req_text(row, "productId")?,
+        quantity_milli: req_minor(row, "quantityMilli")?,
+        version: req_minor(row, "version")?,
+        product_name: opt_num_text(row, "productName").unwrap_or_default(),
+        tracking_mode: opt_num_text(row, "trackingMode").unwrap_or_default(),
+        warehouse_name: opt_num_text(row, "warehouseName").unwrap_or_default(),
+    };
+    if !valid_stock_id(&item.warehouse_id)
+        || !valid_stock_id(&item.product_id)
+        || !bounded_at_least_zero(item.quantity_milli)
+        || !(1..=MAX_SAFE).contains(&item.version)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn quality_lot_of(row: &Value) -> Option<QualityLotOption> {
+    let item = QualityLotOption {
+        id: req_text(row, "id")?,
+        warehouse_id: req_text(row, "warehouseId")?,
+        product_id: req_text(row, "productId")?,
+        quantity_milli: req_minor(row, "quantityMilli")?,
+        balance_version: req_minor(row, "balanceVersion")?,
+        product_name: opt_num_text(row, "productName").unwrap_or_default(),
+        warehouse_name: opt_num_text(row, "warehouseName").unwrap_or_default(),
+        tracking_mode: opt_num_text(row, "trackingMode").unwrap_or_default(),
+        lot_code: opt_num_text(row, "lotCode").unwrap_or_default(),
+        serial_number: opt_num_text(row, "serialNumber").unwrap_or_default(),
+        expiry_date: opt_num_text(row, "expiryDate").unwrap_or_default(),
+        quality_held: matches!(row.get("qualityHeld"), Some(Value::Bool(true))),
+    };
+    if !valid_stock_id(&item.id)
+        || !valid_stock_id(&item.warehouse_id)
+        || !valid_stock_id(&item.product_id)
+        || !bounded_at_least_zero(item.quantity_milli)
+        || !(1..=MAX_SAFE).contains(&item.balance_version)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn quality_product_of(row: &Value) -> Option<QualityProductOption> {
+    let item = QualityProductOption {
+        id: req_text(row, "id")?,
+        sku: req_text(row, "sku")?,
+        name: req_text(row, "name")?,
+    };
+    if !valid_stock_id(&item.id) {
+        return None;
+    }
+    Some(item)
+}
+
+fn quality_spec_of(row: &Value) -> Option<QualitySpec> {
+    let item = QualitySpec {
+        id: req_text(row, "id")?,
+        product_id: req_text(row, "productId")?,
+        name: req_text(row, "name")?,
+        status: req_text(row, "status")?,
+        version: req_minor(row, "version")?,
+        sku: opt_num_text(row, "sku").unwrap_or_default(),
+        product_name: opt_num_text(row, "productName").unwrap_or_default(),
+    };
+    if !valid_stock_id(&item.id)
+        || !valid_stock_id(&item.product_id)
+        || !matches!(item.status.as_str(), "draft" | "active" | "superseded" | "cancelled")
+        || !(1..=MAX_SAFE).contains(&item.version)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn quality_metric_of(row: &Value) -> Option<QualityMetric> {
+    let item = QualityMetric {
+        id: req_text(row, "id")?,
+        code: req_text(row, "code")?,
+        label: req_text(row, "label")?,
+        unit: req_text(row, "unit")?,
+        minimum: opt_num_text(row, "minimum"),
+        maximum: opt_num_text(row, "maximum"),
+        ordinal: req_minor(row, "ordinal")?,
+    };
+    if !valid_stock_id(&item.id) || item.code.is_empty() || item.label.is_empty() {
+        return None;
+    }
+    Some(item)
+}
+
+fn quality_workspace_of(data: &Value) -> Result<QualityWorkspace, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed quality workspace".into());
+    let rows = |key: &str| data.get(key).and_then(Value::as_array).ok_or_else(bad).map(Vec::clone);
+    let can_hold = match data.get("canHold") {
+        Some(Value::Bool(value)) => *value,
+        _ => return Err(bad()),
+    };
+    let can_manage_specs = match data.get("canManageSpecs") {
+        Some(Value::Bool(value)) => *value,
+        _ => return Err(bad()),
+    };
+    let mut holds = Vec::new();
+    for row in rows("holds")? {
+        holds.push(quality_hold_of(&row).ok_or_else(bad)?);
+    }
+    let mut stock = Vec::new();
+    for row in rows("stock")? {
+        stock.push(quality_stock_of(&row).ok_or_else(bad)?);
+    }
+    let mut lots = Vec::new();
+    for row in rows("lots")? {
+        lots.push(quality_lot_of(&row).ok_or_else(bad)?);
+    }
+    let mut products = Vec::new();
+    for row in rows("products")? {
+        products.push(quality_product_of(&row).ok_or_else(bad)?);
+    }
+    let mut specifications = Vec::new();
+    for row in rows("specifications")? {
+        specifications.push(quality_spec_of(&row).ok_or_else(bad)?);
+    }
+    let mut spec_metrics = Vec::new();
+    for row in rows("specMetrics")? {
+        spec_metrics.push(quality_metric_of(&row).ok_or_else(bad)?);
+    }
+    Ok(QualityWorkspace {
+        holds,
+        stock,
+        lots,
+        products,
+        specifications,
+        spec_metrics,
+        can_hold,
+        can_manage_specs,
+    })
+}
+
+fn quality_inspection_of(row: &Value) -> Option<QualityInspection> {
+    let item = QualityInspection {
+        id: req_text(row, "id")?,
+        result: req_text(row, "result")?,
+        evidence: opt_num_text(row, "evidence").unwrap_or_default(),
+        inspected_by: opt_num_text(row, "inspectedBy").unwrap_or_default(),
+        spec_id: opt_num_text(row, "specId"),
+    };
+    if !valid_stock_id(&item.id) || !matches!(item.result.as_str(), "pass" | "fail") {
+        return None;
+    }
+    Some(item)
+}
+
+fn quality_detail_of(data: &Value) -> Result<QualityDetail, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed quality hold detail".into());
+    let raw = data.get("hold").filter(|value| value.is_object()).ok_or_else(bad)?;
+    let hold = quality_hold_of(raw).ok_or_else(bad)?;
+    let mut inspections = Vec::new();
+    for row in data.get("inspections").and_then(Value::as_array).ok_or_else(bad)? {
+        inspections.push(quality_inspection_of(row).ok_or_else(bad)?);
+    }
+    let mut spec_metrics = Vec::new();
+    for row in data.get("specMetrics").and_then(Value::as_array).ok_or_else(bad)? {
+        spec_metrics.push(quality_metric_of(row).ok_or_else(bad)?);
+    }
+    Ok(QualityDetail { hold, inspections, spec_metrics })
+}
+
+fn quality_reason(value: &str, min: usize) -> Option<String> {
+    let trimmed = value.trim();
+    (min..=2000)
+        .contains(&trimmed.chars().count())
+        .then(|| trimmed.to_owned())
+}
+
+fn quality_hold_body(input: &QualityHoldCreateInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !valid_stock_id(&input.warehouse_id) || !valid_stock_id(&input.product_id) {
+        return Err(invalid("Choose stock to hold."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_stock_version) {
+        return Err(invalid("Refresh the stock balance before placing the hold."));
+    }
+    if let Some(lot) = &input.lot_id {
+        if !valid_stock_id(lot) {
+            return Err(invalid("Choose a lot or serial."));
+        }
+        if !input.expected_lot_version.is_some_and(|v| (1..=MAX_SAFE).contains(&v)) {
+            return Err(invalid("Refresh the lot or serial balance before placing the hold."));
+        }
+    } else if input.expected_lot_version.is_some() {
+        return Err(invalid("Choose a lot or serial for the expected lot version."));
+    }
+    if !valid_date(&input.due_date) {
+        return Err(invalid("Choose a valid quality review due date."));
+    }
+    let reason = quality_reason(&input.reason, 3)
+        .ok_or_else(|| invalid("Enter a hold reason between 3 and 2000 characters."))?;
+    Ok(serde_json::json!({
+        "warehouseId": input.warehouse_id,
+        "productId": input.product_id,
+        "lotId": input.lot_id,
+        "expectedStockVersion": input.expected_stock_version,
+        "expectedLotVersion": input.expected_lot_version,
+        "dueDate": input.due_date,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn measured_ok(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut at = usize::from(bytes.first() == Some(&b'-'));
+    let start = at;
+    while at < bytes.len() && bytes[at].is_ascii_digit() {
+        at += 1;
+    }
+    if !(1..=12).contains(&(at - start)) {
+        return false;
+    }
+    if at == bytes.len() {
+        return true;
+    }
+    if bytes[at] != b'.' {
+        return false;
+    }
+    at += 1;
+    let frac = at;
+    while at < bytes.len() && bytes[at].is_ascii_digit() {
+        at += 1;
+    }
+    at == bytes.len() && (1..=6).contains(&(at - frac))
+}
+
+fn quality_inspect_body(input: &QualityInspectInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid("Refresh the quality hold before inspecting."));
+    }
+    let evidence = quality_reason(&input.evidence, 3)
+        .ok_or_else(|| invalid("Describe the inspection evidence between 3 and 2000 characters."))?;
+    if let Some(result) = &input.result {
+        if !matches!(result.as_str(), "pass" | "fail") {
+            return Err(invalid("Choose pass or fail."));
+        }
+    }
+    if input.measurements.len() > 100 {
+        return Err(invalid("Record at most one hundred measurements."));
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut measurements = Vec::new();
+    for item in &input.measurements {
+        if !valid_stock_id(&item.metric_id) || seen.contains(&item.metric_id.as_str()) {
+            return Err(invalid("Record one value for every measurement."));
+        }
+        let value = item.value.trim();
+        if !measured_ok(value) {
+            return Err(invalid("Record one valid value for every measurement."));
+        }
+        seen.push(&item.metric_id);
+        measurements.push(serde_json::json!({ "metricId": item.metric_id, "value": value }));
+    }
+    let mut body = serde_json::json!({
+        "expectedVersion": input.expected_version,
+        "evidence": evidence,
+        "measurements": measurements,
+        "attachmentIds": [],
+        "attachmentSetIds": [],
+    });
+    if let Some(result) = &input.result {
+        body["result"] = Value::String(result.clone());
+    }
+    Ok(body.to_string())
+}
+
+fn quality_release_body(input: &QualityReleaseInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid("Refresh the quality hold before releasing."));
+    }
+    let reason = quality_reason(&input.reason, 3)
+        .ok_or_else(|| invalid("Enter a release reason between 3 and 2000 characters."))?;
+    Ok(serde_json::json!({ "expectedVersion": input.expected_version, "reason": reason }).to_string())
+}
+
+fn quality_cancel_body(input: &QualityCancelInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid("Refresh the quality hold before continuing."));
+    }
+    if !matches!(input.action.as_str(), "request" | "approve" | "reject") {
+        return Err(invalid("Choose a cancellation action."));
+    }
+    let reason = quality_reason(&input.reason, 3)
+        .ok_or_else(|| invalid("Enter a cancellation reason between 3 and 2000 characters."))?;
+    Ok(serde_json::json!({
+        "expectedVersion": input.expected_version,
+        "action": input.action,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn quality_receipt_of(data: &Value, hold_id: Option<&str>) -> Result<QualityReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed quality receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let status = req_text(data, "status").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    if rid.is_empty()
+        || rid.len() > 200
+        || status.is_empty()
+        || status.len() > 40
+        || !(1..=MAX_SAFE).contains(&version)
+    {
+        return Err(bad());
+    }
+    let text = |key: &str| match data.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => Ok(Some(value.clone())),
+        _ => Err(bad()),
+    };
+    let receipt = QualityReceipt {
+        id: rid,
+        status,
+        version,
+        result: text("result")?,
+        hold_id: text("holdId")?,
+        cancellation_id: text("cancellationId")?,
+    };
+    if let Some(want) = hold_id {
+        let owned = receipt.hold_id.as_deref().unwrap_or(&receipt.id);
+        if owned != want && receipt.cancellation_id.is_none() {
+            return Err(bad());
+        }
+    }
+    Ok(receipt)
+}
+
+fn posting_configuration_of(row: &Value) -> Option<PostingConfiguration> {
+    Some(PostingConfiguration {
+        chart_id: req_text(row, "chartId")?,
+        currency: req_text(row, "currency")?,
+        receivable_account_id: req_text(row, "receivableAccountId")?,
+        payable_account_id: req_text(row, "payableAccountId")?,
+        revenue_account_id: req_text(row, "revenueAccountId")?,
+        inventory_account_id: req_text(row, "inventoryAccountId")?,
+        clearing_account_id: req_text(row, "clearingAccountId")?,
+        cogs_account_id: req_text(row, "cogsAccountId")?,
+        input_tax_account_id: req_text(row, "inputTaxAccountId")?,
+        output_tax_account_id: req_text(row, "outputTaxAccountId")?,
+        cash_account_id: req_text(row, "cashAccountId")?,
+    })
+}
+
+fn posting_view_of(data: &Value) -> Result<PostingSetupView, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed posting setup".into());
+    let flag = |key: &str| match data.get(key) {
+        Some(Value::Bool(value)) => Ok(*value),
+        _ => Err(bad()),
+    };
+    let opt_flag = |key: &str| match data.get(key) {
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(Value::Null) | None => Ok(None),
+        _ => Err(bad()),
+    };
+    let version = match data.get("version") {
+        Some(Value::Null) | None => None,
+        Some(Value::Number(value)) => match value.as_i64() {
+            Some(number) if (0..=MAX_SAFE).contains(&number) => Some(number),
+            _ => return Err(bad()),
+        },
+        _ => return Err(bad()),
+    };
+    let configuration = match data.get("configuration") {
+        Some(Value::Null) | None => None,
+        Some(raw) => Some(posting_configuration_of(raw).ok_or_else(bad)?),
+    };
+    let mut charts = Vec::new();
+    for row in data.get("charts").and_then(Value::as_array).ok_or_else(bad)? {
+        let item = PostingChart {
+            id: req_text(row, "id").ok_or_else(bad)?,
+            name: req_text(row, "name").ok_or_else(bad)?,
+            base_currency: req_text(row, "baseCurrency").ok_or_else(bad)?,
+        };
+        if !valid_stock_id(&item.id) || item.base_currency.len() != 3 {
+            return Err(bad());
+        }
+        charts.push(item);
+    }
+    let mut accounts = Vec::new();
+    for row in data.get("accounts").and_then(Value::as_array).ok_or_else(bad)? {
+        let item = PostingAccount {
+            id: req_text(row, "id").ok_or_else(bad)?,
+            chart_id: req_text(row, "chartId").ok_or_else(bad)?,
+            code: req_text(row, "code").ok_or_else(bad)?,
+            name: req_text(row, "name").ok_or_else(bad)?,
+            category: req_text(row, "category").ok_or_else(bad)?,
+            currency: req_text(row, "currency").ok_or_else(bad)?,
+            control_kind: req_text(row, "controlKind").ok_or_else(bad)?,
+        };
+        if !valid_stock_id(&item.id) || !valid_stock_id(&item.chart_id) {
+            return Err(bad());
+        }
+        accounts.push(item);
+    }
+    Ok(PostingSetupView {
+        company_id: req_text(data, "companyId").ok_or_else(bad)?,
+        available: flag("available")?,
+        configured: opt_flag("configured")?,
+        version,
+        can_configure: flag("canConfigure")?,
+        context_key: match data.get("contextKey") {
+            Some(Value::Null) | None => None,
+            Some(Value::String(text)) if text.len() == 64 => Some(text.clone()),
+            _ => return Err(bad()),
+        },
+        configuration,
+        charts,
+        accounts,
+        unavailable_reason: match data.get("unavailableReason") {
+            Some(Value::Null) | None => None,
+            Some(Value::String(text)) if !text.is_empty() && text.len() <= 80 => Some(text.clone()),
+            _ => return Err(bad()),
+        },
+    })
+}
+
+fn posting_body(input: &PostingSetupInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if input.context_key.len() != 64
+        || !input.context_key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(invalid("Refresh posting setup before configuring."));
+    }
+    if !valid_stock_id(&input.chart_id) {
+        return Err(invalid("Choose a chart."));
+    }
+    if input.currency.len() != 3 || !input.currency.bytes().all(|b| b.is_ascii_uppercase()) {
+        return Err(invalid("Choose the chart currency."));
+    }
+    let reason = input.reason.trim();
+    if !(3..=1000).contains(&reason.chars().count()) {
+        return Err(invalid("Enter a setup reason between 3 and 1000 characters."));
+    }
+    let fields = [
+        &input.receivable_account_id,
+        &input.payable_account_id,
+        &input.revenue_account_id,
+        &input.inventory_account_id,
+        &input.clearing_account_id,
+        &input.cogs_account_id,
+        &input.input_tax_account_id,
+        &input.output_tax_account_id,
+        &input.cash_account_id,
+    ];
+    if fields.iter().any(|field| !valid_stock_id(field)) {
+        return Err(invalid("Choose every posting account."));
+    }
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": input.context_key,
+        "chartId": input.chart_id,
+        "currency": input.currency,
+        "reason": reason,
+        "receivableAccountId": input.receivable_account_id,
+        "payableAccountId": input.payable_account_id,
+        "revenueAccountId": input.revenue_account_id,
+        "inventoryAccountId": input.inventory_account_id,
+        "clearingAccountId": input.clearing_account_id,
+        "cogsAccountId": input.cogs_account_id,
+        "inputTaxAccountId": input.input_tax_account_id,
+        "outputTaxAccountId": input.output_tax_account_id,
+        "cashAccountId": input.cash_account_id,
+    })
+    .to_string())
+}
+
+fn posting_receipt_of(data: &Value) -> Result<PostingReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed posting setup receipt".into());
+    let item = PostingReceipt {
+        id: req_text(data, "id").ok_or_else(bad)?,
+        status: req_text(data, "status").ok_or_else(bad)?,
+        version: req_minor(data, "version").ok_or_else(bad)?,
+    };
+    if !valid_stock_id(&item.id) || item.status != "configured" || item.version != 1 {
+        return Err(bad());
+    }
+    Ok(item)
+}
+
 fn data_of(body: &str) -> Result<Value, SupplyError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| SupplyError::Unavailable(error.to_string()))?;
@@ -4258,6 +6200,378 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             transit_receipt_of(&data, &id, &input)
         })
     }
+    fn get_landed_cost_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<LandedCostDetail>> {
+        Box::pin(async move {
+            if !valid_stock_id(id) {
+                return Err(SupplyError::Invalid("Use a current landed cost.".to_owned()));
+            }
+            let suffix = format!("/landed-costs/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["LANDED_COST_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let raw = data.get("cost").filter(|value| value.is_object()).ok_or_else(|| {
+                SupplyError::Unavailable("malformed landed cost detail".into())
+            })?;
+            let cost = landed_of(raw).ok_or_else(|| {
+                SupplyError::Unavailable("malformed landed cost detail".into())
+            })?;
+            if cost.id != id {
+                return Err(SupplyError::Unavailable("landed cost id mismatch".into()));
+            }
+            let mut lines = Vec::new();
+            for row in data.get("lines").and_then(Value::as_array).ok_or_else(|| {
+                SupplyError::Unavailable("malformed landed cost detail".into())
+            })? {
+                lines.push(landed_line_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed landed cost line".into())
+                })?);
+            }
+            let mut lots = Vec::new();
+            for row in data.get("lots").and_then(Value::as_array).ok_or_else(|| {
+                SupplyError::Unavailable("malformed landed cost detail".into())
+            })? {
+                lots.push(landed_lot_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed landed cost lot".into())
+                })?);
+            }
+            let mut events = Vec::new();
+            for row in data.get("events").and_then(Value::as_array).ok_or_else(|| {
+                SupplyError::Unavailable("malformed landed cost detail".into())
+            })? {
+                events.push(landed_event_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed landed cost event".into())
+                })?);
+            }
+            Ok(Some(LandedCostDetail { cost, lines, lots, events }))
+        })
+    }
+    fn list_landed_options<'a>(&'a self, id: &'a str) -> Fut<'a, LandedOptions> {
+        Box::pin(async move {
+            if !valid_stock_id(id) {
+                return Err(SupplyError::Invalid(
+                    "Choose a posted purchase receipt.".to_owned(),
+                ));
+            }
+            let suffix = format!("/landed-costs/options/{}", escape(id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let options = landed_options_of(&data)?;
+            if options.fulfillment.id != id {
+                return Err(SupplyError::Unavailable("fulfillment id mismatch".into()));
+            }
+            Ok(options)
+        })
+    }
+    fn list_landed_for_order<'a>(&'a self, id: &'a str) -> Fut<'a, Vec<LandedCost>> {
+        Box::pin(async move {
+            if !valid_stock_id(id) {
+                return Err(SupplyError::Invalid("Choose a purchase order.".to_owned()));
+            }
+            let suffix = format!("/landed-costs/for-order/{}", escape(id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let rows = data.as_array().ok_or_else(|| {
+                SupplyError::Unavailable("malformed landed costs for order".into())
+            })?;
+            let mut items = Vec::new();
+            for row in rows {
+                items.push(landed_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed landed cost row".into())
+                })?);
+            }
+            Ok(items)
+        })
+    }
+    fn create_landed_cost<'a>(
+        &'a self,
+        input: &'a LandedCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, LandedReceipt> {
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let body = landed_create_body(&input, &key)?;
+            let reply = self.post("/landed-costs", &body, &key)?;
+            let data = data_of(&reply.body)?;
+            landed_receipt_of(&data, None, None)
+        })
+    }
+    fn transition_landed_cost<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a LandedTransitionInput,
+        key: &'a str,
+    ) -> Fut<'a, LandedReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the landed cost before reviewing.".to_owned(),
+                ));
+            }
+            let body = landed_transition_body(&input, &key)?;
+            let suffix = format!("/landed-costs/{}/{}", escape(&id), input.action);
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            landed_receipt_of(&data, Some(&id), Some(&input))
+        })
+    }
+    fn list_reorder_policies<'a>(&'a self) -> Fut<'a, ReorderPage> {
+        Box::pin(async move {
+            let reply = self.get("/commerce/reorder-policies")?;
+            let data = data_of(&reply.body)?;
+            let rows = data.as_array().ok_or_else(|| {
+                SupplyError::Unavailable("malformed reorder policies".into())
+            })?;
+            let mut items = Vec::new();
+            for row in rows {
+                items.push(reorder_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed reorder policy row".into())
+                })?);
+            }
+            Ok(ReorderPage { items })
+        })
+    }
+    fn save_reorder_policy<'a>(
+        &'a self,
+        input: &'a ReorderSaveInput,
+        key: &'a str,
+    ) -> Fut<'a, ReorderReceipt> {
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let body = reorder_save_body(&input, &key)?;
+            let reply = self.post("/commerce/reorder-policies", &body, &key)?;
+            let data = data_of(&reply.body)?;
+            reorder_save_receipt_of(&data, &input)
+        })
+    }
+    fn transition_reorder_policy<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a ReorderActionInput,
+        key: &'a str,
+    ) -> Fut<'a, ReorderReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the reorder policy before continuing.".to_owned(),
+                ));
+            }
+            let body = reorder_action_body(&input, &key)?;
+            let suffix = format!(
+                "/commerce/reorder-policies/{}/{}",
+                escape(&id),
+                input.action
+            );
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            reorder_action_receipt_of(&data, &id, &input)
+        })
+    }
+    fn list_purchase_orders<'a>(&'a self) -> Fut<'a, PurchaseOrderPage> {
+        Box::pin(async move {
+            let reply = self.get("/commerce")?;
+            let data = data_of(&reply.body)?;
+            let (orders, _, currency) = commerce_overview(&data)?;
+            let mut items = Vec::new();
+            for row in &orders {
+                if let Some(item) = purchase_order_of(row) {
+                    if items.iter().any(|seen: &PurchaseOrder| seen.id == item.id) {
+                        return Err(SupplyError::Unavailable("duplicate purchase order".into()));
+                    }
+                    items.push(item);
+                }
+            }
+            Ok(PurchaseOrderPage { items, currency })
+        })
+    }
+    fn get_purchase_order_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<PurchaseOrderDetail>> {
+        Box::pin(async move {
+            if !valid_stock_id(id) {
+                return Err(SupplyError::Invalid("Use a current purchase order.".to_owned()));
+            }
+            let suffix = format!("/commerce/orders/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["ORDER_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(purchase_order_detail_of(&data, id)?))
+        })
+    }
+    fn transition_purchase_order<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a PurchaseOrderTransitionInput,
+        key: &'a str,
+    ) -> Fut<'a, PurchaseOrderTransitionReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the purchase order before continuing.".to_owned(),
+                ));
+            }
+            let body = po_transition_body(&input, &key)?;
+            let suffix = format!("/commerce/orders/{}/transition", escape(&id));
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            po_transition_receipt_of(&data, &id, &input)
+        })
+    }
+    fn list_suppliers<'a>(&'a self) -> Fut<'a, SupplierPage> {
+        Box::pin(async move {
+            let reply = self.get("/commerce")?;
+            let data = data_of(&reply.body)?;
+            let (_, parties, _) = commerce_overview(&data)?;
+            let mut items = Vec::new();
+            for row in &parties {
+                if let Some(item) = supplier_of(row) {
+                    if items.iter().any(|seen: &Supplier| seen.id == item.id) {
+                        return Err(SupplyError::Unavailable("duplicate supplier".into()));
+                    }
+                    items.push(item);
+                }
+            }
+            Ok(SupplierPage { items })
+        })
+    }
+    fn get_quality_workspace<'a>(&'a self) -> Fut<'a, QualityWorkspace> {
+        Box::pin(async move {
+            let reply = self.get("/quality")?;
+            let data = data_of(&reply.body)?;
+            quality_workspace_of(&data)
+        })
+    }
+    fn get_quality_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<QualityDetail>> {
+        Box::pin(async move {
+            if !valid_stock_id(id) {
+                return Err(SupplyError::Invalid("Use a current quality hold.".to_owned()));
+            }
+            let suffix = format!("/quality/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["QUALITY_HOLD_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let detail = quality_detail_of(&data)?;
+            if detail.hold.id != id {
+                return Err(SupplyError::Unavailable("quality hold id mismatch".into()));
+            }
+            Ok(Some(detail))
+        })
+    }
+    fn create_quality_hold<'a>(
+        &'a self,
+        input: &'a QualityHoldCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, QualityReceipt> {
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let body = quality_hold_body(&input, &key)?;
+            let reply = self.post("/quality", &body, &key)?;
+            let data = data_of(&reply.body)?;
+            quality_receipt_of(&data, None)
+        })
+    }
+    fn inspect_quality_hold<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a QualityInspectInput,
+        key: &'a str,
+    ) -> Fut<'a, QualityReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the quality hold before inspecting.".to_owned(),
+                ));
+            }
+            let body = quality_inspect_body(&input, &key)?;
+            let suffix = format!("/quality/{}/inspect", escape(&id));
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            quality_receipt_of(&data, Some(&id))
+        })
+    }
+    fn release_quality_hold<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a QualityReleaseInput,
+        key: &'a str,
+    ) -> Fut<'a, QualityReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the quality hold before releasing.".to_owned(),
+                ));
+            }
+            let body = quality_release_body(&input, &key)?;
+            let suffix = format!("/quality/{}/release", escape(&id));
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            quality_receipt_of(&data, Some(&id))
+        })
+    }
+    fn cancel_quality_hold<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a QualityCancelInput,
+        key: &'a str,
+    ) -> Fut<'a, QualityReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the quality hold before continuing.".to_owned(),
+                ));
+            }
+            let body = quality_cancel_body(&input, &key)?;
+            let suffix = format!("/quality/{}/cancel", escape(&id));
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            quality_receipt_of(&data, Some(&id))
+        })
+    }
+    fn get_posting_setup<'a>(&'a self) -> Fut<'a, PostingSetupView> {
+        Box::pin(async move {
+            let reply = self.get("/commerce/posting-setup")?;
+            let data = data_of(&reply.body)?;
+            posting_view_of(&data)
+        })
+    }
+    fn initialize_posting_setup<'a>(
+        &'a self,
+        input: &'a PostingSetupInput,
+        key: &'a str,
+    ) -> Fut<'a, PostingReceipt> {
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let body = posting_body(&input, &key)?;
+            let reply = self.post("/commerce/posting-setup", &body, &key)?;
+            let data = data_of(&reply.body)?;
+            posting_receipt_of(&data)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -4354,5 +6668,381 @@ mod tests {
         let with_journal =
             serde_json::json!({ "id": "transit-1", "version": 4, "journalId": "journal-1" });
         assert!(transit_receipt_of(&with_journal, "transit-1", &input).is_err());
+    }
+
+    fn landed_create(amount: &str) -> LandedCreateInput {
+        LandedCreateInput {
+            fulfillment_id: "receipt-1".to_owned(),
+            cost_date: "2026-12-20".to_owned(),
+            description: "Freight for receipt".to_owned(),
+            allocation_method: "quantity".to_owned(),
+            amount: amount.to_owned(),
+            credit_account_id: "acct-1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn landed_create_body_amount_bounds() {
+        let key = "supply-landed-0123456789abcdef0123456789abcdef-1";
+        let ok = landed_create_body(&landed_create("12.50"), key).expect("valid amount");
+        let value: Value = serde_json::from_str(&ok).expect("body json");
+        assert_eq!(value["amount"], "12.50");
+        assert_eq!(value["fulfillmentId"], "receipt-1");
+        for amount in ["0", "0.00", "1.234", "1,000", ".5", ""] {
+            assert!(landed_create_body(&landed_create(amount), key).is_err(), "{amount}");
+        }
+        let mut short = landed_create("10");
+        short.description = "ab".to_owned();
+        assert!(landed_create_body(&short, key).is_err());
+        let mut method = landed_create("10");
+        method.allocation_method = "weight".to_owned();
+        assert!(landed_create_body(&method, key).is_err());
+    }
+
+    #[test]
+    fn landed_transition_body_and_receipt_match() {
+        let key = "supply-landed-0123456789abcdef0123456789abcdef-1";
+        let input = LandedTransitionInput {
+            action: "post".to_owned(),
+            expected_version: 2,
+            reason: "Reviewed freight".to_owned(),
+        };
+        let body = landed_transition_body(&input, key).expect("valid transition");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["expectedVersion"], 2);
+        let good = serde_json::json!({ "id": "cost-1", "status": "posted", "version": 3, "journalId": "journal-1" });
+        let receipt = landed_receipt_of(&good, Some("cost-1"), Some(&input)).expect("posted receipt");
+        assert_eq!(receipt.journal_id.as_deref(), Some("journal-1"));
+        let wrong_status = serde_json::json!({ "id": "cost-1", "status": "approved", "version": 3, "journalId": null });
+        assert!(landed_receipt_of(&wrong_status, Some("cost-1"), Some(&input)).is_err());
+        let approve = LandedTransitionInput {
+            action: "approve".to_owned(),
+            expected_version: 1,
+            reason: "Checked allocation".to_owned(),
+        };
+        let approved = serde_json::json!({ "id": "cost-1", "status": "approved", "version": 2, "journalId": null });
+        assert!(landed_receipt_of(&approved, Some("cost-1"), Some(&approve)).is_ok());
+        let mut bad_reason = approve.clone();
+        bad_reason.reason = "no".to_owned();
+        assert!(landed_transition_body(&bad_reason, key).is_err());
+    }
+
+    fn reorder_save(expected_version: Option<i64>) -> ReorderSaveInput {
+        ReorderSaveInput {
+            warehouse_id: "wh-1".to_owned(),
+            product_id: "prod-1".to_owned(),
+            reorder_point: "25.5".to_owned(),
+            reason: "Weekly demand review".to_owned(),
+            expected_version,
+        }
+    }
+
+    #[test]
+    fn reorder_save_body_and_receipt_match() {
+        let key = "supply-reorder-0123456789abcdef0123456789abcdef-1";
+        let fresh = reorder_save(None);
+        let body = reorder_save_body(&fresh, key).expect("valid save");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["warehouseId"], "wh-1");
+        assert_eq!(value["productId"], "prod-1");
+        assert_eq!(value["reorderPoint"], "25.5");
+        assert!(value.get("expectedVersion").is_none());
+        let receipt = serde_json::json!({ "id": "reorder-1", "status": "pending", "version": 1 });
+        assert!(reorder_save_receipt_of(&receipt, &fresh).is_ok());
+        let wrong_version =
+            serde_json::json!({ "id": "reorder-1", "status": "pending", "version": 2 });
+        assert!(reorder_save_receipt_of(&wrong_version, &fresh).is_err());
+        let revise = reorder_save(Some(3));
+        let body = reorder_save_body(&revise, key).expect("valid revise");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["expectedVersion"], 3);
+        let receipt = serde_json::json!({ "id": "reorder-1", "status": "pending", "version": 4 });
+        assert!(reorder_save_receipt_of(&receipt, &revise).is_ok());
+        for point in ["0", "0.000", "1.2345", "1,000", ".5", ""] {
+            let mut bad = reorder_save(None);
+            bad.reorder_point = point.to_owned();
+            assert!(reorder_save_body(&bad, key).is_err(), "{point}");
+        }
+        let mut short_reason = reorder_save(None);
+        short_reason.reason = "low".to_owned();
+        assert!(reorder_save_body(&short_reason, key).is_err());
+        let mut zero_expected = reorder_save(Some(0));
+        zero_expected.expected_version = Some(0);
+        assert!(reorder_save_body(&zero_expected, key).is_err());
+    }
+
+    #[test]
+    fn reorder_action_body_and_receipt_match() {
+        let key = "supply-reorder-0123456789abcdef0123456789abcdef-1";
+        let approve = ReorderActionInput {
+            action: "approve".to_owned(),
+            expected_version: 2,
+            reason: "Demand confirmed".to_owned(),
+        };
+        let body = reorder_action_body(&approve, key).expect("valid action");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["action"], "approve");
+        assert_eq!(value["expectedVersion"], 2);
+        let approved = serde_json::json!({ "id": "reorder-1", "status": "approved", "version": 3 });
+        assert!(reorder_action_receipt_of(&approved, "reorder-1", &approve).is_ok());
+        let pending = serde_json::json!({ "id": "reorder-1", "status": "pending", "version": 3 });
+        assert!(reorder_action_receipt_of(&pending, "reorder-1", &approve).is_err());
+        let reject = ReorderActionInput {
+            action: "reject".to_owned(),
+            ..approve.clone()
+        };
+        for status in ["approved", "unconfigured"] {
+            let data = serde_json::json!({ "id": "reorder-1", "status": status, "version": 3 });
+            assert!(reorder_action_receipt_of(&data, "reorder-1", &reject).is_ok(), "{status}");
+        }
+        let retire = ReorderActionInput {
+            action: "retire".to_owned(),
+            ..approve.clone()
+        };
+        let retired = serde_json::json!({ "id": "reorder-1", "status": "retired", "version": 3 });
+        assert!(reorder_action_receipt_of(&retired, "reorder-1", &retire).is_ok());
+        let other = serde_json::json!({ "id": "reorder-2", "status": "approved", "version": 3 });
+        assert!(reorder_action_receipt_of(&other, "reorder-1", &approve).is_err());
+        let mut bad_reason = approve.clone();
+        bad_reason.reason = "no".to_owned();
+        assert!(reorder_action_body(&bad_reason, key).is_err());
+        let mut bad_action = approve.clone();
+        bad_action.action = "post".to_owned();
+        assert!(reorder_action_body(&bad_action, key).is_err());
+    }
+
+    #[test]
+    fn reorder_row_parse_text_milli_and_fail_closed() {
+        let row = serde_json::json!({
+            "id": "reorder-1",
+            "company_id": "co-1",
+            "warehouse_id": "wh-1",
+            "product_id": "prod-1",
+            "current_reorder_point_milli": "10000",
+            "proposed_reorder_point_milli": null,
+            "requested_by": "user-1",
+            "approved_by": "user-2",
+            "approved_at": 1768003200,
+            "retired_at": null,
+            "last_decision": "approved",
+            "last_reviewed_by": "user-2",
+            "last_review_reason": "Demand confirmed",
+            "last_reviewed_at": 1768003200,
+            "version": 3,
+            "created_at": 1768003200,
+            "updated_at": 1768089600,
+            "warehouse_name": "Main",
+            "branch_id": "branch-1",
+            "sku": "SKU-1",
+            "product_name": "Chairs",
+            "unit": "pcs"
+        });
+        let policy = reorder_of(&row).expect("server row");
+        assert_eq!(policy.current_reorder_point_milli, Some(10_000));
+        assert_eq!(policy.proposed_reorder_point_milli, None);
+        assert_eq!(policy.warehouse_name, "Main");
+        assert_eq!(policy.sku, "SKU-1");
+        assert_eq!(policy.last_decision.as_deref(), Some("approved"));
+        let mut bad = row.clone();
+        bad["current_reorder_point_milli"] = serde_json::json!("ten");
+        assert!(reorder_of(&bad).is_none());
+        let mut zero = row.clone();
+        zero["proposed_reorder_point_milli"] = serde_json::json!("0");
+        assert!(reorder_of(&zero).is_none());
+        let mut bad_decision = row.clone();
+        bad_decision["last_decision"] = serde_json::json!("posted");
+        assert!(reorder_of(&bad_decision).is_none());
+        let mut bad_version = row;
+        bad_version["version"] = serde_json::json!(0);
+        assert!(reorder_of(&bad_version).is_none());
+    }
+
+    #[test]
+    fn overview_rows_filter_by_kind() {
+        let order = serde_json::json!({
+            "id": "order-1", "kind": "purchase", "number": "PO-1", "state": "confirmed",
+            "version": 2, "party_name": "Acme", "warehouse_id": "wh-1",
+            "currency": "THB", "order_date": "2026-12-01", "due_date": "2026-12-10",
+            "subtotal_minor": 1000, "tax_minor": 70
+        });
+        assert_eq!(purchase_order_of(&order).expect("purchase row").number, "PO-1");
+        let sales = serde_json::json!({
+            "id": "order-2", "kind": "sales", "number": "SO-1", "state": "confirmed",
+            "version": 1, "party_name": "Buyer", "warehouse_id": "wh-1",
+            "currency": "THB", "order_date": "2026-12-01", "due_date": "2026-12-10",
+            "subtotal_minor": 1000, "tax_minor": 70
+        });
+        assert!(purchase_order_of(&sales).is_none());
+        let supplier = serde_json::json!({
+            "id": "party-1", "kind": "supplier", "code": "SUP-1", "name": "Acme",
+            "currency": "THB", "status": "active", "version": 1
+        });
+        assert_eq!(supplier_of(&supplier).expect("supplier row").code, "SUP-1");
+        let customer = serde_json::json!({
+            "id": "party-2", "kind": "customer", "code": "CUS-1", "name": "Buyer",
+            "currency": "THB", "status": "active", "version": 1
+        });
+        assert!(supplier_of(&customer).is_none());
+    }
+
+    #[test]
+    fn quality_bodies_enforce_versions_and_measurements() {
+        let key = "supply-quality-0123456789abcdef0123456789abcdef-1";
+        let hold = QualityHoldCreateInput {
+            warehouse_id: "wh-1".to_owned(),
+            product_id: "prod-1".to_owned(),
+            lot_id: Some("lot-1".to_owned()),
+            expected_stock_version: 2,
+            expected_lot_version: None,
+            due_date: "2026-12-25".to_owned(),
+            reason: "Damaged packaging".to_owned(),
+        };
+        assert!(quality_hold_body(&hold, key).is_err());
+        let mut whole = hold.clone();
+        whole.lot_id = None;
+        whole.expected_lot_version = Some(1);
+        assert!(quality_hold_body(&whole, key).is_err());
+        let inspect = QualityInspectInput {
+            expected_version: 1,
+            result: None,
+            evidence: "Measured crate seal".to_owned(),
+            measurements: vec![
+                QualityMeasurementInput { metric_id: "metric-1".to_owned(), value: "2.5".to_owned() },
+                QualityMeasurementInput { metric_id: "metric-1".to_owned(), value: "3".to_owned() },
+            ],
+        };
+        assert!(quality_inspect_body(&inspect, key).is_err());
+        let mut unique = inspect.clone();
+        unique.measurements[1].metric_id = "metric-2".to_owned();
+        unique.measurements[1].value = "abc".to_owned();
+        assert!(quality_inspect_body(&unique, key).is_err());
+        unique.measurements[1].value = "-1.25".to_owned();
+        assert!(quality_inspect_body(&unique, key).is_ok());
+        let receipt = serde_json::json!({ "id": "hold-1", "status": "awaiting_release", "result": "pass", "version": 2 });
+        let parsed = quality_receipt_of(&receipt, Some("hold-1")).expect("inspect receipt");
+        assert_eq!(parsed.result.as_deref(), Some("pass"));
+        assert!(quality_receipt_of(&receipt, Some("hold-2")).is_err());
+    }
+
+    #[test]
+    fn posting_body_and_view_contracts() {
+        let key = "supply-posting-0123456789abcdef0123456789abcdef-1";
+        let mut input = PostingSetupInput {
+            context_key: "a".repeat(64),
+            chart_id: "chart-1".to_owned(),
+            currency: "THB".to_owned(),
+            reason: "Initial company setup".to_owned(),
+            receivable_account_id: "a1".to_owned(),
+            payable_account_id: "a2".to_owned(),
+            revenue_account_id: "a3".to_owned(),
+            inventory_account_id: "a4".to_owned(),
+            clearing_account_id: "a5".to_owned(),
+            cogs_account_id: "a6".to_owned(),
+            input_tax_account_id: "a7".to_owned(),
+            output_tax_account_id: "a8".to_owned(),
+            cash_account_id: "a9".to_owned(),
+        };
+        let body = posting_body(&input, key).expect("valid posting body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["expectedVersion"], 0);
+        assert_eq!(value["currency"], "THB");
+        input.currency = "thb".to_owned();
+        assert!(posting_body(&input, key).is_err());
+        input.currency = "THB".to_owned();
+        input.context_key = "A".repeat(64);
+        assert!(posting_body(&input, key).is_err());
+        let view = serde_json::json!({
+            "companyId": "company-1", "available": false, "configured": null,
+            "version": null, "canConfigure": false, "contextKey": null,
+            "configuration": null, "charts": [], "accounts": [],
+            "unavailableReason": "purchase-required"
+        });
+        let parsed = posting_view_of(&view).expect("unavailable view");
+        assert!(!parsed.available);
+        assert_eq!(parsed.unavailable_reason.as_deref(), Some("purchase-required"));
+        let receipt = serde_json::json!({ "id": "company-1", "status": "configured", "version": 1 });
+        assert!(posting_receipt_of(&receipt).is_ok());
+        let wrong = serde_json::json!({ "id": "company-1", "status": "pending", "version": 1 });
+        assert!(posting_receipt_of(&wrong).is_err());
+    }
+
+    fn po_detail_json() -> Value {
+        serde_json::json!({
+            "order": {
+                "id": "order-1", "kind": "purchase", "number": "PO-1", "state": "submitted",
+                "version": 2, "party_id": "party-1", "party_name": "Acme Supply",
+                "warehouse_id": "wh-1", "currency": "THB", "order_date": "2026-12-01",
+                "due_date": "2026-12-10", "note": "Restock crates",
+                "subtotal_minor": 1000, "tax_minor": 70, "discount_approval_required": 1
+            },
+            "lines": [{
+                "id": "line-1", "order_id": "order-1", "product_id": "prod-1",
+                "description": "Crates", "sku": "CRT-1", "unit": "each",
+                "tracking_mode": "lot", "item_type": "stock", "quantity_milli": 10000,
+                "fulfilled_milli": 0, "price_minor": 100, "tax_bps": 700,
+                "subtotal_minor": 1000, "tax_minor": 70, "ordinal": 0
+            }]
+        })
+    }
+
+    #[test]
+    fn purchase_order_detail_parse_matches_server_document() {
+        let detail = purchase_order_detail_of(&po_detail_json(), "order-1").expect("purchase detail");
+        assert_eq!(detail.number, "PO-1");
+        assert_eq!(detail.state, "submitted");
+        assert!(detail.discount_approval_required);
+        assert_eq!(detail.warehouse_id.as_deref(), Some("wh-1"));
+        assert_eq!(detail.lines.len(), 1);
+        assert_eq!(detail.lines[0].quantity_milli, 10_000);
+        assert!(purchase_order_detail_of(&po_detail_json(), "order-2").is_err());
+        let mut sales = po_detail_json();
+        sales["order"]["kind"] = Value::String("sales".to_owned());
+        assert!(purchase_order_detail_of(&sales, "order-1").is_err());
+        let mut totals = po_detail_json();
+        totals["order"]["tax_minor"] = serde_json::json!(71);
+        assert!(purchase_order_detail_of(&totals, "order-1").is_err());
+        let mut over = po_detail_json();
+        over["lines"][0]["fulfilled_milli"] = serde_json::json!(10001);
+        assert!(purchase_order_detail_of(&over, "order-1").is_err());
+        let mut no_warehouse = po_detail_json();
+        no_warehouse["order"]["warehouse_id"] = Value::Null;
+        assert!(purchase_order_detail_of(&no_warehouse, "order-1").is_err());
+    }
+
+    #[test]
+    fn purchase_order_transition_body_and_receipt_match() {
+        let key = "supply-po-0123456789abcdef0123456789abcdef-1";
+        let approve = PurchaseOrderTransitionInput {
+            action: "approve".to_owned(),
+            expected_version: 2,
+            reason: Some("Discount reviewed".to_owned()),
+        };
+        let body = po_transition_body(&approve, key).expect("approve body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["action"], "approve");
+        assert_eq!(value["expectedVersion"], 2);
+        assert_eq!(value["reason"], "Discount reviewed");
+        assert_eq!(value.as_object().map(|object| object.len()), Some(3));
+        let bare = PurchaseOrderTransitionInput {
+            action: "submit".to_owned(),
+            expected_version: 1,
+            reason: None,
+        };
+        let body = po_transition_body(&bare, key).expect("submit body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert!(value.get("reason").is_none());
+        let mut convert = bare.clone();
+        convert.action = "convert".to_owned();
+        assert!(po_transition_body(&convert, key).is_err());
+        let mut long = bare.clone();
+        long.reason = Some("x".repeat(1001));
+        assert!(po_transition_body(&long, key).is_err());
+        let good = serde_json::json!({ "id": "order-1", "state": "confirmed", "version": 3, "salesId": null });
+        let receipt = po_transition_receipt_of(&good, "order-1", &approve).expect("approve receipt");
+        assert_eq!(receipt.state, "confirmed");
+        let with_sales = serde_json::json!({ "id": "order-1", "state": "confirmed", "version": 3, "salesId": "order-x" });
+        assert!(po_transition_receipt_of(&with_sales, "order-1", &approve).is_err());
+        let stale = serde_json::json!({ "id": "order-1", "state": "confirmed", "version": 2, "salesId": null });
+        assert!(po_transition_receipt_of(&stale, "order-1", &approve).is_err());
     }
 }

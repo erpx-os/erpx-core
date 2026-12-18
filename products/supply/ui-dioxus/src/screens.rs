@@ -4,15 +4,21 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Availability, Bill, BillAccount, BillCaptureInput, BillCaptureLine, BillDecisionInput,
-    BillDetail, BillPage, CaptureReceiptRef, CountStockOption,
-    Movement, PromiseDetail, PromiseLine, PromiseReceipt, PromiseRecordInput, PromiseRecordLine,
-    Rfq, RfqActInput, RfqCreateInput, RfqCreateLine, RfqDetail, RfqDetailLine, RfqOfferInput,
+    BillDetail, BillPage, CaptureReceiptRef, CountStockOption, LandedAccount, LandedCost,
+    LandedCostDetail, LandedCreateInput, LandedOptions, LandedTransitionInput, Movement,
+    PostingAccount, PostingSetupInput, PostingSetupView, PromiseDetail, PromiseLine,
+    PromiseReceipt, PromiseRecordInput, PromiseRecordLine, PurchaseOrder, PurchaseOrderDetail,
+    PurchaseOrderPage, PurchaseOrderTransitionInput, ReorderActionInput, ReorderPolicy,
+    ReorderSaveInput,
+    QualityCancelInput, QualityDetail, QualityHoldCreateInput, QualityHoldRow,
+    QualityInspectInput, QualityMeasurementInput, QualityReleaseInput, QualityWorkspace, Rfq,
+    RfqActInput, RfqCreateInput, RfqCreateLine, RfqDetail, RfqDetailLine, RfqOfferInput,
     RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
     StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountSaveAllocation,
     StockCountSaveInput, StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput,
-    SupplyError, SupplyPort, Transit, TransitActInput, TransitCancelInput, TransitDetail,
-    TransitDispatchInput, TransitEvent, TransitLine, TransitLossDecisionInput, TransitLossInput,
-    TransitLot, TransitLotAllocationInput, TransitPage, TransitReceiveInput,
+    Supplier, SupplierPage, SupplyError, SupplyPort, Transit, TransitActInput, TransitCancelInput,
+    TransitDetail, TransitDispatchInput, TransitEvent, TransitLine, TransitLossDecisionInput,
+    TransitLossInput, TransitLot, TransitLotAllocationInput, TransitPage, TransitReceiveInput,
     TransitReceiveLineInput, Transfer, TransferLotOption, TransferOptions, TransferPage,
     TransferSaveAllocation, TransferSaveInput, TransferSaveLine, TransferStockOption,
     TransferTransitionInput,
@@ -2356,6 +2362,929 @@ pub fn rfq_offer_input(
     }
 }
 
+pub fn landed_row(cost: &LandedCost) -> Row {
+    Row {
+        id: cost.id.clone(),
+        title: if cost.number.trim().is_empty() {
+            cost.id.clone()
+        } else {
+            cost.number.clone()
+        },
+        sub: join_bits(&[&cost.order_number, &cost.status]),
+        tag: money(cost.amount_minor, &cost.currency),
+    }
+}
+
+pub fn landed_rows(items: &[LandedCost]) -> Vec<Row> {
+    items.iter().map(landed_row).collect()
+}
+
+pub fn landed_actions(status: &str) -> Vec<(String, String)> {
+    match status {
+        "submitted" => vec![
+            ("approve".to_owned(), "Approve".to_owned()),
+            ("reject".to_owned(), "Reject".to_owned()),
+            ("cancel".to_owned(), "Cancel".to_owned()),
+        ],
+        "approved" => vec![("post".to_owned(), "Post".to_owned())],
+        _ => Vec::new(),
+    }
+}
+
+pub fn next_landed_status(action: &str) -> Option<&'static str> {
+    match action {
+        "approve" => Some("approved"),
+        "reject" => Some("rejected"),
+        "cancel" => Some("cancelled"),
+        "post" => Some("posted"),
+        _ => None,
+    }
+}
+
+pub fn landed_ready(detail: &LandedCostDetail) -> bool {
+    detail.cost.version >= 1
+}
+
+pub fn landed_transition_problems(action: &str, status: &str, version: i64, reason: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !landed_actions(status).iter().any(|(value, _)| value == action) {
+        problems.push("This landed cost cannot take that action from its current status.".to_owned());
+    }
+    if version < 1 {
+        problems.push("Refresh the landed cost before reviewing.".to_owned());
+    }
+    if !(3..=1000).contains(&reason.trim().chars().count()) {
+        problems.push("Record a review reason between three and one thousand characters.".to_owned());
+    }
+    problems
+}
+
+pub fn landed_transition_input(action: &str, version: i64, reason: &str) -> LandedTransitionInput {
+    LandedTransitionInput {
+        action: action.trim().to_owned(),
+        expected_version: version,
+        reason: reason.trim().to_owned(),
+    }
+}
+
+pub fn landed_create_problems(
+    fulfillment_id: &str,
+    cost_date: &str,
+    description: &str,
+    allocation_method: &str,
+    amount: &str,
+    credit_account_id: &str,
+    blocker: Option<&str>,
+    fulfillment_date: Option<&str>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if fulfillment_id.trim().is_empty() {
+        problems.push("Choose a posted purchase receipt.".to_owned());
+    }
+    if !date_ok(cost_date.trim()) {
+        problems.push("Choose a valid landed cost date.".to_owned());
+    } else if let Some(day) = fulfillment_date {
+        if cost_date.trim() < day {
+            problems.push("Landed cost date cannot precede the receipt.".to_owned());
+        }
+    }
+    if !(5..=500).contains(&description.trim().chars().count()) {
+        problems.push("Describe the landed cost between five and five hundred characters.".to_owned());
+    }
+    if !matches!(allocation_method.trim(), "quantity" | "receipt_value") {
+        problems.push("Choose the quantity or receipt-value allocation basis.".to_owned());
+    }
+    let amount = amount.trim();
+    let amount_ok = money_ok(amount)
+        && amount.bytes().any(|byte| (b'1'..=b'9').contains(&byte));
+    if !amount_ok {
+        problems.push("Enter a positive landed cost amount with at most two decimal places.".to_owned());
+    }
+    if credit_account_id.trim().is_empty() {
+        problems.push("Choose a credit account.".to_owned());
+    }
+    if let Some(message) = blocker {
+        if !message.trim().is_empty() {
+            problems.push(message.trim().to_owned());
+        }
+    }
+    problems
+}
+
+pub fn landed_create_input(
+    fulfillment_id: &str,
+    cost_date: &str,
+    description: &str,
+    allocation_method: &str,
+    amount: &str,
+    credit_account_id: &str,
+) -> LandedCreateInput {
+    LandedCreateInput {
+        fulfillment_id: fulfillment_id.trim().to_owned(),
+        cost_date: cost_date.trim().to_owned(),
+        description: description.trim().to_owned(),
+        allocation_method: allocation_method.trim().to_owned(),
+        amount: amount.trim().to_owned(),
+        credit_account_id: credit_account_id.trim().to_owned(),
+    }
+}
+
+pub fn landed_account_options(accounts: &[LandedAccount]) -> Vec<(String, String)> {
+    accounts
+        .iter()
+        .map(|account| {
+            let label = join_bits(&[&account.code, &account.name]);
+            let label = if label.is_empty() { account.id.clone() } else { label };
+            (account.id.clone(), label)
+        })
+        .collect()
+}
+
+pub fn reorder_status(policy: &ReorderPolicy) -> &'static str {
+    if policy.proposed_reorder_point_milli.is_some() {
+        "pending"
+    } else if policy.retired_at.is_some() {
+        "retired"
+    } else if policy.current_reorder_point_milli.is_some() {
+        "approved"
+    } else {
+        "unconfigured"
+    }
+}
+
+pub fn reorder_actions(policy: &ReorderPolicy) -> Vec<(String, String)> {
+    match reorder_status(policy) {
+        "pending" => vec![
+            ("approve".to_owned(), "Approve".to_owned()),
+            ("reject".to_owned(), "Reject".to_owned()),
+            ("withdraw".to_owned(), "Withdraw".to_owned()),
+        ],
+        "approved" => vec![("retire".to_owned(), "Retire".to_owned())],
+        _ => Vec::new(),
+    }
+}
+
+pub fn reorder_ready(policy: &ReorderPolicy) -> bool {
+    policy.version >= 1
+}
+
+pub fn reorder_outcome_ok(action: &str, status: &str) -> bool {
+    match action {
+        "approve" => status == "approved",
+        "retire" => status == "retired",
+        "reject" | "withdraw" => matches!(status, "approved" | "unconfigured"),
+        _ => false,
+    }
+}
+
+pub fn reorder_existing<'a>(
+    items: &'a [ReorderPolicy],
+    warehouse_id: &str,
+    product_id: &str,
+) -> Option<&'a ReorderPolicy> {
+    items.iter().find(|item| {
+        item.warehouse_id == warehouse_id.trim() && item.product_id == product_id.trim()
+    })
+}
+
+pub fn reorder_row(policy: &ReorderPolicy) -> Row {
+    let title = join_bits(&[&policy.sku, &policy.product_name]);
+    let title = if title.is_empty() {
+        policy.product_id.clone()
+    } else {
+        title
+    };
+    let tag = match (
+        policy.current_reorder_point_milli,
+        policy.proposed_reorder_point_milli,
+    ) {
+        (_, Some(proposed)) => format!("proposed {}", qty_text(proposed, &policy.unit)),
+        (Some(current), None) => qty_text(current, &policy.unit),
+        (None, None) => "not set".to_owned(),
+    };
+    Row {
+        id: policy.id.clone(),
+        title,
+        sub: join_bits(&[&policy.warehouse_name, reorder_status(policy)]),
+        tag,
+    }
+}
+
+pub fn reorder_rows(items: &[ReorderPolicy]) -> Vec<Row> {
+    items.iter().map(reorder_row).collect()
+}
+
+pub fn filter_reorder_policies(items: &[ReorderPolicy], query: &str) -> Vec<ReorderPolicy> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return items.to_vec();
+    }
+    items
+        .iter()
+        .filter(|item| {
+            item.sku.to_lowercase().contains(&needle)
+                || item.product_name.to_lowercase().contains(&needle)
+                || item.warehouse_name.to_lowercase().contains(&needle)
+                || item.product_id.to_lowercase().contains(&needle)
+                || reorder_status(item).contains(&needle)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn reorder_save_problems(
+    warehouse_id: &str,
+    product_id: &str,
+    reorder_point: &str,
+    reason: &str,
+    expected_version: Option<i64>,
+    existing: Option<&ReorderPolicy>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if warehouse_id.trim().is_empty() {
+        problems.push("Choose a warehouse.".to_owned());
+    }
+    if product_id.trim().is_empty() {
+        problems.push("Choose a product.".to_owned());
+    }
+    let point = reorder_point.trim();
+    if parse_milli(point).is_none_or(|value| value <= 0) {
+        problems
+            .push("Reorder point must be a positive number with up to 3 decimal places.".to_owned());
+    }
+    if !(5..=2000).contains(&reason.trim().chars().count()) {
+        problems.push("Reason needs at least 5 characters.".to_owned());
+    }
+    if let Some(policy) = existing {
+        if policy.proposed_reorder_point_milli.is_some() {
+            problems.push(
+                "A reorder point for this product and warehouse is already awaiting review."
+                    .to_owned(),
+            );
+        }
+        if expected_version != Some(policy.version) {
+            problems.push(
+                "Refresh the reorder policies before proposing another value.".to_owned(),
+            );
+        }
+    } else if expected_version.is_some() {
+        problems.push("Refresh the reorder policies before proposing.".to_owned());
+    }
+    problems
+}
+
+pub fn reorder_save_input(
+    warehouse_id: &str,
+    product_id: &str,
+    reorder_point: &str,
+    reason: &str,
+    expected_version: Option<i64>,
+) -> ReorderSaveInput {
+    ReorderSaveInput {
+        warehouse_id: warehouse_id.trim().to_owned(),
+        product_id: product_id.trim().to_owned(),
+        reorder_point: reorder_point.trim().to_owned(),
+        reason: reason.trim().to_owned(),
+        expected_version,
+    }
+}
+
+pub fn reorder_transition_problems(
+    action: &str,
+    policy: &ReorderPolicy,
+    reason: &str,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !reorder_actions(policy)
+        .iter()
+        .any(|(value, _)| value == action)
+    {
+        problems.push(
+            "This reorder policy cannot take that action in its current state.".to_owned(),
+        );
+    }
+    if policy.version < 1 {
+        problems.push("Refresh the reorder policy before continuing.".to_owned());
+    }
+    if !(5..=2000).contains(&reason.trim().chars().count()) {
+        problems.push("Reason needs at least 5 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn reorder_transition_input(
+    action: &str,
+    version: i64,
+    reason: &str,
+) -> ReorderActionInput {
+    ReorderActionInput {
+        action: action.trim().to_owned(),
+        expected_version: version,
+        reason: reason.trim().to_owned(),
+    }
+}
+
+pub fn reorder_replay_held(
+    held_id: Option<&str>,
+    policy_id: &str,
+    error: Option<&SupplyError>,
+) -> bool {
+    held_id == Some(policy_id) && error.is_some_and(retryable)
+}
+
+fn mint_reorder_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-reorder-{nonce}-{attempt}"))
+}
+
+pub fn po_row(order: &PurchaseOrder) -> Row {
+    Row {
+        id: order.id.clone(),
+        title: if order.number.trim().is_empty() {
+            order.id.clone()
+        } else {
+            order.number.clone()
+        },
+        sub: join_bits(&[&order.party_name, &order.state]),
+        tag: money(
+            order.subtotal_minor.saturating_add(order.tax_minor),
+            &order.currency,
+        ),
+    }
+}
+
+pub fn po_rows(page: &PurchaseOrderPage) -> Vec<Row> {
+    page.items.iter().map(po_row).collect()
+}
+
+pub fn filter_purchase_orders(items: &[PurchaseOrder], query: &str) -> Vec<PurchaseOrder> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return items.to_vec();
+    }
+    items
+        .iter()
+        .filter(|item| {
+            item.number.to_lowercase().contains(&needle)
+                || item.party_name.to_lowercase().contains(&needle)
+                || item.state.to_lowercase().contains(&needle)
+                || item.id.to_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn po_actions(state: &str) -> Vec<(String, String)> {
+    match state {
+        "draft" => vec![
+            ("submit".to_owned(), "Submit for approval".to_owned()),
+            ("cancel".to_owned(), "Cancel order".to_owned()),
+        ],
+        "submitted" => vec![
+            ("approve".to_owned(), "Approve".to_owned()),
+            ("return".to_owned(), "Return to draft".to_owned()),
+        ],
+        "confirmed" => vec![("cancel".to_owned(), "Cancel order".to_owned())],
+        _ => Vec::new(),
+    }
+}
+
+pub fn next_po_status(action: &str) -> Option<&'static str> {
+    match action {
+        "submit" => Some("submitted"),
+        "approve" => Some("confirmed"),
+        "return" => Some("draft"),
+        "cancel" => Some("cancelled"),
+        _ => None,
+    }
+}
+
+pub fn po_ready(detail: &PurchaseOrderDetail) -> bool {
+    detail.version >= 1 && !detail.lines.is_empty()
+}
+
+pub fn po_transition_problems(
+    action: &str,
+    detail: &PurchaseOrderDetail,
+    reason: &str,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !po_actions(&detail.state).iter().any(|(value, _)| value == action) {
+        problems.push("This purchase order cannot take that action from its current status.".to_owned());
+    }
+    if detail.version < 1 {
+        problems.push("Refresh the purchase order before continuing.".to_owned());
+    }
+    let trimmed = reason.trim();
+    let chars = trimmed.chars().count();
+    if action == "approve" && detail.discount_approval_required {
+        if !(5..=1000).contains(&chars) {
+            problems.push("Approval with a discount needs a reason between 5 and 1000 characters.".to_owned());
+        }
+    } else if !trimmed.is_empty() && chars > 1000 {
+        problems.push("Reason needs at most 1000 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn po_transition_input(
+    action: &str,
+    version: i64,
+    reason: &str,
+) -> PurchaseOrderTransitionInput {
+    let trimmed = reason.trim();
+    PurchaseOrderTransitionInput {
+        action: action.trim().to_owned(),
+        expected_version: version,
+        reason: if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        },
+    }
+}
+
+fn mint_po_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-po-{nonce}-{attempt}"))
+}
+
+pub fn supplier_row(supplier: &Supplier) -> Row {
+    Row {
+        id: supplier.id.clone(),
+        title: if supplier.name.trim().is_empty() {
+            supplier.id.clone()
+        } else {
+            supplier.name.clone()
+        },
+        sub: join_bits(&[&supplier.code, &supplier.status]),
+        tag: supplier.currency.clone(),
+    }
+}
+
+pub fn supplier_rows(page: &SupplierPage) -> Vec<Row> {
+    page.items.iter().map(supplier_row).collect()
+}
+
+pub fn filter_suppliers(items: &[Supplier], query: &str) -> Vec<Supplier> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return items.to_vec();
+    }
+    items
+        .iter()
+        .filter(|item| {
+            item.name.to_lowercase().contains(&needle)
+                || item.code.to_lowercase().contains(&needle)
+                || item.status.to_lowercase().contains(&needle)
+                || item.id.to_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect()
+}
+
+fn mint_landed_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-landed-{nonce}-{attempt}"))
+}
+
+pub fn quality_row(hold: &QualityHoldRow) -> Row {
+    Row {
+        id: hold.id.clone(),
+        title: if hold.product_name.trim().is_empty() {
+            hold.product_id.clone()
+        } else {
+            hold.product_name.clone()
+        },
+        sub: join_bits(&[&hold.warehouse_name, &hold.status]),
+        tag: hold.due_date.clone(),
+    }
+}
+
+pub fn quality_rows(holds: &[QualityHoldRow]) -> Vec<Row> {
+    holds.iter().map(quality_row).collect()
+}
+
+pub fn filter_quality_holds(holds: &[QualityHoldRow], query: &str) -> Vec<QualityHoldRow> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return holds.to_vec();
+    }
+    holds
+        .iter()
+        .filter(|item| {
+            item.product_name.to_lowercase().contains(&needle)
+                || item.warehouse_name.to_lowercase().contains(&needle)
+                || item.status.to_lowercase().contains(&needle)
+                || item.id.to_lowercase().contains(&needle)
+                || item.lot_code.to_lowercase().contains(&needle)
+                || item.serial_number.to_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn quality_stock_options(workspace: &QualityWorkspace) -> Vec<(String, String)> {
+    workspace
+        .stock
+        .iter()
+        .map(|stock| {
+            let label = join_bits(&[
+                &stock.product_name,
+                &stock.warehouse_name,
+                &qty_text(stock.quantity_milli, ""),
+            ]);
+            let label = if label.is_empty() { stock.product_id.clone() } else { label };
+            (stock_key(&stock.product_id, &stock.warehouse_id), label)
+        })
+        .collect()
+}
+
+pub fn quality_stock_at<'a>(
+    workspace: &'a QualityWorkspace,
+    warehouse_id: &str,
+    product_id: &str,
+) -> Option<&'a crate::port::QualityStockOption> {
+    workspace
+        .stock
+        .iter()
+        .find(|stock| stock.warehouse_id == warehouse_id && stock.product_id == product_id)
+}
+
+pub fn quality_lot_options(
+    workspace: &QualityWorkspace,
+    warehouse_id: &str,
+    product_id: &str,
+) -> Vec<(String, String)> {
+    workspace
+        .lots
+        .iter()
+        .filter(|lot| {
+            lot.warehouse_id == warehouse_id && lot.product_id == product_id && !lot.quality_held
+        })
+        .map(|lot| {
+            let code = if lot.serial_number.trim().is_empty() {
+                lot.lot_code.clone()
+            } else {
+                lot.serial_number.clone()
+            };
+            let label = join_bits(&[&code, &qty_text(lot.quantity_milli, "")]);
+            let label = if label.is_empty() { lot.id.clone() } else { label };
+            (lot.id.clone(), label)
+        })
+        .collect()
+}
+
+pub fn quality_create_problems(
+    workspace: &QualityWorkspace,
+    warehouse_id: &str,
+    product_id: &str,
+    lot_id: Option<&str>,
+    due_date: &str,
+    reason: &str,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let stock = quality_stock_at(workspace, warehouse_id.trim(), product_id.trim());
+    if stock.is_none() {
+        problems.push("Choose stock to hold.".to_owned());
+    }
+    if let Some(lot) = lot_id {
+        let lot = lot.trim();
+        if !lot.is_empty() {
+            let found = workspace.lots.iter().any(|row| {
+                row.id == lot
+                    && row.warehouse_id == warehouse_id.trim()
+                    && row.product_id == product_id.trim()
+                    && !row.quality_held
+            });
+            if !found {
+                problems.push("Choose a current lot or serial for that stock.".to_owned());
+            }
+        }
+    }
+    if !date_ok(due_date.trim()) {
+        problems.push("Choose a valid quality review due date.".to_owned());
+    }
+    if !(3..=2000).contains(&reason.trim().chars().count()) {
+        problems.push("Enter a hold reason between 3 and 2000 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn quality_create_input(
+    workspace: &QualityWorkspace,
+    warehouse_id: &str,
+    product_id: &str,
+    lot_id: Option<&str>,
+    due_date: &str,
+    reason: &str,
+) -> Option<QualityHoldCreateInput> {
+    let warehouse_id = warehouse_id.trim();
+    let product_id = product_id.trim();
+    let stock = quality_stock_at(workspace, warehouse_id, product_id)?;
+    let lot_id = lot_id.map(str::trim).filter(|value| !value.is_empty());
+    let (lot_id, expected_lot_version) = match lot_id {
+        Some(lot) => {
+            let row = workspace.lots.iter().find(|row| {
+                row.id == lot
+                    && row.warehouse_id == warehouse_id
+                    && row.product_id == product_id
+                    && !row.quality_held
+            })?;
+            (Some(lot.to_owned()), Some(row.balance_version))
+        }
+        None => (None, None),
+    };
+    Some(QualityHoldCreateInput {
+        warehouse_id: warehouse_id.to_owned(),
+        product_id: product_id.to_owned(),
+        lot_id,
+        expected_stock_version: stock.version,
+        expected_lot_version,
+        due_date: due_date.trim().to_owned(),
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn measured_value_ok(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut at = usize::from(bytes.first() == Some(&b'-'));
+    let start = at;
+    while at < bytes.len() && bytes[at].is_ascii_digit() {
+        at += 1;
+    }
+    if !(1..=12).contains(&(at - start)) {
+        return false;
+    }
+    if at == bytes.len() {
+        return true;
+    }
+    if bytes[at] != b'.' {
+        return false;
+    }
+    at += 1;
+    let frac = at;
+    while at < bytes.len() && bytes[at].is_ascii_digit() {
+        at += 1;
+    }
+    at == bytes.len() && (1..=6).contains(&(at - frac))
+}
+
+pub fn quality_inspect_problems(
+    detail: &QualityDetail,
+    result: Option<&str>,
+    evidence: &str,
+    measurements: &[(String, String)],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if detail.hold.version < 1 {
+        problems.push("Refresh the quality hold before inspecting.".to_owned());
+    }
+    if !(3..=2000).contains(&evidence.trim().chars().count()) {
+        problems.push("Describe the inspection evidence between 3 and 2000 characters.".to_owned());
+    }
+    if detail.spec_metrics.is_empty() {
+        if !measurements.is_empty() {
+            problems.push("This hold has no measurement specification.".to_owned());
+        }
+        if !matches!(result, Some("pass") | Some("fail")) {
+            problems.push("Choose pass or fail for a hold without a structured specification.".to_owned());
+        }
+    } else {
+        let mut wanted: Vec<&str> = detail.spec_metrics.iter().map(|metric| metric.id.as_str()).collect();
+        let mut given: Vec<&str> = measurements.iter().map(|(id, _)| id.trim()).collect();
+        wanted.sort_unstable();
+        given.sort_unstable();
+        if given != wanted {
+            problems.push("Record one value for every measurement in the held specification.".to_owned());
+        }
+        for (_, value) in measurements {
+            if !measured_value_ok(value.trim()) {
+                problems.push("Record one valid value for every measurement.".to_owned());
+                break;
+            }
+        }
+        if matches!(result, Some(value) if !matches!(value, "pass" | "fail")) {
+            problems.push("The inspection result is calculated from the recorded limits.".to_owned());
+        }
+    }
+    problems
+}
+
+pub fn quality_inspect_input(
+    version: i64,
+    result: Option<&str>,
+    evidence: &str,
+    measurements: &[(String, String)],
+) -> QualityInspectInput {
+    QualityInspectInput {
+        expected_version: version,
+        result: result.filter(|value| matches!(*value, "pass" | "fail")).map(str::to_owned),
+        evidence: evidence.trim().to_owned(),
+        measurements: measurements
+            .iter()
+            .map(|(metric_id, value)| QualityMeasurementInput {
+                metric_id: metric_id.trim().to_owned(),
+                value: value.trim().to_owned(),
+            })
+            .collect(),
+    }
+}
+
+pub fn quality_release_problems(version: i64, reason: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if version < 1 {
+        problems.push("Refresh the quality hold before releasing.".to_owned());
+    }
+    if !(3..=2000).contains(&reason.trim().chars().count()) {
+        problems.push("Enter a release reason between 3 and 2000 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn quality_release_input(version: i64, reason: &str) -> QualityReleaseInput {
+    QualityReleaseInput {
+        expected_version: version,
+        reason: reason.trim().to_owned(),
+    }
+}
+
+pub fn quality_cancel_actions(hold: &QualityHoldRow) -> Vec<(String, String)> {
+    if hold.decision.can_cancel {
+        vec![("request".to_owned(), "Request cancellation".to_owned())]
+    } else if hold.decision.can_review_cancellation {
+        vec![
+            ("approve".to_owned(), "Approve cancellation".to_owned()),
+            ("reject".to_owned(), "Reject cancellation".to_owned()),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn quality_cancel_problems(action: &str, version: i64, reason: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !matches!(action.trim(), "request" | "approve" | "reject") {
+        problems.push("Choose a cancellation action.".to_owned());
+    }
+    if version < 1 {
+        problems.push("Refresh the quality hold before continuing.".to_owned());
+    }
+    if !(3..=2000).contains(&reason.trim().chars().count()) {
+        problems.push("Enter a cancellation reason between 3 and 2000 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn quality_cancel_input(action: &str, version: i64, reason: &str) -> QualityCancelInput {
+    QualityCancelInput {
+        expected_version: version,
+        action: action.trim().to_owned(),
+        reason: reason.trim().to_owned(),
+    }
+}
+
+pub fn posting_ready(view: &PostingSetupView) -> bool {
+    view.available
+        && view.can_configure
+        && view.configured != Some(true)
+        && view.context_key.as_deref().is_some_and(|key| {
+            key.len() == 64
+                && key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+}
+
+pub const POSTING_ACCOUNT_FIELDS: [(&str, &str, &str, &str); 9] = [
+    ("receivable", "Receivable account", "asset", "receivable"),
+    ("payable", "Payable account", "liability", "payable"),
+    ("revenue", "Revenue account", "revenue", "none"),
+    ("inventory", "Inventory account", "asset", "none"),
+    ("clearing", "Clearing account", "liability", "none"),
+    ("cogs", "Cost of goods account", "expense", "none"),
+    ("inputTax", "Input tax account", "asset", "none"),
+    ("outputTax", "Output tax account", "liability", "none"),
+    ("cash", "Cash account", "asset", "bank"),
+];
+
+pub fn posting_account_options(
+    view: &PostingSetupView,
+    chart_id: &str,
+    currency: &str,
+    category: &str,
+    control_kind: &str,
+) -> Vec<(String, String)> {
+    view.accounts
+        .iter()
+        .filter(|account| {
+            account.chart_id == chart_id
+                && account.currency == currency
+                && account.category == category
+                && account.control_kind == control_kind
+        })
+        .map(|account: &PostingAccount| {
+            let label = join_bits(&[&account.code, &account.name]);
+            let label = if label.is_empty() { account.id.clone() } else { label };
+            (account.id.clone(), label)
+        })
+        .collect()
+}
+
+pub fn posting_problems(
+    view: &PostingSetupView,
+    chart_id: &str,
+    currency: &str,
+    reason: &str,
+    selections: &[String],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !posting_ready(view) {
+        problems.push("Posting setup is not available for this assignment.".to_owned());
+        return problems;
+    }
+    let chart = view.charts.iter().find(|chart| chart.id == chart_id.trim());
+    match chart {
+        Some(chart) => {
+            if currency.trim() != chart.base_currency {
+                problems.push("Choose the chart currency.".to_owned());
+            }
+        }
+        None => problems.push("Choose a chart.".to_owned()),
+    }
+    if !(3..=1000).contains(&reason.trim().chars().count()) {
+        problems.push("Enter a setup reason between 3 and 1000 characters.".to_owned());
+    }
+    if selections.len() != POSTING_ACCOUNT_FIELDS.len() {
+        problems.push("Choose every posting account.".to_owned());
+        return problems;
+    }
+    for ((_, label, category, control), selected) in
+        POSTING_ACCOUNT_FIELDS.iter().zip(selections.iter())
+    {
+        let found = view.accounts.iter().any(|account| {
+            account.id == selected.trim()
+                && account.chart_id == chart_id.trim()
+                && account.currency == currency.trim()
+                && account.category == *category
+                && account.control_kind == *control
+        });
+        if !found {
+            problems.push(format!("Choose a valid {label}."));
+        }
+    }
+    problems
+}
+
+pub fn posting_input(
+    view: &PostingSetupView,
+    chart_id: &str,
+    currency: &str,
+    reason: &str,
+    selections: &[String],
+) -> Option<PostingSetupInput> {
+    let context_key = view.context_key.clone()?;
+    let get = |index: usize| selections.get(index).map(|value| value.trim().to_owned());
+    Some(PostingSetupInput {
+        context_key,
+        chart_id: chart_id.trim().to_owned(),
+        currency: currency.trim().to_owned(),
+        reason: reason.trim().to_owned(),
+        receivable_account_id: get(0)?,
+        payable_account_id: get(1)?,
+        revenue_account_id: get(2)?,
+        inventory_account_id: get(3)?,
+        clearing_account_id: get(4)?,
+        cogs_account_id: get(5)?,
+        input_tax_account_id: get(6)?,
+        output_tax_account_id: get(7)?,
+        cash_account_id: get(8)?,
+    })
+}
+
+fn mint_quality_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-quality-{nonce}-{attempt}"))
+}
+
+fn mint_posting_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-posting-{nonce}-{attempt}"))
+}
+
 #[allow(non_snake_case)]
 pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
@@ -2536,6 +3465,12 @@ pub fn SupplyHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
             {TransitJourney(port.clone())}
             {StockCountJourney(port.clone())}
             {SupplierPromiseJourney(port.clone())}
+            {PurchaseOrderListJourney(port.clone())}
+            {SupplierListJourney(port.clone())}
+            {QualityJourney(port.clone())}
+            {LandedJourney(port.clone())}
+            {ReorderJourney(port.clone())}
+            {PostingSetupJourney(port.clone())}
         }
     }
 }
@@ -7845,5 +8780,3435 @@ pub fn TransitRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String
                 }
             }
         }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PurchaseOrderTransitionJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: PurchaseOrderDetail,
+    on_transitioned: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, PurchaseOrderTransitionInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((order_id, input, key)) => {
+                    p.transition_purchase_order(&order_id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut action = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let order_id_now = detail.id.clone();
+    let options_now = po_actions(&detail.state);
+    let action_raw = action.read().clone();
+    let effective_action = if options_now.iter().any(|(value, _)| value == &action_raw) {
+        action_raw.clone()
+    } else {
+        options_now.first().map(|(value, _)| value.clone()).unwrap_or_default()
+    };
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_for_order = held_now.as_ref().map(|(id, _, _)| id.clone()) == Some(order_id_now.clone());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if held_for_order => {
+            let held_ok = matches!(&held_now, Some((id, input, _)) if *id == order_id_now && next_po_status(&input.action) == Some(receipt.state.as_str()));
+            if held_ok && receipt.version == detail.version + 1 {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let act_error = if held_for_order {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_order && (*got_made).is_none() && decided.is_none();
+    let replay_held = held_for_order && act_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}:{}", receipt.id, receipt.version, receipt.state);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_transitioned.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let detail_now = detail.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        if !po_ready(&detail_now) {
+            problems.set(vec!["Refresh the purchase order before continuing.".to_owned()]);
+            return;
+        }
+        let options = po_actions(&detail_now.state);
+        let raw_action = action.read().clone();
+        let chosen = if options.iter().any(|(value, _)| value == &raw_action) {
+            raw_action
+        } else {
+            options.first().map(|(value, _)| value.clone()).unwrap_or_default()
+        };
+        let input = po_transition_input(&chosen, detail_now.version, &reason.read().clone());
+        let found = po_transition_problems(
+            &input.action,
+            &detail_now,
+            input.reason.as_deref().unwrap_or_default(),
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_id, held_input, _)) = &draft.read().clone() {
+            if *held_id == detail_now.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_po_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((detail_now.id.clone(), input, key)));
+    });
+    let reason_now = reason.read().clone();
+    let problems_now = problems.read().clone();
+    let discount_hint = detail.discount_approval_required
+        && effective_action == "approve";
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Review purchase order" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Purchase order recorded — {receipt.state} (version {receipt.version})." }
+                }
+            } else if options_now.is_empty() {
+                p { class: "sup-muted", "This purchase order is finished and cannot change state." }
+            } else {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-po-action", "Action" }
+                    select {
+                        id: "sup-po-action",
+                        class: "sup-search-input",
+                        value: "{effective_action}",
+                        disabled: saving,
+                        onchange: move |evt| action.set(evt.value()),
+                        for (value, label) in options_now.clone() {
+                            option { key: "{value}", value: "{value}", "{label}" }
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-po-reason", "Reason" }
+                    textarea {
+                        id: "sup-po-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        placeholder: "Why is this action being recorded?",
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                if discount_hint {
+                    p { class: "sup-muted", "This order carries a discount approval. Record why approval is justified (at least 5 characters)." }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Recording…" } else { "Record action" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Recording your action…" }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+fn po_record_sections(
+    port: Arc<dyn SupplyPort>,
+    detail: PurchaseOrderDetail,
+    on_transitioned: Callback<String>,
+) -> Element {
+    let total = detail.subtotal_minor.saturating_add(detail.tax_minor);
+    let lines = detail
+        .lines
+        .iter()
+        .map(|line| {
+            let title = if line.description.trim().is_empty() {
+                line.sku.clone()
+            } else {
+                line.description.clone()
+            };
+            let fulfilled = qty_text(line.fulfilled_milli, &line.unit);
+            Row {
+                id: line.id.clone(),
+                title,
+                sub: join_bits(&[
+                    &line.sku,
+                    &qty_text(line.quantity_milli, &line.unit),
+                    &format!("Received {fulfilled}"),
+                ]),
+                tag: money(
+                    line.subtotal_minor.saturating_add(line.tax_minor),
+                    &detail.currency,
+                ),
+            }
+        })
+        .collect::<Vec<Row>>();
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "Number" } dd { "{detail.number}" } }
+            div { class: "sup-field", dt { "Supplier" } dd { "{detail.party_name}" } }
+            div { class: "sup-field", dt { "Status" } dd { "{detail.state}" } }
+            div { class: "sup-field", dt { "Total" } dd { "{money(total, &detail.currency)}" } }
+            div { class: "sup-field", dt { "Order date" } dd { "{detail.order_date}" } }
+            div { class: "sup-field", dt { "Due date" } dd { "{detail.due_date}" } }
+        }
+        if !detail.note.trim().is_empty() {
+            p { class: "sup-muted", "{detail.note}" }
+        }
+        if !lines.is_empty() {
+            h3 { class: "sup-h3", "Lines" }
+            div { class: "sup-rows",
+                for row in lines {
+                    div {
+                        key: "{row.id}",
+                        class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+        {PurchaseOrderTransitionJourney(port.clone(), detail.clone(), on_transitioned)}
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PurchaseOrderListJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let orders = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_purchase_orders().await }
+    });
+    let mut wanted = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match wanted.read().clone() {
+                Some(id) => p.get_purchase_order_detail(&id).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut query = use_signal(String::new);
+    let got = orders.read();
+    let got_record = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = orders;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_transitioned = Callback::new(move |_: String| {
+        let mut r = record;
+        r.restart();
+        let mut list = orders;
+        list.restart();
+    });
+    let selected_now = wanted.read().clone();
+    let search_text = query.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "Purchase orders",
+            h2 { class: "sup-h2", "Purchase orders" }
+            div { class: "sup-search",
+                label { class: "sup-search-label", "Search purchase orders" }
+                input {
+                    id: "sup-po-search",
+                    class: "sup-search-input",
+                    aria_label: "Search purchase orders",
+                    r#type: "search",
+                    value: "{search_text}",
+                    placeholder: "Order number, supplier or state",
+                    oninput: move |evt| query.set(evt.value()),
+                }
+            }
+            match view((*got).as_ref()) {
+                View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry),
+                View::Ready(page) => {
+                    let visible = filter_purchase_orders(&page.items, &search_text);
+                    let rows = visible.iter().map(po_row).collect::<Vec<Row>>();
+                    rsx! {
+                        if page.items.is_empty() {
+                            div { class: "sup-empty",
+                                p { class: "sup-empty-title", "No purchase orders yet" }
+                                p { class: "sup-muted", "Purchase orders will appear here as soon as they are recorded." }
+                            }
+                        }
+                        if !page.items.is_empty() && visible.is_empty() {
+                            p { class: "sup-muted", "No purchase orders match your search." }
+                        }
+                        div { class: "sup-rows",
+                            for row in rows {
+                                button {
+                                    key: "{row.id}",
+                                    class: if selected_now.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                                    aria_pressed: if selected_now.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                    onclick: move |_| {
+                                        wanted.set(Some(row.id.clone()));
+                                        let mut r = record;
+                                        r.restart();
+                                    },
+                                    span {
+                                        span { class: "sup-row-title", "{row.title}" }
+                                        span { class: "sup-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "sup-row-tag", "{row.tag}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if selected_now.is_some() {
+                h3 { class: "sup-h3", "Purchase order record" }
+                match view((*got_record).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_record),
+                    View::Ready(Some(Some(detail))) => rsx! {
+                        {po_record_sections(port.clone(), detail.clone(), on_transitioned)}
+                    },
+                    View::Ready(Some(None)) => not_found("Purchase order not found"),
+                    View::Ready(None) => rsx! { p { class: "sup-muted", "Choose a purchase order to review it." } },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PurchaseOrderRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_purchase_order_detail(&want).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_transitioned = Callback::new(move |_: String| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Purchase order", &holding_slug)}
+            section { class: "sup-card", aria_label: "Purchase order record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(detail)) => rsx! {
+                        {po_record_sections(port.clone(), detail.clone(), on_transitioned)}
+                    },
+                    View::Ready(None) => not_found("Purchase order not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PurchaseOrderList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Purchase orders", &holding_slug)}
+            {PurchaseOrderListJourney(port)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SupplierListJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let suppliers = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_suppliers().await }
+    });
+    let mut query = use_signal(String::new);
+    let got = suppliers.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = suppliers;
+        r.restart();
+    });
+    let search_text = query.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "Suppliers",
+            h2 { class: "sup-h2", "Suppliers" }
+            div { class: "sup-search",
+                label { class: "sup-search-label", "Search suppliers" }
+                input {
+                    id: "sup-supplier-search",
+                    class: "sup-search-input",
+                    aria_label: "Search suppliers",
+                    r#type: "search",
+                    value: "{search_text}",
+                    placeholder: "Supplier name or code",
+                    oninput: move |evt| query.set(evt.value()),
+                }
+            }
+            match view((*got).as_ref()) {
+                View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry),
+                View::Ready(page) => {
+                    let visible = filter_suppliers(&page.items, &search_text);
+                    let rows = visible.iter().map(supplier_row).collect::<Vec<Row>>();
+                    rsx! {
+                        if page.items.is_empty() {
+                            div { class: "sup-empty",
+                                p { class: "sup-empty-title", "No suppliers yet" }
+                                p { class: "sup-muted", "Suppliers will appear here as soon as they are recorded." }
+                            }
+                        }
+                        if !page.items.is_empty() && visible.is_empty() {
+                            p { class: "sup-muted", "No suppliers match your search." }
+                        }
+                        div { class: "sup-rows",
+                            for row in rows {
+                                div {
+                                    key: "{row.id}",
+                                    class: "sup-row",
+                                    span {
+                                        span { class: "sup-row-title", "{row.title}" }
+                                        span { class: "sup-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "sup-row-tag", "{row.tag}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SupplierList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Suppliers", &holding_slug)}
+            {SupplierListJourney(port)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn QualityHoldCreateJourney(
+    port: Arc<dyn SupplyPort>,
+    workspace: QualityWorkspace,
+    on_created: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(QualityHoldCreateInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p.create_quality_hold(&input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut stock_pick = use_signal(String::new);
+    let mut lot_pick = use_signal(String::new);
+    let mut due_date = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    if !workspace.can_hold {
+        return rsx! {
+            section { class: "sup-card", aria_label: "New quality hold",
+                h2 { class: "sup-h2", "New quality hold" }
+                p { class: "sup-muted", "Your current assignment cannot place quality holds." }
+            }
+        };
+    }
+    let stock_now = stock_pick.read().clone();
+    let (warehouse_now, product_now) = match stock_now.split_once('\u{1f}') {
+        Some((product, warehouse)) => (warehouse.to_owned(), product.to_owned()),
+        None => (String::new(), String::new()),
+    };
+    let lot_options = quality_lot_options(&workspace, &warehouse_now, &product_now);
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt))
+            if matches!(&held_now, Some((_, key)) if format!("quality-{key}") == receipt.id)
+                && receipt.version >= 1 =>
+        {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let create_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
+    let replay_held = draft.read().is_some() && create_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            if format!("quality-{}", draft.read().as_ref().map(|(_, key)| key.clone()).unwrap_or_default())
+                == receipt.id
+            {
+                let tag = format!("{}:{}", receipt.id, receipt.version);
+                if announced.read().as_deref() != Some(tag.as_str()) {
+                    announced.set(Some(tag));
+                    on_created.call(receipt.id.clone());
+                }
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let workspace_now = workspace.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let pick = stock_pick.read().clone();
+        let (product, warehouse) = match pick.split_once('\u{1f}') {
+            Some((product, warehouse)) => (product.to_owned(), warehouse.to_owned()),
+            None => (String::new(), String::new()),
+        };
+        let lot = lot_pick.read().clone();
+        let found = quality_create_problems(
+            &workspace_now,
+            &warehouse,
+            &product,
+            Some(&lot),
+            &due_date.read().clone(),
+            &reason.read().clone(),
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        let Some(input) = quality_create_input(
+            &workspace_now,
+            &warehouse,
+            &product,
+            Some(&lot),
+            &due_date.read().clone(),
+            &reason.read().clone(),
+        ) else {
+            problems.set(vec!["Choose stock to hold.".to_owned()]);
+            return;
+        };
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_quality_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| draft.set(None));
+    let lot_now = lot_pick.read().clone();
+    let due_now = due_date.read().clone();
+    let reason_now = reason.read().clone();
+    let problems_now = problems.read().clone();
+    let stock_options = quality_stock_options(&workspace);
+    rsx! {
+        section { class: "sup-card", aria_label: "New quality hold",
+            h2 { class: "sup-h2", "New quality hold" }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-quality-stock", "Stock" }
+                select {
+                    id: "sup-quality-stock",
+                    class: "sup-search-input",
+                    value: "{stock_now}",
+                    disabled: saving,
+                    onchange: move |evt| {
+                        stock_pick.set(evt.value());
+                        lot_pick.set(String::new());
+                    },
+                    option { value: "", "Select stock" }
+                    for (id, name) in stock_options {
+                        option { key: "{id}", value: "{id}", "{name}" }
+                    }
+                }
+            }
+            if !lot_options.is_empty() {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-quality-lot", "Lot or serial (optional)" }
+                    select {
+                        id: "sup-quality-lot",
+                        class: "sup-search-input",
+                        value: "{lot_now}",
+                        disabled: saving,
+                        onchange: move |evt| lot_pick.set(evt.value()),
+                        option { value: "", "Whole product quantity" }
+                        for (id, name) in lot_options {
+                            option { key: "{id}", value: "{id}", "{name}" }
+                        }
+                    }
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-quality-due", "Review due date" }
+                input {
+                    id: "sup-quality-due",
+                    class: "sup-search-input",
+                    r#type: "date",
+                    value: "{due_now}",
+                    disabled: saving,
+                    oninput: move |evt| due_date.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-quality-reason", "Hold reason" }
+                textarea {
+                    id: "sup-quality-reason",
+                    class: "sup-search-input",
+                    rows: "3",
+                    value: "{reason_now}",
+                    disabled: saving,
+                    placeholder: "Why is this stock being held?",
+                    oninput: move |evt| reason.set(evt.value()),
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn",
+                    disabled: saving,
+                    onclick: move |_| submit.call(()),
+                    if saving { "Creating…" } else { "Place hold" }
+                }
+            }
+            if !problems_now.is_empty() {
+                div { class: "sup-problems", role: "alert",
+                    for problem in problems_now.clone() {
+                        p { class: "sup-error", "{problem}" }
+                    }
+                }
+            }
+            if saving {
+                p { class: "sup-muted", "Placing your quality hold…" }
+            }
+            if let Some(error) = &create_error {
+                {fail_block(error, retry_made)}
+            }
+            if let Some(receipt) = &created {
+                div { class: "sup-created", role: "status",
+                    p { "Quality hold placed — {receipt.id} ({receipt.status}, version {receipt.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        onclick: move |_| dismiss.call(()),
+                        "Dismiss"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn QualityJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let workspace_src = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_quality_workspace().await }
+    });
+    let mut query = use_signal(String::new);
+    let got = workspace_src.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = workspace_src;
+        r.restart();
+    });
+    let on_created = Callback::new(move |_: String| {
+        let mut r = workspace_src;
+        r.restart();
+    });
+    let search_text = query.read().clone();
+    let workspace_now = match view((*got).as_ref()) {
+        View::Ready(workspace) => Some(workspace.clone()),
+        _ => None,
+    };
+    rsx! {
+        section { class: "sup-card", aria_label: "Quality holds",
+            h2 { class: "sup-h2", "Quality holds" }
+            div { class: "sup-search",
+                label { class: "sup-search-label", "Search quality holds" }
+                input {
+                    id: "sup-quality-search",
+                    class: "sup-search-input",
+                    aria_label: "Search quality holds",
+                    r#type: "search",
+                    value: "{search_text}",
+                    placeholder: "Product, warehouse, lot or status",
+                    oninput: move |evt| query.set(evt.value()),
+                }
+            }
+            match view((*got).as_ref()) {
+                View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry),
+                View::Ready(workspace) => {
+                    let visible = filter_quality_holds(&workspace.holds, &search_text);
+                    let rows = visible.iter().map(quality_row).collect::<Vec<Row>>();
+                    rsx! {
+                        if workspace.holds.is_empty() {
+                            div { class: "sup-empty",
+                                p { class: "sup-empty-title", "No quality holds" }
+                                p { class: "sup-muted", "Quality holds will appear here as soon as they are placed." }
+                            }
+                        }
+                        if !workspace.holds.is_empty() && visible.is_empty() {
+                            p { class: "sup-muted", "No quality holds match your search." }
+                        }
+                        div { class: "sup-rows",
+                            for row in rows {
+                                div {
+                                    key: "{row.id}",
+                                    class: "sup-row",
+                                    span {
+                                        span { class: "sup-row-title", "{row.title}" }
+                                        span { class: "sup-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "sup-row-tag", "{row.tag}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(workspace) = &workspace_now {
+            {QualityHoldCreateJourney(port.clone(), workspace.clone(), on_created)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn QualityInspectJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: QualityDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, QualityInspectInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((hold_id, input, key)) => {
+                    p.inspect_quality_hold(&hold_id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut evidence = use_signal(String::new);
+    let mut result = use_signal(|| "pass".to_owned());
+    let mut measurements = use_signal(|| {
+        detail
+            .spec_metrics
+            .iter()
+            .map(|metric| (metric.id.clone(), String::new()))
+            .collect::<Vec<(String, String)>>()
+    });
+    let hold_id_now = detail.hold.id.clone();
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_for_hold = held_now.as_ref().map(|(held_id, _, _)| held_id.clone()) == Some(hold_id_now.clone());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if held_for_hold => {
+            let owned = receipt.hold_id.as_deref().unwrap_or(&receipt.id);
+            if owned == hold_id_now && receipt.version == detail.hold.version + 1 {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let act_error = if held_for_hold {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_hold && (*got_made).is_none() && decided.is_none();
+    let replay_held = held_for_hold && act_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_acted.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let detail_now = detail.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let has_metrics = !detail_now.spec_metrics.is_empty();
+        let chosen_result = result.read().clone();
+        let input = quality_inspect_input(
+            detail_now.hold.version,
+            if has_metrics { None } else { Some(chosen_result.as_str()) },
+            &evidence.read().clone(),
+            &measurements.read().clone(),
+        );
+        let pairs: Vec<(String, String)> = input
+            .measurements
+            .iter()
+            .map(|item| (item.metric_id.clone(), item.value.clone()))
+            .collect();
+        let found = quality_inspect_problems(
+            &detail_now,
+            input.result.as_deref(),
+            &input.evidence,
+            &pairs,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_id, held_input, _)) = &draft.read().clone() {
+            if *held_id == detail_now.hold.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_quality_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((detail_now.hold.id.clone(), input, key)));
+    });
+    let evidence_now = evidence.read().clone();
+    let result_now = result.read().clone();
+    let measurements_now = measurements.read().clone();
+    let problems_now = problems.read().clone();
+    let has_metrics = !detail.spec_metrics.is_empty();
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Inspect hold" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Inspection recorded — {receipt.status} (version {receipt.version})." }
+                }
+            } else if !detail.hold.decision.can_inspect {
+                p { class: "sup-muted", "This hold cannot be inspected from your current assignment. {detail.hold.next_action}" }
+            } else {
+                if has_metrics {
+                    for metric in detail.spec_metrics.clone() {
+                        div { class: "sup-form-field", key: "{metric.id}",
+                            label { class: "sup-search-label", r#for: "sup-measure-{metric.id}", "{metric.label} ({metric.unit})" }
+                            input {
+                                id: "sup-measure-{metric.id}",
+                                class: "sup-search-input",
+                                r#type: "text",
+                                inputmode: "decimal",
+                                value: "{measurements_now.iter().find(|(id, _)| *id == metric.id).map(|(_, value)| value.clone()).unwrap_or_default()}",
+                                disabled: saving,
+                                placeholder: "Measured value",
+                                oninput: move |evt| {
+                                    let mut next = measurements.read().clone();
+                                    if let Some(row) = next.iter_mut().find(|(id, _)| *id == metric.id) {
+                                        row.1 = evt.value();
+                                    }
+                                    measurements.set(next);
+                                },
+                            }
+                        }
+                    }
+                } else {
+                    div { class: "sup-form-field",
+                        label { class: "sup-search-label", r#for: "sup-inspect-result", "Result" }
+                        select {
+                            id: "sup-inspect-result",
+                            class: "sup-search-input",
+                            value: "{result_now}",
+                            disabled: saving,
+                            onchange: move |evt| result.set(evt.value()),
+                            option { value: "pass", "Pass" }
+                            option { value: "fail", "Fail" }
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-inspect-evidence", "Evidence" }
+                    textarea {
+                        id: "sup-inspect-evidence",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{evidence_now}",
+                        disabled: saving,
+                        placeholder: "What evidence supports this inspection?",
+                        oninput: move |evt| evidence.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Recording…" } else { "Record inspection" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Recording your inspection…" }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn QualityReleaseJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: QualityDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, QualityReleaseInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((hold_id, input, key)) => {
+                    p.release_quality_hold(&hold_id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut reason = use_signal(String::new);
+    let hold_id_now = detail.hold.id.clone();
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_for_hold = held_now.as_ref().map(|(held_id, _, _)| held_id.clone()) == Some(hold_id_now.clone());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if held_for_hold => {
+            let owned = receipt.hold_id.as_deref().unwrap_or(&receipt.id);
+            if owned == hold_id_now && receipt.version == detail.hold.version + 1 {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let act_error = if held_for_hold {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_hold && (*got_made).is_none() && decided.is_none();
+    let replay_held = held_for_hold && act_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_acted.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let detail_now = detail.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let input = quality_release_input(detail_now.hold.version, &reason.read().clone());
+        let found = quality_release_problems(input.expected_version, &input.reason);
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_id, held_input, _)) = &draft.read().clone() {
+            if *held_id == detail_now.hold.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_quality_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((detail_now.hold.id.clone(), input, key)));
+    });
+    let reason_now = reason.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Release hold" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Hold released — {receipt.status} (version {receipt.version})." }
+                }
+            } else if !detail.hold.decision.can_release {
+                p { class: "sup-muted", "This hold cannot be released from your current assignment. {detail.hold.next_action}" }
+            } else {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-quality-release-reason", "Release reason" }
+                    textarea {
+                        id: "sup-quality-release-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        placeholder: "Why is this stock cleared for release?",
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Releasing…" } else { "Release hold" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Releasing your quality hold…" }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn QualityCancelJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: QualityDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, QualityCancelInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((hold_id, input, key)) => {
+                    p.cancel_quality_hold(&hold_id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut action = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let hold_id_now = detail.hold.id.clone();
+    let options_now = quality_cancel_actions(&detail.hold);
+    let action_raw = action.read().clone();
+    let effective_action = if options_now.iter().any(|(value, _)| value == &action_raw) {
+        action_raw.clone()
+    } else {
+        options_now.first().map(|(value, _)| value.clone()).unwrap_or_default()
+    };
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_for_hold = held_now.as_ref().map(|(held_id, _, _)| held_id.clone()) == Some(hold_id_now.clone());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if held_for_hold => {
+            let owned = receipt.hold_id.as_deref().unwrap_or(&receipt.id);
+            if owned == hold_id_now && receipt.version == detail.hold.version + 1 {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let act_error = if held_for_hold {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_hold && (*got_made).is_none() && decided.is_none();
+    let replay_held = held_for_hold && act_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_acted.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let detail_now = detail.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let options = quality_cancel_actions(&detail_now.hold);
+        let raw_action = action.read().clone();
+        let chosen = if options.iter().any(|(value, _)| value == &raw_action) {
+            raw_action
+        } else {
+            options.first().map(|(value, _)| value.clone()).unwrap_or_default()
+        };
+        let input = quality_cancel_input(&chosen, detail_now.hold.version, &reason.read().clone());
+        let found = quality_cancel_problems(&input.action, input.expected_version, &input.reason);
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_id, held_input, _)) = &draft.read().clone() {
+            if *held_id == detail_now.hold.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_quality_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((detail_now.hold.id.clone(), input, key)));
+    });
+    let reason_now = reason.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Cancel hold" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Cancellation recorded — {receipt.status} (version {receipt.version})." }
+                }
+            } else if options_now.is_empty() {
+                p { class: "sup-muted", "This hold cannot be cancelled from your current assignment. {detail.hold.next_action}" }
+            } else {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-quality-cancel-action", "Action" }
+                    select {
+                        id: "sup-quality-cancel-action",
+                        class: "sup-search-input",
+                        value: "{effective_action}",
+                        disabled: saving,
+                        onchange: move |evt| action.set(evt.value()),
+                        for (value, label) in options_now.clone() {
+                            option { key: "{value}", value: "{value}", "{label}" }
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-quality-cancel-reason", "Reason" }
+                    textarea {
+                        id: "sup-quality-cancel-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        placeholder: "Why is this cancellation being recorded?",
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Recording…" } else { "Record cancellation" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Recording your cancellation…" }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+fn quality_record_sections(
+    port: Arc<dyn SupplyPort>,
+    detail: QualityDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let hold = &detail.hold;
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "Product" } dd { "{hold.product_name}" } }
+            div { class: "sup-field", dt { "Warehouse" } dd { "{hold.warehouse_name}" } }
+            div { class: "sup-field", dt { "Status" } dd { "{hold.status}" } }
+            div { class: "sup-field", dt { "Due" } dd { "{hold.due_date}" } }
+            div { class: "sup-field", dt { "Reason" } dd { "{hold.reason}" } }
+            div { class: "sup-field", dt { "Next step" } dd { "{hold.next_action}" } }
+        }
+        if !detail.inspections.is_empty() {
+            h3 { class: "sup-h3", "Inspections" }
+            div { class: "sup-rows",
+                for row in detail.inspections.clone() {
+                    div {
+                        key: "{row.id}",
+                        class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{row.result}" }
+                            span { class: "sup-row-sub", "{row.evidence}" }
+                        }
+                        span { class: "sup-row-tag", "{row.inspected_by}" }
+                    }
+                }
+            }
+        }
+        {QualityInspectJourney(port.clone(), detail.clone(), on_acted.clone())}
+        {QualityReleaseJourney(port.clone(), detail.clone(), on_acted.clone())}
+        {QualityCancelJourney(port.clone(), detail.clone(), on_acted)}
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn QualityHoldList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Quality holds", &holding_slug)}
+            {QualityJourney(port)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn QualityHoldRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_quality_detail(&want).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_acted = Callback::new(move |_: String| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Quality hold", &holding_slug)}
+            section { class: "sup-card", aria_label: "Quality hold record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(detail)) => rsx! {
+                        {quality_record_sections(port.clone(), detail.clone(), on_acted)}
+                    },
+                    View::Ready(None) => not_found("Quality hold not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LandedCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<String>) -> Element {
+    let mut wanted = use_signal(|| None::<String>);
+    let first = port.clone();
+    let options_src = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match wanted.read().clone() {
+                Some(id) => p.list_landed_options(&id).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut draft = use_signal(|| None::<(LandedCreateInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p.create_landed_cost(&input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut receipt_id = use_signal(String::new);
+    let mut cost_date = use_signal(String::new);
+    let mut description = use_signal(String::new);
+    let mut allocation = use_signal(|| "quantity".to_owned());
+    let mut amount = use_signal(String::new);
+    let mut credit = use_signal(String::new);
+    let got_options = options_src.read();
+    let options_now: Option<LandedOptions> = match view((*got_options).as_ref()) {
+        View::Ready(Some(options)) => Some(options.clone()),
+        _ => None,
+    };
+    let options_error = match view((*got_options).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt))
+            if matches!(&held_now, Some((_, key)) if format!("landed-{key}") == receipt.id)
+                && receipt.version == 1 =>
+        {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let create_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
+    let replay_held = draft.read().is_some() && create_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_created.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let retry_options = Callback::new(move |_: ()| {
+        let mut r = options_src;
+        r.restart();
+    });
+    let options_now_submit = options_now.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let Some(options) = &options_now_submit else {
+            problems.set(vec!["Load a posted purchase receipt first.".to_owned()]);
+            return;
+        };
+        let input = landed_create_input(
+            &options.fulfillment.id,
+            &cost_date.read().clone(),
+            &description.read().clone(),
+            &allocation.read().clone(),
+            &amount.read().clone(),
+            &credit.read().clone(),
+        );
+        let found = landed_create_problems(
+            &input.fulfillment_id,
+            &input.cost_date,
+            &input.description,
+            &input.allocation_method,
+            &input.amount,
+            &input.credit_account_id,
+            options.blocker.as_deref(),
+            Some(&options.fulfillment.fulfillment_date),
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_landed_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| draft.set(None));
+    let receipt_now = receipt_id.read().clone();
+    let date_now = cost_date.read().clone();
+    let description_now = description.read().clone();
+    let allocation_now = allocation.read().clone();
+    let amount_now = amount.read().clone();
+    let credit_now = credit.read().clone();
+    let problems_now = problems.read().clone();
+    let accounts_now = options_now
+        .as_ref()
+        .map(|options| landed_account_options(&options.accounts))
+        .unwrap_or_default();
+    rsx! {
+        section { class: "sup-card", aria_label: "New landed cost",
+            h2 { class: "sup-h2", "New landed cost" }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-landed-receipt", "Posted purchase receipt" }
+                input {
+                    id: "sup-landed-receipt",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{receipt_now}",
+                    disabled: saving,
+                    placeholder: "Receipt reference",
+                    oninput: move |evt| receipt_id.set(evt.value()),
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn sup-btn-ghost",
+                    disabled: saving || receipt_now.trim().is_empty(),
+                    onclick: move |_| {
+                        wanted.set(Some(receipt_id.read().trim().to_owned()));
+                        credit.set(String::new());
+                        let mut r = options_src;
+                        r.restart();
+                    },
+                    "Load receipt"
+                }
+            }
+            if let Some(error) = &options_error {
+                {fail_block(error, retry_options)}
+            }
+            if let Some(options) = &options_now {
+                p { class: "sup-muted", "Receipt {options.fulfillment.number} · order {options.fulfillment.order_number} · {options.fulfillment.fulfillment_date} · {options.fulfillment.currency}" }
+                if let Some(blocker) = &options.blocker {
+                    p { class: "sup-error", role: "alert", "{blocker}" }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-landed-date", "Cost date" }
+                    input {
+                        id: "sup-landed-date",
+                        class: "sup-search-input",
+                        r#type: "date",
+                        value: "{date_now}",
+                        disabled: saving,
+                        oninput: move |evt| cost_date.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-landed-description", "Description" }
+                    textarea {
+                        id: "sup-landed-description",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{description_now}",
+                        disabled: saving,
+                        placeholder: "Freight, duty or reclassification detail",
+                        oninput: move |evt| description.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-landed-allocation", "Allocation basis" }
+                    select {
+                        id: "sup-landed-allocation",
+                        class: "sup-search-input",
+                        value: "{allocation_now}",
+                        disabled: saving,
+                        onchange: move |evt| allocation.set(evt.value()),
+                        option { value: "quantity", "Quantity" }
+                        option { value: "receipt_value", "Receipt value" }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-landed-amount", "Amount" }
+                    input {
+                        id: "sup-landed-amount",
+                        class: "sup-search-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        value: "{amount_now}",
+                        disabled: saving,
+                        placeholder: "0.00",
+                        oninput: move |evt| amount.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-landed-credit", "Credit account" }
+                    select {
+                        id: "sup-landed-credit",
+                        class: "sup-search-input",
+                        value: "{credit_now}",
+                        disabled: saving,
+                        onchange: move |evt| credit.set(evt.value()),
+                        option { value: "", "Select credit account" }
+                        for (id, name) in accounts_now.clone() {
+                            option { key: "{id}", value: "{id}", "{name}" }
+                        }
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Creating…" } else { "Create landed cost" }
+                    }
+                }
+            }
+            if !problems_now.is_empty() {
+                div { class: "sup-problems", role: "alert",
+                    for problem in problems_now.clone() {
+                        p { class: "sup-error", "{problem}" }
+                    }
+                }
+            }
+            if saving {
+                p { class: "sup-muted", "Creating your landed cost…" }
+            }
+            if let Some(error) = &create_error {
+                {fail_block(error, retry_made)}
+            }
+            if let Some(receipt) = &created {
+                div { class: "sup-created", role: "status",
+                    p { "Landed cost created — {receipt.id} ({receipt.status}, version {receipt.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        onclick: move |_| dismiss.call(()),
+                        "Dismiss"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LandedTransitionJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: LandedCostDetail,
+    on_transitioned: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, LandedTransitionInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((cost_id, input, key)) => {
+                    p.transition_landed_cost(&cost_id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut action = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let cost_id_now = detail.cost.id.clone();
+    let options_now = landed_actions(&detail.cost.status);
+    let action_raw = action.read().clone();
+    let effective_action = if options_now.iter().any(|(value, _)| value == &action_raw) {
+        action_raw.clone()
+    } else {
+        options_now.first().map(|(value, _)| value.clone()).unwrap_or_default()
+    };
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_for_cost = held_now.as_ref().map(|(id, _, _)| id.clone()) == Some(cost_id_now.clone());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if held_for_cost => {
+            let held_ok = matches!(&held_now, Some((id, input, _)) if *id == cost_id_now && next_landed_status(&input.action) == Some(receipt.status.as_str()));
+            if held_ok && receipt.version == detail.cost.version + 1 {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let act_error = if held_for_cost {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_cost && (*got_made).is_none() && decided.is_none();
+    let replay_held = held_for_cost && act_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}:{}", receipt.id, receipt.version, receipt.status);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_transitioned.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let detail_now = detail.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        if !landed_ready(&detail_now) {
+            problems.set(vec!["Refresh the landed cost before reviewing.".to_owned()]);
+            return;
+        }
+        let options = landed_actions(&detail_now.cost.status);
+        let raw_action = action.read().clone();
+        let chosen = if options.iter().any(|(value, _)| value == &raw_action) {
+            raw_action
+        } else {
+            options.first().map(|(value, _)| value.clone()).unwrap_or_default()
+        };
+        let input = landed_transition_input(&chosen, detail_now.cost.version, &reason.read().clone());
+        let found = landed_transition_problems(
+            &input.action,
+            &detail_now.cost.status,
+            input.expected_version,
+            &input.reason,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_id, held_input, _)) = &draft.read().clone() {
+            if *held_id == detail_now.cost.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_landed_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((detail_now.cost.id.clone(), input, key)));
+    });
+    let reason_now = reason.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Review landed cost" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Landed cost recorded — {receipt.status} (version {receipt.version})." }
+                }
+            } else if options_now.is_empty() {
+                p { class: "sup-muted", "This landed cost is finished and cannot change state." }
+            } else {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-landed-action", "Action" }
+                    select {
+                        id: "sup-landed-action",
+                        class: "sup-search-input",
+                        value: "{effective_action}",
+                        disabled: saving,
+                        onchange: move |evt| action.set(evt.value()),
+                        for (value, label) in options_now.clone() {
+                            option { key: "{value}", value: "{value}", "{label}" }
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-landed-reason", "Reason" }
+                    textarea {
+                        id: "sup-landed-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        placeholder: "Why is this action being recorded?",
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Recording…" } else { "Record action" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Recording your action…" }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+fn landed_record_sections(
+    port: Arc<dyn SupplyPort>,
+    detail: LandedCostDetail,
+    on_transitioned: Callback<String>,
+) -> Element {
+    let cost = &detail.cost;
+    let lines = detail
+        .lines
+        .iter()
+        .map(|line| {
+            let title = if line.name.trim().is_empty() {
+                line.sku.clone()
+            } else {
+                line.name.clone()
+            };
+            Row {
+                id: line.id.clone(),
+                title,
+                sub: join_bits(&[&line.sku, &qty_text(line.quantity_milli, &line.unit)]),
+                tag: money(line.allocated_minor, &cost.currency),
+            }
+        })
+        .collect::<Vec<Row>>();
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "Number" } dd { "{cost.number}" } }
+            div { class: "sup-field", dt { "Order" } dd { "{cost.order_number}" } }
+            div { class: "sup-field", dt { "Receipt" } dd { "{cost.fulfillment_number}" } }
+            div { class: "sup-field", dt { "Status" } dd { "{cost.status}" } }
+            div { class: "sup-field", dt { "Amount" } dd { "{money(cost.amount_minor, &cost.currency)}" } }
+            div { class: "sup-field", dt { "Cost date" } dd { "{cost.cost_date}" } }
+        }
+        if !lines.is_empty() {
+            h3 { class: "sup-h3", "Allocation" }
+            div { class: "sup-rows",
+                for row in lines {
+                    div {
+                        key: "{row.id}",
+                        class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+        {LandedTransitionJourney(port.clone(), detail.clone(), on_transitioned)}
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LandedJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let mut wanted_order = use_signal(|| None::<String>);
+    let first = port.clone();
+    let for_order = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match wanted_order.read().clone() {
+                Some(id) => p.list_landed_for_order(&id).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut wanted_cost = use_signal(|| None::<String>);
+    let second = port.clone();
+    let detail_src = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match wanted_cost.read().clone() {
+                Some(id) => p.get_landed_cost_detail(&id).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut order_text = use_signal(String::new);
+    let mut cost_text = use_signal(String::new);
+    let got_order = for_order.read();
+    let got_detail = detail_src.read();
+    let retry_order = Callback::new(move |_: ()| {
+        let mut r = for_order;
+        r.restart();
+    });
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail_src;
+        r.restart();
+    });
+    let on_transitioned = Callback::new(move |_: String| {
+        let mut r = detail_src;
+        r.restart();
+    });
+    let on_created = Callback::new(move |_: String| {
+        let mut r = for_order;
+        r.restart();
+    });
+    let order_now = order_text.read().clone();
+    let cost_now = cost_text.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "Landed costs",
+            h2 { class: "sup-h2", "Landed costs" }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-landed-order", "Purchase order" }
+                input {
+                    id: "sup-landed-order",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{order_now}",
+                    placeholder: "Order reference",
+                    oninput: move |evt| order_text.set(evt.value()),
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn sup-btn-ghost",
+                    disabled: order_now.trim().is_empty(),
+                    onclick: move |_| {
+                        wanted_order.set(Some(order_text.read().trim().to_owned()));
+                        let mut r = for_order;
+                        r.restart();
+                    },
+                    "Load landed costs"
+                }
+            }
+            match view((*got_order).as_ref()) {
+                View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry_order),
+                View::Ready(Some(items)) => {
+                    let rows = landed_rows(items);
+                    rsx! {
+                        if items.is_empty() {
+                            div { class: "sup-empty",
+                                p { class: "sup-empty-title", "No landed costs on this order" }
+                                p { class: "sup-muted", "Landed costs will appear here as soon as they are recorded." }
+                            }
+                        }
+                        div { class: "sup-rows",
+                            for row in rows {
+                                div {
+                                    key: "{row.id}",
+                                    class: "sup-row",
+                                    span {
+                                        span { class: "sup-row-title", "{row.title}" }
+                                        span { class: "sup-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "sup-row-tag", "{row.tag}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                View::Ready(None) => rsx! { p { class: "sup-muted", "Load landed costs for a purchase order." } },
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-landed-cost", "Landed cost" }
+                input {
+                    id: "sup-landed-cost",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{cost_now}",
+                    placeholder: "Landed cost reference",
+                    oninput: move |evt| cost_text.set(evt.value()),
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn sup-btn-ghost",
+                    disabled: cost_now.trim().is_empty(),
+                    onclick: move |_| {
+                        wanted_cost.set(Some(cost_text.read().trim().to_owned()));
+                        let mut r = detail_src;
+                        r.restart();
+                    },
+                    "Load landed cost"
+                }
+            }
+            match view((*got_detail).as_ref()) {
+                View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry_detail),
+                View::Ready(Some(Some(detail))) => rsx! {
+                    {landed_record_sections(port.clone(), detail.clone(), on_transitioned)}
+                },
+                View::Ready(Some(None)) => not_found("Landed cost not found"),
+                View::Ready(None) => rsx! { p { class: "sup-muted", "Load a landed cost to review it." } },
+            }
+        }
+        {LandedCreateJourney(port.clone(), on_created)}
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LandedCostList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Landed costs", &holding_slug)}
+            {LandedJourney(port)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LandedCostRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_landed_cost_detail(&want).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_transitioned = Callback::new(move |_: String| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Landed cost", &holding_slug)}
+            section { class: "sup-card", aria_label: "Landed cost record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(detail)) => rsx! {
+                        {landed_record_sections(port.clone(), detail.clone(), on_transitioned)}
+                    },
+                    View::Ready(None) => not_found("Landed cost not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ReorderJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_reorder_policies().await }
+    });
+    let mut query = use_signal(String::new);
+    let mut picked = use_signal(|| None::<String>);
+    let got = list.read();
+    let (page_items, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let picked_policy = want.as_ref().and_then(|id| {
+        page_items.iter().find(|item| &item.id == id).cloned()
+    });
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let on_transitioned = Callback::new(move |_: String| {
+        let mut r = list;
+        r.restart();
+    });
+    let on_saved = Callback::new(move |id: String| {
+        picked.set(Some(id));
+        let mut r = list;
+        r.restart();
+    });
+    let search_text = query.read().clone();
+    let visible = filter_reorder_policies(&page_items, &search_text);
+    let rows = reorder_rows(&visible);
+    rsx! {
+        {ReorderSaveJourney(port.clone(), page_items.clone(), on_saved)}
+        section { class: "sup-card", aria_label: "Reorder policies",
+            h2 { class: "sup-h2", "Reorder policies" }
+            div { class: "sup-search",
+                label { class: "sup-search-label", "Search reorder policies" }
+                input {
+                    id: "sup-reorder-search",
+                    class: "sup-search-input",
+                    aria_label: "Search reorder policies",
+                    r#type: "search",
+                    value: "{search_text}",
+                    placeholder: "SKU, product, warehouse or status",
+                    oninput: move |evt| query.set(evt.value()),
+                }
+            }
+            if waiting {
+                p { class: "sup-muted", "Loading…" }
+            }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry_list)}
+            }
+            if !waiting && list_error.is_none() && page_items.is_empty() {
+                div { class: "sup-empty",
+                    p { class: "sup-empty-title", "No reorder policies yet" }
+                    p { class: "sup-muted", "Propose a reorder point above and it will appear here for review." }
+                }
+            }
+            if !waiting && list_error.is_none() && !page_items.is_empty() && visible.is_empty() {
+                p { class: "sup-muted", "No reorder policies match your search." }
+            }
+            div { class: "sup-rows",
+                for row in rows.clone() {
+                    button {
+                        key: "{row.id}",
+                        class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                        aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                        onclick: move |_| picked.set(Some(row.id.clone())),
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+        if let Some(id) = &want {
+            section { class: "sup-card", aria_label: "Reorder policy record",
+                h2 { class: "sup-h2", "Reorder policy {id}" }
+                if let Some(policy) = &picked_policy {
+                    {reorder_record_sections(port.clone(), policy.clone(), on_transitioned)}
+                } else if !waiting && list_error.is_none() {
+                    {not_found("Reorder policy not found")}
+                } else {
+                    p { class: "sup-muted", "Loading…" }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ReorderPolicyList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Reorder policies", &holding_slug)}
+            {ReorderJourney(port)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ReorderPolicyRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_reorder_policies().await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_transitioned = Callback::new(move |_: String| {
+        let mut r = record;
+        r.restart();
+    });
+    let found = match view((*got).as_ref()) {
+        View::Ready(page) => page.items.iter().find(|item| item.id == id).cloned(),
+        _ => None,
+    };
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Reorder policy", &holding_slug)}
+            section { class: "sup-card", aria_label: "Reorder policy record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_) => {
+                        if let Some(policy) = &found {
+                            rsx! { {reorder_record_sections(port.clone(), policy.clone(), on_transitioned)} }
+                        } else {
+                            not_found("Reorder policy not found")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ReorderTransitionJourney(
+    port: Arc<dyn SupplyPort>,
+    policy: ReorderPolicy,
+    on_transitioned: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, ReorderActionInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((policy_id, input, key)) => p
+                    .transition_reorder_policy(&policy_id, &input, &key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut action = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let policy_id_now = policy.id.clone();
+    let options_now = reorder_actions(&policy);
+    let action_raw = action.read().clone();
+    let effective_action = if options_now.iter().any(|(value, _)| value == &action_raw) {
+        action_raw.clone()
+    } else {
+        options_now
+            .first()
+            .map(|(value, _)| value.clone())
+            .unwrap_or_default()
+    };
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_for_policy = held_now.as_ref().map(|(id, _, _)| id.clone()) == Some(policy_id_now.clone());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if held_for_policy => {
+            let held_ok = matches!(&held_now, Some((id, input, _)) if *id == policy_id_now && reorder_outcome_ok(&input.action, &receipt.status));
+            if held_ok && receipt.version == policy.version + 1 {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let act_error = if held_for_policy {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_policy && (*got_made).is_none() && decided.is_none();
+    let replay_held = reorder_replay_held(
+        held_now.as_ref().map(|(id, _, _)| id.as_str()),
+        &policy_id_now,
+        act_error.as_ref(),
+    );
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}:{}", receipt.id, receipt.version, receipt.status);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_transitioned.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let policy_now = policy.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        if !reorder_ready(&policy_now) {
+            problems.set(vec!["Refresh the reorder policy before continuing.".to_owned()]);
+            return;
+        }
+        let options = reorder_actions(&policy_now);
+        let raw_action = action.read().clone();
+        let chosen = if options.iter().any(|(value, _)| value == &raw_action) {
+            raw_action
+        } else {
+            options
+                .first()
+                .map(|(value, _)| value.clone())
+                .unwrap_or_default()
+        };
+        let input = reorder_transition_input(
+            &chosen,
+            policy_now.version,
+            &reason.read().clone(),
+        );
+        let found = reorder_transition_problems(&input.action, &policy_now, &input.reason);
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_id, held_input, _)) = &draft.read().clone() {
+            if *held_id == policy_now.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_reorder_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((policy_id_now.clone(), input, key)));
+    });
+    let reason_now = reason.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Review reorder point" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Reorder policy recorded — {receipt.status} (version {receipt.version})." }
+                }
+            } else if options_now.is_empty() {
+                p { class: "sup-muted", "This reorder policy has no open review action. Propose a new point to revise it." }
+            } else {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-reorder-action", "Action" }
+                    select {
+                        id: "sup-reorder-action",
+                        class: "sup-search-input",
+                        value: "{effective_action}",
+                        disabled: saving,
+                        onchange: move |evt| action.set(evt.value()),
+                        for (value, label) in options_now.clone() {
+                            option { key: "{value}", value: "{value}", "{label}" }
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-reorder-decision-reason", "Reason" }
+                    textarea {
+                        id: "sup-reorder-decision-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        placeholder: "Why is this action being recorded?",
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Recording…" } else { "Record action" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Recording your action…" }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+fn reorder_record_sections(
+    port: Arc<dyn SupplyPort>,
+    policy: ReorderPolicy,
+    on_transitioned: Callback<String>,
+) -> Element {
+    let current = policy
+        .current_reorder_point_milli
+        .map(|value| qty_text(value, &policy.unit))
+        .unwrap_or_else(|| "Not set".to_owned());
+    let proposed = policy
+        .proposed_reorder_point_milli
+        .map(|value| qty_text(value, &policy.unit))
+        .unwrap_or_else(|| "None awaiting review".to_owned());
+    let approved_by = policy.approved_by.clone().unwrap_or_else(|| "—".to_owned());
+    let last_decision = policy
+        .last_decision
+        .clone()
+        .unwrap_or_else(|| "—".to_owned());
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "Product" } dd { "{join_bits(&[&policy.sku, &policy.product_name])}" } }
+            div { class: "sup-field", dt { "Warehouse" } dd { "{policy.warehouse_name}" } }
+            div { class: "sup-field", dt { "Status" } dd { "{reorder_status(&policy)}" } }
+            div { class: "sup-field", dt { "Current point" } dd { "{current}" } }
+            div { class: "sup-field", dt { "Proposed point" } dd { "{proposed}" } }
+            div { class: "sup-field", dt { "Requested by" } dd { "{policy.requested_by}" } }
+            div { class: "sup-field", dt { "Approved by" } dd { "{approved_by}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{policy.version}" } }
+            div { class: "sup-field", dt { "Last decision" } dd { "{last_decision}" } }
+        }
+        if let Some(review_reason) = &policy.last_review_reason {
+            p { class: "sup-muted", "Last review: {review_reason}" }
+        }
+        {ReorderTransitionJourney(port.clone(), policy.clone(), on_transitioned)}
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ReorderSaveJourney(
+    port: Arc<dyn SupplyPort>,
+    policies: Vec<ReorderPolicy>,
+    on_saved: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(ReorderSaveInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p.save_reorder_policy(&input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut warehouse = use_signal(String::new);
+    let mut product = use_signal(String::new);
+    let mut point = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) => match &held_now {
+            Some((input, _)) => {
+                let want = match input.expected_version {
+                    Some(expected) => expected + 1,
+                    None => 1,
+                };
+                if receipt.status == "pending" && receipt.version == want {
+                    Some(receipt.clone())
+                } else {
+                    None
+                }
+            }
+            None => None,
+        },
+        _ => None,
+    };
+    let create_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
+    let replay_held = draft.read().is_some() && create_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_saved.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let policies_now = policies.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let warehouse_now = warehouse.read().clone();
+        let product_now = product.read().clone();
+        let existing = reorder_existing(&policies_now, &warehouse_now, &product_now);
+        let expected = existing.map(|policy| policy.version);
+        let input = reorder_save_input(
+            &warehouse_now,
+            &product_now,
+            &point.read().clone(),
+            &reason.read().clone(),
+            expected,
+        );
+        let found = reorder_save_problems(
+            &input.warehouse_id,
+            &input.product_id,
+            &input.reorder_point,
+            &input.reason,
+            input.expected_version,
+            existing,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_reorder_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| draft.set(None));
+    let warehouse_now = warehouse.read().clone();
+    let product_now = product.read().clone();
+    let point_now = point.read().clone();
+    let reason_now = reason.read().clone();
+    let problems_now = problems.read().clone();
+    let revising = reorder_existing(&policies, &warehouse_now, &product_now)
+        .map(|policy| reorder_status(policy) == "approved" || reorder_status(policy) == "retired")
+        .unwrap_or(false);
+    rsx! {
+        section { class: "sup-card", aria_label: "New reorder point",
+            h2 { class: "sup-h2", if revising { "Revise reorder point" } else { "Propose reorder point" } }
+            p { class: "sup-muted", "Propose a reorder point for one warehouse product. A company approver reviews it before it takes effect." }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-reorder-warehouse", "Warehouse" }
+                input {
+                    id: "sup-reorder-warehouse",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{warehouse_now}",
+                    disabled: saving,
+                    placeholder: "Warehouse id",
+                    oninput: move |evt| warehouse.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-reorder-product", "Product" }
+                input {
+                    id: "sup-reorder-product",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{product_now}",
+                    disabled: saving,
+                    placeholder: "Product id",
+                    oninput: move |evt| product.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-reorder-point", "Reorder point" }
+                input {
+                    id: "sup-reorder-point",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    inputmode: "decimal",
+                    value: "{point_now}",
+                    disabled: saving,
+                    placeholder: "Quantity",
+                    oninput: move |evt| point.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-reorder-reason", "Reason" }
+                textarea {
+                    id: "sup-reorder-reason",
+                    class: "sup-search-input",
+                    rows: "3",
+                    value: "{reason_now}",
+                    disabled: saving,
+                    placeholder: "Why is this reorder point needed?",
+                    oninput: move |evt| reason.set(evt.value()),
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn",
+                    disabled: saving,
+                    onclick: move |_| submit.call(()),
+                    if saving { "Proposing…" } else { "Propose reorder point" }
+                }
+            }
+            if !problems_now.is_empty() {
+                div { class: "sup-problems", role: "alert",
+                    for problem in problems_now.clone() {
+                        p { class: "sup-error", "{problem}" }
+                    }
+                }
+            }
+            if saving {
+                p { class: "sup-muted", "Proposing your reorder point…" }
+            }
+            if let Some(error) = &create_error {
+                {fail_block(error, retry_made)}
+            }
+            if let Some(receipt) = &created {
+                div { class: "sup-created", role: "status",
+                    p { "Reorder point proposed — {receipt.id} ({receipt.status}, version {receipt.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        onclick: move |_| dismiss.call(()),
+                        "Dismiss"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PostingSetupJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let view_src = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_posting_setup().await }
+    });
+    let mut draft = use_signal(|| None::<(PostingSetupInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p.initialize_posting_setup(&input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut chart_pick = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut selections = use_signal(|| vec![String::new(); POSTING_ACCOUNT_FIELDS.len()]);
+    let got_view = view_src.read();
+    let view_now: Option<PostingSetupView> = match view((*got_view).as_ref()) {
+        View::Ready(view) => Some(view.clone()),
+        _ => None,
+    };
+    let view_error = match view((*got_view).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt))
+            if matches!(&held_now, Some((_, key)) if !key.is_empty())
+                && receipt.id == view_now.as_ref().map(|view| view.company_id.clone()).unwrap_or_default()
+                && receipt.version == 1 =>
+        {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let create_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
+    let replay_held = draft.read().is_some() && create_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                let mut r = view_src;
+                r.restart();
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = view_src;
+        r.restart();
+    });
+    let view_now_submit = view_now.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let Some(view) = &view_now_submit else {
+            problems.set(vec!["Wait for posting setup to load.".to_owned()]);
+            return;
+        };
+        let chart_id = chart_pick.read().clone();
+        let currency = view
+            .charts
+            .iter()
+            .find(|chart| chart.id == chart_id.trim())
+            .map(|chart| chart.base_currency.clone())
+            .unwrap_or_default();
+        let picks = selections.read().clone();
+        let found = posting_problems(view, &chart_id, &currency, &reason.read().clone(), &picks);
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        let Some(input) = posting_input(view, &chart_id, &currency, &reason.read().clone(), &picks) else {
+            problems.set(vec!["Choose every posting account.".to_owned()]);
+            return;
+        };
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_posting_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| draft.set(None));
+    let chart_now = chart_pick.read().clone();
+    let reason_now = reason.read().clone();
+    let picks_now = selections.read().clone();
+    let problems_now = problems.read().clone();
+    let currency_now = view_now
+        .as_ref()
+        .and_then(|view| view.charts.iter().find(|chart| chart.id == chart_now.trim()))
+        .map(|chart| chart.base_currency.clone())
+        .unwrap_or_default();
+    rsx! {
+        section { class: "sup-card", aria_label: "Posting setup",
+            h2 { class: "sup-h2", "Posting setup" }
+            match view((*got_view).as_ref()) {
+                View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry_view),
+                View::Ready(view) => {
+                    let ready = posting_ready(view);
+                    rsx! {
+                        if view.configured == Some(true) {
+                            div {
+                                p { class: "sup-muted", "Posting accounts are configured for this company." }
+                                if let Some(config) = &view.configuration {
+                                    dl { class: "sup-fields",
+                                        div { class: "sup-field", dt { "Chart" } dd { "{config.chart_id}" } }
+                                        div { class: "sup-field", dt { "Currency" } dd { "{config.currency}" } }
+                                        div { class: "sup-field", dt { "Receivable" } dd { "{config.receivable_account_id}" } }
+                                        div { class: "sup-field", dt { "Payable" } dd { "{config.payable_account_id}" } }
+                                        div { class: "sup-field", dt { "Revenue" } dd { "{config.revenue_account_id}" } }
+                                        div { class: "sup-field", dt { "Inventory" } dd { "{config.inventory_account_id}" } }
+                                        div { class: "sup-field", dt { "Clearing" } dd { "{config.clearing_account_id}" } }
+                                        div { class: "sup-field", dt { "Goods" } dd { "{config.cogs_account_id}" } }
+                                        div { class: "sup-field", dt { "Input tax" } dd { "{config.input_tax_account_id}" } }
+                                        div { class: "sup-field", dt { "Output tax" } dd { "{config.output_tax_account_id}" } }
+                                        div { class: "sup-field", dt { "Cash" } dd { "{config.cash_account_id}" } }
+                                    }
+                                }
+                            }
+                        } else if !view.available {
+                            p { class: "sup-muted", "Posting setup is unavailable: {view.unavailable_reason.clone().unwrap_or_default()}" }
+                        } else if !ready {
+                            p { class: "sup-muted", "Posting setup cannot be configured from your current assignment." }
+                        } else {
+                            div {
+                                div { class: "sup-form-field",
+                                    label { class: "sup-search-label", r#for: "sup-posting-chart", "Chart" }
+                                    select {
+                                        id: "sup-posting-chart",
+                                        class: "sup-search-input",
+                                        value: "{chart_now}",
+                                        disabled: saving,
+                                        onchange: move |evt| {
+                                            chart_pick.set(evt.value());
+                                            selections.set(vec![String::new(); POSTING_ACCOUNT_FIELDS.len()]);
+                                        },
+                                        option { value: "", "Select chart" }
+                                        for chart in view.charts.clone() {
+                                            option { key: "{chart.id}", value: "{chart.id}", "{chart.name} ({chart.base_currency})" }
+                                        }
+                                    }
+                                }
+                                if !currency_now.is_empty() {
+                                    p { class: "sup-muted", "Currency {currency_now}." }
+                                }
+                                for (index, (field, label, category, control)) in POSTING_ACCOUNT_FIELDS.iter().enumerate() {
+                                    div { class: "sup-form-field", key: "{field}",
+                                        label { class: "sup-search-label", r#for: "sup-posting-{field}", "{label}" }
+                                        select {
+                                            id: "sup-posting-{field}",
+                                            class: "sup-search-input",
+                                            value: "{picks_now.get(index).cloned().unwrap_or_default()}",
+                                            disabled: saving || chart_now.trim().is_empty(),
+                                            onchange: move |evt| {
+                                                let mut next = selections.read().clone();
+                                                if index < next.len() {
+                                                    next[index] = evt.value();
+                                                }
+                                                selections.set(next);
+                                            },
+                                            option { value: "", "Select account" }
+                                            for (id, name) in posting_account_options(view, &chart_now, &currency_now, category, control) {
+                                                option { key: "{id}", value: "{id}", "{name}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "sup-form-field",
+                                    label { class: "sup-search-label", r#for: "sup-posting-reason", "Setup reason" }
+                                    textarea {
+                                        id: "sup-posting-reason",
+                                        class: "sup-search-input",
+                                        rows: "3",
+                                        value: "{reason_now}",
+                                        disabled: saving,
+                                        placeholder: "Why is initial posting setup being recorded?",
+                                        oninput: move |evt| reason.set(evt.value()),
+                                    }
+                                }
+                                div { class: "sup-actions",
+                                    button {
+                                        class: "sup-btn",
+                                        disabled: saving,
+                                        onclick: move |_| submit.call(()),
+                                        if saving { "Configuring…" } else { "Configure posting accounts" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = &view_error {
+                {fail_block(error, retry_view)}
+            }
+            if !problems_now.is_empty() {
+                div { class: "sup-problems", role: "alert",
+                    for problem in problems_now.clone() {
+                        p { class: "sup-error", "{problem}" }
+                    }
+                }
+            }
+            if saving {
+                p { class: "sup-muted", "Configuring posting accounts…" }
+            }
+            if let Some(error) = &create_error {
+                {fail_block(error, retry_made)}
+            }
+            if let Some(receipt) = &created {
+                div { class: "sup-created", role: "status",
+                    p { "Posting accounts configured — {receipt.status} (version {receipt.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        onclick: move |_| dismiss.call(()),
+                        "Dismiss"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PostingSetupPage(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Posting setup", &holding_slug)}
+            {PostingSetupJourney(port)}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::port::{
+        LandedCost, PostingAccount, PostingChart, PurchaseOrderDetailLine, QualityDecision,
+        QualityLotOption, QualityMetric, QualityStockOption,
+    };
+
+    fn landed(status: &str) -> LandedCost {
+        LandedCost {
+            id: "cost-1".to_owned(),
+            number: "LC-1".to_owned(),
+            status: status.to_owned(),
+            version: 1,
+            fulfillment_id: "receipt-1".to_owned(),
+            fulfillment_number: "GR-1".to_owned(),
+            order_id: "order-1".to_owned(),
+            order_number: "PO-1".to_owned(),
+            cost_date: "2026-12-20".to_owned(),
+            description: "Freight for receipt".to_owned(),
+            allocation_method: "quantity".to_owned(),
+            amount_minor: 1250,
+            currency: "THB".to_owned(),
+            credit_account_id: "acct-1".to_owned(),
+            warehouse_name: "Main".to_owned(),
+        }
+    }
+
+    #[test]
+    fn landed_actions_follow_status() {
+        assert_eq!(landed_actions("submitted").len(), 3);
+        assert_eq!(landed_actions("approved"), vec![("post".to_owned(), "Post".to_owned())]);
+        assert!(landed_actions("posted").is_empty());
+        assert!(landed_transition_problems("post", "submitted", 1, "Reviewed freight").iter().any(|p| p.contains("cannot take")));
+        assert!(landed_transition_problems("approve", "submitted", 1, "Reviewed freight").is_empty());
+        assert!(!landed_transition_problems("approve", "submitted", 1, "no").is_empty());
+        assert_eq!(next_landed_status("approve"), Some("approved"));
+        assert_eq!(landed_row(&landed("submitted")).tag, "12.50 THB");
+    }
+
+    #[test]
+    fn landed_create_problems_cover_blocker_and_early_date() {
+        let ok = landed_create_problems(
+            "receipt-1", "2026-12-20", "Freight for receipt", "quantity", "12.50", "acct-1",
+            None, Some("2026-12-19"),
+        );
+        assert!(ok.is_empty(), "{ok:?}");
+        let blocked = landed_create_problems(
+            "receipt-1", "2026-12-20", "Freight for receipt", "quantity", "12.50", "acct-1",
+            Some("Stock has moved."), Some("2026-12-19"),
+        );
+        assert!(blocked.iter().any(|p| p == "Stock has moved."));
+        let early = landed_create_problems(
+            "receipt-1", "2026-12-18", "Freight for receipt", "quantity", "12.50", "acct-1",
+            None, Some("2026-12-19"),
+        );
+        assert!(early.iter().any(|p| p.contains("cannot precede")));
+        let zero = landed_create_problems(
+            "receipt-1", "2026-12-20", "Freight for receipt", "quantity", "0.00", "acct-1",
+            None, None,
+        );
+        assert!(zero.iter().any(|p| p.contains("positive")));
+    }
+
+    #[test]
+    fn list_filters_match_visible_text() {
+        let orders = vec![PurchaseOrder {
+            id: "order-1".to_owned(), number: "PO-1".to_owned(), state: "confirmed".to_owned(),
+            version: 1, party_name: "Acme Supplies".to_owned(), warehouse_id: "wh-1".to_owned(),
+            currency: "THB".to_owned(), order_date: "2026-12-01".to_owned(),
+            due_date: "2026-12-10".to_owned(), subtotal_minor: 1000, tax_minor: 70,
+        }];
+        assert_eq!(filter_purchase_orders(&orders, "acme").len(), 1);
+        assert!(filter_purchase_orders(&orders, "missing").is_empty());
+        assert_eq!(po_row(&orders[0]).tag, "10.70 THB");
+        let suppliers = vec![Supplier {
+            id: "party-1".to_owned(), code: "SUP-1".to_owned(), name: "Acme".to_owned(),
+            currency: "THB".to_owned(), status: "active".to_owned(), version: 1,
+        }];
+        assert_eq!(filter_suppliers(&suppliers, "sup-1").len(), 1);
+        assert_eq!(supplier_row(&suppliers[0]).title, "Acme");
+    }
+
+    fn decision(can_cancel: bool, can_review: bool) -> QualityDecision {
+        QualityDecision {
+            can_inspect: false,
+            can_release: false,
+            can_cancel,
+            can_review_cancellation: can_review,
+            can_disposition: false,
+        }
+    }
+
+    fn hold(decision: QualityDecision) -> QualityHoldRow {
+        QualityHoldRow {
+            id: "hold-1".to_owned(),
+            warehouse_id: "wh-1".to_owned(),
+            product_id: "prod-1".to_owned(),
+            product_name: "Widget".to_owned(),
+            product_unit: "pc".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            warehouse_name: "Main".to_owned(),
+            lot_id: Some("lot-1".to_owned()),
+            lot_code: "L1".to_owned(),
+            serial_number: String::new(),
+            expiry_date: String::new(),
+            reason: "Damaged packaging".to_owned(),
+            due_date: "2026-12-25".to_owned(),
+            status: "held".to_owned(),
+            version: 1,
+            last_result: None,
+            held_quantity_milli: Some(5000),
+            quantity_scope: "lot".to_owned(),
+            spec_id: None,
+            eligible_count: 1,
+            decision,
+            next_action: "Review".to_owned(),
+        }
+    }
+
+    fn workspace() -> QualityWorkspace {
+        QualityWorkspace {
+            holds: Vec::new(),
+            stock: vec![QualityStockOption {
+                warehouse_id: "wh-1".to_owned(), product_id: "prod-1".to_owned(),
+                quantity_milli: 9000, version: 3, product_name: "Widget".to_owned(),
+                tracking_mode: "lot".to_owned(), warehouse_name: "Main".to_owned(),
+            }],
+            lots: vec![
+                QualityLotOption {
+                    id: "lot-1".to_owned(), warehouse_id: "wh-1".to_owned(),
+                    product_id: "prod-1".to_owned(), quantity_milli: 4000, balance_version: 2,
+                    product_name: "Widget".to_owned(), warehouse_name: "Main".to_owned(),
+                    tracking_mode: "lot".to_owned(), lot_code: "L1".to_owned(),
+                    serial_number: String::new(), expiry_date: String::new(), quality_held: false,
+                },
+                QualityLotOption {
+                    id: "lot-2".to_owned(), warehouse_id: "wh-1".to_owned(),
+                    product_id: "prod-1".to_owned(), quantity_milli: 1000, balance_version: 5,
+                    product_name: "Widget".to_owned(), warehouse_name: "Main".to_owned(),
+                    tracking_mode: "lot".to_owned(), lot_code: "L2".to_owned(),
+                    serial_number: String::new(), expiry_date: String::new(), quality_held: true,
+                },
+            ],
+            products: Vec::new(),
+            specifications: Vec::new(),
+            spec_metrics: Vec::new(),
+            can_hold: true,
+            can_manage_specs: false,
+        }
+    }
+
+    #[test]
+    fn quality_create_uses_workspace_versions_and_skips_held_lots() {
+        let ws = workspace();
+        let input = quality_create_input(&ws, "wh-1", "prod-1", Some("lot-1"), "2026-12-25", "Damaged packaging")
+            .expect("stock versions");
+        assert_eq!(input.expected_stock_version, 3);
+        assert_eq!(input.expected_lot_version, Some(2));
+        assert!(quality_create_input(&ws, "wh-1", "prod-1", Some("lot-2"), "2026-12-25", "Damaged packaging").is_none());
+        assert_eq!(quality_lot_options(&ws, "wh-1", "prod-1").len(), 1);
+        assert!(quality_create_problems(&ws, "wh-1", "prod-1", Some("lot-2"), "2026-12-25", "Damaged packaging")
+            .iter().any(|p| p.contains("lot or serial")));
+        assert!(quality_create_problems(&ws, "wh-1", "prod-1", None, "2026-13-01", "Damaged packaging")
+            .iter().any(|p| p.contains("due date")));
+    }
+
+    #[test]
+    fn quality_inspect_and_cancel_gates_follow_server_decision() {
+        let plain = QualityDetail {
+            hold: hold(decision(true, false)),
+            inspections: Vec::new(),
+            spec_metrics: Vec::new(),
+        };
+        assert_eq!(quality_cancel_actions(&plain.hold).len(), 1);
+        assert_eq!(quality_cancel_actions(&hold(decision(false, true))).len(), 2);
+        assert!(quality_cancel_actions(&hold(decision(false, false))).is_empty());
+        assert!(quality_inspect_problems(&plain, Some("pass"), "Seal intact and dry", &[]).is_empty());
+        assert!(!quality_inspect_problems(&plain, None, "Seal intact and dry", &[]).is_empty());
+        let measured = QualityDetail {
+            spec_metrics: vec![QualityMetric {
+                id: "metric-1".to_owned(), code: "temp".to_owned(), label: "Temperature".to_owned(),
+                unit: "C".to_owned(), minimum: Some("2".to_owned()), maximum: Some("8".to_owned()),
+                ordinal: 1,
+            }],
+            ..plain.clone()
+        };
+        assert!(quality_inspect_problems(&measured, None, "Probe reading recorded", &[("metric-1".to_owned(), "5.5".to_owned())]).is_empty());
+        assert!(!quality_inspect_problems(&measured, None, "Probe reading recorded", &[]).is_empty());
+        assert!(!quality_inspect_problems(&measured, None, "Probe reading recorded", &[("metric-1".to_owned(), "hot".to_owned())]).is_empty());
+        assert!(measured_value_ok("-0.5"));
+        assert!(!measured_value_ok("1.1234567"));
+    }
+
+    #[test]
+    fn posting_problems_require_matching_account_kinds() {
+        let account = |id: &str, category: &str, control: &str| PostingAccount {
+            id: id.to_owned(), chart_id: "chart-1".to_owned(), code: id.to_owned(),
+            name: id.to_owned(), category: category.to_owned(), currency: "THB".to_owned(),
+            control_kind: control.to_owned(),
+        };
+        let view = PostingSetupView {
+            company_id: "company-1".to_owned(),
+            available: true,
+            configured: Some(false),
+            version: Some(0),
+            can_configure: true,
+            context_key: Some("a".repeat(64)),
+            configuration: None,
+            charts: vec![PostingChart {
+                id: "chart-1".to_owned(), name: "Main".to_owned(), base_currency: "THB".to_owned(),
+            }],
+            accounts: vec![
+                account("recv", "asset", "receivable"),
+                account("pay", "liability", "payable"),
+                account("rev", "revenue", "none"),
+                account("inv", "asset", "none"),
+                account("clear", "liability", "none"),
+                account("cogs", "expense", "none"),
+                account("vat-in", "asset", "none"),
+                account("vat-out", "liability", "none"),
+                account("cash", "asset", "bank"),
+            ],
+            unavailable_reason: None,
+        };
+        assert!(posting_ready(&view));
+        let good: Vec<String> = ["recv", "pay", "rev", "inv", "clear", "cogs", "vat-in", "vat-out", "cash"]
+            .iter().map(|value| value.to_string()).collect();
+        assert!(posting_problems(&view, "chart-1", "THB", "Initial company setup", &good).is_empty());
+        let mut wrong = good.clone();
+        wrong[8] = "recv".to_owned();
+        let found = posting_problems(&view, "chart-1", "THB", "Initial company setup", &wrong);
+        assert!(found.iter().any(|p| p.contains("Cash account")), "{found:?}");
+        assert!(!posting_problems(&view, "chart-1", "USD", "Initial company setup", &good).is_empty());
+        let input = posting_input(&view, "chart-1", "THB", "Initial company setup", &good).expect("posting input");
+        assert_eq!(input.cash_account_id, "cash");
+        assert_eq!(posting_account_options(&view, "chart-1", "THB", "asset", "bank").len(), 1);
+    }
+
+    fn po_detail(state: &str, discount: bool) -> PurchaseOrderDetail {
+        PurchaseOrderDetail {
+            id: "order-1".to_owned(),
+            number: "PO-1".to_owned(),
+            state: state.to_owned(),
+            version: 2,
+            party_id: "party-1".to_owned(),
+            party_name: "Acme Supply".to_owned(),
+            warehouse_id: Some("wh-1".to_owned()),
+            currency: "THB".to_owned(),
+            order_date: "2026-12-01".to_owned(),
+            due_date: "2026-12-10".to_owned(),
+            note: String::new(),
+            subtotal_minor: 1000,
+            tax_minor: 70,
+            discount_approval_required: discount,
+            lines: vec![PurchaseOrderDetailLine {
+                id: "line-1".to_owned(),
+                product_id: "prod-1".to_owned(),
+                description: "Crates".to_owned(),
+                sku: "CRT-1".to_owned(),
+                unit: "each".to_owned(),
+                tracking_mode: "lot".to_owned(),
+                item_type: "stock".to_owned(),
+                quantity_milli: 10_000,
+                fulfilled_milli: 0,
+                price_minor: 100,
+                tax_bps: 700,
+                subtotal_minor: 1000,
+                tax_minor: 70,
+                ordinal: 0,
+            }],
+        }
+    }
+
+    #[test]
+    fn po_actions_follow_purchase_state_machine() {
+        assert_eq!(po_actions("draft").len(), 2);
+        assert_eq!(po_actions("submitted").len(), 2);
+        assert_eq!(po_actions("confirmed"), vec![("cancel".to_owned(), "Cancel order".to_owned())]);
+        assert!(po_actions("fulfilled").is_empty());
+        assert!(po_actions("cancelled").is_empty());
+        assert_eq!(next_po_status("approve"), Some("confirmed"));
+        assert_eq!(next_po_status("return"), Some("draft"));
+        assert_eq!(next_po_status("convert"), None);
+    }
+
+    #[test]
+    fn po_transition_problems_enforce_discount_reason() {
+        let submitted = po_detail("submitted", true);
+        assert!(po_transition_problems("approve", &submitted, "").iter().any(|p| p.contains("discount")));
+        assert!(po_transition_problems("approve", &submitted, "ok").iter().any(|p| p.contains("discount")));
+        assert!(po_transition_problems("approve", &submitted, "Discount reviewed").is_empty());
+        assert!(po_transition_problems("return", &submitted, "").is_empty());
+        assert!(po_transition_problems("submit", &submitted, "").iter().any(|p| p.contains("cannot take")));
+        let plain = po_detail("submitted", false);
+        assert!(po_transition_problems("approve", &plain, "").is_empty());
+        assert!(!po_transition_problems("approve", &plain, &"x".repeat(1001)).is_empty());
+        let input = po_transition_input("submit", 1, "  ");
+        assert_eq!(input.reason, None);
+        let input = po_transition_input("approve", 2, "  Discount reviewed  ");
+        assert_eq!(input.reason.as_deref(), Some("Discount reviewed"));
+        assert!(po_ready(&submitted));
+    }
+
+    fn reorder_policy(
+        current: Option<i64>,
+        proposed: Option<i64>,
+        retired_at: Option<i64>,
+        version: i64,
+    ) -> ReorderPolicy {
+        ReorderPolicy {
+            id: "reorder-1".to_owned(),
+            warehouse_id: "wh-1".to_owned(),
+            warehouse_name: "Main".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            product_id: "prod-1".to_owned(),
+            sku: "SKU-1".to_owned(),
+            product_name: "Chairs".to_owned(),
+            unit: "pcs".to_owned(),
+            current_reorder_point_milli: current,
+            proposed_reorder_point_milli: proposed,
+            requested_by: "user-1".to_owned(),
+            approved_by: None,
+            retired_at,
+            version,
+            last_decision: None,
+            last_review_reason: None,
+        }
+    }
+
+    #[test]
+    fn reorder_status_and_actions_follow_review_state() {
+        let pending = reorder_policy(None, Some(25_500), None, 1);
+        assert_eq!(reorder_status(&pending), "pending");
+        assert_eq!(reorder_actions(&pending).len(), 3);
+        assert!(reorder_actions(&pending)
+            .iter()
+            .any(|(value, _)| value == "withdraw"));
+        let approved = reorder_policy(Some(10_000), None, None, 2);
+        assert_eq!(reorder_status(&approved), "approved");
+        assert_eq!(
+            reorder_actions(&approved),
+            vec![("retire".to_owned(), "Retire".to_owned())]
+        );
+        let retired = reorder_policy(None, None, Some(1768003200), 3);
+        assert_eq!(reorder_status(&retired), "retired");
+        assert!(reorder_actions(&retired).is_empty());
+        let unconfigured = reorder_policy(None, None, None, 1);
+        assert_eq!(reorder_status(&unconfigured), "unconfigured");
+        assert!(reorder_actions(&unconfigured).is_empty());
+        assert!(reorder_ready(&pending));
+        assert!(reorder_outcome_ok("approve", "approved"));
+        assert!(!reorder_outcome_ok("approve", "unconfigured"));
+        assert!(reorder_outcome_ok("reject", "unconfigured"));
+        assert!(reorder_outcome_ok("withdraw", "approved"));
+        assert!(reorder_outcome_ok("retire", "retired"));
+        assert!(!reorder_outcome_ok("post", "posted"));
+        assert_eq!(reorder_row(&pending).tag, "proposed 25.5 pcs");
+        assert_eq!(reorder_row(&approved).tag, "10 pcs");
+        assert_eq!(filter_reorder_policies(&[pending.clone()], "sku-1").len(), 1);
+        assert!(filter_reorder_policies(&[pending], "missing").is_empty());
+    }
+
+    #[test]
+    fn reorder_save_problems_mirror_server_rules() {
+        let existing = reorder_policy(Some(10_000), None, None, 2);
+        let fresh = reorder_save_problems(
+            "wh-1",
+            "prod-1",
+            "25.5",
+            "Weekly demand review",
+            None,
+            None,
+        );
+        assert!(fresh.is_empty(), "{fresh:?}");
+        let revise = reorder_save_problems(
+            "wh-1",
+            "prod-1",
+            "30",
+            "Weekly demand review",
+            Some(2),
+            Some(&existing),
+        );
+        assert!(revise.is_empty(), "{revise:?}");
+        let stale = reorder_save_problems(
+            "wh-1",
+            "prod-1",
+            "30",
+            "Weekly demand review",
+            Some(1),
+            Some(&existing),
+        );
+        assert!(stale.iter().any(|p| p.contains("Refresh")));
+        let unexpected = reorder_save_problems(
+            "wh-1",
+            "prod-1",
+            "30",
+            "Weekly demand review",
+            Some(2),
+            None,
+        );
+        assert!(unexpected.iter().any(|p| p.contains("Refresh")));
+        let pending = reorder_policy(None, Some(5_000), None, 1);
+        let blocked = reorder_save_problems(
+            "wh-1",
+            "prod-1",
+            "30",
+            "Weekly demand review",
+            Some(1),
+            Some(&pending),
+        );
+        assert!(blocked.iter().any(|p| p.contains("awaiting review")));
+        for point in ["0", "0.000", "1.2345", ""] {
+            let bad = reorder_save_problems(
+                "wh-1",
+                "prod-1",
+                point,
+                "Weekly demand review",
+                None,
+                None,
+            );
+            assert!(bad.iter().any(|p| p.contains("positive")), "{point}");
+        }
+        let short_reason = reorder_save_problems("wh-1", "prod-1", "5", "low", None, None);
+        assert!(short_reason.iter().any(|p| p.contains("at least 5")));
+        let no_ids = reorder_save_problems("", "", "5", "Weekly demand review", None, None);
+        assert_eq!(no_ids.len(), 2);
+        let input = reorder_save_input(" wh-1 ", " prod-1 ", " 25.5 ", " Weekly demand review ", None);
+        assert_eq!(input.warehouse_id, "wh-1");
+        assert_eq!(input.reorder_point, "25.5");
+        assert_eq!(input.expected_version, None);
+        let items = vec![existing];
+        assert!(reorder_existing(&items, "wh-1", "prod-1").is_some());
+        assert!(reorder_existing(&items, "wh-9", "prod-1").is_none());
+    }
+
+    #[test]
+    fn reorder_transition_problems_and_replay_hold() {
+        let pending = reorder_policy(None, Some(25_500), None, 1);
+        assert!(reorder_transition_problems(
+            "approve",
+            &pending,
+            "Demand confirmed"
+        )
+        .is_empty());
+        assert!(!reorder_transition_problems("retire", &pending, "Demand confirmed")
+            .is_empty());
+        assert!(!reorder_transition_problems("approve", &pending, "no").is_empty());
+        let input = reorder_transition_input(" approve ", 1, "  Demand confirmed  ");
+        assert_eq!(input.action, "approve");
+        assert_eq!(input.reason, "Demand confirmed");
+        assert!(reorder_replay_held(
+            Some("reorder-1"),
+            "reorder-1",
+            Some(&SupplyError::Unavailable("down".to_owned()))
+        ));
+        assert!(!reorder_replay_held(
+            Some("reorder-2"),
+            "reorder-1",
+            Some(&SupplyError::Unavailable("down".to_owned()))
+        ));
+        assert!(!reorder_replay_held(
+            Some("reorder-1"),
+            "reorder-1",
+            Some(&SupplyError::Conflict {
+                code: None,
+                message: "changed".to_owned(),
+            })
+        ));
     }
 }
