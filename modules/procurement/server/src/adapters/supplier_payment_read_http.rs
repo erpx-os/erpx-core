@@ -1,6 +1,6 @@
 use crate::adapters::supplier_payment_read::PgSupplierPaymentRead;
 use crate::application::supplier_payment_read::BatchWorkspace;
-use crate::domain::supplier_payment_read::SupplierPaymentActor;
+use crate::domain::supplier_payment_read::{BatchRow, SupplierPaymentActor};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
     header, routing::get, serde_json,
@@ -312,6 +312,21 @@ fn workspace_response(view: BatchWorkspace) -> SupplierPaymentHttpResponse {
     }
 }
 
+fn list_response(
+    rows: &[BatchRow],
+    actor: &SupplierPaymentActor,
+) -> Result<SupplierPaymentHttpResponse, BusinessError> {
+    Ok(SupplierPaymentHttpResponse {
+        data: serde_json::to_value(rows).map_err(|_| unavailable())?,
+        context: serde_json::json!({
+            "userId": actor.user_id,
+            "canCreate": actor.can_write(),
+            "canApprove": actor.can_approve(),
+            "canPay": actor.can_pay(),
+        }),
+    })
+}
+
 pub struct PgSupplierPaymentHttpBackend {
     unit: PgUnitOfWork,
     actor_port: Arc<dyn SupplierPaymentActorPort>,
@@ -332,8 +347,7 @@ impl SupplierPaymentHttpBackend for PgSupplierPaymentHttpBackend {
             let batch_id = request.batch_id.map(str::to_owned);
             let mut actor = self.actor_port.resolve(request).await?;
             let now = now_millis();
-            let view = self
-                .unit
+            self.unit
                 .run_with_context(
                     TransactionOptions::default(),
                     &mut actor,
@@ -341,21 +355,35 @@ impl SupplierPaymentHttpBackend for PgSupplierPaymentHttpBackend {
                         let batch_id = batch_id.clone();
                         Box::pin(async move {
                             let mut repository = PgSupplierPaymentRead::new(connection);
-                            crate::application::supplier_payment_read::batch_workspace(
-                                actor,
-                                &mut repository,
-                                batch_id.as_deref(),
-                                None,
-                                false,
-                                now,
-                            )
-                            .await
+                            match batch_id.as_deref() {
+                                None => {
+                                    let rows =
+                                        crate::application::supplier_payment_read::list_batches(
+                                            actor, &mut repository, false, false, now,
+                                        )
+                                        .await?;
+                                    list_response(&rows, actor)
+                                        .map_err(PgTransactionError::Business)
+                                }
+                                Some(id) => {
+                                    let view =
+                                        crate::application::supplier_payment_read::batch_workspace(
+                                            actor,
+                                            &mut repository,
+                                            Some(id),
+                                            None,
+                                            false,
+                                            now,
+                                        )
+                                        .await?;
+                                    Ok(workspace_response(view))
+                                }
+                            }
                         })
                     },
                 )
                 .await
-                .map_err(business)?;
-            Ok(workspace_response(view))
+                .map_err(business)
         })
     }
 }
@@ -499,8 +527,165 @@ mod tests {
         assert_eq!(reply.context["canCreate"], json!(true));
         assert_eq!(reply.context["canApprove"], json!(false));
         assert_eq!(reply.context["canPay"], json!(true));
+        assert!(reply.data.get("batch").is_some());
+        assert!(reply.data.get("items").is_some());
+        assert!(reply.data.get("invoices").is_some());
+        assert!(reply.data.get("accounts").is_some());
+        assert!(reply.data.get("periods").is_some());
+        assert!(reply.data.get("bank").is_some());
         let value = reply.value();
         assert!(value["data"].is_object());
         assert!(value["context"].is_object());
+    }
+
+    fn test_actor(permissions: &[&str]) -> SupplierPaymentActor {
+        use erpx_platform_shared_server::public::CompanyId;
+        SupplierPaymentActor {
+            user_id: "payer".into(),
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: None,
+            department_id: None,
+            permissions: permissions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            same_person_ids: Vec::new(),
+            expires_at: 1_800_000_060_000,
+        }
+    }
+
+    fn counted_batch() -> BatchRow {
+        BatchRow {
+            id: "batch-1".into(),
+            company_id: "company".into(),
+            currency: "THB".into(),
+            bank_account_id: "cash".into(),
+            planned_date: "2026-09-03".into(),
+            status: "draft".into(),
+            created_by: "preparer".into(),
+            approved_by: None,
+            approval_reason: None,
+            exported_by: None,
+            export_command_id: None,
+            export_hash: None,
+            version: 1,
+            created_at: 10,
+            updated_at: 20,
+            pending_count: Some(2),
+            failed_count: Some(1),
+            unknown_count: Some(1),
+        }
+    }
+
+    #[test]
+    fn list_response_returns_rows_not_workspace_shape() {
+        let actor = test_actor(&["finance.read", "finance.write"]);
+        let reply = list_response(&[counted_batch()], &actor).unwrap();
+        assert!(reply.data.is_array());
+        assert_eq!(reply.data[0]["id"], json!("batch-1"));
+        assert_eq!(reply.data[0]["planned_date"], json!("2026-09-03"));
+        assert_eq!(reply.data[0]["currency"], json!("THB"));
+        assert_eq!(reply.data[0]["status"], json!("draft"));
+        assert_eq!(reply.data[0]["pending_count"], json!(2));
+        assert_eq!(reply.data[0]["failed_count"], json!(1));
+        assert_eq!(reply.data[0]["unknown_count"], json!(1));
+        assert!(reply.data.get("batch").is_none());
+        assert!(reply.data.get("invoices").is_none());
+        assert_eq!(reply.context["userId"], json!("payer"));
+        assert_eq!(reply.context["canCreate"], json!(true));
+        assert_eq!(reply.context["canApprove"], json!(false));
+        assert_eq!(reply.context["canPay"], json!(false));
+        let value = reply.value();
+        assert!(value["data"].is_array());
+        assert!(value["context"].is_object());
+    }
+
+    #[test]
+    fn guard_denied_legs_keep_real_codes() {
+        use erpx_platform_shared_server::public::RecordId;
+        let now = TimestampMillis::new(1_800_000_000_000);
+        let denied = test_actor(&[]).require_read(now).unwrap_err();
+        assert_eq!(denied.code, "PERMISSION_REQUIRED");
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        let mut expired = test_actor(&["finance.read"]);
+        expired.expires_at = now.get();
+        let changed = expired.require_read(now).unwrap_err();
+        assert_eq!(changed.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(changed.kind, FailureKind::Conflict);
+        let mut scoped = test_actor(&["finance.read"]);
+        scoped.branch_id = RecordId::new("branch").ok();
+        let treasury = scoped.require_company_treasury().unwrap_err();
+        assert_eq!(treasury.code, "COMPANY_TREASURY_REQUIRED");
+        assert_eq!(treasury.kind, FailureKind::Forbidden);
+    }
+
+    #[test]
+    fn denied_and_missing_codes_pass_through_business_mapping() {
+        for (kind, code) in [
+            (FailureKind::Forbidden, "PERMISSION_REQUIRED"),
+            (FailureKind::Forbidden, "COMPANY_TREASURY_REQUIRED"),
+            (FailureKind::Conflict, "WORK_CONTEXT_CHANGED"),
+            (FailureKind::NotFound, "BATCH_NOT_FOUND"),
+        ] {
+            let mapped = business(PgTransactionError::Business(BusinessError::new(
+                kind, code, "denied",
+            )));
+            assert_eq!(mapped.kind, kind);
+            assert_eq!(mapped.code, code);
+        }
+    }
+
+    struct ListBackend;
+
+    impl SupplierPaymentHttpBackend for ListBackend {
+        fn read<'a>(
+            &'a self,
+            _: SupplierPaymentHttpRequest<'a>,
+        ) -> SupplierPaymentHttpFuture<'a, SupplierPaymentHttpResponse> {
+            Box::pin(async {
+                let actor = test_actor(&["finance.read"]);
+                list_response(&[counted_batch()], &actor)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn serve_accepts_list_array_and_rejects_bad_origin() {
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            ("acme.jesadakorn.com".to_owned(), "acme".to_owned()),
+            SupplierPaymentHttpTarget {
+                host: "acme.jesadakorn.com".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.jesadakorn.com".into(),
+                backend: Arc::new(ListBackend),
+            },
+        );
+        let state = SupplierPaymentHttpState { targets };
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("acme.jesadakorn.com"));
+        headers.insert(
+            "origin",
+            HeaderValue::from_static("https://acme.jesadakorn.com"),
+        );
+        let value = serve(&state, "acme", None, &headers, false).await.unwrap();
+        assert!(value["data"].is_array());
+        assert_eq!(value["data"][0]["pending_count"], json!(2));
+        let mut bad = HeaderMap::new();
+        bad.insert("host", HeaderValue::from_static("acme.jesadakorn.com"));
+        bad.insert(
+            "origin",
+            HeaderValue::from_static("https://evil.example.test"),
+        );
+        let error = serve(&state, "acme", None, &bad, false).await.unwrap_err();
+        assert_eq!(error.code, "ORIGIN_FORBIDDEN");
+        let missing = serve(&state, "other", None, &headers, false)
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "NOT_FOUND");
+        let queried = serve(&state, "acme", None, &headers, true)
+            .await
+            .unwrap_err();
+        assert_eq!(queried.code, "PROCUREMENT_REQUEST_INVALID");
     }
 }
