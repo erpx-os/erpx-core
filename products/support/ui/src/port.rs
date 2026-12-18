@@ -1522,6 +1522,9 @@ pub trait SupportPort: Send + Sync {
     fn evidence_upload_available(&self) -> bool {
         false
     }
+    fn evidence_download_url(&self, _item: &EvidenceItem) -> Option<String> {
+        None
+    }
     fn service_team_options<'a>(&'a self) -> Fut<'a, ServiceTeamOptions> {
         Box::pin(async move {
             Err(SupportError::Unavailable(
@@ -4755,6 +4758,18 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
     fn evidence_upload_available(&self) -> bool {
         self.upload_transport.is_some()
     }
+
+    fn evidence_download_url(&self, item: &EvidenceItem) -> Option<String> {
+        if item.revoked_at.is_some() || self.slug.trim().is_empty() || !stage_id_ok(&item.id) {
+            return None;
+        }
+        Some(format!(
+            "{}/api/v1/holdings/{}/attachments/{}/content",
+            self.base,
+            escape(&self.slug),
+            escape(item.id.trim())
+        ))
+    }
     fn service_team_options<'a>(&'a self) -> Fut<'a, ServiceTeamOptions> {
         Box::pin(async move {
             let reply = self.get_at(&self.teams_url(""))?;
@@ -5328,6 +5343,79 @@ mod tests {
         fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
             Box::pin(async move { Err(SupportError::Unavailable("incident".into())) })
         }
+    }
+
+    fn evidence_item(id: &str, revoked_at: Option<i64>, legal_hold: bool) -> EvidenceItem {
+        EvidenceItem {
+            id: id.to_owned(),
+            original_name: "photo.jpg".to_owned(),
+            media_type: "image/jpeg".to_owned(),
+            bytes: 42,
+            checksum_sha256: "abc".to_owned(),
+            created_at: 1,
+            created_by: "user-1".to_owned(),
+            revoked_at,
+            legal_hold,
+        }
+    }
+
+    #[test]
+    fn http_evidence_download_url_builds_content_path() {
+        let port = http(Rec::new(200, "{}"));
+        let item = evidence_item("attachment-1", None, false);
+        assert_eq!(
+            port.evidence_download_url(&item),
+            Some(
+                "http://127.0.0.1:4100/api/v1/holdings/acme/attachments/attachment-1/content"
+                    .to_owned()
+            )
+        );
+        let held = evidence_item("attachment-2", None, true);
+        assert_eq!(
+            port.evidence_download_url(&held),
+            Some(
+                "http://127.0.0.1:4100/api/v1/holdings/acme/attachments/attachment-2/content"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn http_evidence_download_url_rejects_withdrawn_and_bad_ids() {
+        let port = http(Rec::new(200, "{}"));
+        assert_eq!(
+            port.evidence_download_url(&evidence_item("attachment-1", Some(9), false)),
+            None
+        );
+        assert_eq!(
+            port.evidence_download_url(&evidence_item("bad/id", None, false)),
+            None
+        );
+        assert_eq!(port.evidence_download_url(&evidence_item("", None, false)), None);
+        let long = "a".repeat(181);
+        assert_eq!(
+            port.evidence_download_url(&evidence_item(&long, None, false)),
+            None
+        );
+        let blank_slug = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "  ",
+            Vec::new(),
+            Rec::new(200, "{}"),
+        );
+        assert_eq!(
+            blank_slug.evidence_download_url(&evidence_item("attachment-1", None, false)),
+            None
+        );
+    }
+
+    #[test]
+    fn evidence_download_url_fails_closed_without_http_port() {
+        let bare = Bare;
+        assert_eq!(
+            bare.evidence_download_url(&evidence_item("attachment-1", None, false)),
+            None
+        );
     }
 
     #[test]

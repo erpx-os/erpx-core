@@ -5063,6 +5063,14 @@ fn evidence_panel(
                                 span { class: "sup-row-sub", "{evidence_item_sub(&item)}" }
                             }
                             span { class: "sup-row-tag", "{evidence_item_tag(&item)}" }
+                            if let Some(url) = evidence_download(&item, port.evidence_download_url(&item)) {
+                                a {
+                                    class: "sup-btn sup-btn-ghost",
+                                    href: "{url}",
+                                    download: "{item.original_name}",
+                                    "Download file"
+                                }
+                            }
                         }
                     }
                 }
@@ -5460,6 +5468,13 @@ fn evidence_item_tag(item: &EvidenceItem) -> &'static str {
     } else {
         "Bound"
     }
+}
+
+pub fn evidence_download(item: &EvidenceItem, url: Option<String>) -> Option<String> {
+    if item.revoked_at.is_some() {
+        return None;
+    }
+    url.filter(|value| !value.trim().is_empty())
 }
 
 fn found_name(workspace: &Option<EvidenceWorkspace>, item_id: &str) -> String {
@@ -11018,5 +11033,43 @@ mod tests {
         assert_eq!(service_team_member_name(&options, "u9"), "u9");
         assert_eq!(service_team_node_name(&options, "br-1"), "Central branch");
         assert_eq!(service_team_node_name(&options, "br-9"), "br-9");
+    }
+
+    #[test]
+    fn evidence_download_hides_withdrawn_and_missing_urls() {
+        let bound_item = EvidenceItem {
+            id: "attachment-1".to_owned(),
+            original_name: "photo.jpg".to_owned(),
+            media_type: "image/jpeg".to_owned(),
+            bytes: 42,
+            checksum_sha256: "abc".to_owned(),
+            created_at: 1,
+            created_by: "user-1".to_owned(),
+            revoked_at: None,
+            legal_hold: false,
+        };
+        let bound = &bound_item;
+        assert_eq!(
+            evidence_download(bound, Some("http://x/attachment-1/content".to_owned())),
+            Some("http://x/attachment-1/content".to_owned())
+        );
+        assert_eq!(evidence_download(bound, None), None);
+        assert_eq!(evidence_download(bound, Some("  ".to_owned())), None);
+        let withdrawn = EvidenceItem {
+            revoked_at: Some(7),
+            ..bound.clone()
+        };
+        assert_eq!(
+            evidence_download(&withdrawn, Some("http://x/attachment-1/content".to_owned())),
+            None
+        );
+        let held = EvidenceItem {
+            legal_hold: true,
+            ..bound.clone()
+        };
+        assert_eq!(
+            evidence_download(&held, Some("http://x/attachment-1/content".to_owned())),
+            Some("http://x/attachment-1/content".to_owned())
+        );
     }
 }
