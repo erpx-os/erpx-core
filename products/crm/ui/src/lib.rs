@@ -12,6 +12,7 @@ pub use port::{
     LeadReassignReceipt, LeadStateChange, LeadStateReceipt, LinkedSales, Opportunity,
     OpportunityChange, OpportunityReceipt,
     QualifyCustomer, ReportAccess, ReportBreak, ReportDefinition, ReportFilters, ReportMetric,
+    WorkEntry,
     ReportOption, ReportOutcome, ReportValue, ReportView, guest_sharing_key, identity_account_key,
     identity_contact_key,
     identity_link_finance_key, identity_link_guest_key, lead_create_key, reassign_key,
@@ -21,7 +22,7 @@ pub use port::{
 };
 pub use screens::{
     ACTIVITY_TYPES, ActivityChangePanel, ActivityList, ActivityRecord, CaseHistoryPanel, CrmHome,
-    IdentitiesPanel, LeadCapture, LeadList, LeadRecord, OpportunityPanel, ReportsPanel,
+    IdentitiesPanel, LeadCapture, LeadList, LeadRecord, OpportunityPanel, ReportsPanel, WorkPanel,
     StageAction, account_row, activity_change_actions, activity_type_label, append_leads,
     build_activity_change, case_event_date, case_event_label, case_event_row, case_event_rows,
     build_activity_create, build_close_change, build_identity_account, build_identity_contact,
@@ -32,6 +33,7 @@ pub use screens::{
     report_row, report_rows, report_value_text, reopen_block, stage_filter_label, capture_block,
     contact_row, guest_link_label, identity_account_name, identity_create_block,
     identity_guest_block, identity_review_block, qualify_block, reassign_block,
-    reviewed_customers, sale_label, unlinked_accounts, valid_close_reference,
+    reviewed_customers, sale_label, unlinked_accounts, valid_close_reference, work_kind_label,
+    work_queue_label, work_row, work_rows,
     guest_history_block, guest_stay_rows, stay_row,
 };

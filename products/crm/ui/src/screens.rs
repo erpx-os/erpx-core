@@ -12,7 +12,8 @@ use crate::port::{
     IdentityLinkGuest, Lead, LeadCreate, LeadPage, LeadQualify, LeadReassign, LeadStateChange,
     LinkedSales,
     Opportunity, OpportunityChange, QualifyCustomer, ReportAccess, ReportBreak, ReportFilters,
-    ReportMetric, ReportOutcome, ReportValue, ReportView, activity_change_receipt_matches,
+    ReportMetric, ReportOutcome, ReportValue, ReportView, WorkEntry,
+    activity_change_receipt_matches,
     activity_create_receipt_matches, command_key, identity_account_key, identity_contact_key,
     lead_create_key, lead_create_receipt_matches, lead_state_key, qualify_key, reassign_key,
     valid_activity_date, valid_expected_value, valid_guest_contact_id, valid_lead_stage_filter,
@@ -234,6 +235,46 @@ pub fn case_event_row(event: &CaseEvent) -> Row {
 
 pub fn case_event_rows(events: &[CaseEvent]) -> Vec<Row> {
     events.iter().map(case_event_row).collect()
+}
+
+pub fn work_queue_label(queue: &str) -> String {
+    match queue {
+        "todo" => "To do".to_owned(),
+        "waiting" => "Waiting".to_owned(),
+        "completed" => "Completed".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn work_kind_label(kind: &str) -> String {
+    match kind {
+        "crm_lead" => "Lead".to_owned(),
+        "crm_activity" => "Activity".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn work_row(entry: &WorkEntry) -> Row {
+    let kind = work_kind_label(&entry.kind);
+    let queue = work_queue_label(&entry.queue);
+    Row {
+        id: entry.id.clone(),
+        title: entry.title.clone(),
+        sub: join_bits(&[
+            entry.detail.as_str(),
+            kind.as_str(),
+            entry.status.as_str(),
+            queue.as_str(),
+            entry.responsible_queue.as_str(),
+            entry.next_action.as_str(),
+            entry.blocker.as_deref().unwrap_or(""),
+        ]),
+        amount: case_event_date(entry.due_at),
+    }
+}
+
+pub fn work_rows(entries: &[WorkEntry]) -> Vec<Row> {
+    entries.iter().map(work_row).collect()
 }
 
 pub fn qualified_count(page: &LeadPage) -> usize {
@@ -5482,6 +5523,80 @@ pub fn CaseHistoryPanel(
 }
 
 #[allow(non_snake_case)]
+pub fn WorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let work = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_work().await }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = work;
+        r.restart();
+    });
+    let got = work.read();
+    let (entries, error) = match view((*got).as_ref()) {
+        View::Ready(found) => (found.clone(), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let todo = entries.iter().filter(|entry| entry.queue == "todo").count();
+    let waiting_count = entries
+        .iter()
+        .filter(|entry| entry.queue == "waiting")
+        .count();
+    let completed = entries
+        .iter()
+        .filter(|entry| entry.queue == "completed")
+        .count();
+    let rows: Vec<(WorkEntry, Row)> = entries
+        .iter()
+        .map(|entry| (entry.clone(), work_row(entry)))
+        .collect();
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("CRM work", &holding_slug)}
+            section { class: "crm-card", aria_label: "CRM work queue",
+                h2 { class: "crm-h2", "CRM work" }
+                p { class: "crm-muted", "Leads and activities needing attention, in server order." }
+                if waiting {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                if let Some(error) = &error {
+                    {fail_block(error, retry)}
+                }
+                if !waiting && error.is_none() && entries.is_empty() {
+                    div { class: "crm-empty",
+                        p { class: "crm-empty-title", "No CRM work" }
+                        p { class: "crm-muted", "Leads and activities needing attention will appear here." }
+                    }
+                }
+                if !entries.is_empty() {
+                    p { class: "crm-muted", "{todo} to do · {waiting_count} waiting · {completed} completed" }
+                }
+                div { class: "crm-rows",
+                    for (entry, row) in rows.clone() {
+                        div {
+                            key: "work-{entry.kind}-{entry.id}",
+                            class: "crm-row",
+                            span {
+                                a {
+                                    href: "{entry.href}",
+                                    span { class: "crm-row-title", "{row.title}" }
+                                }
+                                span { class: "crm-row-sub", "{row.sub}" }
+                            }
+                            span { class: "crm-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn LeadRecord(
     port: Arc<dyn CrmPort>,
     holding_slug: String,
@@ -5944,6 +6059,7 @@ mod tests {
         qualify_block, reassign_block, reopen_block, report_access_text, report_block,
         report_break_row, report_count_text,
         case_event_date, case_event_label, case_event_row, case_event_rows, report_outcome_row,
+        work_kind_label, work_queue_label, work_row, work_rows,
         report_rows, reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
         definitive_error, forget_intent, held_locked, intent_bound, opp_matches_held,
         remember_intent, restore_intent, stored_intent,
@@ -5955,7 +6071,7 @@ mod tests {
         IdentityContact, IdentityGuestLink, Lead, LeadPage, Opportunity, OpportunityChange,
         QualifyCustomer,
         ReportAccess, ReportBreak, ReportDefinition, ReportMetric, ReportOption, ReportOutcome,
-        ReportValue, ReportView, LEAD_SEARCH_LIMIT, valid_lead_stage_filter,
+        ReportValue, ReportView, WorkEntry, LEAD_SEARCH_LIMIT, valid_lead_stage_filter,
     };
 
     fn ctx(
@@ -6989,5 +7105,64 @@ mod tests {
         let (history, error) = guest_history_state(None, "contact-1");
         assert_eq!(history, None);
         assert_eq!(error, None);
+    }
+
+    fn work_entry() -> WorkEntry {
+        WorkEntry {
+            id: "lead-1".to_owned(),
+            kind: "crm_lead".to_owned(),
+            title: "Lead · Deal".to_owned(),
+            detail: "Brief".to_owned(),
+            href: "/crm/lead-1".to_owned(),
+            status: "open".to_owned(),
+            updated_at: 100,
+            queue: "todo".to_owned(),
+            can_act: Some(true),
+            action_kind: None,
+            responsible_queue: "Owner Name".to_owned(),
+            next_action: "Qualify customer needs or record disqualification".to_owned(),
+            due_at: 1_700_000_000_000,
+            blocker: None,
+            relationships: vec!["assigned".to_owned()],
+        }
+    }
+
+    #[test]
+    fn work_labels_cover_queues_kinds_and_unknowns() {
+        assert_eq!(work_queue_label("todo"), "To do");
+        assert_eq!(work_queue_label("waiting"), "Waiting");
+        assert_eq!(work_queue_label("completed"), "Completed");
+        assert_eq!(work_queue_label("other"), "other");
+        assert_eq!(work_kind_label("crm_lead"), "Lead");
+        assert_eq!(work_kind_label("crm_activity"), "Activity");
+        assert_eq!(work_kind_label("other"), "other");
+    }
+
+    #[test]
+    fn work_rows_show_kind_status_queue_owner_next_blocker_and_due() {
+        let mut blocked = work_entry();
+        blocked.queue = "waiting".to_owned();
+        blocked.blocker = Some("Assigned owner is no longer eligible".to_owned());
+        let mut activity = work_entry();
+        activity.id = "act-1".to_owned();
+        activity.kind = "crm_activity".to_owned();
+        activity.href = "/crm/lead-1#crm-activities".to_owned();
+        activity.title = "CRM activity · Call".to_owned();
+        activity.can_act = None;
+        let rows = work_rows(&[work_entry(), blocked, activity]);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, "lead-1");
+        assert_eq!(rows[0].title, "Lead · Deal");
+        assert_eq!(
+            rows[0].sub,
+            "Brief · Lead · open · To do · Owner Name · Qualify customer needs or record disqualification"
+        );
+        assert_eq!(rows[0].amount, "2023-11-14");
+        assert!(rows[1].sub.contains("Waiting"));
+        assert!(rows[1].sub.ends_with("Assigned owner is no longer eligible"));
+        assert_eq!(rows[2].title, "CRM activity · Call");
+        assert!(rows[2].sub.contains("Activity"));
+        let single = work_row(&work_entry());
+        assert_eq!(single.amount, case_event_date(1_700_000_000_000));
     }
 }
