@@ -10494,6 +10494,23 @@ enum SupplyScreen {
     TransitLoss,
     Quality,
     Lot,
+    LandedCosts,
+    Products,
+    PurchaseOrders,
+    ReorderPolicies,
+    StockRegister,
+    Suppliers,
+    Warehouses,
+    PostingSetup,
+    LandedCost,
+    InventoryMovement,
+    Product,
+    PurchaseOrder,
+    QualityHold,
+    ReorderPolicy,
+    Supplier,
+    Warehouse,
+    StockPosition,
 }
 
 fn supply_id(text: &str) -> Option<String> {
@@ -10780,6 +10797,26 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let mut rfq_id = use_signal(|| None::<String>);
     let mut lot_text = use_signal(String::new);
     let mut lot_id = use_signal(|| None::<String>);
+    let mut landed_cost_text = use_signal(String::new);
+    let mut landed_cost_id = use_signal(|| None::<String>);
+    let mut movement_text = use_signal(String::new);
+    let mut movement_id = use_signal(|| None::<String>);
+    let mut product_text = use_signal(String::new);
+    let mut product_id = use_signal(|| None::<String>);
+    let mut purchase_order_text = use_signal(String::new);
+    let mut purchase_order_id = use_signal(|| None::<String>);
+    let mut quality_hold_text = use_signal(String::new);
+    let mut quality_hold_id = use_signal(|| None::<String>);
+    let mut reorder_policy_text = use_signal(String::new);
+    let mut reorder_policy_id = use_signal(|| None::<String>);
+    let mut supplier_text = use_signal(String::new);
+    let mut supplier_id = use_signal(|| None::<String>);
+    let mut warehouse_text = use_signal(String::new);
+    let mut warehouse_id = use_signal(|| None::<String>);
+    let mut stock_position_warehouse_text = use_signal(String::new);
+    let mut stock_position_warehouse_id = use_signal(|| None::<String>);
+    let mut stock_position_product_text = use_signal(String::new);
+    let mut stock_position_product_id = use_signal(|| None::<String>);
     let mut rfq_act_text = use_signal(String::new);
     let mut rfq_act_id = use_signal(|| None::<String>);
     let mut bill_text = use_signal(String::new);
@@ -10809,6 +10846,16 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let now = *screen.read();
     let rfq_value = rfq_text.read().clone();
     let lot_value = lot_text.read().clone();
+    let landed_cost_value = landed_cost_text.read().clone();
+    let movement_value = movement_text.read().clone();
+    let product_value = product_text.read().clone();
+    let purchase_order_value = purchase_order_text.read().clone();
+    let quality_hold_value = quality_hold_text.read().clone();
+    let reorder_policy_value = reorder_policy_text.read().clone();
+    let supplier_value = supplier_text.read().clone();
+    let warehouse_value = warehouse_text.read().clone();
+    let stock_position_warehouse_value = stock_position_warehouse_text.read().clone();
+    let stock_position_product_value = stock_position_product_text.read().clone();
     let rfq_act_value = rfq_act_text.read().clone();
     let bill_value = bill_text.read().clone();
     let bill_decision_value = bill_decision_text.read().clone();
@@ -10824,6 +10871,16 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let transit_loss_value = transit_loss_text.read().clone();
     let rfq = rfq_id.read().clone();
     let lot = lot_id.read().clone();
+    let landed_cost = landed_cost_id.read().clone();
+    let movement = movement_id.read().clone();
+    let product = product_id.read().clone();
+    let purchase_order = purchase_order_id.read().clone();
+    let quality_hold = quality_hold_id.read().clone();
+    let reorder_policy = reorder_policy_id.read().clone();
+    let supplier = supplier_id.read().clone();
+    let warehouse = warehouse_id.read().clone();
+    let stock_position_warehouse = stock_position_warehouse_id.read().clone();
+    let stock_position_product = stock_position_product_id.read().clone();
     let rfq_act = rfq_act_id.read().clone();
     let bill = bill_id.read().clone();
     let bill_decision = bill_decision_id.read().clone();
@@ -11136,6 +11193,142 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open inventory lot",
                     onclick: move |_| screen.set(SupplyScreen::Lot),
                     span { class: "fx-tile-label", "Inventory lot" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::LandedCosts { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::LandedCosts { "true" } else { "false" },
+                    aria_label: "Open landed costs",
+                    onclick: move |_| screen.set(SupplyScreen::LandedCosts),
+                    span { class: "fx-tile-label", "Landed costs" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Products { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Products { "true" } else { "false" },
+                    aria_label: "Open products",
+                    onclick: move |_| screen.set(SupplyScreen::Products),
+                    span { class: "fx-tile-label", "Products" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::PurchaseOrders { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::PurchaseOrders { "true" } else { "false" },
+                    aria_label: "Open purchase orders",
+                    onclick: move |_| screen.set(SupplyScreen::PurchaseOrders),
+                    span { class: "fx-tile-label", "Purchase orders" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::ReorderPolicies { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::ReorderPolicies { "true" } else { "false" },
+                    aria_label: "Open reorder policies",
+                    onclick: move |_| screen.set(SupplyScreen::ReorderPolicies),
+                    span { class: "fx-tile-label", "Reorder policies" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::StockRegister { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::StockRegister { "true" } else { "false" },
+                    aria_label: "Open stock register",
+                    onclick: move |_| screen.set(SupplyScreen::StockRegister),
+                    span { class: "fx-tile-label", "Stock register" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Suppliers { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Suppliers { "true" } else { "false" },
+                    aria_label: "Open suppliers",
+                    onclick: move |_| screen.set(SupplyScreen::Suppliers),
+                    span { class: "fx-tile-label", "Suppliers" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Warehouses { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Warehouses { "true" } else { "false" },
+                    aria_label: "Open warehouses",
+                    onclick: move |_| screen.set(SupplyScreen::Warehouses),
+                    span { class: "fx-tile-label", "Warehouses" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::PostingSetup { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::PostingSetup { "true" } else { "false" },
+                    aria_label: "Open posting setup",
+                    onclick: move |_| screen.set(SupplyScreen::PostingSetup),
+                    span { class: "fx-tile-label", "Posting setup" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::LandedCost { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::LandedCost { "true" } else { "false" },
+                    aria_label: "Open landed cost",
+                    onclick: move |_| screen.set(SupplyScreen::LandedCost),
+                    span { class: "fx-tile-label", "Landed cost" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::InventoryMovement { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::InventoryMovement { "true" } else { "false" },
+                    aria_label: "Open inventory movement",
+                    onclick: move |_| screen.set(SupplyScreen::InventoryMovement),
+                    span { class: "fx-tile-label", "Inventory movement" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Product { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Product { "true" } else { "false" },
+                    aria_label: "Open product",
+                    onclick: move |_| screen.set(SupplyScreen::Product),
+                    span { class: "fx-tile-label", "Product" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::PurchaseOrder { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::PurchaseOrder { "true" } else { "false" },
+                    aria_label: "Open purchase order",
+                    onclick: move |_| screen.set(SupplyScreen::PurchaseOrder),
+                    span { class: "fx-tile-label", "Purchase order" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::QualityHold { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::QualityHold { "true" } else { "false" },
+                    aria_label: "Open quality hold",
+                    onclick: move |_| screen.set(SupplyScreen::QualityHold),
+                    span { class: "fx-tile-label", "Quality hold" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::ReorderPolicy { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::ReorderPolicy { "true" } else { "false" },
+                    aria_label: "Open reorder policy",
+                    onclick: move |_| screen.set(SupplyScreen::ReorderPolicy),
+                    span { class: "fx-tile-label", "Reorder policy" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Supplier { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Supplier { "true" } else { "false" },
+                    aria_label: "Open supplier",
+                    onclick: move |_| screen.set(SupplyScreen::Supplier),
+                    span { class: "fx-tile-label", "Supplier" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Warehouse { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Warehouse { "true" } else { "false" },
+                    aria_label: "Open warehouse",
+                    onclick: move |_| screen.set(SupplyScreen::Warehouse),
+                    span { class: "fx-tile-label", "Warehouse" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::StockPosition { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::StockPosition { "true" } else { "false" },
+                    aria_label: "Open stock position",
+                    onclick: move |_| screen.set(SupplyScreen::StockPosition),
+                    span { class: "fx-tile-label", "Stock position" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
             }
@@ -11576,6 +11769,281 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                         }
                     } else {
                         p { class: "fx-muted", "Enter an inventory lot number or ID to open the inventory lot record." }
+                    }
+                },
+                SupplyScreen::LandedCosts => rsx! {
+                    { erpx_supply_product_ui::LandedCostList(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::Products => rsx! {
+                    { erpx_supply_product_ui::ProductList(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::PurchaseOrders => rsx! {
+                    { erpx_supply_product_ui::PurchaseOrderList(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::ReorderPolicies => rsx! {
+                    { erpx_supply_product_ui::ReorderPolicyList(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::StockRegister => rsx! {
+                    { erpx_supply_product_ui::StockRegisterList(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::Suppliers => rsx! {
+                    { erpx_supply_product_ui::SupplierList(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::Warehouses => rsx! {
+                    { erpx_supply_product_ui::WarehouseList(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::PostingSetup => rsx! {
+                    { erpx_supply_product_ui::PostingSetupPage(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::LandedCost => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{landed_cost_value}",
+                            placeholder: "Landed cost number or ID",
+                            aria_label: "Landed cost number or ID",
+                            oninput: move |evt| landed_cost_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&landed_cost_value).is_none(),
+                            onclick: move |_| landed_cost_id.set(supply_id(&landed_cost_text.read())),
+                            "Open landed cost"
+                        }
+                    }
+                    if let Some(id) = &landed_cost {
+                        div { key: "sup-landed-cost-{id}",
+                            { erpx_supply_product_ui::LandedCostRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a landed cost number or ID to open the landed cost record." }
+                    }
+                },
+                SupplyScreen::InventoryMovement => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{movement_value}",
+                            placeholder: "Inventory movement number or ID",
+                            aria_label: "Inventory movement number or ID",
+                            oninput: move |evt| movement_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&movement_value).is_none(),
+                            onclick: move |_| movement_id.set(supply_id(&movement_text.read())),
+                            "Open movement"
+                        }
+                    }
+                    if let Some(id) = &movement {
+                        div { key: "sup-inventory-movement-{id}",
+                            { erpx_supply_product_ui::MovementRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an inventory movement number or ID to open the inventory movement record." }
+                    }
+                },
+                SupplyScreen::Product => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{product_value}",
+                            placeholder: "Product number or ID",
+                            aria_label: "Product number or ID",
+                            oninput: move |evt| product_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&product_value).is_none(),
+                            onclick: move |_| product_id.set(supply_id(&product_text.read())),
+                            "Open product"
+                        }
+                    }
+                    if let Some(id) = &product {
+                        div { key: "sup-product-{id}",
+                            { erpx_supply_product_ui::ProductRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a product number or ID to open the product record." }
+                    }
+                },
+                SupplyScreen::PurchaseOrder => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{purchase_order_value}",
+                            placeholder: "Purchase order number or ID",
+                            aria_label: "Purchase order number or ID",
+                            oninput: move |evt| purchase_order_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&purchase_order_value).is_none(),
+                            onclick: move |_| purchase_order_id.set(supply_id(&purchase_order_text.read())),
+                            "Open purchase order"
+                        }
+                    }
+                    if let Some(id) = &purchase_order {
+                        div { key: "sup-purchase-order-{id}",
+                            { erpx_supply_product_ui::PurchaseOrderRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a purchase order number or ID to open the purchase order record." }
+                    }
+                },
+                SupplyScreen::QualityHold => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{quality_hold_value}",
+                            placeholder: "Quality hold number or ID",
+                            aria_label: "Quality hold number or ID",
+                            oninput: move |evt| quality_hold_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&quality_hold_value).is_none(),
+                            onclick: move |_| quality_hold_id.set(supply_id(&quality_hold_text.read())),
+                            "Open quality hold"
+                        }
+                    }
+                    if let Some(id) = &quality_hold {
+                        div { key: "sup-quality-hold-{id}",
+                            { erpx_supply_product_ui::QualityHoldRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a quality hold number or ID to open the quality hold record." }
+                    }
+                },
+                SupplyScreen::ReorderPolicy => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{reorder_policy_value}",
+                            placeholder: "Reorder policy number or ID",
+                            aria_label: "Reorder policy number or ID",
+                            oninput: move |evt| reorder_policy_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&reorder_policy_value).is_none(),
+                            onclick: move |_| reorder_policy_id.set(supply_id(&reorder_policy_text.read())),
+                            "Open reorder policy"
+                        }
+                    }
+                    if let Some(id) = &reorder_policy {
+                        div { key: "sup-reorder-policy-{id}",
+                            { erpx_supply_product_ui::ReorderPolicyRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a reorder policy number or ID to open the reorder policy record." }
+                    }
+                },
+                SupplyScreen::Supplier => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{supplier_value}",
+                            placeholder: "Supplier number or ID",
+                            aria_label: "Supplier number or ID",
+                            oninput: move |evt| supplier_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&supplier_value).is_none(),
+                            onclick: move |_| supplier_id.set(supply_id(&supplier_text.read())),
+                            "Open supplier"
+                        }
+                    }
+                    if let Some(id) = &supplier {
+                        div { key: "sup-supplier-{id}",
+                            { erpx_supply_product_ui::SupplierRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a supplier number or ID to open the supplier record." }
+                    }
+                },
+                SupplyScreen::Warehouse => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{warehouse_value}",
+                            placeholder: "Warehouse number or ID",
+                            aria_label: "Warehouse number or ID",
+                            oninput: move |evt| warehouse_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&warehouse_value).is_none(),
+                            onclick: move |_| warehouse_id.set(supply_id(&warehouse_text.read())),
+                            "Open warehouse"
+                        }
+                    }
+                    if let Some(id) = &warehouse {
+                        div { key: "sup-warehouse-{id}",
+                            { erpx_supply_product_ui::WarehouseRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a warehouse number or ID to open the warehouse record." }
+                    }
+                },
+                SupplyScreen::StockPosition => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{stock_position_warehouse_value}",
+                            placeholder: "Warehouse number or ID",
+                            aria_label: "Warehouse number or ID",
+                            oninput: move |evt| stock_position_warehouse_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&stock_position_warehouse_value).is_none(),
+                            onclick: move |_| stock_position_warehouse_id.set(supply_id(&stock_position_warehouse_text.read())),
+                            "Open stock position"
+                        }
+                    }
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{stock_position_product_value}",
+                            placeholder: "Product number or ID",
+                            aria_label: "Product number or ID",
+                            oninput: move |evt| stock_position_product_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&stock_position_product_value).is_none(),
+                            onclick: move |_| stock_position_product_id.set(supply_id(&stock_position_product_text.read())),
+                            "Open stock position"
+                        }
+                    }
+                    if let (Some(warehouse_id), Some(product_id)) = (&stock_position_warehouse, &stock_position_product) {
+                        div { key: "sup-stock-position-{warehouse_id}-{product_id}",
+                            { erpx_supply_product_ui::StockPositionRecord(port.0.clone(), slug.clone(), warehouse_id.clone(), product_id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a warehouse number or ID and a product number or ID to open the stock position record." }
                     }
                 },
             }
