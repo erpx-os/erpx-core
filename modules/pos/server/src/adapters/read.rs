@@ -827,7 +827,7 @@ impl PgPosWorkspaceRead<'_> {
             source.available_tender_methods.push("edc".into());
         }
         if allow_provider {
-            let connection:Option<(String,bool,String,String)>=sqlx::query_as("SELECT c.account_id,c.livemode,c.native_profile_json,s.currency FROM pos_connections c JOIN pos_settings s ON s.company_id=c.company_id WHERE c.company_id=$1 AND c.state='ready' AND c.native_profile_json IS NOT NULL AND c.native_profile_verified_at IS NOT NULL")
+            let connection:Option<(Option<String>,bool,String,String)>=sqlx::query_as("SELECT c.account_id,c.livemode,c.native_profile_json,s.currency FROM pos_connections c JOIN pos_settings s ON s.company_id=c.company_id WHERE c.company_id=$1 AND c.state='ready' AND c.native_profile_json IS NOT NULL AND c.native_profile_verified_at IS NOT NULL")
                 .bind(company).fetch_optional(&mut *self.connection).await?;
             if let Some((account, live, bytes, company_currency)) = connection {
                 let profile: crate::domain::stripe::StripeAccountProfile =
@@ -843,13 +843,13 @@ impl PgPosWorkspaceRead<'_> {
                 // the verified profile supports for this currency; PromptPay
                 // additionally requires TH/THB/active capability (domain).
                 if !live
-                    && profile.account_id == account
+                    && account.as_deref() == Some(profile.account_id.as_str())
                     && profile.require_tender(currency, "stripe_card").is_ok()
                 {
                     source.available_tender_methods.push("stripe_card".into());
                 }
                 if !live
-                    && profile.account_id == account
+                    && account.as_deref() == Some(profile.account_id.as_str())
                     && profile.require_tender(currency, "stripe_promptpay").is_ok()
                 {
                     source.available_tender_methods.push("stripe_promptpay".into());

@@ -19,7 +19,7 @@ use crate::domain::fulfillment::{
 use crate::domain::order::{
     CommerceOrderActor, ConvertedReadback, OrderCommandReceipt, OrderKind, SalesOrderLineRow,
     SalesOrderRow, SaveOrderLinePlan, SaveOrderPlan, SaveOrderPriceItem, SaveOrderPriceList,
-    SaveOrderProduct, SaveOrderWarehouse, TransitionPlan,
+    SaveOrderProduct, SaveOrderWarehouse, TransitionPlan, source_invalid,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
@@ -382,9 +382,10 @@ impl CommerceOrderCommandRepository for PgCommerceOrders<'_> {
             .fetch_optional(&mut *self.connection)
             .await?;
             row.map(|row| {
+                let result_json: Option<String> = row.try_get("result_json")?;
                 Ok::<_, Error>(OrderCommandReceipt {
                     request_hash: row.try_get("request_hash")?,
-                    result_json: row.try_get("result_json")?,
+                    result_json: result_json.ok_or_else(source_invalid)?,
                     operation: row.try_get("operation")?,
                     actor_id: row.try_get("actor_id")?,
                     record_id: row.try_get("record_id")?,

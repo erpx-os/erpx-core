@@ -59,8 +59,8 @@ type OrderRow = (
     String,
     String,
     i64,
-    String,
-    String,
+    Option<String>,
+    Option<String>,
     Option<String>,
     String,
     String,
@@ -146,9 +146,10 @@ impl CommerceReceiptRepository for PgCommerceReceipt {
             .fetch_optional(&mut *c)
             .await?;
             row.map(|row| {
+                let result_json: Option<String> = row.try_get("result_json")?;
                 Ok::<_, Error>(OrderCommandReceipt {
                     request_hash: row.try_get("request_hash")?,
-                    result_json: row.try_get("result_json")?,
+                    result_json: result_json.ok_or_else(source_invalid)?,
                     operation: row.try_get("operation")?,
                     actor_id: row.try_get("actor_id")?,
                     record_id: row.try_get("record_id")?,
@@ -209,6 +210,8 @@ impl CommerceReceiptRepository for PgCommerceReceipt {
             else {
                 return Ok(None);
             };
+            let warehouse_id = warehouse_id.ok_or_else(source_invalid)?;
+            let branch_id = branch_id.ok_or_else(source_invalid)?;
             let base_currency: Option<String> = sqlx::query_scalar(BASE_CURRENCY)
                 .bind(actor.company_id.as_str())
                 .fetch_optional(&mut *c)
