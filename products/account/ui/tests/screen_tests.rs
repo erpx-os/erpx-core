@@ -657,7 +657,11 @@ fn screen_helpers_map_security_families_and_errors() {
 #[test]
 fn accept_posts_exact_route_body_and_headers() {
     let rec = Rec::new(200, r#"{"data":{"activated":true}}"#);
-    let got = run(port(rec.clone()).accept_invitation("tok&en", "correct horse battery"));
+    let got = run(port(rec.clone()).accept_invitation(
+        "tok&en",
+        "correct horse battery",
+        "erpx-v1-0123456789abcdef0123456789abcdef",
+    ));
     assert_eq!(got, Ok(()));
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
@@ -687,7 +691,11 @@ fn accept_preserves_denied_conflict_and_malformed() {
         r#"{"error":{"code":"INVITATION_REQUIRED","message":"Use a current approved invitation."}}"#,
     );
     assert_eq!(
-        run(port(denied).accept_invitation("tok", "password123456")),
+        run(port(denied).accept_invitation(
+            "tok",
+            "password123456",
+            "erpx-v1-0123456789abcdef0123456789abcdef"
+        )),
         Err(AccountError::Unauthorized)
     );
     let conflict = Rec::new(
@@ -695,7 +703,11 @@ fn accept_preserves_denied_conflict_and_malformed() {
         r#"{"error":{"code":"INVITATION_USED","message":"This invitation was already used."}}"#,
     );
     assert_eq!(
-        run(port(conflict).accept_invitation("tok", "password123456")),
+        run(port(conflict).accept_invitation(
+            "tok",
+            "password123456",
+            "erpx-v1-0123456789abcdef0123456789abcdef"
+        )),
         Err(AccountError::Conflict(
             "This invitation was already used.".to_owned()
         ))
@@ -707,13 +719,21 @@ fn accept_preserves_denied_conflict_and_malformed() {
     ] {
         let rec = Rec::new(200, body);
         assert!(matches!(
-            run(port(rec).accept_invitation("tok", "password123456")),
+            run(port(rec).accept_invitation(
+                "tok",
+                "password123456",
+                "erpx-v1-0123456789abcdef0123456789abcdef"
+            )),
             Err(AccountError::Unavailable(_))
         ));
     }
     let down = Rec::down("connection refused");
     assert_eq!(
-        run(port(down).accept_invitation("tok", "password123456")),
+        run(port(down).accept_invitation(
+            "tok",
+            "password123456",
+            "erpx-v1-0123456789abcdef0123456789abcdef"
+        )),
         Err(AccountError::Unavailable("connection refused".to_owned()))
     );
 }
@@ -723,7 +743,11 @@ fn accept_rejects_unusable_passwords_without_a_transport_call() {
     let long = "p".repeat(129);
     for password in ["", long.as_str()] {
         let rec = Rec::new(200, r#"{"data":{"activated":true}}"#);
-        let got = run(port(rec.clone()).accept_invitation("tok", password));
+        let got = run(port(rec.clone()).accept_invitation(
+            "tok",
+            password,
+            "erpx-v1-0123456789abcdef0123456789abcdef",
+        ));
         assert!(
             matches!(got, Err(AccountError::Invalid(_))),
             "{password:?}: {got:?}"
@@ -732,7 +756,11 @@ fn accept_rejects_unusable_passwords_without_a_transport_call() {
     }
     let rec = Rec::new(200, r#"{"data":{"activated":true}}"#);
     assert!(matches!(
-        run(port(rec.clone()).accept_invitation("", "password123456")),
+        run(port(rec.clone()).accept_invitation(
+            "",
+            "password123456",
+            "erpx-v1-0123456789abcdef0123456789abcdef"
+        )),
         Err(AccountError::Invalid(_))
     ));
     assert_eq!(rec.calls().len(), 0);
@@ -1531,6 +1559,7 @@ fn profile_save() -> ProfileSave {
         language: "th".to_owned(),
         appearance: "dark".to_owned(),
         expected_version: 0,
+        key: "erpx-v1-0123456789abcdef0123456789abcdef".to_owned(),
     }
 }
 

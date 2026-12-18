@@ -518,7 +518,12 @@ impl AccountPort for Fake {
         self.ready(self.invitation.clone())
     }
 
-    fn accept_invitation<'a>(&'a self, _token: &'a str, _password: &'a str) -> Fut<'a, ()> {
+    fn accept_invitation<'a>(
+        &'a self,
+        _token: &'a str,
+        _password: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, ()> {
         self.ready(())
     }
 

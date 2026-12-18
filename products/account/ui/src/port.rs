@@ -23,6 +23,7 @@ pub struct ProfileSave {
     pub language: String,
     pub appearance: String,
     pub expected_version: i64,
+    pub key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -351,6 +352,61 @@ pub struct SessionReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub user_id: String,
+    pub name: String,
+    pub email: String,
+    pub email_verified: bool,
+    pub image: Option<String>,
+    pub session_id: String,
+    pub expires_at: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordResetRequest {
+    pub email: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordResetInput {
+    pub token: String,
+    pub new_password: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerificationRequestInput {
+    pub email: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinInput {
+    pub holding: String,
+    pub token: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignUpInput {
+    pub name: String,
+    pub email: String,
+    pub password: String,
+    pub invitation_token: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordChangeInput {
+    pub current_password: String,
+    pub new_password: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountError {
     Unauthorized,
     NotFound,
@@ -384,7 +440,12 @@ pub trait AccountPort: Send + Sync {
 
     fn inspect_invitation<'a>(&'a self, token: &'a str) -> Fut<'a, Invitation>;
 
-    fn accept_invitation<'a>(&'a self, _token: &'a str, _password: &'a str) -> Fut<'a, ()> {
+    fn accept_invitation<'a>(
+        &'a self,
+        _token: &'a str,
+        _password: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, ()> {
         Box::pin(async move {
             Err(AccountError::Unavailable(
                 "Account invitation activation is unavailable in this port.".to_owned(),
@@ -495,6 +556,78 @@ pub trait AccountPort: Send + Sync {
         Box::pin(async move {
             Err(AccountError::Unavailable(
                 "Account sign-in revocation is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account current sign-in read is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn sign_out<'a>(&'a self, _input: &'a SessionRevoke) -> Fut<'a, SessionReceipt> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account sign-out is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn request_password_reset<'a>(&'a self, _input: &'a PasswordResetRequest) -> Fut<'a, ()> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account password reset request is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn reset_password<'a>(&'a self, _input: &'a PasswordResetInput) -> Fut<'a, ()> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account password reset is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn request_verification<'a>(&'a self, _input: &'a VerificationRequestInput) -> Fut<'a, ()> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account verification email request is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn join_company<'a>(&'a self, _input: &'a JoinInput) -> Fut<'a, ()> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account company join is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn sign_up<'a>(&'a self, _input: &'a SignUpInput) -> Fut<'a, ()> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account sign-up is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn change_password<'a>(&'a self, _input: &'a PasswordChangeInput) -> Fut<'a, ()> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account password change is unavailable in this port.".to_owned(),
             ))
         })
     }
@@ -705,9 +838,15 @@ impl<T: Transport> HttpAccountPort<T> {
         .into_error())
     }
 
-    fn patch(&self, suffix: &str, body: &str) -> Result<TransportResponse, AccountError> {
+    fn patch(
+        &self,
+        suffix: &str,
+        extra: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, AccountError> {
         let mut headers = self.send_headers();
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.extend(extra.iter().cloned());
         let reply = self
             .transport
             .patch(&self.url(suffix), &headers, body)
@@ -742,7 +881,11 @@ impl<T: Transport> HttpAccountPort<T> {
             "appearance": input.appearance,
             "expectedVersion": input.expected_version,
         });
-        let reply = self.patch("/api/v1/account/profile", &body.to_string())?;
+        let reply = self.patch(
+            "/api/v1/account/profile",
+            &self.cmd_extra(&input.key),
+            &body.to_string(),
+        )?;
         let data = data_of(&reply.body)?;
         profile_of(&data).ok_or_else(|| {
             AccountError::Unavailable("malformed profile in Account response".into())
@@ -757,15 +900,21 @@ impl<T: Transport> HttpAccountPort<T> {
         })
     }
 
-    fn fetch_accept(&self, token: &str, password: &str) -> Result<(), AccountError> {
+    fn fetch_accept(
+        &self,
+        token: &str,
+        password: &str,
+        key: &str,
+    ) -> Result<(), AccountError> {
         checked_token(token)?;
         if password.is_empty() || password.chars().count() > 128 {
             return Err(AccountError::Invalid(
                 "Use a password of 1 to 128 characters.".into(),
             ));
         }
+        checked_key(key)?;
         let body = serde_json::json!({ "token": token, "password": password }).to_string();
-        let reply = self.post("/api/v1/account-invitations", &[], &body)?;
+        let reply = self.post("/api/v1/account-invitations", &self.cmd_extra(key), &body)?;
         let data = data_of(&reply.body)?;
         if data.get("activated") != Some(&Value::Bool(true)) {
             return Err(AccountError::Unavailable(
@@ -950,6 +1099,149 @@ impl<T: Transport> HttpAccountPort<T> {
         let root = root_of(&reply.body)?;
         session_receipt_of(&root).ok_or_else(|| {
             AccountError::Unavailable("malformed sign-in revocation in Account response".into())
+        })
+    }
+
+    fn fetch_current_session(&self) -> Result<Option<SessionInfo>, AccountError> {
+        let reply = self.get("/api/auth/get-session")?;
+        let root = root_of(&reply.body)?;
+        if root.is_null() {
+            return Ok(None);
+        }
+        current_session_of(&root).map(Some).ok_or_else(|| {
+            AccountError::Unavailable("malformed current sign-in in Account response".into())
+        })
+    }
+
+    fn fetch_sign_out(&self, input: &SessionRevoke) -> Result<SessionReceipt, AccountError> {
+        checked_session_revoke(input)?;
+        let reply = self.post("/api/auth/sign-out", &self.cmd_extra(&input.key), "{}")?;
+        let root = root_of(&reply.body)?;
+        session_receipt_of(&root).ok_or_else(|| {
+            AccountError::Unavailable("malformed sign-out in Account response".into())
+        })
+    }
+
+    fn cmd_extra(&self, key: &str) -> Vec<(String, String)> {
+        let mut extra = vec![("idempotency-key".to_owned(), key.to_owned())];
+        if !self
+            .send_headers()
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("origin"))
+        {
+            if let Some(origin) = origin_of(&self.base) {
+                extra.push(("origin".to_owned(), origin));
+            }
+        }
+        extra
+    }
+
+    fn fetch_request_reset(&self, input: &PasswordResetRequest) -> Result<(), AccountError> {
+        let email = checked_email(&input.email)?;
+        checked_key(&input.key)?;
+        let body = serde_json::json!({ "email": email, "redirectTo": "/reset-password" });
+        let reply = self.post(
+            "/api/auth/request-password-reset",
+            &self.cmd_extra(&input.key),
+            &body.to_string(),
+        )?;
+        operation_of(&root_of(&reply.body)?)
+            .ok_or_else(|| AccountError::Unavailable("malformed reset request".into()))
+    }
+
+    fn fetch_reset_password(&self, input: &PasswordResetInput) -> Result<(), AccountError> {
+        if !opaque_handle(&input.token) {
+            return Err(AccountError::Invalid(
+                "This link expired, was replaced or was already used. Request a new link.".into(),
+            ));
+        }
+        checked_credential_password(&input.new_password)?;
+        checked_key(&input.key)?;
+        let body = serde_json::json!({ "newPassword": input.new_password, "token": input.token });
+        let reply = self.post(
+            "/api/auth/reset-password",
+            &self.cmd_extra(&input.key),
+            &body.to_string(),
+        )?;
+        operation_of(&root_of(&reply.body)?)
+            .ok_or_else(|| AccountError::Unavailable("malformed password reset".into()))
+    }
+
+    fn fetch_request_verification(
+        &self,
+        input: &VerificationRequestInput,
+    ) -> Result<(), AccountError> {
+        let email = checked_email(&input.email)?;
+        checked_key(&input.key)?;
+        let body = serde_json::json!({ "email": email, "callbackURL": "/onboarding" });
+        let reply = self.post(
+            "/api/auth/send-verification-email",
+            &self.cmd_extra(&input.key),
+            &body.to_string(),
+        )?;
+        operation_of(&root_of(&reply.body)?)
+            .ok_or_else(|| AccountError::Unavailable("malformed verification request".into()))
+    }
+
+    fn fetch_join(&self, input: &JoinInput) -> Result<(), AccountError> {
+        checked_join(input)?;
+        let body = serde_json::json!({ "holding": input.holding, "token": input.token });
+        let reply = self.post(
+            "/api/v1/join",
+            &self.cmd_extra(&input.key),
+            &body.to_string(),
+        )?;
+        let data = data_of(&reply.body)?;
+        if exact_keys(&data, &["joined"]) && data.get("joined") == Some(&Value::Bool(true)) {
+            Ok(())
+        } else {
+            Err(AccountError::Unavailable(
+                "malformed join in Account response".into(),
+            ))
+        }
+    }
+
+    fn fetch_sign_up(&self, input: &SignUpInput) -> Result<(), AccountError> {
+        let name = checked_signup_name(&input.name)?;
+        let email = checked_email(&input.email)?;
+        checked_credential_password(&input.password)?;
+        if !opaque_handle(&input.invitation_token) {
+            return Err(AccountError::Invalid(
+                "Enter the invitation code from your invitation email.".into(),
+            ));
+        }
+        checked_key(&input.key)?;
+        let body = serde_json::json!({
+            "name": name,
+            "email": email,
+            "password": input.password,
+            "invitationToken": input.invitation_token,
+        });
+        let reply = self.post(
+            "/api/auth/sign-up/email",
+            &self.cmd_extra(&input.key),
+            &body.to_string(),
+        )?;
+        operation_of(&root_of(&reply.body)?).ok_or_else(|| {
+            AccountError::Unavailable("malformed sign-up in Account response".into())
+        })
+    }
+
+    fn fetch_change_password(&self, input: &PasswordChangeInput) -> Result<(), AccountError> {
+        checked_current_password(&input.current_password)?;
+        checked_credential_password(&input.new_password)?;
+        checked_key(&input.key)?;
+        let body = serde_json::json!({
+            "currentPassword": input.current_password,
+            "newPassword": input.new_password,
+        });
+        let reply = self.post(
+            "/api/auth/change-password",
+            &self.cmd_extra(&input.key),
+            &body.to_string(),
+        )?;
+        operation_of(&root_of(&reply.body)?).ok_or_else(|| {
+            AccountError::Unavailable("malformed password change in Account response".into())
         })
     }
 
@@ -1173,6 +1465,7 @@ fn checked_profile_save(input: &ProfileSave) -> Result<String, AccountError> {
         || !language_ok
         || !appearance_ok
         || !version_ok
+        || !erpx_client::wire::valid_command_key(&input.key)
     {
         return Err(invalid());
     }
@@ -1473,6 +1766,113 @@ fn devices_of(data: &Value) -> Option<DeviceAccounts> {
     })
 }
 
+fn checked_key(key: &str) -> Result<(), AccountError> {
+    if erpx_client::wire::valid_command_key(key) {
+        Ok(())
+    } else {
+        Err(AccountError::Invalid("Review your request.".into()))
+    }
+}
+
+fn valid_email(value: &str) -> bool {
+    if !value.is_ascii() {
+        return false;
+    }
+    let value = value.trim().to_lowercase();
+    let mut pieces = value.split('@');
+    let local = pieces.next().unwrap_or_default();
+    let domain = pieces.next().unwrap_or_default();
+    if value.len() > 320
+        || local.is_empty()
+        || local.len() > 64
+        || domain.is_empty()
+        || !domain.contains('.')
+        || pieces.next().is_some()
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let local_allowed =
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'\'' | b'+' | b'-');
+    let local_valid = local
+        .split('.')
+        .all(|piece| !piece.is_empty() && piece.bytes().all(local_allowed))
+        && local
+            .as_bytes()
+            .last()
+            .is_some_and(|byte| local_allowed(*byte) && *byte != b'\'');
+    let mut labels = domain.rsplit('.');
+    let top = labels.next().unwrap_or_default();
+    let tail = labels.collect::<Vec<_>>();
+    local_valid
+        && top.len() >= 2
+        && top.bytes().all(|byte| byte.is_ascii_alphabetic())
+        && !tail.is_empty()
+        && tail.iter().all(|label| {
+            !label.is_empty()
+                && label.as_bytes()[0].is_ascii_alphanumeric()
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+fn checked_email(email: &str) -> Result<String, AccountError> {
+    if valid_email(email) {
+        Ok(email.trim().to_lowercase())
+    } else {
+        Err(AccountError::Invalid("Enter a valid email address.".into()))
+    }
+}
+
+fn checked_credential_password(password: &str) -> Result<(), AccountError> {
+    let units = password.encode_utf16().count();
+    if units < 12 {
+        return Err(AccountError::Invalid("Use at least 12 characters.".into()));
+    }
+    if units > 128 {
+        return Err(AccountError::Invalid(
+            "Use a password of at most 128 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn checked_signup_name(name: &str) -> Result<String, AccountError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 100 || trimmed.chars().any(char::is_control)
+    {
+        Err(AccountError::Invalid(
+            "Enter a name of at most 100 characters.".into(),
+        ))
+    } else {
+        Ok(trimmed.to_owned())
+    }
+}
+
+fn checked_current_password(password: &str) -> Result<(), AccountError> {
+    if password.is_empty() || password.encode_utf16().count() > 128 || password.len() > 4096 {
+        Err(AccountError::Invalid("Enter your current password.".into()))
+    } else {
+        Ok(())
+    }
+}
+
+fn checked_join(input: &JoinInput) -> Result<(), AccountError> {
+    let invalid = || AccountError::Invalid("Open the current invitation link.".into());
+    let holding_ok = (1..=50).contains(&input.holding.encode_utf16().count());
+    let token_ok = input.token.encode_utf16().count() == 64;
+    if holding_ok && token_ok {
+        checked_key(&input.key)
+    } else {
+        Err(invalid())
+    }
+}
+
+fn operation_of(root: &Value) -> Option<()> {
+    (exact_keys(root, &["status"]) && root.get("status") == Some(&Value::Bool(true))).then_some(())
+}
+
 fn checked_session_revoke(input: &SessionRevoke) -> Result<(), AccountError> {
     if erpx_client::wire::valid_command_key(&input.key) {
         Ok(())
@@ -1572,6 +1972,50 @@ fn session_receipt_of(root: &Value) -> Option<SessionReceipt> {
     }
     let status = root.get("status")?.as_bool()?;
     status.then_some(SessionReceipt { status })
+}
+
+fn current_session_of(root: &Value) -> Option<SessionInfo> {
+    if !exact_keys(root, &["session", "user"]) {
+        return None;
+    }
+    let session = root.get("session")?;
+    let user = root.get("user")?;
+    if !exact_keys(
+        session,
+        &["id", "userId", "expiresAt", "createdAt", "updatedAt"],
+    ) || !exact_keys(user, &["id", "name", "email", "emailVerified", "image"])
+    {
+        return None;
+    }
+    let user_id = session_id_of(user, "id")?;
+    if session_id_of(session, "userId")? != user_id {
+        return None;
+    }
+    let expires_at = text_of(session, "expiresAt")?;
+    let created_at = text_of(session, "createdAt")?;
+    let updated_at = text_of(session, "updatedAt")?;
+    if !valid_session_date(&expires_at)
+        || !valid_session_date(&created_at)
+        || !valid_session_date(&updated_at)
+    {
+        return None;
+    }
+    let image = match user.get("image")? {
+        Value::Null => None,
+        Value::String(_) => Some(bounded_text_of(user, "image")?),
+        _ => return None,
+    };
+    Some(SessionInfo {
+        user_id,
+        name: bounded_text_of(user, "name")?,
+        email: bounded_text_of(user, "email")?,
+        email_verified: user.get("emailVerified")?.as_bool()?,
+        image,
+        session_id: session_id_of(session, "id")?,
+        expires_at,
+        created_at,
+        updated_at,
+    })
 }
 
 fn revoked_of(data: &Value) -> Option<Revoked> {
@@ -2105,8 +2549,13 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
         Box::pin(async move { self.fetch_invitation(token) })
     }
 
-    fn accept_invitation<'a>(&'a self, token: &'a str, password: &'a str) -> Fut<'a, ()> {
-        Box::pin(async move { self.fetch_accept(token, password) })
+    fn accept_invitation<'a>(
+        &'a self,
+        token: &'a str,
+        password: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move { self.fetch_accept(token, password, key) })
     }
 
     fn revoke_security<'a>(&'a self, input: &'a RevokeInput) -> Fut<'a, Revoked> {
@@ -2194,5 +2643,974 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
 
     fn revoke_all_sessions<'a>(&'a self, input: &'a SessionRevoke) -> Fut<'a, SessionReceipt> {
         Box::pin(async move { self.fetch_revoke_sessions(input, true) })
+    }
+
+    fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+        Box::pin(async move { self.fetch_current_session() })
+    }
+
+    fn sign_out<'a>(&'a self, input: &'a SessionRevoke) -> Fut<'a, SessionReceipt> {
+        Box::pin(async move { self.fetch_sign_out(input) })
+    }
+
+    fn request_password_reset<'a>(&'a self, input: &'a PasswordResetRequest) -> Fut<'a, ()> {
+        Box::pin(async move { self.fetch_request_reset(input) })
+    }
+
+    fn reset_password<'a>(&'a self, input: &'a PasswordResetInput) -> Fut<'a, ()> {
+        Box::pin(async move { self.fetch_reset_password(input) })
+    }
+
+    fn request_verification<'a>(&'a self, input: &'a VerificationRequestInput) -> Fut<'a, ()> {
+        Box::pin(async move { self.fetch_request_verification(input) })
+    }
+
+    fn join_company<'a>(&'a self, input: &'a JoinInput) -> Fut<'a, ()> {
+        Box::pin(async move { self.fetch_join(input) })
+    }
+
+    fn sign_up<'a>(&'a self, input: &'a SignUpInput) -> Fut<'a, ()> {
+        Box::pin(async move { self.fetch_sign_up(input) })
+    }
+
+    fn change_password<'a>(&'a self, input: &'a PasswordChangeInput) -> Fut<'a, ()> {
+        Box::pin(async move { self.fetch_change_password(input) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_client::{Transport, TransportResponse};
+    use std::future::Future;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    #[derive(Clone)]
+    struct Call {
+        method: String,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: String,
+    }
+
+    #[derive(Clone)]
+    struct Rec {
+        log: Arc<Mutex<Vec<Call>>>,
+        reply: Arc<Result<(u16, String), String>>,
+    }
+
+    impl Rec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                reply: Arc::new(Ok((status, body.to_owned()))),
+            }
+        }
+
+        fn down(message: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                reply: Arc::new(Err(message.to_owned())),
+            }
+        }
+
+        fn calls(&self) -> Vec<Call> {
+            self.log.lock().expect("log lock").clone()
+        }
+
+        fn record(&self, method: &str, url: &str, headers: &[(String, String)], body: &str) {
+            self.log.lock().expect("log lock").push(Call {
+                method: method.to_owned(),
+                url: url.to_owned(),
+                headers: headers.to_vec(),
+                body: body.to_owned(),
+            });
+        }
+
+        fn reply(&self) -> Result<TransportResponse, String> {
+            match self.reply.as_ref() {
+                Ok((status, body)) => Ok(TransportResponse {
+                    status: *status,
+                    body: body.clone(),
+                }),
+                Err(message) => Err(message.clone()),
+            }
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.record("GET", url, headers, "");
+            self.reply()
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.record("POST", url, headers, body);
+            self.reply()
+        }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.record("PATCH", url, headers, body);
+            self.reply()
+        }
+    }
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn port(rec: Rec) -> HttpAccountPort<Rec> {
+        HttpAccountPort::new(
+            "https://account.example.test",
+            vec![
+                ("cookie".to_owned(), "session=abc".to_owned()),
+                ("x-erpx-context-company".to_owned(), "co-1".to_owned()),
+            ],
+            rec,
+        )
+    }
+
+    fn key() -> String {
+        "erpx-v1-0123456789abcdef0123456789abcdef".to_owned()
+    }
+
+    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn reset_request_posts_exact_route_body_and_headers() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        let result = run(p.request_password_reset(&PasswordResetRequest {
+            email: " Ada@Example.test ".to_owned(),
+            key: key(),
+        }));
+        assert_eq!(result, Ok(()));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/auth/request-password-reset"
+        );
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(
+            body,
+            serde_json::json!({"email": "ada@example.test", "redirectTo": "/reset-password"})
+        );
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+        assert_eq!(
+            header(&calls[0].headers, "accept"),
+            Some("application/json")
+        );
+        assert_eq!(header(&calls[0].headers, "x-erpx-context-company"), None);
+    }
+
+    #[test]
+    fn reset_request_rejects_bad_email_and_key_without_transport() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        let bad_email = run(p.request_password_reset(&PasswordResetRequest {
+            email: "not-an-email".to_owned(),
+            key: key(),
+        }));
+        assert_eq!(
+            bad_email,
+            Err(AccountError::Invalid(
+                "Enter a valid email address.".to_owned()
+            ))
+        );
+        let bad_key = run(p.request_password_reset(&PasswordResetRequest {
+            email: "ada@example.test".to_owned(),
+            key: "x".to_owned(),
+        }));
+        assert!(matches!(bad_key, Err(AccountError::Invalid(_))));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn verification_posts_callback_url_and_parses_status() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        let result = run(p.request_verification(&VerificationRequestInput {
+            email: "ada@example.test".to_owned(),
+            key: key(),
+        }));
+        assert_eq!(result, Ok(()));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/auth/send-verification-email"
+        );
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(
+            body,
+            serde_json::json!({"email": "ada@example.test", "callbackURL": "/onboarding"})
+        );
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+    }
+
+    #[test]
+    fn reset_password_posts_exact_body() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        let result = run(p.reset_password(&PasswordResetInput {
+            token: "a".repeat(64),
+            new_password: "twelve-chars!x".to_owned(),
+            key: key(),
+        }));
+        assert_eq!(result, Ok(()));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/auth/reset-password"
+        );
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(
+            body,
+            serde_json::json!({"newPassword": "twelve-chars!x", "token": "a".repeat(64)})
+        );
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+    }
+
+    #[test]
+    fn reset_password_rejects_bad_token_and_password_without_transport() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        let bad_token = run(p.reset_password(&PasswordResetInput {
+            token: "zz".to_owned(),
+            new_password: "twelve-chars!x".to_owned(),
+            key: key(),
+        }));
+        assert_eq!(
+            bad_token,
+            Err(AccountError::Invalid(
+                "This link expired, was replaced or was already used. Request a new link."
+                    .to_owned()
+            ))
+        );
+        let short = run(p.reset_password(&PasswordResetInput {
+            token: "a".repeat(64),
+            new_password: "short".to_owned(),
+            key: key(),
+        }));
+        assert_eq!(
+            short,
+            Err(AccountError::Invalid(
+                "Use at least 12 characters.".to_owned()
+            ))
+        );
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn credential_errors_preserve_denied_malformed_and_transport() {
+        let denied = Rec::new(
+            401,
+            "{\"error\":{\"code\":\"ACCOUNT_PROOF_UNAVAILABLE\",\"message\":\"This link expired, was replaced or was already used. Request a new link.\"}}",
+        );
+        let p = port(denied);
+        let result = run(p.reset_password(&PasswordResetInput {
+            token: "a".repeat(64),
+            new_password: "twelve-chars!x".to_owned(),
+            key: key(),
+        }));
+        assert_eq!(result, Err(AccountError::Unauthorized));
+
+        let forbidden = Rec::new(
+            403,
+            "{\"error\":{\"code\":\"INVALID_ORIGIN\",\"message\":\"Open Account from an approved origin.\"}}",
+        );
+        let p = port(forbidden);
+        let result = run(p.request_password_reset(&PasswordResetRequest {
+            email: "ada@example.test".to_owned(),
+            key: key(),
+        }));
+        assert_eq!(result, Err(AccountError::Unauthorized));
+
+        let false_status = Rec::new(200, "{\"status\":false}");
+        let p = port(false_status);
+        let result = run(p.request_verification(&VerificationRequestInput {
+            email: "ada@example.test".to_owned(),
+            key: key(),
+        }));
+        assert_eq!(
+            result,
+            Err(AccountError::Unavailable(
+                "malformed verification request".to_owned()
+            ))
+        );
+
+        let extra_key = Rec::new(200, "{\"status\":true,\"extra\":1}");
+        let p = port(extra_key);
+        let result = run(p.request_password_reset(&PasswordResetRequest {
+            email: "ada@example.test".to_owned(),
+            key: key(),
+        }));
+        assert_eq!(
+            result,
+            Err(AccountError::Unavailable(
+                "malformed reset request".to_owned()
+            ))
+        );
+
+        let down = Rec::down("connection refused");
+        let p = port(down);
+        let result = run(p.request_password_reset(&PasswordResetRequest {
+            email: "ada@example.test".to_owned(),
+            key: key(),
+        }));
+        assert_eq!(
+            result,
+            Err(AccountError::Unavailable("connection refused".to_owned()))
+        );
+    }
+
+    #[test]
+    fn join_posts_exact_body_and_parses_joined() {
+        let rec = Rec::new(200, "{\"data\":{\"joined\":true}}");
+        let p = port(rec.clone());
+        let result = run(p.join_company(&JoinInput {
+            holding: "acme".to_owned(),
+            token: "b".repeat(64),
+            key: key(),
+        }));
+        assert_eq!(result, Ok(()));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(calls[0].url, "https://account.example.test/api/v1/join");
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(
+            body,
+            serde_json::json!({"holding": "acme", "token": "b".repeat(64)})
+        );
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+    }
+
+    #[test]
+    fn join_rejects_bad_inputs_without_transport() {
+        let rec = Rec::new(200, "{\"data\":{\"joined\":true}}");
+        let p = port(rec.clone());
+        for input in [
+            JoinInput {
+                holding: "acme".to_owned(),
+                token: "b".repeat(63),
+                key: key(),
+            },
+            JoinInput {
+                holding: String::new(),
+                token: "b".repeat(64),
+                key: key(),
+            },
+            JoinInput {
+                holding: "h".repeat(51),
+                token: "b".repeat(64),
+                key: key(),
+            },
+        ] {
+            let result = run(p.join_company(&input));
+            assert_eq!(
+                result,
+                Err(AccountError::Invalid(
+                    "Open the current invitation link.".to_owned()
+                ))
+            );
+        }
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn join_preserves_conflict_denied_and_malformed() {
+        let used = Rec::new(
+            409,
+            "{\"error\":{\"code\":\"INVITE_USED\",\"message\":\"Invitation already used.\"}}",
+        );
+        let p = port(used);
+        let result = run(p.join_company(&JoinInput {
+            holding: "acme".to_owned(),
+            token: "b".repeat(64),
+            key: key(),
+        }));
+        assert_eq!(
+            result,
+            Err(AccountError::Conflict(
+                "Invitation already used.".to_owned()
+            ))
+        );
+
+        let denied = Rec::new(
+            401,
+            "{\"error\":{\"code\":\"UNAUTHENTICATED\",\"message\":\"Sign in to continue.\"}}",
+        );
+        let p = port(denied);
+        let result = run(p.join_company(&JoinInput {
+            holding: "acme".to_owned(),
+            token: "b".repeat(64),
+            key: key(),
+        }));
+        assert_eq!(result, Err(AccountError::Unauthorized));
+
+        let not_joined = Rec::new(200, "{\"data\":{\"joined\":false}}");
+        let p = port(not_joined);
+        let result = run(p.join_company(&JoinInput {
+            holding: "acme".to_owned(),
+            token: "b".repeat(64),
+            key: key(),
+        }));
+        assert_eq!(
+            result,
+            Err(AccountError::Unavailable(
+                "malformed join in Account response".to_owned()
+            ))
+        );
+    }
+
+    fn signup_input() -> SignUpInput {
+        SignUpInput {
+            name: " Ada Example ".to_owned(),
+            email: " Ada@Example.test ".to_owned(),
+            password: "correct horse battery".to_owned(),
+            invitation_token: "a".repeat(64),
+            key: key(),
+        }
+    }
+
+    #[test]
+    fn sign_up_posts_exact_route_body_and_headers() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        let result = run(p.sign_up(&signup_input()));
+        assert_eq!(result, Ok(()));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/auth/sign-up/email"
+        );
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "name": "Ada Example",
+                "email": "ada@example.test",
+                "password": "correct horse battery",
+                "invitationToken": "a".repeat(64),
+            })
+        );
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+        assert_eq!(header(&calls[0].headers, "x-erpx-context-company"), None);
+    }
+
+    #[test]
+    fn sign_up_rejects_bad_inputs_without_transport() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        let mut bad_name = signup_input();
+        bad_name.name = "n".repeat(101);
+        assert!(matches!(
+            run(p.sign_up(&bad_name)),
+            Err(AccountError::Invalid(_))
+        ));
+        let mut bad_email = signup_input();
+        bad_email.email = "not-an-email".to_owned();
+        assert_eq!(
+            run(p.sign_up(&bad_email)),
+            Err(AccountError::Invalid(
+                "Enter a valid email address.".to_owned()
+            ))
+        );
+        let mut bad_token = signup_input();
+        bad_token.invitation_token = "A".repeat(64);
+        assert_eq!(
+            run(p.sign_up(&bad_token)),
+            Err(AccountError::Invalid(
+                "Enter the invitation code from your invitation email.".to_owned()
+            ))
+        );
+        let mut bad_key = signup_input();
+        bad_key.key = "x".to_owned();
+        assert!(matches!(
+            run(p.sign_up(&bad_key)),
+            Err(AccountError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn sign_up_malformed_status_is_unavailable() {
+        let rec = Rec::new(200, "{\"status\":false}");
+        let p = port(rec);
+        assert_eq!(
+            run(p.sign_up(&signup_input())),
+            Err(AccountError::Unavailable(
+                "malformed sign-up in Account response".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn change_password_posts_exact_route_body_and_headers() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        let result = run(p.change_password(&PasswordChangeInput {
+            current_password: "old-password-1".to_owned(),
+            new_password: "new-password-2".to_owned(),
+            key: key(),
+        }));
+        assert_eq!(result, Ok(()));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/auth/change-password"
+        );
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "currentPassword": "old-password-1",
+                "newPassword": "new-password-2",
+            })
+        );
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+    }
+
+    #[test]
+    fn change_password_rejects_bad_inputs_without_transport() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        assert_eq!(
+            run(p.change_password(&PasswordChangeInput {
+                current_password: String::new(),
+                new_password: "new-password-2".to_owned(),
+                key: key(),
+            })),
+            Err(AccountError::Invalid(
+                "Enter your current password.".to_owned()
+            ))
+        );
+        assert_eq!(
+            run(p.change_password(&PasswordChangeInput {
+                current_password: "old-password-1".to_owned(),
+                new_password: "short".to_owned(),
+                key: key(),
+            })),
+            Err(AccountError::Invalid(
+                "Use at least 12 characters.".to_owned()
+            ))
+        );
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn change_password_preserves_denied_and_malformed() {
+        let denied = Rec::new(
+            401,
+            "{\"error\":{\"code\":\"INVALID_EMAIL_OR_PASSWORD\",\"message\":\"Check your email, password or approved Directory sign-in.\"}}",
+        );
+        let p = port(denied);
+        assert_eq!(
+            run(p.change_password(&PasswordChangeInput {
+                current_password: "wrong-password".to_owned(),
+                new_password: "new-password-2".to_owned(),
+                key: key(),
+            })),
+            Err(AccountError::Unauthorized)
+        );
+        let malformed = Rec::new(200, "{\"status\":false}");
+        let p = port(malformed);
+        assert_eq!(
+            run(p.change_password(&PasswordChangeInput {
+                current_password: "old-password-1".to_owned(),
+                new_password: "new-password-2".to_owned(),
+                key: key(),
+            })),
+            Err(AccountError::Unavailable(
+                "malformed password change in Account response".to_owned()
+            ))
+        );
+    }
+
+    fn profile_save_input() -> ProfileSave {
+        ProfileSave {
+            account_key: "a".repeat(64),
+            name: " Ada Lovelace ".to_owned(),
+            expected_name: "Ada".to_owned(),
+            language: "th".to_owned(),
+            appearance: "dark".to_owned(),
+            expected_version: 0,
+            key: key(),
+        }
+    }
+
+    const PROFILE_SAVED: &str = "{\"data\":{\"name\":\"Ada Lovelace\",\"email\":\"ada@example.test\",\"preferences\":{\"language\":\"th\",\"appearance\":\"dark\",\"version\":1}}}";
+
+    #[test]
+    fn accept_posts_idempotency_key_and_origin_headers() {
+        let rec = Rec::new(200, "{\"data\":{\"activated\":true}}");
+        let p = port(rec.clone());
+        let result = run(p.accept_invitation("tok&en", "correct horse battery", &key()));
+        assert_eq!(result, Ok(()));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/v1/account-invitations"
+        );
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(
+            body,
+            serde_json::json!({"token": "tok&en", "password": "correct horse battery"})
+        );
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+    }
+
+    #[test]
+    fn accept_rejects_bad_key_without_transport() {
+        let rec = Rec::new(200, "{\"data\":{\"activated\":true}}");
+        let p = port(rec.clone());
+        let result = run(p.accept_invitation("tok", "correct horse battery", "x"));
+        assert!(matches!(result, Err(AccountError::Invalid(_))));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn accept_same_key_reused_verbatim_on_retry() {
+        let rec = Rec::new(200, "{\"data\":{\"activated\":true}}");
+        let p = port(rec.clone());
+        assert_eq!(
+            run(p.accept_invitation("tok", "correct horse battery", &key())),
+            Ok(())
+        );
+        assert_eq!(
+            run(p.accept_invitation("tok", "correct horse battery", &key())),
+            Ok(())
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        let first = header(&calls[0].headers, "idempotency-key").map(str::to_owned);
+        let second = header(&calls[1].headers, "idempotency-key").map(str::to_owned);
+        assert_eq!(first, Some(key()));
+        assert_eq!(second, first);
+    }
+
+    #[test]
+    fn save_profile_patches_with_idempotency_key_header() {
+        let rec = Rec::new(200, PROFILE_SAVED);
+        let p = port(rec.clone());
+        let input = profile_save_input();
+        let result = run(p.save_profile(&input));
+        assert_eq!(
+            result,
+            Ok(Profile {
+                name: "Ada Lovelace".to_owned(),
+                email: "ada@example.test".to_owned(),
+                language: "th".to_owned(),
+                appearance: "dark".to_owned(),
+                version: 1,
+            })
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "PATCH");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/v1/account/profile"
+        );
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "accountKey": "a".repeat(64),
+                "name": "Ada Lovelace",
+                "expectedName": "Ada",
+                "language": "th",
+                "appearance": "dark",
+                "expectedVersion": 0,
+            })
+        );
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+        assert_eq!(
+            header(&calls[0].headers, "content-type"),
+            Some("application/json")
+        );
+    }
+
+    #[test]
+    fn save_profile_same_key_reused_verbatim_on_retry() {
+        let rec = Rec::new(200, PROFILE_SAVED);
+        let p = port(rec.clone());
+        let input = profile_save_input();
+        assert!(run(p.save_profile(&input)).is_ok());
+        assert!(run(p.save_profile(&input)).is_ok());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        let first = header(&calls[0].headers, "idempotency-key").map(str::to_owned);
+        let second = header(&calls[1].headers, "idempotency-key").map(str::to_owned);
+        assert_eq!(first, Some(input.key.clone()));
+        assert_eq!(second, first);
+    }
+
+    #[test]
+    fn save_profile_rejects_bad_key_without_transport() {
+        let rec = Rec::new(200, PROFILE_SAVED);
+        let p = port(rec.clone());
+        let mut input = profile_save_input();
+        input.key = "x".to_owned();
+        let result = run(p.save_profile(&input));
+        assert_eq!(
+            result,
+            Err(AccountError::Invalid(
+                "Review your name, language and theme.".to_owned()
+            ))
+        );
+        assert!(rec.calls().is_empty());
+    }
+
+    fn current_session_body() -> String {
+        "{\"session\":{\"id\":\"session-1\",\"userId\":\"user-1\",\"expiresAt\":\"2026-12-19T08:00:00Z\",\"createdAt\":\"2026-12-18T08:00:00Z\",\"updatedAt\":\"2026-12-18T08:00:00Z\"},\"user\":{\"id\":\"user-1\",\"name\":\"Ada Lovelace\",\"email\":\"ada@example.test\",\"emailVerified\":true,\"image\":null}}".to_owned()
+    }
+
+    fn sample_session_info() -> SessionInfo {
+        SessionInfo {
+            user_id: "user-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            email: "ada@example.test".to_owned(),
+            email_verified: true,
+            image: None,
+            session_id: "session-1".to_owned(),
+            expires_at: "2026-12-19T08:00:00Z".to_owned(),
+            created_at: "2026-12-18T08:00:00Z".to_owned(),
+            updated_at: "2026-12-18T08:00:00Z".to_owned(),
+        }
+    }
+
+    #[test]
+    fn current_session_reads_exact_route_and_parses_populated() {
+        let rec = Rec::new(200, &current_session_body());
+        let p = port(rec.clone());
+        assert_eq!(run(p.get_current_session()), Ok(Some(sample_session_info())));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "GET");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/auth/get-session"
+        );
+    }
+
+    #[test]
+    fn current_session_parses_null_when_signed_out() {
+        let rec = Rec::new(200, "null");
+        let p = port(rec.clone());
+        assert_eq!(run(p.get_current_session()), Ok(None));
+        assert_eq!(rec.calls().len(), 1);
+    }
+
+    #[test]
+    fn current_session_preserves_denied_and_transport() {
+        let denied = port(Rec::new(
+            401,
+            "{\"error\":{\"code\":\"SIGN_IN_REQUIRED\",\"message\":\"Sign in.\"}}",
+        ));
+        assert_eq!(
+            run(denied.get_current_session()),
+            Err(AccountError::Unauthorized)
+        );
+        let down = port(Rec::down("connection refused"));
+        assert_eq!(
+            run(down.get_current_session()),
+            Err(AccountError::Unavailable(
+                "connection refused".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn current_session_rejects_malformed_without_fabricating() {
+        let mismatched = current_session_body().replace("\"userId\":\"user-1\"", "\"userId\":\"user-2\"");
+        let bad_date = current_session_body().replace("2026-12-19T08:00:00Z", "2026-12-19");
+        let missing_flag = current_session_body().replace("\"emailVerified\":true,", "");
+        let extra_key = current_session_body().replace(
+            "\"image\":null}}",
+            "\"image\":null,\"token\":\"secret\"}}",
+        );
+        for body in [mismatched, bad_date, missing_flag, extra_key] {
+            let p = port(Rec::new(200, &body));
+            assert_eq!(
+                run(p.get_current_session()),
+                Err(AccountError::Unavailable(
+                    "malformed current sign-in in Account response".to_owned()
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn sign_out_posts_exact_route_body_and_headers() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        let input = SessionRevoke { key: key() };
+        assert_eq!(
+            run(p.sign_out(&input)),
+            Ok(SessionReceipt { status: true })
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/auth/sign-out"
+        );
+        assert_eq!(calls[0].body, "{}");
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+    }
+
+    #[test]
+    fn sign_out_same_key_reused_verbatim_on_retry() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        let input = SessionRevoke { key: key() };
+        assert!(run(p.sign_out(&input)).is_ok());
+        assert!(run(p.sign_out(&input)).is_ok());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        let first = header(&calls[0].headers, "idempotency-key").map(str::to_owned);
+        let second = header(&calls[1].headers, "idempotency-key").map(str::to_owned);
+        assert_eq!(first, Some(input.key.clone()));
+        assert_eq!(second, first);
+        assert_eq!(calls[0].body, calls[1].body);
+    }
+
+    #[test]
+    fn sign_out_preserves_denied_and_malformed() {
+        let input = SessionRevoke { key: key() };
+        let denied = port(Rec::new(
+            403,
+            "{\"error\":{\"code\":\"INVALID_ORIGIN\",\"message\":\"Run this action from the current origin.\"}}",
+        ));
+        assert_eq!(run(denied.sign_out(&input)), Err(AccountError::Unauthorized));
+        let malformed = port(Rec::new(200, "{\"status\":false}"));
+        assert_eq!(
+            run(malformed.sign_out(&input)),
+            Err(AccountError::Unavailable(
+                "malformed sign-out in Account response".to_owned()
+            ))
+        );
+        let down = port(Rec::down("connection refused"));
+        assert_eq!(
+            run(down.sign_out(&input)),
+            Err(AccountError::Unavailable(
+                "connection refused".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn sign_out_rejects_bad_key_without_transport() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        let input = SessionRevoke {
+            key: "x".to_owned(),
+        };
+        assert_eq!(
+            run(p.sign_out(&input)),
+            Err(AccountError::Invalid(
+                "Review your sign-in request.".to_owned()
+            ))
+        );
+        assert!(rec.calls().is_empty());
     }
 }
