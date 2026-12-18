@@ -303,6 +303,7 @@ async fn support_live_ticket_round_trip_and_denied_roles() {
         assert_eq!(replay["data"], created["data"], "{replay}");
 
         let triage_body = serde_json::json!({
+            "id": &id,
             "action": "triage",
             "expectedVersion": 1,
             "reason": "Assign the customer report",
@@ -342,6 +343,7 @@ async fn support_live_ticket_round_trip_and_denied_roles() {
         assert_eq!(triaged["data"]["version"], 2, "{triaged}");
 
         let start_body = serde_json::json!({
+            "id": &id,
             "action": "start",
             "expectedVersion": 2,
             "reason": "Start customer assistance"
@@ -378,6 +380,7 @@ async fn support_live_ticket_round_trip_and_denied_roles() {
         assert_eq!(started["data"]["version"], 3, "{started}");
 
         let resolve_body = serde_json::json!({
+            "id": &id,
             "action": "resolve",
             "expectedVersion": 3,
             "reason": "The printer is working again"
@@ -398,6 +401,7 @@ async fn support_live_ticket_round_trip_and_denied_roles() {
         assert_eq!(resolved["data"]["version"], 4, "{resolved}");
 
         let confirm_body = serde_json::json!({
+            "id": &id,
             "action": "confirm-general",
             "expectedVersion": 4,
             "reason": "The manager verified the fix"
@@ -435,6 +439,7 @@ async fn support_live_ticket_round_trip_and_denied_roles() {
         assert_eq!(confirmed["data"]["version"], 5, "{confirmed}");
 
         let stale_body = serde_json::json!({
+            "id": &id,
             "action": "start",
             "expectedVersion": 4,
             "reason": "Stale start"
@@ -467,7 +472,11 @@ async fn support_live_ticket_round_trip_and_denied_roles() {
         assert_eq!(detail["data"]["row"]["version"], 5, "{detail}");
         let history = detail["data"]["history"].as_array().expect("history");
         assert_eq!(history.len(), 5, "{detail}");
-        assert_eq!(history[0]["action"], "create", "{detail}");
+        assert_eq!(history[0]["action"], "confirm-general", "{detail}");
+        assert_eq!(history[1]["action"], "resolve", "{detail}");
+        assert_eq!(history[2]["action"], "start", "{detail}");
+        assert_eq!(history[3]["action"], "triage", "{detail}");
+        assert_eq!(history[4]["action"], "create", "{detail}");
 
         let (status, workspace) = call(
             addr,
