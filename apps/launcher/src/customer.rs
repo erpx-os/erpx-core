@@ -2,11 +2,298 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_customer_product_ui::{
-    BookingPort, CustomerHomeWithPorts, CustomerPort, CustomerPublicRoute,
-    CustomerRouteUnavailable, HomePorts, HttpBookingPort, HttpCustomerPort, HttpLegalPortalPort,
-    HttpPublicFormPort, LegalPortalPort, PublicFormConfig, PublicFormPort, PublicRoute,
-    PublicRouteError,
+    BookingPanel, BookingPort, CustomerHomeWithPorts, CustomerList, CustomerNotes, CustomerPort,
+    CustomerPublicRoute, CustomerRecord, CustomerRouteUnavailable, DocList, DocRecord, HomePorts,
+    HttpBookingPort, HttpCustomerPort, HttpLegalPortalPort, HttpPublicFormPort, LegalEnrollForm,
+    LegalPortalHome, LegalPortalPort, PublicCustomerForm, PublicFormConfig, PublicFormPort,
+    PublicRoute, PublicRouteError, TicketList, TicketPort, TicketRecord,
 };
+
+#[derive(Clone)]
+struct Port(Arc<dyn CustomerPort>);
+
+impl PartialEq for Port {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+struct Tickets(Arc<dyn TicketPort>);
+
+impl PartialEq for Tickets {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+struct Booking(Arc<dyn BookingPort>);
+
+impl PartialEq for Booking {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+struct Legal(Arc<dyn LegalPortalPort>);
+
+impl PartialEq for Legal {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+struct Forms(Arc<dyn PublicFormPort>);
+
+impl PartialEq for Forms {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    Home,
+    Customers,
+    Customer,
+    Notes,
+    Documents,
+    Document,
+    Tickets,
+    Ticket,
+    Booking,
+    ContactForm,
+    LegalPortal,
+    LegalEnroll,
+}
+
+impl Screen {
+    fn all() -> [Screen; 12] {
+        [
+            Screen::Home,
+            Screen::Customers,
+            Screen::Customer,
+            Screen::Notes,
+            Screen::Documents,
+            Screen::Document,
+            Screen::Tickets,
+            Screen::Ticket,
+            Screen::Booking,
+            Screen::ContactForm,
+            Screen::LegalPortal,
+            Screen::LegalEnroll,
+        ]
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Screen::Home => "cus-home",
+            Screen::Customers => "cus-customers",
+            Screen::Customer => "cus-customer",
+            Screen::Notes => "cus-notes",
+            Screen::Documents => "cus-documents",
+            Screen::Document => "cus-document",
+            Screen::Tickets => "cus-tickets",
+            Screen::Ticket => "cus-ticket",
+            Screen::Booking => "cus-booking",
+            Screen::ContactForm => "cus-contact-form",
+            Screen::LegalPortal => "cus-legal-portal",
+            Screen::LegalEnroll => "cus-legal-enroll",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Screen::Home => "Home",
+            Screen::Customers => "Customers",
+            Screen::Customer => "Customer record",
+            Screen::Notes => "Contact notes",
+            Screen::Documents => "Documents",
+            Screen::Document => "Document record",
+            Screen::Tickets => "Support tickets",
+            Screen::Ticket => "Support ticket",
+            Screen::Booking => "Book a stay",
+            Screen::ContactForm => "Contact form",
+            Screen::LegalPortal => "Legal portal",
+            Screen::LegalEnroll => "Legal enrolment",
+        }
+    }
+
+    fn customer_lookup(self) -> bool {
+        matches!(self, Screen::Customer)
+    }
+
+    fn notes_lookup(self) -> bool {
+        matches!(self, Screen::Notes)
+    }
+
+    fn doc_lookup(self) -> bool {
+        matches!(self, Screen::Document)
+    }
+
+    fn ticket_lookup(self) -> bool {
+        matches!(self, Screen::Ticket)
+    }
+
+    fn booking_lookup(self) -> bool {
+        matches!(self, Screen::Booking)
+    }
+
+    fn form_lookup(self) -> bool {
+        matches!(self, Screen::ContactForm)
+    }
+
+    fn enroll_lookup(self) -> bool {
+        matches!(self, Screen::LegalEnroll)
+    }
+}
+
+fn lookup_ready(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 200
+        && !trimmed.chars().any(char::is_control)
+}
+
+fn token_ready(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 8000
+        && !trimmed.chars().any(char::is_control)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Public(PublicRoute),
+    Unavailable,
+}
+
+fn entry_for(stand: &crate::select::Stand, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    match PublicRoute::parse(&raw) {
+        Ok(route) if route.scoped_to(&stand.slug) => Entry::Public(route),
+        Ok(_) => Entry::Unavailable,
+        Err(PublicRouteError::UnknownRoute) => Entry::Nav,
+        Err(_) => Entry::Unavailable,
+    }
+}
+
+#[component]
+fn HomeView(port: Port, slug: String, booking: Option<Booking>) -> Element {
+    let mut ports = HomePorts::none();
+    if let Some(booking) = booking {
+        ports = ports.with_booking(booking.0);
+    }
+    CustomerHomeWithPorts(port.0, ports, slug)
+}
+
+#[component]
+fn CustomersView(port: Port, slug: String) -> Element {
+    CustomerList(port.0, slug)
+}
+
+#[component]
+fn CustomerView(port: Port, slug: String, id: String) -> Element {
+    CustomerRecord(port.0, slug, id)
+}
+
+#[component]
+fn NotesView(port: Port, customer_id: String) -> Element {
+    CustomerNotes(port.0, customer_id)
+}
+
+#[component]
+fn DocumentsView(port: Port, slug: String) -> Element {
+    DocList(port.0, slug)
+}
+
+#[component]
+fn DocumentView(port: Port, slug: String, id: String) -> Element {
+    DocRecord(port.0, slug, id)
+}
+
+#[component]
+fn TicketsView(port: Tickets, slug: String) -> Element {
+    TicketList(port.0, slug)
+}
+
+#[component]
+fn TicketView(port: Tickets, slug: String, id: String) -> Element {
+    TicketRecord(port.0, slug, id)
+}
+
+#[component]
+fn BookingView(port: Booking, slug: String, property_id: Option<String>) -> Element {
+    BookingPanel(port.0, slug, property_id)
+}
+
+#[component]
+fn FormView(port: Forms, config: PublicFormConfig) -> Element {
+    PublicCustomerForm(port.0, config)
+}
+
+#[component]
+fn LegalView(port: Legal, slug: String) -> Element {
+    LegalPortalHome(port.0, slug)
+}
+
+#[component]
+fn EnrollView(port: Legal, token: String) -> Element {
+    LegalEnrollForm(port.0, token)
+}
+
+#[component]
+fn LookupPanel(
+    heading: &'static str,
+    field_label: &'static str,
+    button: &'static str,
+    field_id: &'static str,
+    value: String,
+    ready: bool,
+    secret: bool,
+    oninput: Callback<String>,
+    onsubmit: Callback<()>,
+) -> Element {
+    let enter = onsubmit.clone();
+    rsx! {
+        div { class: "cus-root",
+            section { class: "cus-card", aria_label: "{heading} lookup",
+                h2 { class: "cus-h2", "{heading}" }
+                label { class: "cus-support-label", r#for: "{field_id}",
+                    "{field_label}"
+                    input {
+                        id: "{field_id}",
+                        class: "cus-input",
+                        type: if secret { "password" } else { "text" },
+                        value: "{value}",
+                        placeholder: "{field_label}",
+                        aria_label: "{field_label}",
+                        autocomplete: "off",
+                        oninput: move |evt| oninput.call(evt.value()),
+                        onkeydown: move |event| {
+                            if event.key() == Key::Named(NamedKey::Enter) {
+                                enter.call(());
+                            }
+                        },
+                    }
+                }
+                button {
+                    class: "cus-btn",
+                    type: "button",
+                    disabled: !ready,
+                    onclick: move |_| onsubmit.call(()),
+                    "{button}"
+                }
+            }
+        }
+    }
+}
 
 #[component]
 pub fn CustomerStandalone() -> Element {
@@ -21,33 +308,389 @@ pub fn CustomerStandalone() -> Element {
         http = http.with_context(context);
     }
     let port: Arc<dyn CustomerPort> = Arc::new(http);
-    let Some(raw) = raw_route(&stand) else {
-        return home(port, &stand);
+    let entry = entry_for(&stand, raw_route(&stand));
+    let slug = stand.slug.clone();
+    let mut screen = use_signal(|| Screen::Home);
+    let customer_text = use_signal(String::new);
+    let customer_id = use_signal(|| None::<String>);
+    let notes_text = use_signal(String::new);
+    let notes_id = use_signal(|| None::<String>);
+    let doc_text = use_signal(String::new);
+    let doc_id = use_signal(|| None::<String>);
+    let ticket_text = use_signal(String::new);
+    let ticket_id = use_signal(|| None::<String>);
+    let property_text = use_signal(String::new);
+    let property_id = use_signal(|| None::<String>);
+    let form_text = use_signal(String::new);
+    let form_id = use_signal(|| None::<String>);
+    let token_text = use_signal(String::new);
+    let token = use_signal(|| None::<String>);
+    let tickets_source = port.clone();
+    let tickets_memo = use_signal(move || tickets_source.ticket_port());
+    let legal_source = port.clone();
+    let legal_memo = use_signal(move || legal_source.legal_port());
+    let forms_source = port.clone();
+    let forms_memo = use_signal(move || forms_source.form_port());
+    let booking_source = port.clone();
+    let booking_stand = crate::select::Stand {
+        slug: stand.slug.clone(),
+        base: stand.base.clone(),
+        headers: stand.headers.clone(),
     };
-    match PublicRoute::parse(&raw) {
-        Ok(route) if route.scoped_to(&stand.slug) => {
-            let ports = route_ports(&stand, &route);
-            rsx! {
-                { CustomerPublicRoute(port, ports, stand.slug.clone(), route) }
+    let booking_slug = slug.clone();
+    let booking_memo = use_signal(move || {
+        booking_port(&booking_stand, &booking_slug).or_else(|| booking_source.booking_port())
+    });
+    let enroll_stand = crate::select::Stand {
+        slug: stand.slug.clone(),
+        base: stand.base.clone(),
+        headers: stand.headers.clone(),
+    };
+    let enroll_memo = use_signal(move || enroll_port(&enroll_stand));
+    let active = *screen.read();
+    let customer_value = customer_text.read().clone();
+    let open_customer = customer_id.read().clone();
+    let notes_value = notes_text.read().clone();
+    let open_notes = notes_id.read().clone();
+    let doc_value = doc_text.read().clone();
+    let open_doc = doc_id.read().clone();
+    let ticket_value = ticket_text.read().clone();
+    let open_ticket = ticket_id.read().clone();
+    let property_value = property_text.read().clone();
+    let open_property = property_id.read().clone();
+    let form_value = form_text.read().clone();
+    let open_form = form_id.read().clone();
+    let token_value = token_text.read().clone();
+    let open_token = token.read().clone();
+    let tickets_value = tickets_memo.read().clone();
+    let legal_value = legal_memo.read().clone();
+    let forms_value = forms_memo.read().clone();
+    let booking_value = booking_memo.read().clone();
+    let enroll_value = enroll_memo.read().clone();
+    let view = Port(port.clone());
+    let body = match active {
+        Screen::Home => rsx! {
+            div { key: "{Screen::Home.key()}",
+                HomeView {
+                    port: view.clone(),
+                    slug: slug.clone(),
+                    booking: booking_value.clone().map(Booking),
+                }
+            }
+        },
+        Screen::Customers => rsx! {
+            div { key: "{Screen::Customers.key()}",
+                CustomersView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Customer => {
+            if let Some(id) = &open_customer {
+                rsx! {
+                    div { key: "cus-customer-{id}",
+                        CustomerView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                }
+            } else {
+                rsx! {}
             }
         }
-        Ok(_) => rsx! {
+        Screen::Notes => {
+            if let Some(id) = &open_notes {
+                rsx! {
+                    div { key: "cus-notes-{id}",
+                        NotesView { port: view.clone(), customer_id: id.clone() }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        }
+        Screen::Documents => rsx! {
+            div { key: "{Screen::Documents.key()}",
+                DocumentsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Document => {
+            if let Some(id) = &open_doc {
+                rsx! {
+                    div { key: "cus-document-{id}",
+                        DocumentView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        }
+        Screen::Tickets => {
+            if let Some(tickets) = &tickets_value {
+                rsx! {
+                    div { key: "{Screen::Tickets.key()}",
+                        TicketsView { port: Tickets(tickets.clone()), slug: slug.clone() }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        }
+        Screen::Ticket => {
+            if let (Some(id), Some(tickets)) = (&open_ticket, &tickets_value) {
+                rsx! {
+                    div { key: "cus-ticket-{id}",
+                        TicketView {
+                            port: Tickets(tickets.clone()),
+                            slug: slug.clone(),
+                            id: id.clone(),
+                        }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        }
+        Screen::Booking => {
+            if let Some(booking) = &booking_value {
+                rsx! {
+                    div { key: "{Screen::Booking.key()}",
+                        BookingView {
+                            port: Booking(booking.clone()),
+                            slug: slug.clone(),
+                            property_id: open_property.clone(),
+                        }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        }
+        Screen::ContactForm => {
+            if let (Some(id), Some(forms)) = (&open_form, &forms_value) {
+                if let Some(config) = form_config(&stand, &slug, id) {
+                    rsx! {
+                        div { key: "cus-contact-form-{id}",
+                            FormView { port: Forms(forms.clone()), config }
+                        }
+                    }
+                } else {
+                    rsx! {}
+                }
+            } else {
+                rsx! {}
+            }
+        }
+        Screen::LegalPortal => {
+            if let Some(legal) = &legal_value {
+                rsx! {
+                    div { key: "{Screen::LegalPortal.key()}",
+                        LegalView { port: Legal(legal.clone()), slug: slug.clone() }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        }
+        Screen::LegalEnroll => {
+            if let Some(tok) = &open_token {
+                if let Some(legal) = &enroll_value {
+                    rsx! {
+                        div { key: "{Screen::LegalEnroll.key()}",
+                            EnrollView { port: Legal(legal.clone()), token: tok.clone() }
+                        }
+                    }
+                } else {
+                    rsx! {
+                        { CustomerRouteUnavailable() }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        }
+    };
+    match entry {
+        Entry::Public(route) => {
+            let ports = route_ports(&stand, &route);
+            rsx! {
+                { CustomerPublicRoute(port, ports, slug, route) }
+            }
+        }
+        Entry::Unavailable => rsx! {
             { CustomerRouteUnavailable() }
         },
-        Err(PublicRouteError::UnknownRoute) => home(port, &stand),
-        Err(_) => rsx! {
-            { CustomerRouteUnavailable() }
+        Entry::Nav => rsx! {
+            nav { class: "cus-nav", aria_label: "Customer screens",
+                ul { class: "cus-nav-list",
+                    for tab in Screen::all() {
+                        li {
+                            button {
+                                key: "{tab.key()}",
+                                class: if tab == active { "cus-btn" } else { "cus-btn cus-btn-ghost" },
+                                type: "button",
+                                aria_pressed: if tab == active { "true" } else { "false" },
+                                onclick: move |_| screen.set(tab),
+                                "{tab.label()}"
+                            }
+                        }
+                    }
+                }
+            }
+            if active.customer_lookup() {
+                LookupPanel {
+                    heading: "Customer record",
+                    field_label: "Customer ID",
+                    button: "Open customer",
+                    field_id: "cus-lookup-customer",
+                    value: customer_value.clone(),
+                    ready: lookup_ready(&customer_value),
+                    secret: false,
+                    oninput: Callback::new(move |value: String| {
+                        let mut text = customer_text;
+                        text.set(value);
+                    }),
+                    onsubmit: Callback::new(move |_: ()| {
+                        let query = customer_text.read().trim().to_owned();
+                        if lookup_ready(&query) {
+                            let mut opened = customer_id;
+                            opened.set(Some(query));
+                        }
+                    }),
+                }
+            }
+            if active.notes_lookup() {
+                LookupPanel {
+                    heading: "Contact notes",
+                    field_label: "Customer ID",
+                    button: "Open notes",
+                    field_id: "cus-lookup-notes",
+                    value: notes_value.clone(),
+                    ready: lookup_ready(&notes_value),
+                    secret: false,
+                    oninput: Callback::new(move |value: String| {
+                        let mut text = notes_text;
+                        text.set(value);
+                    }),
+                    onsubmit: Callback::new(move |_: ()| {
+                        let query = notes_text.read().trim().to_owned();
+                        if lookup_ready(&query) {
+                            let mut opened = notes_id;
+                            opened.set(Some(query));
+                        }
+                    }),
+                }
+            }
+            if active.doc_lookup() {
+                LookupPanel {
+                    heading: "Document record",
+                    field_label: "Document ID",
+                    button: "Open document",
+                    field_id: "cus-lookup-document",
+                    value: doc_value.clone(),
+                    ready: lookup_ready(&doc_value),
+                    secret: false,
+                    oninput: Callback::new(move |value: String| {
+                        let mut text = doc_text;
+                        text.set(value);
+                    }),
+                    onsubmit: Callback::new(move |_: ()| {
+                        let query = doc_text.read().trim().to_owned();
+                        if lookup_ready(&query) {
+                            let mut opened = doc_id;
+                            opened.set(Some(query));
+                        }
+                    }),
+                }
+            }
+            if active.ticket_lookup() {
+                LookupPanel {
+                    heading: "Support ticket",
+                    field_label: "Ticket ID",
+                    button: "Open ticket",
+                    field_id: "cus-lookup-ticket",
+                    value: ticket_value.clone(),
+                    ready: lookup_ready(&ticket_value),
+                    secret: false,
+                    oninput: Callback::new(move |value: String| {
+                        let mut text = ticket_text;
+                        text.set(value);
+                    }),
+                    onsubmit: Callback::new(move |_: ()| {
+                        let query = ticket_text.read().trim().to_owned();
+                        if lookup_ready(&query) {
+                            let mut opened = ticket_id;
+                            opened.set(Some(query));
+                        }
+                    }),
+                }
+            }
+            if active.booking_lookup() {
+                LookupPanel {
+                    heading: "Book a stay",
+                    field_label: "Property ID (optional)",
+                    button: "Open booking",
+                    field_id: "cus-lookup-property",
+                    value: property_value.clone(),
+                    ready: property_value.trim().is_empty() || lookup_ready(&property_value),
+                    secret: false,
+                    oninput: Callback::new(move |value: String| {
+                        let mut text = property_text;
+                        text.set(value);
+                    }),
+                    onsubmit: Callback::new(move |_: ()| {
+                        let query = property_text.read().trim().to_owned();
+                        let mut opened = property_id;
+                        if lookup_ready(&query) {
+                            opened.set(Some(query));
+                        } else if query.is_empty() {
+                            opened.set(None);
+                        }
+                    }),
+                }
+            }
+            if active.form_lookup() {
+                LookupPanel {
+                    heading: "Contact form",
+                    field_label: "Form ID",
+                    button: "Open form",
+                    field_id: "cus-lookup-form",
+                    value: form_value.clone(),
+                    ready: lookup_ready(&form_value),
+                    secret: false,
+                    oninput: Callback::new(move |value: String| {
+                        let mut text = form_text;
+                        text.set(value);
+                    }),
+                    onsubmit: Callback::new(move |_: ()| {
+                        let query = form_text.read().trim().to_owned();
+                        if lookup_ready(&query) {
+                            let mut opened = form_id;
+                            opened.set(Some(query));
+                        }
+                    }),
+                }
+            }
+            if active.enroll_lookup() {
+                LookupPanel {
+                    heading: "Legal enrolment",
+                    field_label: "Enrolment token",
+                    button: "Open enrolment",
+                    field_id: "cus-lookup-token",
+                    value: token_value.clone(),
+                    ready: token_ready(&token_value),
+                    secret: true,
+                    oninput: Callback::new(move |value: String| {
+                        let mut text = token_text;
+                        text.set(value);
+                    }),
+                    onsubmit: Callback::new(move |_: ()| {
+                        let query = token_text.read().trim().to_owned();
+                        if token_ready(&query) {
+                            let mut opened = token;
+                            opened.set(Some(query));
+                        }
+                    }),
+                }
+            }
+            { body }
         },
-    }
-}
-
-fn home(port: Arc<dyn CustomerPort>, stand: &crate::select::Stand) -> Element {
-    let mut ports = HomePorts::none();
-    if let Some(booking) = booking_port(stand, &stand.slug) {
-        ports = ports.with_booking(booking);
-    }
-    rsx! {
-        { CustomerHomeWithPorts(port, ports, stand.slug.clone()) }
     }
 }
 
@@ -182,8 +825,74 @@ fn base_origin(base: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{public_headers, synthesized_form_route};
+mod screen_tests {
+    use super::{
+        Entry, Screen, entry_for, lookup_ready, public_headers, synthesized_form_route,
+        token_ready,
+    };
+    use erpx_customer_product_ui::PublicRoute;
+
+    fn stand(slug: &str) -> crate::select::Stand {
+        crate::select::Stand {
+            slug: slug.to_owned(),
+            base: String::new(),
+            headers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_screen_has_unique_key_and_label() {
+        let all = Screen::all();
+        assert_eq!(all.len(), 12);
+        for (index, tab) in all.iter().enumerate() {
+            assert!(!tab.label().is_empty());
+            assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
+            assert!(!all[..index].iter().any(|seen| seen.label() == tab.label()));
+        }
+    }
+
+    #[test]
+    fn lookup_needs_bounded_nonblank_id() {
+        assert!(lookup_ready("customer-1"));
+        assert!(lookup_ready("  customer-1  "));
+        assert!(!lookup_ready(""));
+        assert!(!lookup_ready("   "));
+        assert!(!lookup_ready("customer\n1"));
+        assert!(!lookup_ready(&"x".repeat(201)));
+        assert!(lookup_ready(&"x".repeat(200)));
+    }
+
+    #[test]
+    fn enroll_token_allows_long_invitation_tokens() {
+        assert!(token_ready("token-1"));
+        assert!(token_ready(&"x".repeat(8000)));
+        assert!(!token_ready(""));
+        assert!(!token_ready("   "));
+        assert!(!token_ready("token\n1"));
+        assert!(!token_ready(&"x".repeat(8001)));
+    }
+
+    #[test]
+    fn entry_routes_scoped_public_and_falls_back_to_nav() {
+        let stand = stand("acme");
+        assert_eq!(entry_for(&stand, None), Entry::Nav);
+        assert_eq!(
+            entry_for(&stand, Some("/book/acme".to_owned())),
+            Entry::Public(PublicRoute::booking_catalog("acme").expect("catalog route"))
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/book/other".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/nowhere".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/book//acme".to_owned())),
+            Entry::Unavailable
+        );
+    }
 
     #[test]
     fn public_headers_drop_session_credentials() {
@@ -208,3 +917,5 @@ mod tests {
         assert_eq!(synthesized_form_route("acme", ""), None);
     }
 }
+
+

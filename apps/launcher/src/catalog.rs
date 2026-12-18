@@ -773,6 +773,15 @@ impl Transport for StandTransport {
     ) -> Result<erpx_client::TransportResponse, String> {
         self.send("POST", url, headers, Some(body))
     }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<erpx_client::TransportResponse, String> {
+        self.send("PATCH", url, headers, Some(body))
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
