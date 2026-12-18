@@ -64,11 +64,97 @@ impl Screen {
     }
 }
 
-fn ready(text: &str) -> bool {
+fn id_ok(text: &str) -> bool {
     let text = text.trim();
     !text.is_empty()
-        && text.chars().count() <= 180
+        && text.len() <= 180
         && !text.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+fn clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    id_ok(text).then(|| text.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Spec(String),
+    Scenario(String),
+    Order(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/manufacturing/") {
+        return Entry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "manufacturing" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "manufacturing" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "spec" => Entry::Link(Link::Spec(id.to_owned())),
+        "scenario" => Entry::Link(Link::Scenario(id.to_owned())),
+        "order" => Entry::Link(Link::Order(id.to_owned())),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_MANUFACTURING_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) = crate::select::setting("ERPX_MANUFACTURING_SPEC_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/manufacturing/{slug}/spec/{id}"));
+    }
+    if let Some(id) = crate::select::setting("ERPX_MANUFACTURING_SCENARIO_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/manufacturing/{slug}/scenario/{id}"));
+    }
+    crate::select::setting("ERPX_MANUFACTURING_ORDER_ID")
+        .and_then(|value| clean_id(&value))
+        .map(|id| format!("/manufacturing/{slug}/order/{id}"))
 }
 
 fn lookup(
@@ -91,8 +177,7 @@ fn lookup(
                     oninput: move |evt| text.set(evt.value()),
                     onkeydown: move |event| {
                         if event.key() == Key::Named(NamedKey::Enter) {
-                            let query = text.read().trim().to_owned();
-                            if ready(&query) {
+                            if let Some(query) = clean_id(&text.read()) {
                                 picked.set(Some(query));
                             }
                         }
@@ -101,10 +186,9 @@ fn lookup(
                 button {
                     class: "mfg-btn mfg-btn-ghost",
                     type: "button",
-                    disabled: !ready(&value),
+                    disabled: !id_ok(&value),
                     onclick: move |_| {
-                        let query = text.read().trim().to_owned();
-                        if ready(&query) {
+                        if let Some(query) = clean_id(&text.read()) {
                             picked.set(Some(query));
                         }
                     },
@@ -163,19 +247,48 @@ pub fn ManufacturingStandalone() -> Element {
         http = http.with_context(context);
     }
     let port: Arc<dyn ManufacturingPort> = Arc::new(http);
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
-    let spec_text = use_signal(String::new);
-    let spec_id = use_signal(|| None::<String>);
-    let scenario_text = use_signal(String::new);
-    let scenario_id = use_signal(|| None::<String>);
-    let order_text = use_signal(String::new);
-    let order_id = use_signal(|| None::<String>);
+    let linked_screen = match &entry {
+        Entry::Link(Link::Spec(_)) => Screen::Spec,
+        Entry::Link(Link::Scenario(_)) => Screen::Scenario,
+        Entry::Link(Link::Order(_)) => Screen::Order,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    };
+    let linked_spec = match &entry {
+        Entry::Link(Link::Spec(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_scenario = match &entry {
+        Entry::Link(Link::Scenario(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_order = match &entry {
+        Entry::Link(Link::Order(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let mut screen = use_signal(|| linked_screen);
+    let mut spec_text = use_signal(|| linked_spec.clone().unwrap_or_default());
+    let mut spec_id = use_signal(|| linked_spec.clone());
+    let mut scenario_text = use_signal(|| linked_scenario.clone().unwrap_or_default());
+    let mut scenario_id = use_signal(|| linked_scenario.clone());
+    let mut order_text = use_signal(|| linked_order.clone().unwrap_or_default());
+    let mut order_id = use_signal(|| linked_order.clone());
     let active = *screen.read();
     let open_spec = spec_id.read().clone();
     let open_scenario = scenario_id.read().clone();
     let open_order = order_id.read().clone();
     let view = Port(port.clone());
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "mfg-root",
+                section { class: "mfg-card", aria_label: "Manufacturing record link unavailable",
+                    h2 { class: "mfg-h2", "Record link unavailable" }
+                    p { class: "mfg-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div { key: "{active.key()}",
@@ -241,7 +354,7 @@ pub fn ManufacturingStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Screen, ready};
+    use super::{Entry, Link, Screen, clean_id, entry_for, id_ok};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -255,13 +368,97 @@ mod tests {
     }
 
     #[test]
-    fn lookup_ready_needs_short_nonblank_text() {
-        assert!(ready("spec1"));
-        assert!(ready("  spec1  "));
-        assert!(ready(&"x".repeat(180)));
-        assert!(!ready(""));
-        assert!(!ready("   "));
-        assert!(!ready(&"x".repeat(181)));
-        assert!(!ready("spec 1"));
+    fn lookup_open_requires_a_bounded_valid_id() {
+        assert!(id_ok("spec1"));
+        assert!(id_ok("  spec1  "));
+        assert!(id_ok("ord:2026.01_1"));
+        assert!(id_ok(&"x".repeat(180)));
+        assert!(!id_ok(""));
+        assert!(!id_ok("   "));
+        assert!(!id_ok("spec\n1"));
+        assert!(!id_ok("spec 1"));
+        assert!(!id_ok(&"x".repeat(181)));
+        assert_eq!(clean_id("  spec1  ").as_deref(), Some("spec1"));
+        assert_eq!(clean_id(""), None);
+        assert_eq!(clean_id("   "), None);
+        assert_eq!(clean_id("spec 1"), None);
+        assert_eq!(clean_id(&"x".repeat(181)), None);
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/manufacturing/acme/spec/spec1".to_owned())),
+            Entry::Link(Link::Spec("spec1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/manufacturing/acme/scenario/scen1".to_owned())
+            ),
+            Entry::Link(Link::Scenario("scen1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/manufacturing/acme/order/ord1".to_owned())),
+            Entry::Link(Link::Order("ord1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/manufacturing/acme/order/ord1?tab=lines".to_owned())
+            ),
+            Entry::Link(Link::Order("ord1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/manufacturing/acme".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert_eq!(
+            entry_for("acme", Some("/manufacturing/other/spec/spec1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/manufacturing/acme/spec/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/manufacturing/acme/spec".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/manufacturing/acme/bogus/record1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/manufacturing//acme/spec/spec1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/manufacturing/acme/order/has space".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/manufacturing/acme/order/{}", "x".repeat(181)))
+            ),
+            Entry::Unavailable
+        );
     }
 }
