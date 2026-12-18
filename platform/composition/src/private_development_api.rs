@@ -9805,6 +9805,8 @@ async fn assemble_checked(
         let mut project_attachment_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut project_attachment_intake_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut project_worker_startup_targets = Vec::new();
         let mut project_attachment_read_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut project_structure_targets = Vec::new();
@@ -12764,6 +12766,23 @@ async fn assemble_checked(
                         backend: projects_backend.clone(),
                     },
                 );
+                #[cfg(feature = "existing-business")]
+                {
+                    if Some(company) == companies.iter().next() {
+                        project_worker_startup_targets.push(
+                            erpx_projects_server::public::project_worker_startup_http::ProjectWorkerStartupPgTarget {
+                                host: holding.host.clone(),
+                                holding_slug: holding.registration.slug.clone(),
+                                origin: format!("https://{}", holding.host),
+                                pool: pools[i + 1].clone(),
+                                control_pool: pools[0].clone(),
+                                catalogue: current_package_catalogue()
+                                    .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
+                                holding_id: holding.registration.holding_id.as_str().to_owned(),
+                            },
+                        );
+                    }
+                }
                 #[cfg(feature = "existing-business")]
                 {
                     #[cfg(feature = "files-scan-worker")]
@@ -19457,11 +19476,18 @@ if !finance_payment_export_stub_targets.is_empty() {
                         account_origin: Some(config.policy.account_origin.clone()),
                         public_origin: config.policy.account_origin.clone(),
                     },
-                    erpx_legal_server::public::native_r3_legal_portal_enroll::portal_enroll_ports(
+                    erpx_legal_server::public::native_r3_legal_portal_enroll::portal_enroll_ports_with_receipt(
                         legal_enroll_access,
                         legal_enroll_attempt,
                         Arc::new(legal_enroll_account),
                         Arc::new(legal_enroll_email),
+                        Arc::new(
+                            erpx_legal_server::public::native_r3_legal_portal_enroll::PgPortalEnrollReceipt::new(
+                                portal_pools.clone(),
+                                legal_enroll_keys.clone(),
+                            )
+                            .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+                        ),
                     ),
                 )
                 .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
@@ -20760,6 +20786,15 @@ if !finance_payment_export_stub_targets.is_empty() {
             router = router.merge(
                 erpx_projects_server::public::project_attachment_read_http::project_attachment_read_router(
                     project_attachment_read_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !project_worker_startup_targets.is_empty() {
+            router = router.merge(
+                erpx_projects_server::public::project_worker_startup_http::project_worker_startup_router_for_holdings_without_people(
+                    project_worker_startup_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
             );
