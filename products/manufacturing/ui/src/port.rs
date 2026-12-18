@@ -89,6 +89,21 @@ pub struct SpecDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScenarioShortage {
+    pub product_id: String,
+    pub required_milli: i64,
+    pub available_milli: i64,
+    pub incoming_milli: i64,
+    pub shortage_milli: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScenarioDetail {
+    pub scenario_id: String,
+    pub shortages: Vec<ScenarioShortage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScenarioPage {
     pub items: Vec<Scenario>,
     pub access: Access,
@@ -872,6 +887,14 @@ pub trait ManufacturingPort: Send + Sync {
     fn list_scenarios<'a>(&'a self) -> Fut<'a, ScenarioPage>;
     fn get_scenario<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Scenario>>;
 
+    fn scenario_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, ScenarioDetail> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "planning scenario detail is unavailable here".to_owned(),
+            ))
+        })
+    }
+
     fn create_spec<'a>(&'a self, _input: &'a CreateSpec, _key: &'a str) -> Fut<'a, SpecCommand> {
         Box::pin(async {
             Err(ManufacturingError::Invalid(
@@ -1092,6 +1115,12 @@ pub trait ManufacturingPort: Send + Sync {
     ) -> Fut<'a, OrderCommand> {
         Box::pin(async move {
             check_evidence(attachments)?;
+            if !attachments.is_empty() {
+                return Err(ManufacturingError::Invalid(
+                    "work order output report evidence attachment sets are unavailable here"
+                        .to_owned(),
+                ));
+            }
             self.report_order(id, expected_version, reason, entry_date, report, key)
                 .await
         })
@@ -1144,6 +1173,11 @@ pub trait ManufacturingPort: Send + Sync {
         Box::pin(async move {
             check_output_allocations(allocations, tracking_mode)?;
             check_evidence(attachments)?;
+            if !attachments.is_empty() {
+                return Err(ManufacturingError::Invalid(
+                    "work order QC pass evidence attachment sets are unavailable here".to_owned(),
+                ));
+            }
             self.pass_qc_order_tracked(
                 id,
                 expected_version,
@@ -1183,6 +1217,11 @@ pub trait ManufacturingPort: Send + Sync {
     ) -> Fut<'a, OrderCommand> {
         Box::pin(async move {
             check_evidence(attachments)?;
+            if !attachments.is_empty() {
+                return Err(ManufacturingError::Invalid(
+                    "work order QC fail evidence attachment sets are unavailable here".to_owned(),
+                ));
+            }
             self.fail_qc_order(id, expected_version, reason, entry_date, key)
                 .await
         })
@@ -1214,6 +1253,11 @@ pub trait ManufacturingPort: Send + Sync {
     ) -> Fut<'a, OrderCommand> {
         Box::pin(async move {
             check_evidence(attachments)?;
+            if !attachments.is_empty() {
+                return Err(ManufacturingError::Invalid(
+                    "work order rework evidence attachment sets are unavailable here".to_owned(),
+                ));
+            }
             self.rework_order(id, expected_version, reason, entry_date, key)
                 .await
         })
@@ -1863,6 +1907,60 @@ fn spec_detail_of(row: &Value, specification_id: &str) -> Result<SpecDetail, Man
         specification_id: specification_id.to_owned(),
         lines,
         operations,
+    })
+}
+
+fn scenario_shortage_malformed() -> ManufacturingError {
+    ManufacturingError::Unavailable("malformed planning scenario shortage row".to_owned())
+}
+
+fn scenario_shortage_of(row: &Value) -> Option<ScenarioShortage> {
+    let product_id = text_req(row, &["product_id", "productId"])?;
+    let required_milli = num_req(row, &["required_milli", "requiredMilli"])?;
+    let available_milli = num_req(row, &["available_milli", "availableMilli"])?;
+    let incoming_milli = num_req(row, &["incoming_milli", "incomingMilli"])?;
+    let shortage_milli = num_req(row, &["shortage_milli", "shortageMilli"])?;
+    if !clean_alloc_id(&product_id)
+        || required_milli < 0
+        || available_milli < 0
+        || incoming_milli < 0
+        || shortage_milli < 0
+    {
+        return None;
+    }
+    let expected = required_milli
+        .checked_sub(available_milli)?
+        .checked_sub(incoming_milli)?
+        .max(0);
+    if expected != shortage_milli {
+        return None;
+    }
+    Some(ScenarioShortage {
+        product_id,
+        required_milli,
+        available_milli,
+        incoming_milli,
+        shortage_milli,
+    })
+}
+
+fn scenario_detail_of(
+    row: &Value,
+    scenario_id: &str,
+) -> Result<ScenarioDetail, ManufacturingError> {
+    let raw = rows_of(row.get("shortages"), "scenario shortages")?;
+    if raw.len() > 1000 {
+        return Err(scenario_shortage_malformed());
+    }
+    let mut shortages = Vec::with_capacity(raw.len());
+    for line in raw {
+        shortages.push(
+            scenario_shortage_of(line).ok_or_else(scenario_shortage_malformed)?,
+        );
+    }
+    Ok(ScenarioDetail {
+        scenario_id: scenario_id.to_owned(),
+        shortages,
     })
 }
 
@@ -4047,6 +4145,31 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         })
     }
 
+    fn scenario_detail<'a>(&'a self, id: &'a str) -> Fut<'a, ScenarioDetail> {
+        Box::pin(async move {
+            self.check_record(id, "planning scenario id is required")?;
+            let suffix = format!("/planning/workspace?scenario={}", escape(id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let rows = rows_of(data.get("scenarios"), "scenarios")?;
+            if rows.len() != 1 {
+                return Err(ManufacturingError::Unavailable(
+                    "malformed planning scenario record".to_owned(),
+                ));
+            }
+            let row = &rows[0];
+            let scenario = scenario_of(row).ok_or_else(|| {
+                ManufacturingError::Unavailable("malformed planning scenario row".to_owned())
+            })?;
+            if scenario.id != id {
+                return Err(ManufacturingError::Unavailable(
+                    "planning scenario id mismatch".to_owned(),
+                ));
+            }
+            scenario_detail_of(row, id)
+        })
+    }
+
     fn create_spec<'a>(&'a self, input: &'a CreateSpec, key: &'a str) -> Fut<'a, SpecCommand> {
         Box::pin(async move {
             check_key(key)?;
@@ -4493,24 +4616,8 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         key: &'a str,
     ) -> Fut<'a, OrderCommand> {
         Box::pin(async move {
-            check_key(key)?;
-            let entry = order_common(id, expected_version, reason, entry_date)?;
-            if !decimal_ok(&report.output_quantity, 3, false)
-                || !decimal_ok(&report.scrap_quantity, 3, true)
-                || !decimal_ok(&report.labor_cost, 2, true)
-                || !decimal_ok(&report.overhead_cost, 2, true)
-            {
-                return Err(ManufacturingError::Invalid(
-                    "report a positive output quantity and valid scrap and costs".to_owned(),
-                ));
-            }
-            let mut body = production_body(id, "report", expected_version, reason, entry);
-            body["outputQuantity"] = Value::String(report.output_quantity.trim().to_owned());
-            body["scrapQuantity"] = Value::String(report.scrap_quantity.trim().to_owned());
-            body["laborCost"] = Value::String(report.labor_cost.trim().to_owned());
-            body["overheadCost"] = Value::String(report.overhead_cost.trim().to_owned());
-            let reply = self.post("/production", key, &body)?;
-            bound_order_status(&reply.body, id, expected_version, "awaiting_qc")
+            self.report_order_evidence(id, expected_version, reason, entry_date, report, &[], key)
+                .await
         })
     }
 
@@ -4589,37 +4696,17 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         key: &'a str,
     ) -> Fut<'a, OrderCommand> {
         Box::pin(async move {
-            check_key(key)?;
-            let entry = order_common(id, expected_version, reason, entry_date)?;
-            check_output_allocations(allocations, tracking_mode)?;
-            let mut body = serde_json::json!({
-                "expectedVersion": expected_version,
-                "reason": reason.trim(),
-                "outputLotAllocations": allocations
-                    .iter()
-                    .map(|allocation| {
-                        let mut row = serde_json::json!({
-                            "quantity": allocation.quantity.trim(),
-                        });
-                        if let Some(lot_code) = &allocation.lot_code {
-                            row["lotCode"] = Value::String(lot_code.trim().to_owned());
-                        }
-                        if let Some(serial) = &allocation.serial_number {
-                            row["serialNumber"] = Value::String(serial.trim().to_owned());
-                        }
-                        if let Some(expiry) = &allocation.expiry_date {
-                            row["expiryDate"] = Value::String(expiry.trim().to_owned());
-                        }
-                        row
-                    })
-                    .collect::<Vec<Value>>(),
-            });
-            if let Some(entry) = entry {
-                body["entryDate"] = Value::String(entry);
-            }
-            let suffix = format!("/manufacturing/orders/{}/pass-qc", escape(id));
-            let reply = self.post(&suffix, key, &body)?;
-            bound_order_status(&reply.body, id, expected_version, "completed")
+            self.pass_qc_order_evidence(
+                id,
+                expected_version,
+                reason,
+                entry_date,
+                allocations,
+                tracking_mode,
+                &[],
+                key,
+            )
+            .await
         })
     }
 
@@ -4687,11 +4774,8 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         key: &'a str,
     ) -> Fut<'a, OrderCommand> {
         Box::pin(async move {
-            check_key(key)?;
-            let entry = order_common(id, expected_version, reason, entry_date)?;
-            let body = production_body(id, "fail-qc", expected_version, reason, entry);
-            let reply = self.post("/production", key, &body)?;
-            bound_order_status(&reply.body, id, expected_version, "qc_failed")
+            self.fail_qc_order_evidence(id, expected_version, reason, entry_date, &[], key)
+                .await
         })
     }
 
@@ -4731,11 +4815,8 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         key: &'a str,
     ) -> Fut<'a, OrderCommand> {
         Box::pin(async move {
-            check_key(key)?;
-            let entry = order_common(id, expected_version, reason, entry_date)?;
-            let body = production_body(id, "rework", expected_version, reason, entry);
-            let reply = self.post("/production", key, &body)?;
-            bound_order_status(&reply.body, id, expected_version, "in_progress")
+            self.rework_order_evidence(id, expected_version, reason, entry_date, &[], key)
+                .await
         })
     }
 
@@ -5606,7 +5687,6 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
 mod tests {
     use super::*;
     use std::future::Future;
-    use std::sync::Arc;
     use std::task::{Context as TaskContext, Poll, Waker};
 
     struct Fixed {
@@ -5724,6 +5804,66 @@ mod tests {
         ));
     }
 
+    fn scenario_detail_body(shortages: &str) -> String {
+        format!(
+            "{{\"data\":{{\"scenarios\":[{{\"id\":\"scn1\",\"specification_id\":\"spec1\",\"specification_version\":3,\"demand_quantity_milli\":25000,\"due_date\":\"2026-09-01\",\"capacity_minutes\":480,\"status\":\"calculated\",\"version\":2,\"shortages\":{shortages}}}]}}}}"
+        )
+    }
+
+    #[test]
+    fn scenario_detail_parses_shortages() {
+        let body = scenario_detail_body(
+            "[{\"product_id\":\"mat1\",\"required_milli\":5000,\"available_milli\":2000,\"incoming_milli\":1000,\"shortage_milli\":2000},{\"productId\":\"mat2\",\"requiredMilli\":1500,\"availableMilli\":1500,\"incomingMilli\":0,\"shortageMilli\":0}]",
+        );
+        let got = run(port(&body).scenario_detail("scn1")).expect("detail");
+        assert_eq!(got.scenario_id, "scn1");
+        assert_eq!(got.shortages.len(), 2);
+        assert_eq!(got.shortages[0].product_id, "mat1");
+        assert_eq!(got.shortages[0].required_milli, 5000);
+        assert_eq!(got.shortages[0].shortage_milli, 2000);
+        assert_eq!(got.shortages[1].product_id, "mat2");
+        assert_eq!(got.shortages[1].shortage_milli, 0);
+        let empty = scenario_detail_body("[]");
+        assert!(run(port(&empty).scenario_detail("scn1"))
+            .expect("empty detail")
+            .shortages
+            .is_empty());
+    }
+
+    #[test]
+    fn scenario_detail_rejects_inconsistent_or_malformed_shortages() {
+        let inconsistent = scenario_detail_body(
+            "[{\"product_id\":\"mat1\",\"required_milli\":5000,\"available_milli\":2000,\"incoming_milli\":1000,\"shortage_milli\":999}]",
+        );
+        assert!(matches!(
+            run(port(&inconsistent).scenario_detail("scn1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let negative = scenario_detail_body(
+            "[{\"product_id\":\"mat1\",\"required_milli\":5000,\"available_milli\":-1,\"incoming_milli\":1000,\"shortage_milli\":2000}]",
+        );
+        assert!(matches!(
+            run(port(&negative).scenario_detail("scn1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let blank_product = scenario_detail_body(
+            "[{\"product_id\":\" \",\"required_milli\":5000,\"available_milli\":2000,\"incoming_milli\":1000,\"shortage_milli\":2000}]",
+        );
+        assert!(matches!(
+            run(port(&blank_product).scenario_detail("scn1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let foreign = scenario_detail_body("[]").replace("\"scn1\"", "\"other\"");
+        assert!(matches!(
+            run(port(&foreign).scenario_detail("scn1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(port(&scenario_detail_body("[]")).scenario_detail("")),
+            Err(ManufacturingError::Invalid(_))
+        ));
+    }
+
     #[test]
     fn spec_detail_rejects_operations_without_a_clean_id() {
         let line = "[{\"id\":\"ln1\",\"specification_id\":\"spec1\",\"product_id\":\"mat1\",\"quantity_milli\":2000,\"substitution_group\":null,\"ordinal\":0}]";
@@ -5781,6 +5921,179 @@ mod tests {
             run(port(&detail_body("[]", "[]")).spec_detail("")),
             Err(ManufacturingError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn evidence_defaults_reject_attachments_on_base_only_port() {
+        struct Blind;
+        impl ManufacturingPort for Blind {
+            fn list_specs<'a>(&'a self) -> Fut<'a, SpecPage> {
+                Box::pin(async { Ok(SpecPage { items: Vec::new(), access: Access::none() }) })
+            }
+
+            fn get_spec<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Spec>> {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn list_scenarios<'a>(&'a self) -> Fut<'a, ScenarioPage> {
+                Box::pin(async { Ok(ScenarioPage { items: Vec::new(), access: Access::none() }) })
+            }
+
+            fn get_scenario<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Scenario>> {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn report_order<'a>(
+                &'a self,
+                _id: &'a str,
+                _expected_version: i64,
+                _reason: &'a str,
+                _entry_date: Option<&'a str>,
+                _report: &'a ReportOrder,
+                _key: &'a str,
+            ) -> Fut<'a, OrderCommand> {
+                Box::pin(async {
+                    Ok(OrderCommand {
+                        id: "ord1".to_owned(),
+                        status: "awaiting_qc".to_owned(),
+                        version: 2,
+                        journal_id: None,
+                    })
+                })
+            }
+
+            fn pass_qc_order<'a>(
+                &'a self,
+                _id: &'a str,
+                _expected_version: i64,
+                _reason: &'a str,
+                _entry_date: Option<&'a str>,
+                _allocations: &'a [OutputAllocation],
+                _key: &'a str,
+            ) -> Fut<'a, OrderCommand> {
+                Box::pin(async {
+                    Ok(OrderCommand {
+                        id: "ord1".to_owned(),
+                        status: "completed".to_owned(),
+                        version: 2,
+                        journal_id: None,
+                    })
+                })
+            }
+
+            fn fail_qc_order<'a>(
+                &'a self,
+                _id: &'a str,
+                _expected_version: i64,
+                _reason: &'a str,
+                _entry_date: Option<&'a str>,
+                _key: &'a str,
+            ) -> Fut<'a, OrderCommand> {
+                Box::pin(async {
+                    Ok(OrderCommand {
+                        id: "ord1".to_owned(),
+                        status: "qc_failed".to_owned(),
+                        version: 2,
+                        journal_id: None,
+                    })
+                })
+            }
+
+            fn rework_order<'a>(
+                &'a self,
+                _id: &'a str,
+                _expected_version: i64,
+                _reason: &'a str,
+                _entry_date: Option<&'a str>,
+                _key: &'a str,
+            ) -> Fut<'a, OrderCommand> {
+                Box::pin(async {
+                    Ok(OrderCommand {
+                        id: "ord1".to_owned(),
+                        status: "in_progress".to_owned(),
+                        version: 2,
+                        journal_id: None,
+                    })
+                })
+            }
+        }
+        let attachments = vec!["set-1".to_owned()];
+        let report = ReportOrder {
+            output_quantity: "1".to_owned(),
+            scrap_quantity: "0".to_owned(),
+            labor_cost: "0".to_owned(),
+            overhead_cost: "0".to_owned(),
+        };
+        assert_eq!(
+            run(Blind.report_order_evidence(
+                "ord1",
+                1,
+                "run finished",
+                None,
+                &report,
+                &attachments,
+                "key-evidence-2001",
+            ))
+            .expect_err("report evidence must fail on a base-only port"),
+            ManufacturingError::Invalid(
+                "work order output report evidence attachment sets are unavailable here".to_owned()
+            )
+        );
+        assert_eq!(
+            run(Blind.pass_qc_order_evidence(
+                "ord1",
+                1,
+                "qc passed",
+                None,
+                &[],
+                "none",
+                &attachments,
+                "key-evidence-2002",
+            ))
+            .expect_err("pass evidence must fail on a base-only port"),
+            ManufacturingError::Invalid(
+                "work order QC pass evidence attachment sets are unavailable here".to_owned()
+            )
+        );
+        assert_eq!(
+            run(Blind.fail_qc_order_evidence(
+                "ord1",
+                1,
+                "surface defects",
+                None,
+                &attachments,
+                "key-evidence-2003",
+            ))
+            .expect_err("fail evidence must fail on a base-only port"),
+            ManufacturingError::Invalid(
+                "work order QC fail evidence attachment sets are unavailable here".to_owned()
+            )
+        );
+        assert_eq!(
+            run(Blind.rework_order_evidence(
+                "ord1",
+                1,
+                "rework defects",
+                None,
+                &attachments,
+                "key-evidence-2004",
+            ))
+            .expect_err("rework evidence must fail on a base-only port"),
+            ManufacturingError::Invalid(
+                "work order rework evidence attachment sets are unavailable here".to_owned()
+            )
+        );
+        let done = run(Blind.report_order_evidence(
+            "ord1",
+            1,
+            "run finished",
+            None,
+            &report,
+            &[],
+            "key-evidence-2005",
+        ))
+        .expect("empty evidence delegates to the base method");
+        assert_eq!(done.status, "awaiting_qc");
     }
 
     #[test]

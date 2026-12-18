@@ -14,7 +14,8 @@ use crate::port::{
     PrepProfileInput, PrepRateInput, PrepRateReceipt, PrepView, PrepareInitial, Profile,
     ProfileAccount, ProfileView, Recommendation, RecommendationCommand, RecommendationPage,
     ReportOrder, Resource, ResourceCommand, ResourceInput, ResourcePage, SaveCalendar, Scenario,
-    ScenarioPage, Spec, SpecDetail, SpecDetailOperation, SpecLine, SpecOp, SpecPage,
+    ScenarioDetail, ScenarioPage, ScenarioShortage, Spec, SpecDetail, SpecDetailOperation,
+    SpecLine, SpecOp, SpecPage,
 };
 
 const CSS: &str = include_str!("manufacturing.css");
@@ -2215,6 +2216,32 @@ pub fn scenario_rows(page: &ScenarioPage) -> Vec<Row> {
     page.items.iter().map(scenario_row).collect()
 }
 
+pub fn scenario_shortage_row(shortage: &ScenarioShortage) -> Row {
+    Row {
+        id: shortage.product_id.clone(),
+        title: shortage.product_id.clone(),
+        sub: format!(
+            "required {} · available {} · incoming {}",
+            qty(shortage.required_milli),
+            qty(shortage.available_milli),
+            qty(shortage.incoming_milli)
+        ),
+        amount: qty(shortage.shortage_milli),
+    }
+}
+
+pub fn scenario_shortage_rows(detail: &ScenarioDetail) -> Vec<Row> {
+    detail.shortages.iter().map(scenario_shortage_row).collect()
+}
+
+pub fn shortage_total_milli(detail: &ScenarioDetail) -> Option<i64> {
+    let mut total: i64 = 0;
+    for shortage in &detail.shortages {
+        total = total.checked_add(shortage.shortage_milli)?;
+    }
+    Some(total)
+}
+
 pub fn recommendation_rows(page: &RecommendationPage) -> Vec<Row> {
     page.items.iter().map(recommendation_row).collect()
 }
@@ -2598,6 +2625,42 @@ fn spec_composition_note() -> Element {
     rsx! {
         p { class: "mfg-muted",
             "Material and operation detail is unavailable here. The counts above come from the specification register."
+        }
+    }
+}
+
+fn scenario_shortages(detail: &ScenarioDetail) -> Element {
+    let total = shortage_total_milli(detail)
+        .map(qty)
+        .unwrap_or_else(|| "too large to total".to_owned());
+    rsx! {
+        div { class: "mfg-review",
+            p { class: "mfg-empty-title", "Material shortages" }
+            if detail.shortages.is_empty() {
+                p { class: "mfg-muted", "No material shortages for this scenario." }
+            }
+            div { class: "mfg-rows",
+                for (index, shortage) in detail.shortages.iter().enumerate() {
+                    div { class: "mfg-row", key: "{index}",
+                        span {
+                            span { class: "mfg-row-title", "{shortage.product_id}" }
+                            span { class: "mfg-row-sub",
+                                "Required {qty(shortage.required_milli)} · available {qty(shortage.available_milli)} · incoming {qty(shortage.incoming_milli)}"
+                            }
+                        }
+                        span { class: "mfg-row-amount", "{qty(shortage.shortage_milli)}" }
+                    }
+                }
+            }
+            p { class: "mfg-muted", "Total shortage {total}." }
+        }
+    }
+}
+
+fn scenario_shortages_note() -> Element {
+    rsx! {
+        p { class: "mfg-muted",
+            "Shortage line detail is unavailable here. The shortage count above comes from the scenario register."
         }
     }
 }
@@ -4063,6 +4126,10 @@ pub fn OrderPanel(
     let mut x_labor = use_signal(|| "0".to_owned());
     let mut x_overhead = use_signal(|| "0".to_owned());
     let mut x_op_id = use_signal(|| String::new());
+    use_effect(move || {
+        let _selected = o_order.read().clone();
+        x_op_id.set(String::new());
+    });
     let mut x_op_labor = use_signal(|| "0".to_owned());
     let mut x_op_machine = use_signal(|| "0".to_owned());
     let mut x_issue_allocs = use_signal(|| String::new());
@@ -4332,6 +4399,10 @@ pub fn OrderPanel(
         _ => (None, None, None, Vec::new()),
     };
     let o_op_choices = operation_choices(&o_operations);
+    let x_op_choice_ids_complete = o_op_choices
+        .iter()
+        .map(|(op_id, _)| op_id.clone())
+        .collect::<Vec<String>>();
     let o_output_mode = output_tracking_mode(o_products.as_deref(), o_output_id.as_deref());
     let o_materials_tracked = materials_tracked(o_products.as_deref(), o_line_ids.as_deref());
     let x_receipt_title = x_intent_now
@@ -4796,6 +4867,12 @@ pub fn OrderPanel(
                                         if !reason_ok(&x_r_complete.read()) {
                                             x_problem.set(Some(
                                                 "Give completion evidence of at least 3 characters.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        if !x_op_choice_ids_complete.contains(&x_op_id.read().clone()) {
+                                            x_problem.set(Some(
+                                                "Choose a routing operation from this order's specification.".to_owned(),
                                             ));
                                             return;
                                         }
@@ -5477,6 +5554,16 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
             }
         }
     });
+    let detail_port = port.clone();
+    let detail = use_resource(move || {
+        let p = detail_port.clone();
+        async move {
+            match picked.read().clone() {
+                Some(id) => Some(p.scenario_detail(&id).await),
+                None => None,
+            }
+        }
+    });
     let spec_port = port.clone();
     let specs = use_resource(move || {
         let p = spec_port.clone();
@@ -5580,7 +5667,10 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let retry_record = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut d = detail;
+        d.restart();
     });
+    let got_detail = detail.read();
     let mut current = use_signal(|| None::<Scenario>);
     use_effect(move || {
         let next = match (*record.read()).as_ref() {
@@ -5660,6 +5750,8 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         r.restart();
         let mut d = record;
         d.restart();
+        let mut e = detail;
+        e.restart();
         let mut l = list;
         l.restart();
     });
@@ -5809,6 +5901,11 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(scenario)) => rsx! {
                             {scenario_detail(scenario)}
+                            match (*got_detail).as_ref() {
+                                Some(Some(Ok(detail))) if detail.scenario_id == scenario.id => scenario_shortages(detail),
+                                Some(Some(Err(_))) | Some(Some(Ok(_))) => scenario_shortages_note(),
+                                _ => rsx! { p { class: "mfg-muted", "Loading shortages…" } },
+                            }
                             match view((*got_recs).as_ref()) {
                                 View::Wait => rsx! { p { class: "mfg-muted", "Loading recommendations…" } },
                                 View::Fail(error) => fail_block(error, retry_recs),
@@ -5862,6 +5959,8 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                                     r.restart();
                                                     let mut d = record;
                                                     d.restart();
+                                                    let mut e = detail;
+                                                    e.restart();
                                                     let mut l = list;
                                                     l.restart();
                                                 },
@@ -6064,6 +6163,8 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                         l.restart();
                                         let mut d = record;
                                         d.restart();
+                                        let mut e = detail;
+                                        e.restart();
                                     },
                                     "View scenario"
                                 }
@@ -6170,6 +6271,21 @@ pub fn ScenarioRecord(
             }
         }
     });
+    let detail_port = port.clone();
+    let detail_want = id.clone();
+    let detail = use_resource(move || {
+        let p = detail_port.clone();
+        let want = detail_want.clone();
+        async move {
+            if want.is_empty() {
+                Err(ManufacturingError::Invalid(
+                    "planning scenario id is required".to_owned(),
+                ))
+            } else {
+                p.scenario_detail(&want).await
+            }
+        }
+    });
     let access_record = record;
     let access_port = port.clone();
     let access = use_resource(move || {
@@ -6242,9 +6358,12 @@ pub fn ScenarioRecord(
         }
     });
     let got = record.read();
+    let got_detail = detail.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut d = detail;
+        d.restart();
     });
     let mut current = use_signal(|| None::<Scenario>);
     use_effect(move || {
@@ -6283,6 +6402,8 @@ pub fn ScenarioRecord(
         r.restart();
         let mut d = record;
         d.restart();
+        let mut e = detail;
+        e.restart();
     });
     let got_recs = recs.read();
     let got_rec_done = rec_done.read();
@@ -6362,6 +6483,11 @@ pub fn ScenarioRecord(
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(scenario)) => rsx! {
                         {scenario_detail(scenario)}
+                        match view((*got_detail).as_ref()) {
+                            View::Ready(detail) if detail.scenario_id == scenario.id => scenario_shortages(detail),
+                            View::Ready(_) | View::Fail(_) => scenario_shortages_note(),
+                            View::Wait => rsx! { p { class: "mfg-muted", "Loading shortages…" } },
+                        }
                         match view((*got_recs).as_ref()) {
                             View::Wait => rsx! { p { class: "mfg-muted", "Loading recommendations…" } },
                             View::Fail(error) => fail_block(error, retry_recs),
@@ -6415,6 +6541,8 @@ pub fn ScenarioRecord(
                                                 r.restart();
                                                 let mut d = record;
                                                 d.restart();
+                                                let mut e = detail;
+                                                e.restart();
                                             },
                                             "Reload record"
                                         }
@@ -9692,5 +9820,63 @@ mod tests {
             .collect::<Vec<String>>()
             .join(",");
         assert_eq!(draft_evidence_set(&ten).expect("ten sets").len(), 10);
+    }
+
+    #[test]
+    fn scenario_shortage_rows_and_total_use_loaded_lines() {
+        let detail = ScenarioDetail {
+            scenario_id: "scn1".to_owned(),
+            shortages: vec![
+                ScenarioShortage {
+                    product_id: "mat1".to_owned(),
+                    required_milli: 5000,
+                    available_milli: 2000,
+                    incoming_milli: 1000,
+                    shortage_milli: 2000,
+                },
+                ScenarioShortage {
+                    product_id: "mat2".to_owned(),
+                    required_milli: 1500,
+                    available_milli: 1500,
+                    incoming_milli: 0,
+                    shortage_milli: 0,
+                },
+            ],
+        };
+        let rows = scenario_shortage_rows(&detail);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "mat1");
+        assert_eq!(
+            rows[0].sub,
+            "required 5.000 · available 2.000 · incoming 1.000"
+        );
+        assert_eq!(rows[0].amount, "2.000");
+        assert_eq!(shortage_total_milli(&detail), Some(2000));
+        let empty = ScenarioDetail {
+            scenario_id: "scn2".to_owned(),
+            shortages: Vec::new(),
+        };
+        assert!(scenario_shortage_rows(&empty).is_empty());
+        assert_eq!(shortage_total_milli(&empty), Some(0));
+        let huge = ScenarioDetail {
+            scenario_id: "scn3".to_owned(),
+            shortages: vec![
+                ScenarioShortage {
+                    product_id: "mat1".to_owned(),
+                    required_milli: i64::MAX,
+                    available_milli: 0,
+                    incoming_milli: 0,
+                    shortage_milli: i64::MAX,
+                },
+                ScenarioShortage {
+                    product_id: "mat2".to_owned(),
+                    required_milli: 1,
+                    available_milli: 0,
+                    incoming_milli: 0,
+                    shortage_milli: 1,
+                },
+            ],
+        };
+        assert_eq!(shortage_total_milli(&huge), None);
     }
 }
