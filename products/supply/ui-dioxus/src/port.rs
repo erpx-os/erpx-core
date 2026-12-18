@@ -1285,6 +1285,24 @@ pub trait SupplyPort: Send + Sync {
             ))
         })
     }
+    fn get_availability_detail<'a>(
+        &'a self,
+        _warehouse_id: &'a str,
+        _product_id: &'a str,
+    ) -> Fut<'a, Option<Availability>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "stock position details are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_movement<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Movement>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "stock movement details are not supported by this port".to_owned(),
+            ))
+        })
+    }
     fn create_rfq<'a>(&'a self, _input: &'a RfqCreateInput, _key: &'a str) -> Fut<'a, RfqReceipt> {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
@@ -5950,6 +5968,61 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
         })
     }
 
+    fn get_availability_detail<'a>(
+        &'a self,
+        warehouse_id: &'a str,
+        product_id: &'a str,
+    ) -> Fut<'a, Option<Availability>> {
+        let warehouse_id = warehouse_id.to_owned();
+        let product_id = product_id.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&warehouse_id) || !valid_stock_id(&product_id) {
+                return Err(SupplyError::Invalid(
+                    "Use a current stock position.".to_owned(),
+                ));
+            }
+            let suffix = format!(
+                "/inventory/availability/{}/{}",
+                escape(&warehouse_id),
+                escape(&product_id)
+            );
+            let Some(reply) =
+                self.get_opt(&suffix, &["INVENTORY_AVAILABILITY_NOT_FOUND"])?
+            else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let item = avail_of(&data)
+                .ok_or_else(|| SupplyError::Unavailable("malformed availability row".into()))?;
+            if item.warehouse_id != warehouse_id || item.product_id != product_id {
+                return Err(SupplyError::Unavailable("availability id mismatch".into()));
+            }
+            Ok(Some(item))
+        })
+    }
+
+    fn get_movement<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Movement>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Use a current stock movement.".to_owned(),
+                ));
+            }
+            let suffix = format!("/inventory/movements/{}", escape(&id));
+            let Some(reply) = self.get_opt(&suffix, &["INVENTORY_MOVEMENT_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let item = movement_of(&data)
+                .ok_or_else(|| SupplyError::Unavailable("malformed movement row".into()))?;
+            if item.id != id {
+                return Err(SupplyError::Unavailable("movement id mismatch".into()));
+            }
+            Ok(Some(item))
+        })
+    }
+
     fn create_rfq<'a>(&'a self, input: &'a RfqCreateInput, key: &'a str) -> Fut<'a, RfqReceipt> {
         let input = input.clone();
         let key = key.to_owned();
@@ -7716,5 +7789,167 @@ mod tests {
         assert!(!supplier_email_ok("a@b"));
         assert!(!supplier_email_ok("a b@c.co"));
         assert!(!supplier_email_ok("a@@c.co"));
+    }
+
+    #[derive(Clone)]
+    struct Rec {
+        log: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        reply: std::sync::Arc<Result<(u16, String), String>>,
+    }
+
+    impl Rec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                reply: std::sync::Arc::new(Ok((status, body.to_owned()))),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(&self, url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.log
+                .lock()
+                .expect("log lock")
+                .push(("GET".to_owned(), url.to_owned()));
+            match self.reply.as_ref() {
+                Ok((status, body)) => Ok(TransportResponse {
+                    status: *status,
+                    body: body.clone(),
+                }),
+                Err(message) => Err(message.clone()),
+            }
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unexpected post".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unexpected patch".to_owned())
+        }
+    }
+
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        use std::task::{Context as TaskContext, Poll, Waker};
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn http(transport: Rec) -> HttpSupplyPort<Rec> {
+        HttpSupplyPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            transport,
+        )
+        .with_context(
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context"),
+        )
+    }
+
+    fn availability_body() -> String {
+        "{\"data\":{\"warehouseId\":\"warehouse-1\",\"productId\":\"product-1\",\"sku\":\"AB-1\",\"name\":\"Widget\",\"unit\":\"pcs\",\"trackingMode\":\"lot\",\"warehouseName\":\"Main\",\"quantityMilli\":12000,\"reservedMilli\":2000,\"quarantinedMilli\":0,\"inTransitMilli\":3000,\"valueMinor\":9900,\"version\":4,\"availableMilli\":10000}}".to_owned()
+    }
+
+    fn movement_body() -> String {
+        "{\"data\":{\"id\":\"movement-1\",\"warehouseId\":\"warehouse-1\",\"productId\":\"product-1\",\"sku\":\"AB-1\",\"warehouseName\":\"Main\",\"quantityMilli\":-500,\"valueMinor\":-990,\"movementDate\":\"2026-12-18\",\"sourceType\":\"purchase_receipt\",\"sourceId\":\"receipt-1\",\"orderNumber\":\"PO-1\",\"fulfillmentDate\":\"2026-12-17\",\"createdAt\":1734300000}}".to_owned()
+    }
+
+    #[test]
+    fn http_get_availability_detail_success_shape_receipt_and_parse() {
+        let rec = Rec::new(200, &availability_body());
+        let port = http(rec.clone());
+        let item = run(port.get_availability_detail("warehouse-1", "product-1"))
+            .expect("detail")
+            .expect("present");
+        assert_eq!(item.warehouse_id, "warehouse-1");
+        assert_eq!(item.product_id, "product-1");
+        assert_eq!(item.sku, "AB-1");
+        assert_eq!(item.available_milli, 10000);
+        assert_eq!(item.version, 4);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/inventory/availability/warehouse-1/product-1"), "{}", calls[0].1);
+    }
+
+    #[test]
+    fn http_get_movement_success_shape_and_parse() {
+        let rec = Rec::new(200, &movement_body());
+        let port = http(rec.clone());
+        let item = run(port.get_movement("movement-1"))
+            .expect("detail")
+            .expect("present");
+        assert_eq!(item.id, "movement-1");
+        assert_eq!(item.quantity_milli, -500);
+        assert_eq!(item.source_type, "purchase_receipt");
+        assert_eq!(item.order_number, "PO-1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/inventory/movements/movement-1"), "{}", calls[0].1);
+    }
+
+    #[test]
+    fn http_detail_kind_not_found_is_none_and_generic_404_stays_error() {
+        let kind = Rec::new(404, "{\"error\":{\"code\":\"INVENTORY_AVAILABILITY_NOT_FOUND\",\"message\":\"Stock position not found in this workspace.\"}}");
+        let port = http(kind);
+        assert_eq!(run(port.get_availability_detail("warehouse-1", "product-1")).expect("none"), None);
+        let kind = Rec::new(404, "{\"error\":{\"code\":\"INVENTORY_MOVEMENT_NOT_FOUND\",\"message\":\"Inventory movement not found in this workspace.\"}}");
+        let port = http(kind);
+        assert_eq!(run(port.get_movement("movement-1")).expect("none"), None);
+        let generic = Rec::new(404, "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}");
+        let port = http(generic);
+        assert_eq!(run(port.get_availability_detail("warehouse-1", "product-1")), Err(SupplyError::NotFound));
+        let generic = Rec::new(404, "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}");
+        let port = http(generic);
+        assert_eq!(run(port.get_movement("movement-1")), Err(SupplyError::NotFound));
+    }
+
+    #[test]
+    fn http_detail_denied_and_malformed_stay_errors() {
+        let denied = Rec::new(403, "{\"error\":{\"code\":\"INVENTORY_SCOPE_REQUIRED\",\"message\":\"Use a branch or holding inventory or finance assignment.\"}}");
+        let port = http(denied);
+        assert_eq!(run(port.get_availability_detail("warehouse-1", "product-1")), Err(SupplyError::Forbidden));
+        let denied = Rec::new(403, "{\"error\":{\"code\":\"INVENTORY_SCOPE_REQUIRED\",\"message\":\"Use a branch or holding inventory or finance assignment.\"}}");
+        let port = http(denied);
+        assert_eq!(run(port.get_movement("movement-1")), Err(SupplyError::Forbidden));
+        let malformed = Rec::new(200, "{\"data\":{\"warehouseId\":\"warehouse-1\"}}");
+        let port = http(malformed);
+        assert!(matches!(run(port.get_availability_detail("warehouse-1", "product-1")), Err(SupplyError::Unavailable(_))));
+        let mismatch = Rec::new(200, &movement_body().replace("movement-1", "movement-2"));
+        let port = http(mismatch);
+        assert!(matches!(run(port.get_movement("movement-1")), Err(SupplyError::Unavailable(_))));
+    }
+
+    #[test]
+    fn http_detail_invalid_ids_stay_local_without_transport() {
+        let rec = Rec::new(200, &availability_body());
+        let port = http(rec.clone());
+        assert!(matches!(run(port.get_availability_detail("bad id", "product-1")), Err(SupplyError::Invalid(_))));
+        assert!(matches!(run(port.get_availability_detail("warehouse-1", "")), Err(SupplyError::Invalid(_))));
+        assert!(matches!(run(port.get_movement("a/b")), Err(SupplyError::Invalid(_))));
+        assert!(rec.calls().is_empty());
     }
 }

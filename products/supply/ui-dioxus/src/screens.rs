@@ -174,6 +174,14 @@ pub fn stock_key(product_id: &str, warehouse_id: &str) -> String {
     format!("{product_id}\u{1f}{warehouse_id}")
 }
 
+pub fn stock_refs(key: &str) -> Option<(String, String)> {
+    let (product_id, warehouse_id) = key.split_once('\u{1f}')?;
+    if product_id.is_empty() || warehouse_id.is_empty() || warehouse_id.contains('\u{1f}') {
+        return None;
+    }
+    Some((warehouse_id.to_owned(), product_id.to_owned()))
+}
+
 pub fn stock_row(item: &Availability) -> Row {
     let title = if !item.name.trim().is_empty() {
         item.name.clone()
@@ -2131,6 +2139,41 @@ fn bill_detail(bill: &Bill) -> Element {
     }
 }
 
+fn stock_detail_view(item: &Availability) -> Element {
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "Product" } dd { "{item.name}" } }
+            div { class: "sup-field", dt { "SKU" } dd { "{item.sku}" } }
+            div { class: "sup-field", dt { "Warehouse" } dd { "{item.warehouse_name}" } }
+            div { class: "sup-field", dt { "Unit" } dd { "{item.unit}" } }
+            div { class: "sup-field", dt { "Tracking" } dd { "{item.tracking_mode}" } }
+            div { class: "sup-field", dt { "On hand" } dd { "{qty_text(item.quantity_milli, &item.unit)}" } }
+            div { class: "sup-field", dt { "Reserved" } dd { "{qty_text(item.reserved_milli, &item.unit)}" } }
+            div { class: "sup-field", dt { "Quarantined" } dd { "{qty_text(item.quarantined_milli, &item.unit)}" } }
+            div { class: "sup-field", dt { "In transit" } dd { "{qty_text(item.in_transit_milli, &item.unit)}" } }
+            div { class: "sup-field", dt { "Available" } dd { "{qty_text(item.available_milli, &item.unit)}" } }
+            div { class: "sup-field", dt { "Value" } dd { "{plain_minor(item.value_minor)}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{item.version}" } }
+        }
+    }
+}
+
+fn movement_detail_view(item: &Movement) -> Element {
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "SKU" } dd { "{item.sku}" } }
+            div { class: "sup-field", dt { "Warehouse" } dd { "{item.warehouse_name}" } }
+            div { class: "sup-field", dt { "Quantity" } dd { "{qty_text(item.quantity_milli, \"\")}" } }
+            div { class: "sup-field", dt { "Value" } dd { "{plain_minor(item.value_minor)}" } }
+            div { class: "sup-field", dt { "Movement date" } dd { "{item.movement_date}" } }
+            div { class: "sup-field", dt { "Source" } dd { "{item.source_type}" } }
+            div { class: "sup-field", dt { "Source record" } dd { "{item.source_id}" } }
+            div { class: "sup-field", dt { "Order" } dd { "{item.order_number}" } }
+            div { class: "sup-field", dt { "Fulfilled" } dd { "{item.fulfillment_date}" } }
+        }
+    }
+}
+
 fn not_found(title: &str) -> Element {
     rsx! {
         div { class: "sup-empty",
@@ -2140,16 +2183,24 @@ fn not_found(title: &str) -> Element {
     }
 }
 
-fn movement_rows_view(items: Vec<Movement>) -> Element {
+fn movement_rows_view(
+    items: Vec<Movement>,
+    picked: Option<String>,
+    on_pick: Callback<String>,
+) -> Element {
     rsx! {
         div { class: "sup-rows",
             for item in items {
                 {
                     let row = movement_row(&item);
+                    let id = item.id.clone();
+                    let active = picked.as_ref() == Some(&item.id);
                     rsx! {
-                        div {
+                        button {
                             key: "{item.id}",
-                            class: "sup-row",
+                            class: if active { "sup-row sup-row-active" } else { "sup-row" },
+                            aria_pressed: if active { "true" } else { "false" },
+                            onclick: move |_| on_pick.call(id.clone()),
                             span {
                                 span { class: "sup-row-title", "{row.title}" }
                                 span { class: "sup-row-sub", "{row.sub}" }
@@ -3571,6 +3622,33 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
             }
         }
     });
+    let mut picked_stock = use_signal(|| None::<String>);
+    let mut picked_movement = use_signal(|| None::<String>);
+    let third = port.clone();
+    let stock_record = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match picked_stock.read().clone() {
+                Some(key) => match stock_refs(&key) {
+                    Some((warehouse_id, product_id)) => {
+                        p.get_availability_detail(&warehouse_id, &product_id).await
+                    }
+                    None => Ok(None),
+                },
+                None => Ok(None),
+            }
+        }
+    });
+    let fourth = port.clone();
+    let movement_record = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match picked_movement.read().clone() {
+                Some(id) => p.get_movement(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
     let got_avail = avail.read();
     let (stock_items, avail_error, avail_waiting) = match view((*got_avail).as_ref()) {
         View::Ready(page) => (page.items.clone(), None, false),
@@ -3600,6 +3678,19 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
         r.restart();
     });
     let next_for_more = next_cursor.clone();
+    let want_stock = picked_stock.read().clone();
+    let want_movement = picked_movement.read().clone();
+    let got_stock_record = stock_record.read();
+    let got_movement_record = movement_record.read();
+    let retry_stock_record = Callback::new(move |_: ()| {
+        let mut r = stock_record;
+        r.restart();
+    });
+    let retry_movement_record = Callback::new(move |_: ()| {
+        let mut r = movement_record;
+        r.restart();
+    });
+    let pick_movement = Callback::new(move |id: String| picked_movement.set(Some(id)));
     rsx! {
         section { class: "sup-card", aria_label: "Stock on hand",
             h2 { class: "sup-h2", "Stock on hand" }
@@ -3632,15 +3723,28 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
             }
             div { class: "sup-rows",
                 for row in stock_rows.clone() {
-                    div {
+                    button {
                         key: "{row.id}",
-                        class: "sup-row",
+                        class: if want_stock.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                        aria_pressed: if want_stock.as_ref() == Some(&row.id) { "true" } else { "false" },
+                        onclick: move |_| picked_stock.set(Some(row.id.clone())),
                         span {
                             span { class: "sup-row-title", "{row.title}" }
                             span { class: "sup-row-sub", "{row.sub}" }
                         }
                         span { class: "sup-row-tag", "{row.tag}" }
                     }
+                }
+            }
+        }
+        if want_stock.is_some() {
+            section { class: "sup-card", aria_label: "Stock position record",
+                h2 { class: "sup-h2", "Stock position record" }
+                match view((*got_stock_record).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_stock_record),
+                    View::Ready(Some(item)) => rsx! { {stock_detail_view(item)} },
+                    View::Ready(None) => not_found("Stock position not found"),
                 }
             }
         }
@@ -3659,7 +3763,7 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
                 }
             }
             if !move_items.is_empty() {
-                {movement_rows_view(move_items.clone())}
+                {movement_rows_view(move_items.clone(), want_movement.clone(), pick_movement)}
             }
             div { class: "sup-actions",
                 if can_back {
@@ -3684,6 +3788,17 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
                         },
                         "Load next page"
                     }
+                }
+            }
+        }
+        if let Some(id) = &want_movement {
+            section { class: "sup-card", aria_label: "Inventory movement record",
+                h2 { class: "sup-h2", "Inventory movement {id}" }
+                match view((*got_movement_record).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_movement_record),
+                    View::Ready(Some(item)) => rsx! { {movement_detail_view(item)} },
+                    View::Ready(None) => not_found("Inventory movement not found"),
                 }
             }
         }
@@ -5215,10 +5330,16 @@ pub fn BillList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
+    let on_captured = Callback::new(move |id: String| {
+        picked.set(Some(id));
+        let mut l = list;
+        l.restart();
+    });
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
             {head("Supplier bills", &holding_slug)}
+            {BillCaptureJourney(port.clone(), on_captured)}
             section { class: "sup-card", aria_label: "Supplier bills",
                 h2 { class: "sup-h2", "Supplier bills" }
                 if waiting {
@@ -8890,6 +9011,73 @@ pub fn TransferRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Strin
     }
 }
 
+#[allow(non_snake_case)]
+pub fn StockPositionRecord(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    warehouse_id: String,
+    product_id: String,
+) -> Element {
+    let first = port.clone();
+    let want_warehouse = warehouse_id.clone();
+    let want_product = product_id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let warehouse_id = want_warehouse.clone();
+        let product_id = want_product.clone();
+        async move { p.get_availability_detail(&warehouse_id, &product_id).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Stock position", &holding_slug)}
+            section { class: "sup-card", aria_label: "Stock position record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(item)) => rsx! { {stock_detail_view(item)} },
+                    View::Ready(None) => not_found("Stock position not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn MovementRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_movement(&want).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Inventory movement", &holding_slug)}
+            section { class: "sup-card", aria_label: "Inventory movement record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(item)) => rsx! { {movement_detail_view(item)} },
+                    View::Ready(None) => not_found("Inventory movement not found"),
+                }
+            }
+        }
+    }
+}
+
 fn transit_record_sections(
     port: Arc<dyn SupplyPort>,
     detail: TransitDetail,
@@ -11026,15 +11214,39 @@ pub fn QualityJourney(port: Arc<dyn SupplyPort>) -> Element {
         let p = first.clone();
         async move { p.get_quality_workspace().await }
     });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let detail_src = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_quality_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
     let mut query = use_signal(String::new);
     let got = workspace_src.read();
+    let got_detail = detail_src.read();
+    let want_hold = picked.read().clone();
     let retry = Callback::new(move |_: ()| {
         let mut r = workspace_src;
+        r.restart();
+    });
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail_src;
         r.restart();
     });
     let on_created = Callback::new(move |_: String| {
         let mut r = workspace_src;
         r.restart();
+    });
+    let on_acted = Callback::new(move |_: String| {
+        let mut r = workspace_src;
+        r.restart();
+        let mut d = detail_src;
+        d.restart();
     });
     let search_text = query.read().clone();
     let workspace_now = match view((*got).as_ref()) {
@@ -11074,9 +11286,11 @@ pub fn QualityJourney(port: Arc<dyn SupplyPort>) -> Element {
                         }
                         div { class: "sup-rows",
                             for row in rows {
-                                div {
+                                button {
                                     key: "{row.id}",
-                                    class: "sup-row",
+                                    class: if want_hold.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                                    aria_pressed: if want_hold.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                    onclick: move |_| picked.set(Some(row.id.clone())),
                                     span {
                                         span { class: "sup-row-title", "{row.title}" }
                                         span { class: "sup-row-sub", "{row.sub}" }
@@ -11086,6 +11300,19 @@ pub fn QualityJourney(port: Arc<dyn SupplyPort>) -> Element {
                             }
                         }
                     }
+                }
+            }
+        }
+        if let Some(id) = &want_hold {
+            section { class: "sup-card", aria_label: "Quality hold record",
+                h2 { class: "sup-h2", "Hold {id}" }
+                match view((*got_detail).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_detail),
+                    View::Ready(Some(detail)) => rsx! {
+                        {quality_record_sections(port.clone(), detail.clone(), on_acted)}
+                    },
+                    View::Ready(None) => not_found("Quality hold not found"),
                 }
             }
         }
@@ -13914,5 +14141,19 @@ mod tests {
             "prod-1",
             Some(&SupplyError::Unavailable("down".to_owned()))
         ));
+    }
+
+    #[test]
+    fn stock_refs_round_trip_stock_key() {
+        let key = stock_key("product-1", "warehouse-1");
+        assert_eq!(
+            stock_refs(&key),
+            Some(("warehouse-1".to_owned(), "product-1".to_owned()))
+        );
+        assert_eq!(stock_refs(""), None);
+        assert_eq!(stock_refs("product-1"), None);
+        assert_eq!(stock_refs("\u{1f}warehouse-1"), None);
+        assert_eq!(stock_refs("product-1\u{1f}"), None);
+        assert_eq!(stock_refs("product-1\u{1f}warehouse-1\u{1f}extra"), None);
     }
 }
