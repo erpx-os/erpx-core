@@ -2379,6 +2379,54 @@ pub fn owner_statement(kind: &str, values: &[Value]) -> Result<(String, Vec<Valu
     Ok((statement, bound))
 }
 
+pub fn is_dynamic_guard(kind: &str) -> bool {
+    matches!(
+        kind,
+        ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_BUILT
+            | ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_ENG
+            | ORG_GUARD_CONVERSATION_ROLLOUT_BUILT
+            | ORG_GUARD_CONVERSATION_ROLLOUT_ENG
+    )
+}
+
+fn dynamic_assertion_insert(
+    key: &str,
+    step: &str,
+    condition: &str,
+    bound: &[Value],
+) -> Option<(String, Vec<Value>)> {
+    if key.is_empty()
+        || key.chars().count() > 200
+        || step.is_empty()
+        || step.chars().count() > 120
+        || bound.len() != 1
+    {
+        return None;
+    }
+    let sql = format!(
+        "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({condition}) THEN 1 ELSE 0 END)"
+    );
+    if sql.matches('?').count() != bound.len() + 2 {
+        return None;
+    }
+    let mut values = vec![Value::String(key.to_owned()), Value::String(step.to_owned())];
+    values.extend(bound.iter().cloned());
+    Some((sql, values))
+}
+
+pub fn plan_dynamic_guard(
+    kind: &str,
+    key: &str,
+    step: &str,
+    values: &[Value],
+) -> Option<(String, Vec<Value>)> {
+    if !is_dynamic_guard(kind) {
+        return None;
+    }
+    let (condition, bound) = owner_statement(kind, values).ok()?;
+    dynamic_assertion_insert(key, step, &condition, &bound)
+}
+
 async fn ready(connection: &mut PgConnection) -> Result<(), Error> {
     if !connection.is_in_transaction() {
         return Err(PersistenceError::new("ORGANIZATION_OWNER_TRANSACTION_REQUIRED").into());
@@ -5066,6 +5114,121 @@ mod tests {
         assert!(crate::public::unbound_statement_supported(
             ORG_READ_SYSTEM_COMMERCIAL_COMPANIES
         ));
+    }
+
+    #[test]
+    fn dynamic_guard_plans_assertion_insert_and_fails_closed() {
+        let fp = "f".repeat(64);
+        let artifact = format!("release-{fp}");
+        let run = "0123456789ab";
+        let manifest = "e".repeat(64);
+        let identity = format!(
+            "current_database() IN ('erpx_browser_{run}_h001_db','erpx_browser_{run}_h002_db','erpx_browser_{run}_h003_db')"
+        );
+        let fragment = eng_test_fragment(&identity, run, &fp, &artifact, &manifest);
+        let condition =
+            eng_guard_sql("collaboration", &fragment, &artifact).expect("eng condition");
+        let (sql, values) = dynamic_assertion_insert(
+            "cmd-1",
+            "conversation-rollout",
+            &condition,
+            &[Value::from("co1")],
+        )
+        .expect("dynamic insert");
+        assert_eq!(
+            sql,
+            format!(
+                "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({condition}) THEN 1 ELSE 0 END)"
+            )
+        );
+        assert_eq!(
+            values,
+            vec![
+                Value::from("cmd-1"),
+                Value::from("conversation-rollout"),
+                Value::from("co1")
+            ]
+        );
+        assert_eq!(sql.matches('?').count(), 3);
+        let built = built_guard_sql(ORG_GUARD_CONVERSATION_ROLLOUT_BUILT, &artifact)
+            .expect("built condition");
+        let (bsql, bvalues) = dynamic_assertion_insert(
+            "cmd-2",
+            "conversation-rollout",
+            &built,
+            &[Value::from("co1")],
+        )
+        .expect("built insert");
+        assert_eq!(
+            bsql,
+            format!(
+                "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({built}) THEN 1 ELSE 0 END)"
+            )
+        );
+        assert_eq!(bvalues.len(), 3);
+        assert!(dynamic_assertion_insert("", "s", &condition, &[Value::from("co1")]).is_none());
+        assert!(dynamic_assertion_insert("k", "", &condition, &[Value::from("co1")]).is_none());
+        assert!(
+            dynamic_assertion_insert(&"k".repeat(201), "s", &condition, &[Value::from("co1")])
+                .is_none()
+        );
+        assert!(
+            dynamic_assertion_insert("k", &"s".repeat(121), &condition, &[Value::from("co1")])
+                .is_none()
+        );
+        assert!(dynamic_assertion_insert("k", "s", &condition, &[]).is_none());
+        assert_eq!(artifact_version(), "unbuilt");
+        for kind in [
+            ORG_GUARD_CONVERSATION_ROLLOUT_ENG,
+            ORG_GUARD_CONVERSATION_ROLLOUT_BUILT,
+            ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_ENG,
+            ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_BUILT,
+        ] {
+            assert!(is_dynamic_guard(kind), "{kind}");
+            assert!(
+                plan_dynamic_guard(
+                    kind,
+                    "cmd-1",
+                    "conversation-rollout",
+                    &[Value::from("co1"), Value::from(fragment.clone())]
+                )
+                .is_none(),
+                "{kind}"
+            );
+            assert!(
+                plan_dynamic_guard(
+                    kind,
+                    "cmd-1",
+                    "conversation-rollout",
+                    &[Value::from("co1")]
+                )
+                .is_none(),
+                "{kind}"
+            );
+        }
+        for kind in [
+            ORG_GUARD_CONVERSATION_ROLLOUT_OPEN,
+            ORG_GUARD_CONVERSATION_ROLLOUT_PROD,
+            ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_OPEN,
+            ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_PROD,
+            ORG_LOCK_LEGACY_AUTHORITY,
+        ] {
+            assert!(!is_dynamic_guard(kind), "{kind}");
+            assert!(
+                plan_dynamic_guard(kind, "cmd-1", "conversation-rollout", &[Value::from("co1")])
+                    .is_none(),
+                "{kind}"
+            );
+        }
+        assert!(
+            plan_dynamic_guard(
+                ORG_GUARD_CONVERSATION_ROLLOUT_ENG,
+                "",
+                "conversation-rollout",
+                &[Value::from("co1"), Value::from(fragment)]
+            )
+            .is_none()
+        );
     }
 
 }

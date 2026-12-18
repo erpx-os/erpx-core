@@ -1,7 +1,7 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { executeNativeAll, executeNativeFirst, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
+import { executeNativeAll, executeNativeFirst, executeNativeRun, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
 
@@ -250,6 +250,40 @@ export async function nativeOrgUnboundOne<T = Record<string, unknown>>(
   return executeNativeFirst<T>(db, { sql: planned.sql, values: planned.values });
 }
 
+const DYNAMIC_KINDS = new Set([
+  'org_guard_conversation_rollout_eng',
+  'org_guard_conversation_rollout_built',
+  'org_guard_executive_workspace_rollout_eng',
+  'org_guard_executive_workspace_rollout_built',
+]);
+
+async function planDynamicGuard(
+  companyId: string,
+  kind: string,
+  key: string,
+  step: string,
+  values: unknown[],
+): Promise<{ sql: string; values: unknown[] }> {
+  if (!identifier(companyId) || !identifier(key) || !identifier(step))
+    throw new ApiError(422, 'ORGANIZATION_OWNER_WRITE_INVALID', 'Review the organization write request.');
+  const config = configuration();
+  const payload = await post(
+    `${config.privateBaseUrl}/api/v1/companies/${encodeURIComponent(companyId)}/organization/owner-write`,
+    {
+      'content-type': 'application/json',
+      'idempotency-key': randomUUID(),
+      'x-erpx-context-company': companyId,
+    },
+    { kind, values, key, step, mode: 'assertion' },
+    config.timeoutMs,
+  );
+  const data = payload.data!;
+  if (typeof data.sql !== 'string' || !Array.isArray(data.values) || data.values.length > 64 ||
+      !data.values.every(v => v === null || typeof v === 'string' || typeof v === 'number'))
+    throw new ApiError(503, 'NATIVE_ORGANIZATION_RESPONSE_INVALID', 'The native owner statement was invalid.');
+  return { sql: data.sql, values: data.values };
+}
+
 /** Plan one allow-listed caller-unit guard and hand it to the unchanged
  * Workflow assertion writer, which records the audit row and executes the
  * condition on the caller's open unit. The condition is selected by the Rust
@@ -271,6 +305,10 @@ export function nativeOrgGuard(
   let context: { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
   const run = async () => {
     const effectiveCompanyId = context?.companyId ?? companyId;
+    if (DYNAMIC_KINDS.has(kind)) {
+      const planned = await planDynamicGuard(effectiveCompanyId, kind, context?.key ?? key, step, bound);
+      return executeNativeRun(context?.db ?? db, { sql: planned.sql, values: planned.values });
+    }
     const planned = await nativeOrgSql(effectiveCompanyId, kind, bound);
     const effectiveDb = context?.db ?? db;
     const effectiveKey = context?.key ?? key;

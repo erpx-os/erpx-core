@@ -6,8 +6,9 @@
 //! actor; composition resolves the current session/authority and runs the
 //! owner executor on one serializable unit with receipt/audit/outbox.
 use crate::adapters::organization_owner_write::{
-    admit_caller_receipt, lock_supported, owner_statement, statement_supported, supported,
-    unbound_statement_supported, CallerReceiptEnvelope, OwnerWriteResult, COMMAND_RECEIPT,
+    admit_caller_receipt, is_dynamic_guard, lock_supported, owner_statement, plan_dynamic_guard,
+    statement_supported, supported, unbound_statement_supported, CallerReceiptEnvelope,
+    OwnerWriteResult, COMMAND_RECEIPT,
 };
 use crate::adapters::organization_plan_execute::{
     resolves, unavailable as plan_unavailable, MAX_ROWS,
@@ -40,6 +41,10 @@ pub struct OwnerWriteCommand {
     /// it inside its own cross-owner transaction.
     #[serde(default)]
     pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
     /// Optional caller receipt envelope for the ledger-only `command.receipt`
     /// kind. All fields are required together and validated before any I/O;
     /// legacy kinds must omit it entirely.
@@ -50,6 +55,10 @@ pub struct OwnerWriteCommand {
 impl OwnerWriteCommand {
     pub fn statement_mode(&self) -> bool {
         self.mode.as_deref() == Some("statement")
+    }
+
+    pub fn assertion_mode(&self) -> bool {
+        self.mode.as_deref() == Some("assertion")
     }
 }
 
@@ -245,7 +254,7 @@ fn decode(raw: serde_json::Value) -> Result<OwnerWriteCommand, BusinessError> {
         return Err(malformed());
     }
     if command.kind == COMMAND_RECEIPT {
-        if command.statement_mode() {
+        if command.statement_mode() || command.assertion_mode() {
             return Err(malformed());
         }
         let envelope = command.envelope.take().ok_or_else(malformed)?;
@@ -263,6 +272,19 @@ fn decode(raw: serde_json::Value) -> Result<OwnerWriteCommand, BusinessError> {
         ];
     } else if command.envelope.is_some() {
         return Err(malformed());
+    } else if command.assertion_mode() {
+        if !is_dynamic_guard(&command.kind) || command.values.is_empty() {
+            return Err(malformed());
+        }
+        let key = command.key.as_deref().ok_or_else(malformed)?;
+        let step = command.step.as_deref().ok_or_else(malformed)?;
+        if key.is_empty()
+            || key.chars().count() > 200
+            || step.is_empty()
+            || step.chars().count() > 120
+        {
+            return Err(malformed());
+        }
     } else if command.statement_mode() {
         // Read and caller-unit lock plans may be zero-bind. The owner
         // `owner_statement` arity check stays the final fail-closed gate.
@@ -389,6 +411,20 @@ pub fn organization_owner_write_company_router_with_plan_executor(
         })))
 }
 
+fn assertion_plan(command: &OwnerWriteCommand) -> Result<serde_json::Value, BusinessError> {
+    let key = command.key.as_deref().ok_or_else(malformed)?;
+    let step = command.step.as_deref().ok_or_else(malformed)?;
+    let (sql, values) =
+        plan_dynamic_guard(&command.kind, key, step, &command.values).ok_or_else(malformed)?;
+    Ok(serde_json::json!({
+        "kind": command.kind,
+        "rows": 0,
+        "version": 1,
+        "sql": sql,
+        "values": values,
+    }))
+}
+
 async fn write_company(
     State(state): State<Arc<AppState>>,
     Path(company): Path<String>,
@@ -408,16 +444,20 @@ async fn write_company(
         let headers = headers;
         let key = mutation_key(&headers)?;
         let command = decode(bounded_body(request).await?)?;
-        let result = backend
-            .write(OwnerWriteRequest {
-                host: "",
-                holding_slug: "",
-                headers: &headers,
-                command: &command,
-                key: &key,
-            })
-            .await?;
-        Ok(serde_json::to_value(&result).map_err(|_| malformed())?)
+        if command.assertion_mode() {
+            Ok(assertion_plan(&command)?)
+        } else {
+            let result = backend
+                .write(OwnerWriteRequest {
+                    host: "",
+                    holding_slug: "",
+                    headers: &headers,
+                    command: &command,
+                    key: &key,
+                })
+                .await?;
+            Ok(serde_json::to_value(&result).map_err(|_| malformed())?)
+        }
     }
     .await;
     match result {
@@ -506,17 +546,21 @@ async fn write(
         let headers = request.headers().clone();
         let key = mutation_key(&headers)?;
         let command = decode(bounded_body(request).await?)?;
-        let result = target
-            .backend
-            .write(OwnerWriteRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &headers,
-                command: &command,
-                key: &key,
-            })
-            .await?;
-        Ok(serde_json::to_value(&result).map_err(|_| malformed())?)
+        if command.assertion_mode() {
+            Ok(assertion_plan(&command)?)
+        } else {
+            let result = target
+                .backend
+                .write(OwnerWriteRequest {
+                    host: &target.host,
+                    holding_slug: &target.holding_slug,
+                    headers: &headers,
+                    command: &command,
+                    key: &key,
+                })
+                .await?;
+            Ok(serde_json::to_value(&result).map_err(|_| malformed())?)
+        }
     }
     .await;
     match result {
@@ -1115,5 +1159,77 @@ mod tests {
             backend
         )])
         .is_err());
+    }
+
+    #[test]
+    fn decode_assertion_mode_admits_only_dynamic_guard_kinds() {
+        for kind in [
+            "org_guard_conversation_rollout_eng",
+            "org_guard_conversation_rollout_built",
+            "org_guard_executive_workspace_rollout_eng",
+            "org_guard_executive_workspace_rollout_built",
+        ] {
+            assert!(
+                decode(serde_json::json!({
+                    "kind": kind,
+                    "values": ["co1", "fragment"],
+                    "key": "cmd-1",
+                    "step": "conversation-rollout",
+                    "mode": "assertion",
+                    "now": 1
+                }))
+                .is_ok(),
+                "{kind}"
+            );
+        }
+        assert!(decode(serde_json::json!({"kind":"org_guard_conversation_rollout_open","values":["co1"],"key":"cmd-1","step":"conversation-rollout","mode":"assertion","now":1})).is_err());
+        assert!(decode(serde_json::json!({"kind":"org_guard_conversation_rollout_eng","values":["co1","fragment"],"key":"cmd-1","mode":"assertion","now":1})).is_err());
+        assert!(decode(serde_json::json!({"kind":"org_guard_conversation_rollout_eng","values":["co1","fragment"],"step":"conversation-rollout","mode":"assertion","now":1})).is_err());
+        assert!(decode(serde_json::json!({"kind":"org_guard_conversation_rollout_eng","values":[],"key":"cmd-1","step":"conversation-rollout","mode":"assertion","now":1})).is_err());
+        assert!(decode(serde_json::json!({"kind":"org_guard_conversation_rollout_eng","values":["co1","fragment"],"key":"","step":"conversation-rollout","mode":"assertion","now":1})).is_err());
+        assert!(decode(serde_json::json!({"kind":"org_guard_conversation_rollout_eng","values":["co1","fragment"],"key":"cmd-1","step":"","mode":"assertion","now":1})).is_err());
+        assert!(decode(serde_json::json!({"kind":COMMAND_RECEIPT,"values":[],"key":"cmd-1","step":"s","mode":"assertion","now":1})).is_err());
+        assert!(decode(serde_json::json!({"kind":"node_archive","values":["n","acme"],"key":"cmd-1","step":"s","mode":"assertion","now":1})).is_err());
+    }
+
+    #[tokio::test]
+    async fn assertion_mode_plans_without_backend_call_and_fails_closed_unbuilt() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let backend: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
+            seen: seen.clone(),
+            sql: None,
+            values: Vec::new(),
+        });
+        let router =
+            organization_owner_write_company_router_with_default(vec![("acme".to_owned(), backend)], None)
+                .unwrap();
+        let (addr, server) = serve(router).await;
+        let body = r#"{"kind":"org_guard_conversation_rollout_built","values":["acme"],"key":"cmd-1","step":"conversation-rollout","mode":"assertion","now":1}"#;
+        let (status, payload) = http(
+            addr,
+            post(
+                "/api/v1/companies/acme/organization/owner-write",
+                "acme.example.test",
+                body,
+                "Idempotency-Key: assertion-key-1\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(payload["error"]["code"], "ORGANIZATION_OWNER_WRITE_INVALID");
+        assert!(seen.lock().unwrap().is_empty());
+        let (status, _) = http(
+            addr,
+            post(
+                "/api/v1/companies/unknown/organization/owner-write",
+                "acme.example.test",
+                body,
+                "Idempotency-Key: assertion-key-2\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert!(seen.lock().unwrap().is_empty());
+        let _ = server.abort();
     }
 }
