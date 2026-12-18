@@ -1582,9 +1582,9 @@ pub async fn void_supplier_bill(
     .ok_or_else(|| not_found("INVOICE_NOT_FOUND", "Supplier bill not found."))?;
     let status: String = row.try_get("status")?;
     let kind: String = row.try_get("kind")?;
-    let source_type: String = row.try_get("source_type")?;
+    let source_type: Option<String> = row.try_get("source_type")?;
     let version: i64 = row.try_get("version")?;
-    if kind != "payable" || !matches!(source_type.as_str(), "standalone" | "commerce_fulfillment") {
+    if kind != "payable" || !matches!(source_type.as_deref(), Some("standalone" | "commerce_fulfillment")) {
         return Err(not_found("INVOICE_NOT_FOUND", "Supplier bill not found."));
     }
     if status != "draft" {
@@ -1946,14 +1946,14 @@ pub async fn void_posted_supplier_bill(
     .ok_or_else(|| not_found("INVOICE_NOT_FOUND", "Supplier bill not found."))?;
     let status: String = row.try_get("status")?;
     let kind: String = row.try_get("kind")?;
-    let source_type: String = row.try_get("source_type")?;
+    let source_type: Option<String> = row.try_get("source_type")?;
     let version: i64 = row.try_get("version")?;
     let journal_id: Option<String> = row.try_get("journal_id")?;
     let created_by: String = row.try_get("created_by")?;
     let approved_by: Option<String> = row.try_get("approved_by")?;
     let currency: String = row.try_get("currency")?;
     let debit_account_id: String = row.try_get("debit_account_id")?;
-    if kind != "payable" || !matches!(source_type.as_str(), "standalone" | "commerce_fulfillment") {
+    if kind != "payable" || !matches!(source_type.as_deref(), Some("standalone" | "commerce_fulfillment")) {
         return Err(not_found("INVOICE_NOT_FOUND", "Supplier bill not found."));
     }
     if status != "posted" {
@@ -1962,7 +1962,7 @@ pub async fn void_posted_supplier_bill(
             "Only a posted supplier bill can be reversed here.",
         ));
     }
-    if source_type == "commerce_fulfillment" {
+    if source_type.as_deref() == Some("commerce_fulfillment") {
         let base_currency: Option<String> = sqlx::query_scalar(
             "SELECT c.base_currency FROM finance_accounts a \
              JOIN finance_charts c ON c.id=a.chart_id \

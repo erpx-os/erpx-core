@@ -462,7 +462,7 @@ async fn role_save_appends_revision_review_and_replays_the_exact_receipt() {
 
     fake.receipt = Some(IamReceiptSnapshot {
         request_hash: "a".repeat(64),
-        result_json: plan.receipt_json(),
+        result_json: Some(plan.receipt_json()),
         operation: "iam.role.save".into(),
         actor_id: actor.user_id.as_str().into(),
         record_id: plan.review_id.clone(),
@@ -1192,7 +1192,7 @@ async fn receipts_reject_foreign_authority_and_malformed_results() {
     let mut fake = ready();
     fake.receipt = Some(IamReceiptSnapshot {
         request_hash: "b".repeat(64),
-        result_json: json!({"id": "iam-review-iam-role-key-1", "status": "pending"}).to_string(),
+        result_json: Some(json!({"id": "iam-review-iam-role-key-1", "status": "pending"}).to_string()),
         operation: "iam.role.save".into(),
         actor_id: actor.user_id.as_str().into(),
         record_id: "iam-review-iam-role-key-1".into(),
@@ -1207,7 +1207,7 @@ async fn receipts_reject_foreign_authority_and_malformed_results() {
     );
     fake.receipt = Some(IamReceiptSnapshot {
         request_hash: "a".repeat(64),
-        result_json: json!({"id": "iam-review-iam-role-key-1", "status": "approved"}).to_string(),
+        result_json: Some(json!({"id": "iam-review-iam-role-key-1", "status": "approved"}).to_string()),
         ..fake.receipt.clone().unwrap()
     });
     assert_eq!(

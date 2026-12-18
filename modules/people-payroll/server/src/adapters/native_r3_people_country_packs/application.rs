@@ -235,7 +235,8 @@ async fn replay<S: CountryPackWriteStore>(
             "This command key was already used with different request data.",
         ));
     }
-    serde_json::from_str(&row.result_json)
+    let result_json = row.result_json.ok_or_else(unavailable)?;
+    serde_json::from_str(&result_json)
         .map(Some)
         .map_err(|_| unavailable())
 }
@@ -689,7 +690,7 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: "pack-orig".into(),
                 request_hash: hash,
-                result_json: r#"{"id":"pack-orig","status":"testing"}"#.into(),
+                result_json: Some(r#"{"id":"pack-orig","status":"testing"}"#.into()),
             }),
             ..FakeStore::default()
         };
@@ -703,7 +704,7 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: "pack-orig".into(),
                 request_hash: "0".repeat(64),
-                result_json: "{}".into(),
+                result_json: Some("{}".into()),
             }),
             ..FakeStore::default()
         };
@@ -884,7 +885,7 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: "pack-1".into(),
                 request_hash: hash,
-                result_json: r#"{"id":"pack-1","status":"validated","recordVersion":2}"#.into(),
+                result_json: Some(r#"{"id":"pack-1","status":"validated","recordVersion":2}"#.into()),
             }),
             ..FakeStore::default()
         };

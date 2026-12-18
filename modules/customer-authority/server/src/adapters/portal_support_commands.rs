@@ -213,12 +213,12 @@ impl<'c> PgPortalSupportCommands<'c> {
     async fn prior(
         &mut self,
         key: &str,
-    ) -> Result<Option<(String, String, String, String, String)>, Error> {
+    ) -> Result<Option<(String, Option<String>, String, String, String)>, Error> {
         let row=sqlx::query("SELECT request_hash,result_json,operation,actor_id,record_id FROM command_receipts WHERE command_id=$1").bind(key).fetch_optional(&mut *self.connection).await?;
         row.map(|r| {
             Ok::<_, sqlx::Error>((
                 r.try_get("request_hash")?,
-                r.try_get("result_json")?,
+                r.try_get::<Option<String>, _>("result_json")?,
                 r.try_get("operation")?,
                 r.try_get("actor_id")?,
                 r.try_get("record_id")?,
@@ -281,7 +281,9 @@ impl<'c> PgPortalSupportCommands<'c> {
             if !self.authority(actor, now).await? {
                 return Err(access_changed().into());
             }
-            return Ok(crate::domain::portal_support_commands::replay(&result)?);
+            return Ok(crate::domain::portal_support_commands::replay(
+                result.as_deref().ok_or_else(readback_invalid)?,
+            )?);
         }
         if !self.feature(&source.company_id).await? {
             return Err(feature_unavailable().into());
@@ -529,7 +531,9 @@ impl<'c> PgPortalSupportCommands<'c> {
             if !self.authority(actor, now).await? {
                 return Err(access_changed().into());
             }
-            return Ok(crate::domain::portal_support_commands::replay(&result)?);
+            return Ok(crate::domain::portal_support_commands::replay(
+                result.as_deref().ok_or_else(readback_invalid)?,
+            )?);
         }
         if !self.feature(&source.company_id).await? {
             return Err(feature_unavailable().into());

@@ -421,7 +421,9 @@ impl RunWriteStore for PgRunWriteStore<'_> {
                     "This command key was already used with different request data.",
                 ));
             }
-            let result_json: String = row.try_get("result_json").map_err(|_| db_error())?;
+            let result_json: Option<String> =
+                row.try_get("result_json").map_err(|_| db_error())?;
+            let result_json = result_json.ok_or_else(db_error)?;
             Ok(Some(
                 serde_json::from_str(&result_json).map_err(|_| db_error())?,
             ))

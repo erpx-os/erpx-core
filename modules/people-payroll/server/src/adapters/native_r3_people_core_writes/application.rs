@@ -471,7 +471,8 @@ async fn replay<S: CoreWriteStore>(
             "This command key belongs to a different request.",
         ));
     }
-    serde_json::from_str(&row.result_json)
+    let result_json = row.result_json.ok_or_else(unavailable)?;
+    serde_json::from_str(&result_json)
         .map(Some)
         .map_err(|_| unavailable())
 }
@@ -1656,9 +1657,10 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: "person-1".into(),
                 request_hash: hash,
-                result_json:
+                result_json: Some(
                     r#"{"id":"person-1","legalName":"Jane Doe","status":"active","version":1}"#
                         .into(),
+                ),
             }),
             ..Default::default()
         };

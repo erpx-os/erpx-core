@@ -480,7 +480,9 @@ impl CoreWriteStore for PgCoreWriteStore<'_> {
                 Ok(ReceiptRow {
                     record_id: row.try_get("record_id").map_err(|_| db_error())?,
                     request_hash: row.try_get("request_hash").map_err(|_| db_error())?,
-                    result_json: row.try_get("result_json").map_err(|_| db_error())?,
+                    result_json: row
+                        .try_get::<Option<String>, _>("result_json")
+                        .map_err(|_| db_error())?,
                 })
             })
             .transpose()

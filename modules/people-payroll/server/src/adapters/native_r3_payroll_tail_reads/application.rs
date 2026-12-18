@@ -388,7 +388,8 @@ async fn replay<S: ThaiProfileWriteStore>(
             "This command key belongs to a different request.",
         ));
     }
-    serde_json::from_str(&row.result_json)
+    let result_json = row.result_json.ok_or_else(unavailable)?;
+    serde_json::from_str(&result_json)
         .map(Some)
         .map_err(|_| unavailable())
 }
@@ -811,7 +812,7 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: record_id.into(),
                 request_hash: hash,
-                result_json: r#"{"id":"thai-payroll-profile-command-key-1","status":"draft","version":1}"#.into(),
+                result_json: Some(r#"{"id":"thai-payroll-profile-command-key-1","status":"draft","version":1}"#.into()),
             }),
             ..Default::default()
         };
@@ -825,7 +826,7 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: record_id.into(),
                 request_hash: "00".repeat(32),
-                result_json: "{}".into(),
+                result_json: Some("{}".into()),
             }),
             ..Default::default()
         };

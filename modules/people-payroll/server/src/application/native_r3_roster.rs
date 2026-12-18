@@ -918,7 +918,7 @@ fn roster_outbox_id(key: &str) -> String {
 async fn roster_receipt_row(
     connection: &mut PgConnection,
     key: &str,
-) -> Result<Option<(String, String)>, BusinessError> {
+) -> Result<Option<(String, Option<String>)>, BusinessError> {
     let row = sqlx::query(SQL_ROSTER_RECEIPT_SELECT)
         .bind(key)
         .fetch_optional(&mut *connection)
@@ -928,7 +928,8 @@ async fn roster_receipt_row(
         None => Ok(None),
         Some(row) => Ok(Some((
             row.try_get("request_hash").map_err(|_| unavailable())?,
-            row.try_get("result_json").map_err(|_| unavailable())?,
+            row.try_get::<Option<String>, _>("result_json")
+                .map_err(|_| unavailable())?,
         ))),
     }
 }
@@ -979,6 +980,7 @@ impl RosterReceiptPort for PgRosterReceiptPort {
             // Retained replay-authority revalidation is a no-op on
             // the thin actor (no authority envelope, no queued IAM
             // version); see module docs.
+            let result_json = result_json.ok_or_else(unavailable)?;
             let result: Value = serde_json::from_str(&result_json).map_err(|_| unavailable())?;
             Ok(Some(result))
         })

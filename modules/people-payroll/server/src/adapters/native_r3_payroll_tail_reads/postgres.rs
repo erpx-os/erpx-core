@@ -590,7 +590,9 @@ impl ThaiProfileWriteStore for PgThaiProfileWriteStore<'_> {
                 Ok(ReceiptRow {
                     record_id: row.try_get("record_id").map_err(|_| unavailable())?,
                     request_hash: row.try_get("request_hash").map_err(|_| unavailable())?,
-                    result_json: row.try_get("result_json").map_err(|_| unavailable())?,
+                    result_json: row
+                        .try_get::<Option<String>, _>("result_json")
+                        .map_err(|_| unavailable())?,
                 })
             })
             .transpose()
