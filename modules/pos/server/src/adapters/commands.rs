@@ -502,7 +502,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
                 return Err(crate::domain::stripe::provider_mismatch().into());
             }
             let proof=sqlx::query("SELECT j.payload_json,r.evidence_json FROM pos_stripe_provider_results r JOIN pos_jobs j ON j.id=r.job_id WHERE r.source_id=$1 AND r.company_id=$2 AND r.account_id=$3 AND r.livemode=$4 AND r.provider_id=$5 AND r.evidence_json->>'state'='paid' ORDER BY r.verified_at,j.id LIMIT 1")
-       .bind(payment_id).bind(actor.company_id.as_str()).bind(row.try_get::<String,_>("stripe_account")?).bind(row.try_get::<bool,_>("livemode")?).bind(row.try_get::<String,_>("provider_id")?).fetch_optional(&mut *self.connection).await?.ok_or_else(crate::domain::stripe::provider_mismatch)?;
+       .bind(payment_id).bind(actor.company_id.as_str()).bind(row.try_get::<Option<String>,_>("stripe_account")?.ok_or_else(crate::domain::stripe::provider_mismatch)?).bind(row.try_get::<bool,_>("livemode")?).bind(row.try_get::<Option<String>,_>("provider_id")?.ok_or_else(crate::domain::stripe::provider_mismatch)?).fetch_optional(&mut *self.connection).await?.ok_or_else(crate::domain::stripe::provider_mismatch)?;
             let original: crate::application::stripe::StripeWorkPayload =
                 serde_json::from_str(&proof.try_get::<String, _>("payload_json")?)
                     .map_err(|_| crate::domain::stripe::provider_mismatch())?;
