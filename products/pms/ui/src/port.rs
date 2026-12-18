@@ -235,6 +235,30 @@ pub struct GuestAccountDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChargeCorrection {
+    pub id: String,
+    pub entry_id: String,
+    pub guest_account_id: String,
+    pub status: String,
+    pub version: i64,
+    pub reason: String,
+    pub requested_by: String,
+    pub entry_kind: String,
+    pub entry_description: String,
+    pub entry_total_minor: i64,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChargeCorrectionPage {
+    pub items: Vec<ChargeCorrection>,
+    pub permissions: Vec<String>,
+    pub user_id: String,
+    pub property_state: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceRequest {
     pub id: String,
     pub text: String,
@@ -1298,6 +1322,38 @@ pub fn can_entry_transfer(account: &GuestAccount, entry: &Entry, to: &GuestAccou
         && to.id != account.id
 }
 
+pub fn can_correction_request(
+    permissions: &[String],
+    property_state: &str,
+    account: &GuestAccount,
+    entry: &Entry,
+    corrections: &[ChargeCorrection],
+) -> bool {
+    can_cashier(permissions)
+        && property_state == "open"
+        && can_charge_add(&account.state)
+        && entry.account_id == account.id
+        && (entry.kind == "charge" || entry.kind == "transfer")
+        && entry.total_minor > 0
+        && !corrections
+            .iter()
+            .any(|correction| correction.entry_id == entry.id && correction.status == "pending")
+}
+
+pub fn can_correction_review(
+    correction: &ChargeCorrection,
+    permissions: &[String],
+    property_state: &str,
+    user_id: &str,
+) -> bool {
+    can_approve(permissions)
+        && property_state == "open"
+        && correction.status == "pending"
+        && correction.version >= 1
+        && !user_id.trim().is_empty()
+        && correction.requested_by != user_id
+}
+
 pub fn can_shift_close(state: &str) -> bool {
     state == "open"
 }
@@ -1739,6 +1795,13 @@ pub enum SectionAction {
     CreditApprove { credit_id: String },
     CreditReject { credit_id: String },
     GuestAccountCredit { account_id: String, credit_id: String },
+    ChargeCorrectionRequest { entry_id: String, reason: String },
+    ChargeCorrectionReview {
+        correction_id: String,
+        expected_version: i64,
+        approve: bool,
+        reason: String,
+    },
     GuestSave {
         id: Option<String>,
         name: String,
@@ -1930,6 +1993,8 @@ impl SectionAction {
             SectionAction::CreditApprove { .. } => "credit.approve",
             SectionAction::CreditReject { .. } => "credit.reject",
             SectionAction::GuestAccountCredit { .. } => "guest_account.credit",
+            SectionAction::ChargeCorrectionRequest { .. } => "charge.correction.request",
+            SectionAction::ChargeCorrectionReview { .. } => "charge.correction.review",
             SectionAction::GuestSave { .. } => "guest.save",
             SectionAction::ServiceRequest { .. } => "guest.service_request",
             SectionAction::ItemSave { .. } => "item.save",
@@ -1985,6 +2050,8 @@ impl SectionAction {
             | SectionAction::GuestAccountTransfer { account_id, .. }
             | SectionAction::GuestAccountClose { account_id, .. }
             | SectionAction::GuestAccountMerge { account_id, .. } => Some(account_id),
+            SectionAction::ChargeCorrectionRequest { .. }
+            | SectionAction::ChargeCorrectionReview { .. } => None,
             SectionAction::CashMove { shift_id, .. }
             | SectionAction::ShiftClose { shift_id, .. }
             | SectionAction::ShiftReview { shift_id } => Some(shift_id),
@@ -2094,7 +2161,9 @@ impl SectionAction {
             | SectionAction::BookingFeesApprove
             | SectionAction::OnlineAccountingPrepare { .. }
             | SectionAction::OnlineAccountingApprove
-            | SectionAction::BookingSave { .. } => None,
+            | SectionAction::BookingSave { .. }
+            | SectionAction::ChargeCorrectionRequest { .. }
+            | SectionAction::ChargeCorrectionReview { .. } => None,
         }
     }
 }
@@ -2874,6 +2943,43 @@ pub fn build_section_command(
             }
             serde_json::json!({"id": account_id, "creditId": credit_id})
         }
+        SectionAction::ChargeCorrectionRequest { entry_id, reason } => {
+            if !valid_id(entry_id) {
+                return Err(PmsError::Invalid("choose a charge to correct".into()));
+            }
+            let reason = req_reason(
+                reason,
+                3,
+                "give a correction reason of at least 3 characters (up to 2000 characters)",
+            )?;
+            serde_json::json!({"id": entry_id, "reason": reason})
+        }
+        SectionAction::ChargeCorrectionReview {
+            correction_id,
+            expected_version,
+            approve,
+            reason,
+        } => {
+            if !valid_id(correction_id) {
+                return Err(PmsError::Invalid("choose a correction to review".into()));
+            }
+            if *expected_version < 1 {
+                return Err(PmsError::Invalid(
+                    "reload this correction request before deciding".into(),
+                ));
+            }
+            let reason = req_reason(
+                reason,
+                3,
+                "give a review reason of at least 3 characters (up to 2000 characters)",
+            )?;
+            serde_json::json!({
+                "id": correction_id,
+                "expectedVersion": expected_version,
+                "action": if *approve { "approve" } else { "reject" },
+                "reason": reason,
+            })
+        }
         SectionAction::GuestSave {
             id,
             name,
@@ -3577,6 +3683,13 @@ pub trait PmsPort: Send + Sync {
         Box::pin(async move {
             Err(PmsError::Invalid(
                 "guest accounts are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_charge_corrections<'a>(&'a self) -> Fut<'a, ChargeCorrectionPage> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "charge corrections are not supported by this port".to_owned(),
             ))
         })
     }
@@ -5303,6 +5416,70 @@ fn accounts_page_of(body: &str) -> Result<GuestAccountPage, PmsError> {
     })
 }
 
+fn correction_of(row: &Value, currency: &str) -> Result<ChargeCorrection, PmsError> {
+    if !row.is_object() {
+        return Err(bad("malformed charge correction in PMS response"));
+    }
+    let version = req_int_of(row, "version", "correction version")?;
+    if version < 1 {
+        return Err(bad("malformed correction version in PMS response"));
+    }
+    Ok(ChargeCorrection {
+        id: req_text(row, &["id"], true, "correction id")?.to_owned(),
+        entry_id: req_text(row, &["entry_id"], true, "correction entry")?.to_owned(),
+        guest_account_id: req_text(row, &["guest_account_id"], true, "correction guest account")?
+            .to_owned(),
+        status: req_text(row, &["status"], true, "correction status")?.to_owned(),
+        version,
+        reason: opt_text_of(row, "reason", "correction reason")?,
+        requested_by: req_text(row, &["requested_by"], true, "correction requester")?.to_owned(),
+        entry_kind: opt_text_of(row, "entry_kind", "correction entry kind")?,
+        entry_description: opt_text_of(row, "entry_description", "correction entry description")?,
+        entry_total_minor: req_int_of(row, "entry_total", "correction entry total")?,
+        currency: currency.to_owned(),
+    })
+}
+
+fn corrections_of(data: &Value, currency: &str) -> Result<Vec<ChargeCorrection>, PmsError> {
+    match data.get("chargeCorrections") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => {
+            if list.len() > 100 {
+                return Err(bad("malformed charge corrections in PMS response"));
+            }
+            let mut out = Vec::with_capacity(list.len());
+            for row in list {
+                out.push(correction_of(row, currency)?);
+            }
+            Ok(out)
+        }
+        Some(_) => Err(bad("malformed charge corrections in PMS response")),
+    }
+}
+
+fn corrections_page_of(body: &str) -> Result<ChargeCorrectionPage, PmsError> {
+    let data = data_of(body)?;
+    let permissions = permissions_of(&data)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(ChargeCorrectionPage {
+            items: Vec::new(),
+            permissions,
+            user_id: String::new(),
+            property_state: String::new(),
+            currency: String::new(),
+        });
+    };
+    let (_, property_state) = property_view_of(snapshot)?;
+    let currency = currency_of(snapshot).unwrap_or_default().to_owned();
+    Ok(ChargeCorrectionPage {
+        items: corrections_of(&data, &currency)?,
+        permissions,
+        user_id: user_id_of(&data)?,
+        property_state,
+        currency,
+    })
+}
+
 fn guests_page_of(body: &str) -> Result<GuestPage, PmsError> {
     let data = data_of(body)?;
     let Some(snapshot) = snapshot_of(&data)? else {
@@ -5864,6 +6041,85 @@ fn setup_receipt(
         if id != expected {
             return Err(bad("malformed setup receipt in PMS response"));
         }
+    }
+    Ok(())
+}
+
+fn correction_request_receipt(
+    data: &Value,
+    property_id: &str,
+    property_version: i64,
+) -> Result<(), PmsError> {
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value) && value.starts_with("pms-correction-"))
+        .ok_or_else(|| bad("malformed correction receipt in PMS response"))?;
+    let _ = id;
+    let receipt_property = data
+        .get("propertyId")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed correction receipt in PMS response"))?;
+    let version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("malformed correction receipt in PMS response"))?;
+    let status = data
+        .get("status")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("malformed correction receipt in PMS response"))?;
+    let correction_version = data
+        .get("correctionVersion")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("malformed correction receipt in PMS response"))?;
+    if receipt_property != property_id
+        || version != property_version + 1
+        || status != "pending"
+        || correction_version != 1
+    {
+        return Err(bad("malformed correction receipt in PMS response"));
+    }
+    Ok(())
+}
+
+fn correction_review_receipt(
+    data: &Value,
+    property_id: &str,
+    correction_id: &str,
+    expected_version: i64,
+    approve: bool,
+) -> Result<(), PmsError> {
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed correction receipt in PMS response"))?;
+    let receipt_property = data
+        .get("propertyId")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed correction receipt in PMS response"))?;
+    let status = data
+        .get("status")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("malformed correction receipt in PMS response"))?;
+    let correction_version = data
+        .get("correctionVersion")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("malformed correction receipt in PMS response"))?;
+    let want_status = if approve { "approved" } else { "rejected" };
+    if id != correction_id
+        || receipt_property != property_id
+        || status != want_status
+        || correction_version != expected_version + 1
+    {
+        return Err(bad("malformed correction receipt in PMS response"));
+    }
+    match data.get("reversalEntryId") {
+        Some(Value::String(value)) if approve && valid_id(value) => {}
+        None | Some(Value::Null) if !approve => {}
+        _ => return Err(bad("malformed correction receipt in PMS response")),
     }
     Ok(())
 }
@@ -6563,6 +6819,14 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
         })
     }
 
+    fn list_charge_corrections<'a>(&'a self) -> Fut<'a, ChargeCorrectionPage> {
+        Box::pin(async move {
+            let suffix = section_suffix("guest-accounts", None, &[])?;
+            let reply = self.get(&suffix)?;
+            corrections_page_of(&reply.body)
+        })
+    }
+
     fn list_guests_in<'a>(
         &'a self,
         filter: &'a GuestFilter,
@@ -6623,7 +6887,9 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                             SectionAction::GuestSave { id: None, .. } => {
                                 section_suffix("guests", None, &[])?
                             }
-                            SectionAction::GuestAccountCreate { .. } => {
+                            SectionAction::GuestAccountCreate { .. }
+                            | SectionAction::ChargeCorrectionRequest { .. }
+                            | SectionAction::ChargeCorrectionReview { .. } => {
                                 section_suffix("guest-accounts", None, &[])?
                             }
                             SectionAction::RoomSave { id: None, .. } => {
@@ -6718,6 +6984,23 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 }
                 SectionAction::RateCalendar { id, .. } => {
                     setup_receipt(&data, &property_id, property_version, Some(id))?;
+                }
+                SectionAction::ChargeCorrectionRequest { .. } => {
+                    correction_request_receipt(&data, &property_id, property_version)?;
+                }
+                SectionAction::ChargeCorrectionReview {
+                    correction_id,
+                    expected_version,
+                    approve,
+                    ..
+                } => {
+                    correction_review_receipt(
+                        &data,
+                        &property_id,
+                        correction_id,
+                        *expected_version,
+                        *approve,
+                    )?;
                 }
                 _ => {}
             }

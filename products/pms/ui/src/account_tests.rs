@@ -8,13 +8,17 @@ use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
 use crate::port::{
-    AccountFilter, CashierPage, Entry, Fut, Guest, GuestAccount, GuestAccountDetail,
-    GuestAccountPage, GuestFilter, GuestPage, HttpPmsPort, PmsError, PmsPort, Reservation,
-    ReservationFilter, ReservationPage, RoomPage, SectionAction, SectionIntent, StayPage,
-    build_section_command, can_account_close, can_account_create, can_account_merge,
-    can_account_rename, can_entry_transfer,
+    AccountFilter, CashierPage, ChargeCorrection, ChargeCorrectionPage, Entry, Fut, Guest,
+    GuestAccount, GuestAccountDetail, GuestAccountPage, GuestFilter, GuestPage, HttpPmsPort,
+    PmsError, PmsPort, Reservation, ReservationFilter, ReservationPage, RoomPage, SectionAction,
+    SectionIntent, StayPage, build_section_command, can_account_close, can_account_create,
+    can_account_merge, can_account_rename, can_correction_request, can_correction_review,
+    can_entry_transfer,
 };
-use crate::screens::{GuestAccounts, next_section_intent, section_terms_changed, transferable_entries};
+use crate::screens::{
+    GuestAccounts, correctable_entries, correction_row, next_section_intent, pending_corrections,
+    section_terms_changed, transferable_entries,
+};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -68,6 +72,38 @@ fn create() -> SectionAction {
         guest_id: "g1".to_owned(),
         reservation_id: "res1".to_owned(),
         name: "Ada bill".to_owned(),
+    }
+}
+
+fn correction(entry_id: &str, status: &str, version: i64, requested_by: &str) -> ChargeCorrection {
+    ChargeCorrection {
+        id: "c1".to_owned(),
+        entry_id: entry_id.to_owned(),
+        guest_account_id: "ga1".to_owned(),
+        status: status.to_owned(),
+        version,
+        reason: "Charged twice".to_owned(),
+        requested_by: requested_by.to_owned(),
+        entry_kind: "charge".to_owned(),
+        entry_description: "Minibar".to_owned(),
+        entry_total_minor: 1053,
+        currency: "THB".to_owned(),
+    }
+}
+
+fn correction_request() -> SectionAction {
+    SectionAction::ChargeCorrectionRequest {
+        entry_id: "e1".to_owned(),
+        reason: "Wrong minibar charge".to_owned(),
+    }
+}
+
+fn correction_review(approve: bool) -> SectionAction {
+    SectionAction::ChargeCorrectionReview {
+        correction_id: "c1".to_owned(),
+        expected_version: 1,
+        approve,
+        reason: "Confirmed wrong charge".to_owned(),
     }
 }
 
@@ -338,6 +374,164 @@ fn account_intent_reuse_rules_hold() {
     assert!(fresh.key.bytes().all(|byte| byte.is_ascii_hexdigit()));
 }
 
+#[test]
+fn correction_gates_match_server() {
+    let cashier = vec!["pms.cashier".to_owned()];
+    let approve = vec!["pms.approve".to_owned()];
+    let open = account("ga1", "open", Some(1500), Some(0), Some(0));
+    let charge = entry("e1", "charge", 1053);
+    let pending = correction("e1", "pending", 1, "u2");
+    assert!(can_correction_request(&cashier, "open", &open, &charge, &[]));
+    assert!(can_correction_request(&cashier, "open", &open, &entry("e1", "transfer", 1053), &[]));
+    assert!(!can_correction_request(&approve, "open", &open, &charge, &[]));
+    assert!(!can_correction_request(&cashier, "setup", &open, &charge, &[]));
+    assert!(!can_correction_request(&cashier, "open", &account("ga1", "closed", Some(0), Some(0), Some(0)), &charge, &[]));
+    assert!(!can_correction_request(&cashier, "open", &open, &entry("e1", "payment", -1053), &[]));
+    assert!(!can_correction_request(&cashier, "open", &open, &entry("e1", "charge", 0), &[]));
+    assert!(!can_correction_request(&cashier, "open", &open, &charge, std::slice::from_ref(&pending)));
+    let other_pending = correction("e9", "pending", 1, "u2");
+    assert!(can_correction_request(&cashier, "open", &open, &charge, std::slice::from_ref(&other_pending)));
+    let wrong_account = Entry {
+        account_id: "ga2".to_owned(),
+        ..entry("e1", "charge", 1053)
+    };
+    assert!(!can_correction_request(&cashier, "open", &open, &wrong_account, &[]));
+    assert!(can_correction_review(&pending, &approve, "open", "u1"));
+    assert!(!can_correction_review(&pending, &cashier, "open", "u1"));
+    assert!(!can_correction_review(&pending, &approve, "setup", "u1"));
+    assert!(!can_correction_review(&pending, &approve, "open", "u2"));
+    assert!(!can_correction_review(&pending, &approve, "open", ""));
+    assert!(!can_correction_review(&correction("e1", "approved", 2, "u2"), &approve, "open", "u1"));
+    assert!(!can_correction_review(&correction("e1", "pending", 0, "u2"), &approve, "open", "u1"));
+    let entries = vec![
+        entry("e1", "charge", 1053),
+        entry("e2", "payment", -1053),
+        entry("e3", "transfer", 200),
+        entry("e4", "charge", 0),
+        entry("e5", "charge", 300),
+    ];
+    let kept = correctable_entries(&entries, &[correction("e5", "pending", 1, "u2")]);
+    assert_eq!(kept.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), vec!["e1", "e3"]);
+    let page = ChargeCorrectionPage {
+        items: vec![
+            correction("e1", "pending", 1, "u2"),
+            correction("e2", "approved", 2, "u2"),
+        ],
+        permissions: vec!["pms.approve".to_owned()],
+        user_id: "u1".to_owned(),
+        property_state: "open".to_owned(),
+        currency: "THB".to_owned(),
+    };
+    let awaiting = pending_corrections(&page);
+    assert_eq!(awaiting.len(), 1);
+    assert_eq!(awaiting[0].entry_id, "e1");
+    let row = correction_row(&pending);
+    assert_eq!(row.title, "Minibar");
+    assert!(row.sub.contains("Awaiting independent review"), "{}", row.sub);
+    assert_eq!(row.amount, "10.53 THB");
+}
+
+#[test]
+fn correction_action_targets_match_server() {
+    assert_eq!(correction_request().operation(), "charge.correction.request");
+    assert_eq!(correction_request().target_id(), None);
+    assert_eq!(correction_request().target_kind(), None);
+    assert_eq!(correction_review(true).operation(), "charge.correction.review");
+    assert_eq!(correction_review(false).target_id(), None);
+    assert_eq!(correction_review(false).target_kind(), None);
+}
+
+#[test]
+fn build_correction_commands_envelope_and_validation_hold() {
+    let requested = build_section_command("prop1", 1, None, &intent("", correction_request())).expect("request command");
+    assert_eq!(requested["operation"], "charge.correction.request");
+    assert_eq!(requested["propertyId"], "prop1");
+    assert_eq!(requested["expectedVersion"], 1);
+    assert_eq!(requested["input"]["id"], "e1");
+    assert_eq!(requested["input"]["reason"], "Wrong minibar charge");
+    assert_eq!(requested["input"].as_object().expect("input object").len(), 2);
+    let approved = build_section_command("prop1", 1, None, &intent("", correction_review(true))).expect("approve command");
+    assert_eq!(approved["operation"], "charge.correction.review");
+    assert_eq!(approved["input"]["id"], "c1");
+    assert_eq!(approved["input"]["expectedVersion"], 1);
+    assert_eq!(approved["input"]["action"], "approve");
+    assert_eq!(approved["input"]["reason"], "Confirmed wrong charge");
+    assert_eq!(approved["input"].as_object().expect("input object").len(), 4);
+    let rejected = build_section_command("prop1", 1, None, &intent("", correction_review(false))).expect("reject command");
+    assert_eq!(rejected["input"]["action"], "reject");
+    let bad_cases: Vec<(String, SectionAction)> = vec![
+        (
+            "".to_owned(),
+            SectionAction::ChargeCorrectionRequest {
+                entry_id: String::new(),
+                reason: "Wrong minibar charge".to_owned(),
+            },
+        ),
+        (
+            "".to_owned(),
+            SectionAction::ChargeCorrectionRequest {
+                entry_id: "e1".to_owned(),
+                reason: "ab".to_owned(),
+            },
+        ),
+        (
+            "".to_owned(),
+            SectionAction::ChargeCorrectionRequest {
+                entry_id: "e1".to_owned(),
+                reason: "x".repeat(2001),
+            },
+        ),
+        (
+            "".to_owned(),
+            SectionAction::ChargeCorrectionReview {
+                correction_id: String::new(),
+                expected_version: 1,
+                approve: true,
+                reason: "Confirmed wrong charge".to_owned(),
+            },
+        ),
+        (
+            "".to_owned(),
+            SectionAction::ChargeCorrectionReview {
+                correction_id: "c1".to_owned(),
+                expected_version: 0,
+                approve: true,
+                reason: "Confirmed wrong charge".to_owned(),
+            },
+        ),
+        (
+            "".to_owned(),
+            SectionAction::ChargeCorrectionReview {
+                correction_id: "c1".to_owned(),
+                expected_version: 1,
+                approve: false,
+                reason: "no".to_owned(),
+            },
+        ),
+        ("e1".to_owned(), correction_request()),
+    ];
+    for (target, action) in bad_cases {
+        let built = build_section_command("prop1", 1, None, &intent(&target, action));
+        assert!(matches!(built, Err(PmsError::Invalid(_))), "{built:?}");
+    }
+}
+
+#[test]
+fn correction_intent_reuse_rules_hold() {
+    let prev = intent("", correction_request());
+    let same = next_section_intent(Some(prev.clone()), "", correction_request(), true).expect("same terms reuse");
+    assert_eq!(same, prev);
+    let changed = SectionAction::ChargeCorrectionRequest {
+        entry_id: "e1".to_owned(),
+        reason: "Different reason".to_owned(),
+    };
+    assert_eq!(next_section_intent(Some(prev.clone()), "", changed.clone(), true), None);
+    assert!(section_terms_changed(Some(&prev), "", &changed, true));
+    assert!(!section_terms_changed(Some(&prev), "", &changed, false));
+    let fresh = next_section_intent(Some(prev.clone()), "", changed, false).expect("certain change mints");
+    assert_ne!(fresh.key, prev.key);
+}
+
 type Calls = Vec<(String, String, Vec<(String, String)>)>;
 
 #[derive(Clone)]
@@ -345,6 +539,7 @@ struct RouteRec {
     log: Arc<Mutex<Calls>>,
     detail_body_text: String,
     post_status: u16,
+    post_body: String,
 }
 
 impl RouteRec {
@@ -353,6 +548,14 @@ impl RouteRec {
             log: Arc::new(Mutex::new(Vec::new())),
             detail_body_text: detail_body_text.to_owned(),
             post_status: 200,
+            post_body: r#"{"data":{"ok":true},"context":{}}"#.to_owned(),
+        }
+    }
+
+    fn reply(detail_body_text: &str, post_body: &str) -> Self {
+        Self {
+            post_body: post_body.to_owned(),
+            ..Self::new(detail_body_text)
         }
     }
 
@@ -395,7 +598,7 @@ impl Transport for RouteRec {
         if self.post_status == 200 {
             return Ok(TransportResponse {
                 status: 200,
-                body: r#"{"data":{"ok":true},"context":{}}"#.to_owned(),
+                body: self.post_body.clone(),
             });
         }
         Ok(TransportResponse {
@@ -511,6 +714,142 @@ fn http_account_denied_maps_to_forbidden() {
     )))
     .expect_err("must deny");
     assert_eq!(err, PmsError::Forbidden);
+}
+
+fn corrections_body() -> String {
+    r#"{"data":{"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[]},"defaultDate":"2026-01-01","permissions":["pms.cashier","pms.approve"],"userId":"u1","chargeCorrections":[{"id":"c1","entry_id":"e1","guest_account_id":"ga1","status":"pending","version":1,"reason":"Charged twice","requested_by":"u2","reviewed_by":null,"review_reason":null,"reversal_entry_id":null,"created_at":100,"entry_kind":"charge","entry_description":"Minibar","entry_total":1053}]},"context":{}}"#.to_owned()
+}
+
+#[test]
+fn http_list_charge_corrections_parses_page() {
+    let rec = RouteRec::new(&corrections_body());
+    let port = http(rec.clone());
+    let page = run(port.list_charge_corrections()).expect("corrections page");
+    assert_eq!(page.items.len(), 1);
+    let item = &page.items[0];
+    assert_eq!(item.id, "c1");
+    assert_eq!(item.entry_id, "e1");
+    assert_eq!(item.guest_account_id, "ga1");
+    assert_eq!(item.status, "pending");
+    assert_eq!(item.version, 1);
+    assert_eq!(item.reason, "Charged twice");
+    assert_eq!(item.requested_by, "u2");
+    assert_eq!(item.entry_kind, "charge");
+    assert_eq!(item.entry_description, "Minibar");
+    assert_eq!(item.entry_total_minor, 1053);
+    assert_eq!(item.currency, "THB");
+    assert_eq!(page.user_id, "u1");
+    assert_eq!(page.property_state, "open");
+    assert!(page.permissions.iter().any(|perm| perm == "pms.approve"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].1.contains("section=guest-accounts"), "{}", calls[0].1);
+    let malformed = corrections_body().replace("\"entry_total\":1053", "\"entry_total\":\"1053\"");
+    let rec = RouteRec::new(&malformed);
+    let port = http(rec);
+    let err = run(port.list_charge_corrections()).expect_err("malformed must fail");
+    assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_correction_actions_use_facts_and_receipts() {
+    let rec = RouteRec::reply(
+        &corrections_body(),
+        r#"{"data":{"id":"pms-correction-abc123","propertyId":"prop1","version":2,"status":"pending","correctionVersion":1},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let data = run(port.section_action(&intent("", correction_request()))).expect("request");
+    assert_eq!(data.get("id").and_then(Value::as_str), Some("pms-correction-abc123"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].1.contains("section=guest-accounts"), "{}", calls[0].1);
+    assert!(calls[1].0.contains(r#""operation":"charge.correction.request""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""id":"e1""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""reason":"Wrong minibar charge""#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    let rec = RouteRec::reply(
+        &corrections_body(),
+        r#"{"data":{"id":"c1","propertyId":"prop1","version":2,"status":"approved","correctionVersion":2,"reversalEntryId":"e9"},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    run(port.section_action(&intent("", correction_review(true)))).expect("approve");
+    let calls = rec.calls();
+    assert!(calls[1].0.contains(r#""operation":"charge.correction.review""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""id":"c1""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""action":"approve""#), "{}", calls[1].0);
+    let rec = RouteRec::reply(
+        &corrections_body(),
+        r#"{"data":{"id":"c1","propertyId":"prop1","version":2,"status":"rejected","correctionVersion":2,"reversalEntryId":null},"context":{}}"#,
+    );
+    let port = http(rec);
+    run(port.section_action(&intent("", correction_review(false)))).expect("reject");
+}
+
+#[test]
+fn http_correction_bad_receipt_and_validation_hold() {
+    let rec = RouteRec::reply(
+        &corrections_body(),
+        r#"{"data":{"id":"c1","propertyId":"prop1","version":2,"status":"approved","correctionVersion":1,"reversalEntryId":"e9"},"context":{}}"#,
+    );
+    let port = http(rec);
+    let err = run(port.section_action(&intent("", correction_review(true)))).expect_err("stale receipt must fail");
+    assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
+    let rec = RouteRec::new(&corrections_body());
+    let port = http(rec.clone());
+    let bad = intent(
+        "",
+        SectionAction::ChargeCorrectionRequest {
+            entry_id: "e1".to_owned(),
+            reason: "ab".to_owned(),
+        },
+    );
+    let err = run(port.section_action(&bad)).expect_err("must reject");
+    assert!(matches!(err, PmsError::Invalid(_)));
+    assert_eq!(rec.calls().len(), 1);
+    let rec = RouteRec::denied(&corrections_body());
+    let port = http(rec);
+    let err = run(port.section_action(&intent("", correction_review(true)))).expect_err("must deny");
+    assert_eq!(err, PmsError::Forbidden);
+}
+
+struct BarePort;
+
+impl PmsPort for BarePort {
+    fn list_rooms<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, RoomPage> {
+        Box::pin(async move {
+            Ok(RoomPage {
+                items: Vec::new(),
+                next_cursor: None,
+            })
+        })
+    }
+
+    fn get_room<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<crate::port::Room>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn list_stays<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, StayPage> {
+        Box::pin(async move {
+            Ok(StayPage {
+                items: Vec::new(),
+                next_cursor: None,
+            })
+        })
+    }
+
+    fn get_stay<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<crate::port::Stay>> {
+        Box::pin(async move { Ok(None) })
+    }
+}
+
+#[test]
+fn bare_port_corrections_fail_closed() {
+    let err = run(BarePort.list_charge_corrections()).expect_err("must fail closed");
+    assert_eq!(
+        err,
+        PmsError::Invalid("charge corrections are not supported by this port".to_owned())
+    );
 }
 
 struct RenderPort {
@@ -655,6 +994,37 @@ impl PmsPort for RenderPort {
             })
         })
     }
+
+    fn list_charge_corrections<'a>(&'a self) -> Fut<'a, ChargeCorrectionPage> {
+        let permissions = self.permissions.clone();
+        Box::pin(async move {
+            Ok(ChargeCorrectionPage {
+                items: vec![Self::corrections()],
+                permissions,
+                user_id: "u1".to_owned(),
+                property_state: "open".to_owned(),
+                currency: "THB".to_owned(),
+            })
+        })
+    }
+}
+
+impl RenderPort {
+    fn corrections() -> ChargeCorrection {
+        ChargeCorrection {
+            id: "c1".to_owned(),
+            entry_id: "e1".to_owned(),
+            guest_account_id: "ga1".to_owned(),
+            status: "pending".to_owned(),
+            version: 1,
+            reason: "Charged twice".to_owned(),
+            requested_by: "u2".to_owned(),
+            entry_kind: "charge".to_owned(),
+            entry_description: "Wrong minibar charge".to_owned(),
+            entry_total_minor: 1053,
+            currency: "THB".to_owned(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -726,4 +1096,22 @@ fn rendered_guest_account_create_form_by_role() {
         denied.contains("New guest accounts need the cashier permission"),
         "{denied}"
     );
+}
+
+#[test]
+fn rendered_correction_queue_by_role() {
+    let approver = guest_accounts_text(vec!["pms.approve".to_owned()]);
+    assert!(approver.contains("Charge corrections"), "{approver}");
+    assert!(approver.contains("Wrong minibar charge"), "{approver}");
+    assert!(approver.contains("Awaiting independent review"), "{approver}");
+    assert!(approver.contains("Approve reversal"), "{approver}");
+    assert!(approver.contains("Return request"), "{approver}");
+    let cashier = guest_accounts_text(vec!["pms.cashier".to_owned()]);
+    assert!(cashier.contains("Charge corrections"), "{cashier}");
+    assert!(
+        cashier.contains("Reviewing a charge correction needs the approve permission"),
+        "{cashier}"
+    );
+    let requester = guest_accounts_text(vec!["pms.approve".to_owned(), "pms.cashier".to_owned()]);
+    assert!(requester.contains("Approve reversal"), "{requester}");
 }

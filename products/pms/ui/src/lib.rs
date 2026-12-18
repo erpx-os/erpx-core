@@ -19,7 +19,7 @@ pub use booking::{ChangeCommand, ChangeReceipt};
 pub use port::{
     ACCOUNT_KEYS, ACCOUNT_STATUSES, AccountFilter, BookingImage, BookingReadiness,
     BookingRoomContent, BookingSettings, BookingSettingsPage, CashierPage, ChannelReport,
-    Credit, CreditPage, PartyOption,
+    ChargeCorrection, ChargeCorrectionPage, Credit, CreditPage, PartyOption,
     DayControls, Document, Entry, FinanceBalances, Folio, Guest, GuestAccount, GuestAccountDetail,
     GuestAccountPage, GuestFilter, GuestOption, GuestPage, HousekeepingPage, HttpPmsPort,
     ITEM_KINDS, InventoryFilter, InventoryPage, Item, LOST_RELEASE_STATES, LostItem,
@@ -39,6 +39,7 @@ pub use port::{
     can_charge_add, can_check_in, can_checkout, can_change_guest, can_configure,
     can_account_close, can_account_create, can_account_merge, can_account_rename,
     can_apply_deposit, can_document_view, can_entry_transfer,
+    can_correction_request, can_correction_review,
     can_credit_apply, can_credit_decide, can_credit_request,
     can_edit_request, can_financial, can_frontdesk, can_guest_save, can_guests_view,
     can_housekeeping, can_inspect, can_item_save, can_lost_release, can_lost_save,
@@ -58,5 +59,6 @@ pub use screens::{
     NightAudit, PmsHome, RESERVATION_SOURCES, Reports, ReservationRecord, Reservations, RoomList,
     RoomRecord, Settings, StayList, StayRecord, Today, approved_credits, booking_room_content,
     booking_room_drafts, credit_row, credit_rows, credit_state_label, party_label, public_rates,
+    correctable_entries, correction_row, correction_state_label, pending_corrections,
     requested_credits, route_account_label, route_account_options, transferable_entries,
 };

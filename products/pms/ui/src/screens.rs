@@ -3,8 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    ACCOUNT_KEYS, ACCOUNT_STATUSES, AccountFilter, CashierPage, ChannelReport, Credit,
-    CreditPage, Document, Entry, Folio,
+    ACCOUNT_KEYS, ACCOUNT_STATUSES, AccountFilter, CashierPage, ChannelReport, ChargeCorrection,
+    ChargeCorrectionPage, Credit, CreditPage, Document, Entry, Folio,
     Guest, GuestAccount, GuestAccountDetail, GuestAccountPage, GuestFilter, GuestOption, GuestPage,
     HousekeepingPage, ITEM_KINDS, InventoryFilter, InventoryPage, Item, LOST_RELEASE_STATES,
     LostItem, MaintenanceBlock, Movement, Night, NightAuditPage, PAYMENT_METHODS, PartyOption,
@@ -20,6 +20,7 @@ use crate::port::{
     can_apply_deposit, can_audit, can_block, can_booking_fees_approve, can_booking_fees_prepare,
     can_booking_save,
     can_cancel, can_cashier, can_charge_add, can_check_in, can_checkout, can_change_guest,
+    can_correction_request, can_correction_review,
     can_credit_apply, can_credit_decide, can_credit_request,
     can_edit_request,
     can_financial,
@@ -867,6 +868,54 @@ pub fn transferable_entries(entries: &[Entry]) -> Vec<Entry> {
         .collect()
 }
 
+pub fn correction_state_label(state: &str) -> &str {
+    match state {
+        "pending" => "Awaiting independent review",
+        "approved" => "Approved",
+        "rejected" => "Returned",
+        other => other,
+    }
+}
+
+pub fn pending_corrections(page: &ChargeCorrectionPage) -> Vec<ChargeCorrection> {
+    page.items
+        .iter()
+        .filter(|correction| correction.status == "pending")
+        .cloned()
+        .collect()
+}
+
+pub fn correctable_entries(entries: &[Entry], corrections: &[ChargeCorrection]) -> Vec<Entry> {
+    entries
+        .iter()
+        .filter(|entry| entry.kind == "charge" || entry.kind == "transfer")
+        .filter(|entry| entry.total_minor > 0)
+        .filter(|entry| {
+            !corrections
+                .iter()
+                .any(|correction| correction.entry_id == entry.id && correction.status == "pending")
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn correction_row(correction: &ChargeCorrection) -> Row {
+    Row {
+        id: correction.id.clone(),
+        title: if correction.entry_description.trim().is_empty() {
+            correction.entry_id.clone()
+        } else {
+            correction.entry_description.clone()
+        },
+        sub: join_bits(&[
+            correction_state_label(&correction.status),
+            &correction.reason,
+            &correction.requested_by,
+        ]),
+        amount: money(correction.entry_total_minor, &correction.currency),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TodayCounts {
     pub guests_in_house: usize,
@@ -1130,6 +1179,18 @@ fn held_section_line(action: &SectionAction) -> String {
         }
         SectionAction::GuestAccountCredit { account_id, credit_id } => {
             format!("the original transfer of guest account {account_id} receivable to approved credit {credit_id}")
+        }
+        SectionAction::ChargeCorrectionRequest { entry_id, reason } => {
+            format!("the original charge correction request for entry {entry_id} with reason '{}'", reason.trim())
+        }
+        SectionAction::ChargeCorrectionReview {
+            correction_id,
+            approve,
+            reason,
+            ..
+        } => {
+            let word = if *approve { "approval" } else { "rejection" };
+            format!("the original {word} of charge correction {correction_id} with reason '{}'", reason.trim())
         }
         SectionAction::GuestSave { id, name, .. } => match id {
             Some(id) => format!(
@@ -5882,6 +5943,194 @@ fn AccountCreditForm(
     }
 }
 
+#[allow(non_snake_case)]
+fn CorrectionRequestForm(
+    port: Arc<dyn PmsPort>,
+    account: GuestAccount,
+    entries: Vec<Entry>,
+    corrections: Vec<ChargeCorrection>,
+    property_state: String,
+    permissions: Vec<String>,
+    done: Callback<()>,
+) -> Element {
+    let first_entry = entries.first().map(|entry| entry.id.clone()).unwrap_or_default();
+    let mut d_entry = use_signal(move || first_entry);
+    let mut d_reason = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let busy = state.submitting || state.uncertain;
+    let entry_now = d_entry.read().clone();
+    let reason_now = d_reason.read().clone();
+    let picked = entries.iter().find(|entry| entry.id == entry_now);
+    let can_request = picked.is_some_and(|entry| {
+        can_correction_request(&permissions, &property_state, &account, entry, &corrections)
+    });
+    let cashier_ok = can_cashier(&permissions);
+    let click_entries = entries.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Request charge correction" }
+            if !cashier_ok {
+                p { class: "pms-muted", "Requesting a charge correction needs the cashier permission in this workspace." }
+            } else if property_state != "open" {
+                p { class: "pms-muted", "Charge corrections need an open hotel day." }
+            } else if !can_charge_add(&account.state) {
+                p { class: "pms-muted", "A charge on a closed guest account cannot be corrected." }
+            } else if entries.is_empty() {
+                p { class: "pms-muted", "No charge on this guest account can be corrected. Charges already awaiting review are listed under Charge corrections." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-correction-entry",
+                    "Charge"
+                    select {
+                        id: "pms-correction-entry",
+                        class: "pms-input",
+                        value: "{entry_now}",
+                        disabled: state.locked || !can_request,
+                        onchange: move |event| d_entry.set(event.value()),
+                        for entry in entries.clone() {
+                            option { key: "{entry.id}", value: "{entry.id}", "{entry.description} · {money(entry.total_minor, &entry.currency)}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-correction-reason",
+                    "Reason"
+                    input {
+                        id: "pms-correction-reason",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{reason_now}",
+                        disabled: state.locked || !can_request,
+                        oninput: move |event| d_reason.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: busy || !can_request,
+                    onclick: move |_| {
+                        let entry_id = d_entry.read().clone();
+                        let entry_id = if entry_id.is_empty() {
+                            click_entries.first().map(|entry| entry.id.clone()).unwrap_or_default()
+                        } else {
+                            entry_id
+                        };
+                        let reason = d_reason.read().trim().to_owned();
+                        if entry_id.is_empty() {
+                            sub.validation.set(Some("Choose a charge to correct.".to_owned()));
+                        } else if reason.chars().count() < 3 || reason.chars().count() > 2000 {
+                            sub.validation.set(Some("Give a correction reason of at least 3 characters (up to 2000 characters).".to_owned()));
+                        } else {
+                            sub.queue.call((String::new(), SectionAction::ChargeCorrectionRequest {
+                                entry_id,
+                                reason,
+                            }));
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Request correction" }
+                }
+            }
+            p { class: "pms-muted", "This charge is reversed only after a different approver reviews the request under Charge corrections." }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn CorrectionReviewActions(
+    port: Arc<dyn PmsPort>,
+    correction: ChargeCorrection,
+    permissions: Vec<String>,
+    property_state: String,
+    user_id: String,
+    done: Callback<()>,
+) -> Element {
+    let mut d_reason = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let busy = state.submitting || state.uncertain;
+    let decide_ok = can_correction_review(&correction, &permissions, &property_state, &user_id);
+    let approve_ok = can_approve(&permissions);
+    let correction_id = correction.id.clone();
+    let expected_version = correction.version;
+    let row = correction_row(&correction);
+    let reason_id = format!("pms-correction-review-reason-{}", correction.id);
+    let reason_now = d_reason.read().clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Charge correction" }
+            div { class: "pms-field",
+                dt { "{row.title}" }
+                dd { "{row.sub} · {row.amount}" }
+            }
+            if !approve_ok {
+                p { class: "pms-muted", "Reviewing a charge correction needs the approve permission in this workspace." }
+            } else if property_state != "open" {
+                p { class: "pms-muted", "Charge corrections can be reviewed only on an open hotel day." }
+            } else if correction.status == "pending" && !decide_ok {
+                p { class: "pms-muted", "A different approver must review this correction — the requester cannot review it." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "{reason_id}",
+                    "Review reason"
+                    input {
+                        id: "{reason_id}",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{reason_now}",
+                        disabled: state.locked || !decide_ok,
+                        oninput: move |event| d_reason.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: busy || !decide_ok,
+                    onclick: {
+                        let correction_id = correction_id.clone();
+                        move |_| {
+                            let reason = d_reason.read().trim().to_owned();
+                            if reason.chars().count() < 3 || reason.chars().count() > 2000 {
+                                sub.validation.set(Some("Give a review reason of at least 3 characters (up to 2000 characters).".to_owned()));
+                            } else {
+                                sub.queue.call((String::new(), SectionAction::ChargeCorrectionReview {
+                                    correction_id: correction_id.clone(),
+                                    expected_version,
+                                    approve: true,
+                                    reason,
+                                }));
+                            }
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Approve reversal" }
+                }
+                button {
+                    class: "pms-btn pms-btn-ghost",
+                    disabled: busy || !decide_ok,
+                    onclick: {
+                        let correction_id = correction_id.clone();
+                        move |_| {
+                            let reason = d_reason.read().trim().to_owned();
+                            if reason.chars().count() < 3 || reason.chars().count() > 2000 {
+                                sub.validation.set(Some("Give a review reason of at least 3 characters (up to 2000 characters).".to_owned()));
+                            } else {
+                                sub.queue.call((String::new(), SectionAction::ChargeCorrectionReview {
+                                    correction_id: correction_id.clone(),
+                                    expected_version,
+                                    approve: false,
+                                    reason,
+                                }));
+                            }
+                        }
+                    },
+                    "Return request"
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
 fn account_detail(detail: &GuestAccountDetail) -> Element {
     rsx! {
         {account_fields(&detail.account)}
@@ -5952,6 +6201,11 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         let p = sixth.clone();
         async move { p.list_credits().await }
     });
+    let seventh = port.clone();
+    let corrections = use_resource(move || {
+        let p = seventh.clone();
+        async move { p.list_charge_corrections().await }
+    });
     let got = list.read();
     let (page_data, list_error): (Option<GuestAccountPage>, Option<PmsError>) =
         match view((*got).as_ref()) {
@@ -5989,6 +6243,8 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         v.restart();
         let mut cr = credits;
         cr.restart();
+        let mut co = corrections;
+        co.restart();
     });
     let cursor_now = cursor.read().clone();
     let page_now = page_no(cursor_now.as_deref());
@@ -6043,6 +6299,36 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let approved_credit_list: Vec<Credit> = credit_page
         .as_ref()
         .map(|page| approved_credits(page))
+        .unwrap_or_default();
+    let got_corrections = corrections.read();
+    let (correction_page, correction_error, corrections_waiting): (
+        Option<ChargeCorrectionPage>,
+        Option<PmsError>,
+        bool,
+    ) = match view((*got_corrections).as_ref()) {
+        View::Ready(page) => (Some((*page).clone()), None, false),
+        View::Fail(error) => (None, Some(error.clone()), false),
+        View::Wait => (None, None, true),
+    };
+    let retry_corrections = Callback::new(move |_: ()| {
+        let mut co = corrections;
+        co.restart();
+    });
+    let correction_items: Vec<ChargeCorrection> = correction_page
+        .as_ref()
+        .map(|page| pending_corrections(page))
+        .unwrap_or_default();
+    let correction_permissions: Vec<String> = correction_page
+        .as_ref()
+        .map(|page| page.permissions.clone())
+        .unwrap_or_default();
+    let correction_user: String = correction_page
+        .as_ref()
+        .map(|page| page.user_id.clone())
+        .unwrap_or_default();
+    let correction_state: String = correction_page
+        .as_ref()
+        .map(|page| page.property_state.clone())
         .unwrap_or_default();
     let page_accounts: Vec<GuestAccount> = page_data
         .as_ref()
@@ -6213,6 +6499,23 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                     }
                 }
             }
+            section { class: "pms-card", aria_label: "Charge corrections",
+                h2 { class: "pms-h2", "Charge corrections" }
+                if corrections_waiting {
+                    p { class: "pms-muted", "Loading…" }
+                }
+                if let Some(error) = &correction_error {
+                    {fail_block(error, retry_corrections)}
+                }
+                if !corrections_waiting && correction_error.is_none() {
+                    if correction_items.is_empty() {
+                        p { class: "pms-muted", "No charge corrections are awaiting review." }
+                    }
+                    for correction in correction_items.clone() {
+                        {CorrectionReviewActions(port.clone(), correction.clone(), correction_permissions.clone(), correction_state.clone(), correction_user.clone(), refresh_all)}
+                    }
+                }
+            }
             if let Some(id) = &want {
                 section { class: "pms-card", aria_label: "Guest account record",
                     h2 { class: "pms-h2", "Guest account {id}" }
@@ -6228,6 +6531,7 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                             {AccountCreditForm(port.clone(), detail.account.clone(), approved_credit_list.clone(), credit_parties.clone(), credit_currency.clone(), can_credit_request(&permissions_now), refresh_all)}
                             {AccountRenameForm(port.clone(), detail.account.clone(), can_cashier(&permissions_now), refresh_all)}
                             {AccountTransferForm(port.clone(), detail.account.clone(), detail.entries.clone(), page_accounts.clone(), can_cashier(&permissions_now), refresh_all)}
+                            {CorrectionRequestForm(port.clone(), detail.account.clone(), correctable_entries(&detail.entries, &correction_items), correction_items.clone(), correction_state.clone(), permissions_now.clone(), refresh_all)}
                             {AccountMergeForm(port.clone(), detail.account.clone(), page_accounts.clone(), can_cashier(&permissions_now), refresh_all)}
                             {AccountCloseForm(port.clone(), detail.account.clone(), can_cashier(&permissions_now), refresh_all)}
                         },
