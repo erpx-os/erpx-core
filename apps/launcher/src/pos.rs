@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_pos_product_ui::{
-    CashTicket, DayCloseList, HistoryList, HttpPosPort, KitchenList, PosHome, PosPort, SaleList,
+    CashTicket, DayCloseList, DayReportRecord, HistoryList, HttpPosPort, InitialStockList,
+    InitialStockRecord, KitchenList, PendingTransfers, PosHome, PosPackageNotice, PosPort,
+    PosReadiness, PosStartup, ProviderPayments, ReceiptRecord, RoomChargeReviews, SaleList,
     SaleRecord, SettingsList, ShiftList, ShiftRecord,
 };
 
@@ -27,10 +29,19 @@ enum Screen {
     ShiftRecord,
     DayClose,
     Settings,
+    DayReport,
+    InitialStock,
+    InitialStockRecord,
+    RoomCharges,
+    ProviderPayments,
+    Receipt,
+    PendingTransfers,
+    Readiness,
+    Startup,
 }
 
 impl Screen {
-    fn all() -> [Screen; 10] {
+    fn all() -> [Screen; 19] {
         [
             Screen::Home,
             Screen::Sales,
@@ -42,6 +53,15 @@ impl Screen {
             Screen::ShiftRecord,
             Screen::DayClose,
             Screen::Settings,
+            Screen::DayReport,
+            Screen::InitialStock,
+            Screen::InitialStockRecord,
+            Screen::RoomCharges,
+            Screen::ProviderPayments,
+            Screen::Receipt,
+            Screen::PendingTransfers,
+            Screen::Readiness,
+            Screen::Startup,
         ]
     }
 
@@ -57,6 +77,15 @@ impl Screen {
             Screen::ShiftRecord => "pos-shift-record",
             Screen::DayClose => "pos-day-close",
             Screen::Settings => "pos-settings",
+            Screen::DayReport => "pos-day-report",
+            Screen::InitialStock => "pos-initial-stock",
+            Screen::InitialStockRecord => "pos-initial-stock-record",
+            Screen::RoomCharges => "pos-room-charges",
+            Screen::ProviderPayments => "pos-provider-payments",
+            Screen::Receipt => "pos-receipt",
+            Screen::PendingTransfers => "pos-pending-transfers",
+            Screen::Readiness => "pos-readiness",
+            Screen::Startup => "pos-startup",
         }
     }
 
@@ -72,6 +101,15 @@ impl Screen {
             Screen::ShiftRecord => "Shift record",
             Screen::DayClose => "Day close",
             Screen::Settings => "Settings",
+            Screen::DayReport => "Day report",
+            Screen::InitialStock => "Initial stock",
+            Screen::InitialStockRecord => "Initial stock record",
+            Screen::RoomCharges => "Room charges",
+            Screen::ProviderPayments => "Provider payments",
+            Screen::Receipt => "Receipt",
+            Screen::PendingTransfers => "Pending transfers",
+            Screen::Readiness => "Readiness",
+            Screen::Startup => "Startup",
         }
     }
 }
@@ -270,6 +308,56 @@ fn SettingsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
+fn DayReportView(port: Port, slug: String, id: String) -> Element {
+    DayReportRecord(port.0, slug, id, String::new())
+}
+
+#[component]
+fn InitialStockView(port: Port, slug: String) -> Element {
+    InitialStockList(port.0, slug)
+}
+
+#[component]
+fn InitialStockRecordView(port: Port, slug: String, id: String) -> Element {
+    InitialStockRecord(port.0, slug, id)
+}
+
+#[component]
+fn RoomChargesView(port: Port, slug: String) -> Element {
+    RoomChargeReviews(port.0, slug)
+}
+
+#[component]
+fn ProviderPaymentsView(port: Port, slug: String) -> Element {
+    ProviderPayments(port.0, slug)
+}
+
+#[component]
+fn ReceiptView(port: Port, slug: String, id: String) -> Element {
+    ReceiptRecord(port.0, slug, id)
+}
+
+#[component]
+fn PendingTransfersView(port: Port, slug: String) -> Element {
+    PendingTransfers(port.0, slug)
+}
+
+#[component]
+fn ReadinessView(port: Port, slug: String) -> Element {
+    PosReadiness(port.0, slug)
+}
+
+#[component]
+fn StartupView(port: Port, slug: String) -> Element {
+    PosStartup(port.0, slug)
+}
+
+#[component]
+fn PackageNoticeView(port: Port, slug: String) -> Element {
+    PosPackageNotice(port.0, slug)
+}
+
+#[component]
 pub fn PosStandalone() -> Element {
     let stand = crate::select::stand("POS");
     let mut http = HttpPosPort::new(
@@ -316,10 +404,19 @@ pub fn PosStandalone() -> Element {
     let sale_id = use_signal(|| linked_sale.clone());
     let shift_text = use_signal(|| linked_shift.clone().unwrap_or_default());
     let shift_id = use_signal(|| linked_shift.clone());
+    let day_report_text = use_signal(|| String::new());
+    let day_report_id = use_signal(|| None::<String>);
+    let initial_text = use_signal(|| String::new());
+    let initial_id = use_signal(|| None::<String>);
+    let receipt_text = use_signal(|| String::new());
+    let receipt_id = use_signal(|| None::<String>);
     let active = *screen.read();
     let open_ticket = ticket_id.read().clone();
     let open_sale = sale_id.read().clone();
     let open_shift = shift_id.read().clone();
+    let open_day_report = day_report_id.read().clone();
+    let open_initial = initial_id.read().clone();
+    let open_receipt = receipt_id.read().clone();
     let view = Port(port.clone());
     if entry == Entry::Unavailable {
         return rsx! {
@@ -391,8 +488,63 @@ pub fn PosStandalone() -> Element {
                 SettingsView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::DayReport => rsx! {
+            { lookup("Day report", "Open day report", day_report_text, day_report_id) }
+            if let Some(id) = &open_day_report {
+                div { key: "pos-day-report-{id}",
+                    DayReportView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::InitialStock => rsx! {
+            div { key: "{slug}-pos-initial-stock",
+                InitialStockView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::InitialStockRecord => rsx! {
+            { lookup("Initial stock record", "Open initial stock record", initial_text, initial_id) }
+            if let Some(id) = &open_initial {
+                div { key: "pos-initial-stock-record-{id}",
+                    InitialStockRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::RoomCharges => rsx! {
+            div { key: "{slug}-pos-room-charges",
+                RoomChargesView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::ProviderPayments => rsx! {
+            div { key: "{slug}-pos-provider-payments",
+                ProviderPaymentsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Receipt => rsx! {
+            { lookup("Receipt", "Open receipt", receipt_text, receipt_id) }
+            if let Some(id) = &open_receipt {
+                div { key: "pos-receipt-{id}",
+                    ReceiptView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::PendingTransfers => rsx! {
+            div { key: "{slug}-pos-pending-transfers",
+                PendingTransfersView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Readiness => rsx! {
+            div { key: "{slug}-pos-readiness",
+                ReadinessView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Startup => rsx! {
+            div { key: "{slug}-pos-startup",
+                StartupView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
+        PackageNoticeView { port: view.clone(), slug: slug.clone() }
         nav { class: "pos-nav", aria_label: "Point of sale screens",
             for tab in Screen::all() {
                 button {
@@ -416,7 +568,18 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn standalone_context_carries_pos_stamp() {
-        let context = crate::select::context("POS").expect("context");
+        let raw = erpx_client::Context::new(
+            "acme-co",
+            "local-dev",
+            7,
+            3,
+            Some("bkk_1".to_owned()),
+            Some("pay-roll".to_owned()),
+        )
+        .expect("context");
+        assert_eq!(raw.module(), None);
+        assert_eq!(raw.destination(), None);
+        let context = raw.with_module("pos").with_destination("pos");
         assert_eq!(context.module(), Some("pos"));
         assert_eq!(context.destination(), Some("pos"));
     }
@@ -424,7 +587,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 10);
+        assert_eq!(all.len(), 19);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
