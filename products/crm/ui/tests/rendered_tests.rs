@@ -1,0 +1,477 @@
+use std::sync::Arc;
+
+use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::prelude::*;
+use erpx_crm_product_ui::port::{
+    Activity, ActivityChangeContext, ActivityContext, ActivityPage, ActivityRecipient,
+    CaptureBranch, CaptureCampaign, CaptureContext, CrmError, CrmPort, Fut, Lead, LeadPage,
+    Opportunity, QualifyCustomer,
+};
+use erpx_crm_product_ui::screens::{
+    ActivityChangePanel, ActivityList, ActivityRecord, CrmHome, LeadCapture, LeadList, LeadRecord,
+    OpportunityPanel,
+};
+
+#[derive(Clone)]
+struct Port(Arc<dyn CrmPort>);
+
+impl PartialEq for Port {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct RootProps {
+    port: Port,
+    holding_slug: String,
+    id: String,
+}
+
+fn home_root(props: RootProps) -> Element {
+    CrmHome(props.port.0, props.holding_slug)
+}
+
+fn lead_list_root(props: RootProps) -> Element {
+    LeadList(props.port.0, props.holding_slug)
+}
+
+fn lead_record_root(props: RootProps) -> Element {
+    LeadRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn activity_list_root(props: RootProps) -> Element {
+    ActivityList(props.port.0, props.holding_slug, props.id)
+}
+
+fn activity_record_root(props: RootProps) -> Element {
+    ActivityRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn opportunity_root(props: RootProps) -> Element {
+    OpportunityPanel(props.port.0, props.holding_slug, props.id)
+}
+
+fn activity_change_root(props: RootProps) -> Element {
+    ActivityChangePanel(props.port.0, props.holding_slug, props.id)
+}
+
+fn capture_root(props: RootProps) -> Element {
+    LeadCapture(props.port.0, props.holding_slug, Callback::new(|_| {}))
+}
+
+#[derive(Default)]
+struct Rendered {
+    texts: Vec<String>,
+    tags: Vec<String>,
+}
+
+impl Rendered {
+    fn has(&self, needle: &str) -> bool {
+        self.texts.iter().any(|text| text.contains(needle))
+    }
+
+    fn short_texts(&self) -> Vec<&str> {
+        self.texts
+            .iter()
+            .map(String::as_str)
+            .filter(|text| text.len() <= 160)
+            .collect()
+    }
+}
+
+fn collect(out: &mut Rendered, mutations: &Mutations) {
+    for edit in &mutations.edits {
+        match edit {
+            Mutation::CreateText { value } | Mutation::SetText { value } => {
+                out.texts.push(value.clone());
+            }
+            Mutation::CreateElement { tag, .. } => out.tags.push(tag.clone()),
+            Mutation::SetAttribute {
+                value: AttributeValue::Text(value),
+                ..
+            } => out.texts.push(value.clone()),
+            _ => {}
+        }
+    }
+}
+
+fn render<P: Clone + PartialEq + 'static>(root: fn(P) -> Element, props: P) -> Rendered {
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut out = Rendered::default();
+    collect(&mut out, &dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(&mut out, &mutations);
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+fn assert_has(rendered: &Rendered, needle: &str) {
+    assert!(
+        rendered.has(needle),
+        "missing {needle:?} in texts {:?} tags {:?}",
+        rendered.short_texts(),
+        rendered.tags
+    );
+}
+
+fn assert_lacks(rendered: &Rendered, needle: &str) {
+    assert!(
+        !rendered.has(needle),
+        "unexpected {needle:?} in texts {:?} tags {:?}",
+        rendered.short_texts(),
+        rendered.tags
+    );
+}
+
+fn props(fake: Fake, id: &str) -> RootProps {
+    RootProps {
+        port: Port(Arc::new(fake)),
+        holding_slug: "acme".to_owned(),
+        id: id.to_owned(),
+    }
+}
+
+#[derive(Clone)]
+struct Fake {
+    leads: Vec<Lead>,
+    activities: Vec<Activity>,
+    fail: Option<CrmError>,
+    opp: Option<Opportunity>,
+    capture: Option<CaptureContext>,
+    act_context: Option<ActivityContext>,
+    act_change: Option<ActivityChangeContext>,
+}
+
+impl Fake {
+    fn sample() -> Self {
+        Self {
+            leads: vec![
+                Lead {
+                    id: "lead1".to_owned(),
+                    title: "Acme expansion".to_owned(),
+                    contact_name: "Niran".to_owned(),
+                    state: "discovery".to_owned(),
+                    owner_name: "Somsri".to_owned(),
+                    customer_name: "Acme Co".to_owned(),
+                    expected_minor: Some(250_000),
+                    currency: "THB".to_owned(),
+                    due_date: "2026-12-18".to_owned(),
+                    close_date: "2027-01-15".to_owned(),
+                },
+                Lead {
+                    id: "lead2".to_owned(),
+                    title: "Northstar booth".to_owned(),
+                    contact_name: "Mali".to_owned(),
+                    state: "open".to_owned(),
+                    owner_name: "Somsri".to_owned(),
+                    customer_name: String::new(),
+                    expected_minor: None,
+                    currency: String::new(),
+                    due_date: "2026-12-22".to_owned(),
+                    close_date: String::new(),
+                },
+            ],
+            activities: vec![Activity {
+                id: "act1".to_owned(),
+                lead_title: "Acme expansion".to_owned(),
+                subject: "Call Niran".to_owned(),
+                kind: "call".to_owned(),
+                owner_name: "Somsri".to_owned(),
+                due_date: "2026-12-20".to_owned(),
+                state: "open".to_owned(),
+                outcome: String::new(),
+            }],
+            fail: None,
+            opp: Some(sample_opp()),
+            capture: Some(CaptureContext {
+                can_create: Some(true),
+                branches: vec![CaptureBranch {
+                    id: "bkk".to_owned(),
+                    name: "Bangkok".to_owned(),
+                }],
+                campaigns: vec![CaptureCampaign {
+                    id: "camp1".to_owned(),
+                    code: "EAST-EXPO".to_owned(),
+                    name: "Spring expo".to_owned(),
+                }],
+            }),
+            act_context: Some(ActivityContext {
+                lead_id: "lead1".to_owned(),
+                lead_version: Some(3),
+                status: "qualified".to_owned(),
+                stage: "discovery".to_owned(),
+                can_create: true,
+                recipients: vec![ActivityRecipient {
+                    id: "u1".to_owned(),
+                    name: "Somsri".to_owned(),
+                }],
+            }),
+            act_change: Some(ActivityChangeContext {
+                activity_id: "act1".to_owned(),
+                version: Some(2),
+                status: "open".to_owned(),
+                can_complete: Some(true),
+                can_change: Some(true),
+                can_manage: Some(false),
+            }),
+        }
+    }
+
+    fn failing(error: CrmError) -> Self {
+        let mut fake = Self::sample();
+        fake.fail = Some(error);
+        fake
+    }
+}
+
+fn sample_opp() -> Opportunity {
+    Opportunity {
+        lead_id: "lead1".to_owned(),
+        opportunity_id: Some("opp1".to_owned()),
+        status: "qualified".to_owned(),
+        stage: "discovery".to_owned(),
+        lead_version: Some(3),
+        opportunity_version: Some(2),
+        quote_id: Some("quote1".to_owned()),
+        quote_version: Some(1),
+        sales_id: None,
+        sales_version: None,
+        reservation_id: None,
+        property_id: None,
+        expected_minor: Some(250_000),
+        currency: "THB".to_owned(),
+        close_date: "2027-01-15".to_owned(),
+        linked_sales: Vec::new(),
+        can_act: Some(true),
+        can_manage: Some(false),
+        account_customer_id: Some("c1".to_owned()),
+        customers: vec![QualifyCustomer {
+            id: "c1".to_owned(),
+            name: "Acme Co".to_owned(),
+        }],
+        company_currency: "THB".to_owned(),
+    }
+}
+
+impl CrmPort for Fake {
+    fn list_leads<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, LeadPage> {
+        let page = LeadPage {
+            items: self.leads.clone(),
+            next_cursor: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_lead<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Lead>> {
+        let found = self.leads.iter().find(|lead| lead.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_activities<'a>(&'a self, _lead_id: &'a str) -> Fut<'a, ActivityPage> {
+        let page = ActivityPage {
+            items: self.activities.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_activity<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Activity>> {
+        let found = self
+            .activities
+            .iter()
+            .find(|activity| activity.id == id)
+            .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_opportunity<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Opportunity>> {
+        let found = self.opp.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_capture_context<'a>(&'a self) -> Fut<'a, CaptureContext> {
+        let found = self.capture.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match found {
+                Some(context) => Ok(context),
+                None => Err(CrmError::Unavailable(
+                    "Lead capture is unavailable in this port".to_owned(),
+                )),
+            }
+        })
+    }
+
+    fn get_activity_context<'a>(&'a self, _lead_id: &'a str) -> Fut<'a, Option<ActivityContext>> {
+        let found = self.act_context.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_activity_change_context<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Fut<'a, Option<ActivityChangeContext>> {
+        let found = self.act_change.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+}
+
+#[test]
+fn lead_list_renders_rows() {
+    let rendered = render(lead_list_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Acme expansion");
+    assert_has(&rendered, "Northstar booth");
+    assert_has(&rendered, "Niran · discovery");
+    assert_has(&rendered, "2,500.00 THB");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn lead_record_renders_detail() {
+    let rendered = render(lead_record_root, props(Fake::sample(), "lead1"));
+    assert_has(&rendered, "Acme expansion");
+    assert_has(&rendered, "Niran");
+    assert_has(&rendered, "Somsri");
+    assert_has(&rendered, "Acme Co");
+    assert_has(&rendered, "2,500.00 THB");
+    assert_has(&rendered, "2027-01-15");
+}
+
+#[test]
+fn activity_list_renders_rows() {
+    let rendered = render(activity_list_root, props(Fake::sample(), "lead1"));
+    assert_has(&rendered, "Call Niran");
+    assert_has(&rendered, "call · open");
+    assert_has(&rendered, "2026-12-20");
+    assert_has(&rendered, "Somsri");
+}
+
+#[test]
+fn activity_record_renders_detail() {
+    let rendered = render(activity_record_root, props(Fake::sample(), "act1"));
+    assert_has(&rendered, "Call Niran");
+    assert_has(&rendered, "call");
+    assert_has(&rendered, "Acme expansion");
+    assert_has(&rendered, "2026-12-20");
+}
+
+#[test]
+fn crm_home_renders_lead_tiles() {
+    let rendered = render(home_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "CRM · acme");
+    assert_has(&rendered, "2");
+    assert_has(&rendered, "First page");
+}
+
+#[test]
+fn opportunity_panel_renders_stage_and_actions() {
+    let rendered = render(opportunity_root, props(Fake::sample(), "lead1"));
+    assert_has(&rendered, "Discovery");
+    assert_has(&rendered, "qualified");
+    assert_has(&rendered, "2,500.00 THB");
+    assert_has(&rendered, "Ready — Opportunity exists");
+    assert_has(&rendered, "Link quote — move to proposal");
+}
+
+#[test]
+fn activity_change_panel_renders_actions() {
+    let rendered = render(activity_change_root, props(Fake::sample(), "act1"));
+    assert_has(&rendered, "Complete activity");
+    assert_has(&rendered, "Cancel activity");
+}
+
+#[test]
+fn lead_capture_renders_branch_and_campaign_options() {
+    let rendered = render(capture_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Bangkok");
+    assert_has(&rendered, "EAST-EXPO · Spring expo");
+}
+
+#[test]
+fn lead_list_denied_shows_denied_message() {
+    let fake = Fake::failing(CrmError::Denied(
+        "CRM access is denied for your role".to_owned(),
+    ));
+    let rendered = render(lead_list_root, props(fake, ""));
+    assert_has(&rendered, "CRM access is denied for your role");
+    assert_lacks(&rendered, "Acme expansion");
+}
+
+#[test]
+fn lead_record_denied_shows_denied_message() {
+    let fake = Fake::failing(CrmError::Denied(
+        "CRM access is denied for your role".to_owned(),
+    ));
+    let rendered = render(lead_record_root, props(fake, "lead1"));
+    assert_has(&rendered, "CRM access is denied for your role");
+    assert_lacks(&rendered, "Acme Co");
+}
+
+#[test]
+fn lead_list_unauthorized_shows_sign_in_message() {
+    let rendered = render(
+        lead_list_root,
+        props(Fake::failing(CrmError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Acme expansion");
+}
+
+#[test]
+fn lead_record_missing_shows_not_found() {
+    let rendered = render(lead_record_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Lead not found");
+    assert_lacks(&rendered, "Acme Co");
+}

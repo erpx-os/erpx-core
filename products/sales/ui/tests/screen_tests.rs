@@ -2,20 +2,24 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
+use dioxus::prelude::dioxus_vdom::Mutation;
+use dioxus::prelude::{Element, VirtualDom};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_sales_product_ui::port::{
-    Action, Doc, DocPage, FuAct, FuChange, FuCreate, FuEvent, FuItem, FuRecipient, FuSource,
-    FuView, Fut, HttpSalesPort, PriceAct, PriceInput, PriceItem, PriceItemIn, PriceList,
-    PriceWorkspace, ReserveAction, SalesError, SalesPort, SvcInput, SvcProduct, SvcView,
+    Action, Detail, Doc, DocPage, FuAct, FuChange, FuCreate, FuDetail, FuEvent, FuItem,
+    FuRecipient, FuSource, FuView, Fut, HttpSalesPort, Line, PriceAct, PriceInput, PriceItem,
+    PriceItemIn, PriceList, PriceWorkspace, ReserveAction, SalesError, SalesPort, SvcInput,
+    SvcProduct, SvcView,
 };
 use erpx_sales_product_ui::screens::{
-    DraftItem, approve_reason_ok, bps_text, doc_rows, draft_items_of, error_line, fu_actions,
-    fu_can_create, fu_change_input, fu_change_key, fu_create_key, fu_event_text, fu_form_input,
-    fu_row, fu_status_text, held_retry, money, parse_bps, parse_price_minor, parse_tax_percent,
-    price_actions, price_create_key, price_filter, price_form_input, price_item_row,
-    price_items_of, price_key, price_reason_ok, price_rows, price_status_ok, price_status_text,
-    price_text, retryable, svc_can_create, svc_form_input, svc_notice, svc_row, svc_rows,
-    svc_status_text,
+    DraftItem, FollowupList, FollowupRecord, OrderList, OrderRecord, PricingList, PricingRecord,
+    QuoteList, QuoteRecord, SalesHome, ServiceCatalogue, approve_reason_ok, bps_text, doc_rows,
+    draft_items_of, error_line, fu_actions, fu_can_create, fu_change_input, fu_change_key,
+    fu_create_key, fu_event_text, fu_form_input, fu_row, fu_status_text, held_retry, money,
+    parse_bps, parse_price_minor, parse_tax_percent, price_actions, price_create_key,
+    price_filter, price_form_input, price_item_row, price_items_of, price_key, price_reason_ok,
+    price_rows, price_status_ok, price_status_text, price_text, retryable, svc_can_create,
+    svc_form_input, svc_notice, svc_row, svc_rows, svc_status_text,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -156,6 +160,12 @@ struct Mock {
     quotes: Vec<Doc>,
     orders: Vec<Doc>,
     fail: Option<SalesError>,
+    quote_detail: Option<Detail>,
+    order_detail: Option<Detail>,
+    workspace: Option<PriceWorkspace>,
+    svc: Option<SvcView>,
+    fu_view: Option<FuView>,
+    fu_detail: Option<FuDetail>,
 }
 
 impl Mock {
@@ -188,7 +198,33 @@ impl Mock {
                 },
             ],
             fail: None,
+            quote_detail: None,
+            order_detail: None,
+            workspace: None,
+            svc: None,
+            fu_view: None,
+            fu_detail: None,
         }
+    }
+}
+
+fn filtered_page(docs: &[Doc], cursor: Option<&str>, search: &str, status: Option<&str>) -> DocPage {
+    let needle = search.trim().to_lowercase();
+    let items = docs
+        .iter()
+        .filter(|doc| {
+            status.is_none_or(|want| doc.state == want)
+                && (needle.is_empty()
+                    || doc.number.to_lowercase().contains(&needle)
+                    || doc.counterparty.to_lowercase().contains(&needle)
+                    || doc.state.to_lowercase().contains(&needle))
+        })
+        .cloned()
+        .collect();
+    let _ = cursor;
+    DocPage {
+        items,
+        next_cursor: None,
     }
 }
 
@@ -239,6 +275,136 @@ impl SalesPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn list_quotes_filtered<'a>(
+        &'a self,
+        cursor: Option<&'a str>,
+        search: &'a str,
+        status: Option<&'a str>,
+    ) -> Fut<'a, DocPage> {
+        let page = filtered_page(&self.quotes, cursor, search, status);
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn list_orders_filtered<'a>(
+        &'a self,
+        cursor: Option<&'a str>,
+        search: &'a str,
+        status: Option<&'a str>,
+    ) -> Fut<'a, DocPage> {
+        let page = filtered_page(&self.orders, cursor, search, status);
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_quote_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Detail>> {
+        let found = self
+            .quote_detail
+            .as_ref()
+            .filter(|detail| detail.doc.id == id)
+            .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_order_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Detail>> {
+        let found = self
+            .order_detail
+            .as_ref()
+            .filter(|detail| detail.doc.id == id)
+            .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn pricing_workspace<'a>(&'a self) -> Fut<'a, PriceWorkspace> {
+        let held = self.workspace.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match held {
+                    Some(held) => Ok(held),
+                    None => Err(SalesError::Unavailable(
+                        "price-list workspace is not available from this source".to_owned(),
+                    )),
+                },
+            }
+        })
+    }
+
+    fn service_view<'a>(&'a self) -> Fut<'a, SvcView> {
+        let held = self.svc.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match held {
+                    Some(held) => Ok(held),
+                    None => Err(SalesError::Unavailable(
+                        "service catalogue is not available from this source".to_owned(),
+                    )),
+                },
+            }
+        })
+    }
+
+    fn followup_workspace<'a>(&'a self, order_id: Option<&'a str>) -> Fut<'a, FuView> {
+        let mut held = self.fu_view.clone();
+        if let (Some(view), Some(want)) = (&mut held, order_id) {
+            view.items.retain(|item| item.order_id == want);
+        }
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match held {
+                    Some(held) => Ok(held),
+                    None => Err(SalesError::Unavailable(
+                        "follow-up workspace is not available from this source".to_owned(),
+                    )),
+                },
+            }
+        })
+    }
+
+    fn followup_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<FuDetail>> {
+        let held = self.fu_detail.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match held {
+                    Some(detail) if detail.item.id == id => Ok(Some(detail)),
+                    Some(_) => Ok(None),
+                    None => Err(SalesError::Unavailable(
+                        "follow-up detail is not available from this source".to_owned(),
+                    )),
+                },
             }
         })
     }
@@ -2937,4 +3103,438 @@ fn http_change_followup_forbidden_and_unknown_lock() {
         SalesError::Unavailable("The follow-up workspace is unavailable.".to_owned())
     );
     assert!(held_retry(&err));
+}
+
+#[derive(Clone)]
+struct Root {
+    port: Arc<dyn SalesPort>,
+    slug: String,
+    id: String,
+}
+
+fn home_root(root: Root) -> Element {
+    SalesHome(root.port, root.slug)
+}
+
+fn quote_list_root(root: Root) -> Element {
+    QuoteList(root.port, root.slug)
+}
+
+fn order_list_root(root: Root) -> Element {
+    OrderList(root.port, root.slug)
+}
+
+fn quote_record_root(root: Root) -> Element {
+    QuoteRecord(root.port, root.slug, root.id)
+}
+
+fn order_record_root(root: Root) -> Element {
+    OrderRecord(root.port, root.slug, root.id)
+}
+
+fn pricing_list_root(root: Root) -> Element {
+    PricingList(root.port, root.slug)
+}
+
+fn pricing_record_root(root: Root) -> Element {
+    PricingRecord(root.port, root.slug, root.id)
+}
+
+fn service_root(root: Root) -> Element {
+    ServiceCatalogue(root.port, root.slug)
+}
+
+fn followup_list_root(root: Root) -> Element {
+    FollowupList(root.port, root.slug)
+}
+
+fn followup_record_root(root: Root) -> Element {
+    FollowupRecord(root.port, root.slug, root.id)
+}
+
+fn rich_mock() -> Mock {
+    let mut mock = Mock::sample();
+    mock.quote_detail = Some(Detail {
+        doc: Doc {
+            id: "q1".to_owned(),
+            number: "QT-1".to_owned(),
+            counterparty: "Acme".to_owned(),
+            total_minor: 186_400,
+            currency: "THB".to_owned(),
+            state: "draft".to_owned(),
+        },
+        party_id: "p1".to_owned(),
+        version: 2,
+        order_date: "2026-01-01".to_owned(),
+        due_date: "2026-01-15".to_owned(),
+        note: String::new(),
+        subtotal_minor: 170_000,
+        tax_minor: 16_400,
+        discount_approval_required: false,
+        lines: vec![Line {
+            id: "l1".to_owned(),
+            sku: "SKU1".to_owned(),
+            description: "Widget".to_owned(),
+            quantity_milli: 1000,
+            fulfilled_milli: 0,
+            price_minor: 170_000,
+            subtotal_minor: 170_000,
+            tax_minor: 16_400,
+            ordinal: 0,
+            item_type: "stock".to_owned(),
+            unit: "pcs".to_owned(),
+        }],
+    });
+    mock.order_detail = Some(Detail {
+        doc: Doc {
+            id: "o1".to_owned(),
+            number: "SO-1".to_owned(),
+            counterparty: "Northstar".to_owned(),
+            total_minor: 5_000,
+            currency: "THB".to_owned(),
+            state: "confirmed".to_owned(),
+        },
+        party_id: "p1".to_owned(),
+        version: 3,
+        order_date: "2026-01-02".to_owned(),
+        due_date: "2026-01-20".to_owned(),
+        note: "Handle with care".to_owned(),
+        subtotal_minor: 4_000,
+        tax_minor: 1_000,
+        discount_approval_required: true,
+        lines: vec![Line {
+            id: "l1".to_owned(),
+            sku: "SKU1".to_owned(),
+            description: "Widget".to_owned(),
+            quantity_milli: 2000,
+            fulfilled_milli: 500,
+            price_minor: 2000,
+            subtotal_minor: 4000,
+            tax_minor: 1000,
+            ordinal: 0,
+            item_type: "stock".to_owned(),
+            unit: "pcs".to_owned(),
+        }],
+    });
+    mock.workspace = Some(PriceWorkspace {
+        lists: vec![plist_draft(), plist_active()],
+        items: vec![
+            PriceItem {
+                id: "i3".to_owned(),
+                price_list_id: "pl1".to_owned(),
+                product_id: "prod3".to_owned(),
+                sku: "SKU3".to_owned(),
+                product_name: "Gadget".to_owned(),
+                price_minor: 500,
+                tax_bps: 0,
+                ordinal: 0,
+            },
+            PriceItem {
+                id: "i1".to_owned(),
+                price_list_id: "pl1".to_owned(),
+                product_id: "prod1".to_owned(),
+                sku: "SKU1".to_owned(),
+                product_name: "Widget".to_owned(),
+                price_minor: 19_900,
+                tax_bps: 700,
+                ordinal: 1,
+            },
+            PriceItem {
+                id: "i2".to_owned(),
+                price_list_id: "pl2".to_owned(),
+                product_id: "prod2".to_owned(),
+                sku: "SKU2".to_owned(),
+                product_name: "Cable".to_owned(),
+                price_minor: 250,
+                tax_bps: 700,
+                ordinal: 0,
+            },
+        ],
+    });
+    mock.svc = Some(svc_view());
+    mock.fu_view = Some(fu_view());
+    mock.fu_detail = Some(FuDetail {
+        item: fu_item(),
+        history: vec![
+            FuEvent {
+                id: "e1".to_owned(),
+                version: 1,
+                action: "create".to_owned(),
+                due_date: "2026-10-01".to_owned(),
+                reason: "Call customer".to_owned(),
+            },
+            FuEvent {
+                id: "e2".to_owned(),
+                version: 2,
+                action: "reassign".to_owned(),
+                due_date: "2026-10-01".to_owned(),
+                reason: "Cover leave".to_owned(),
+            },
+        ],
+        recipients: vec![FuRecipient {
+            id: "owner".to_owned(),
+            name: "Ada Owner".to_owned(),
+        }],
+        can_complete: true,
+        can_manage: true,
+    });
+    mock
+}
+
+fn rendered_text(dom: &mut VirtualDom) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for _ in 0..8 {
+        let mutations = dom.render_immediate_to_vec();
+        if mutations.edits.is_empty() {
+            break;
+        }
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    out.push(value.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    out.join("\n")
+}
+
+fn dom_for(root_fn: fn(Root) -> Element, mock: Mock, id: &str) -> String {
+    let root = Root {
+        port: Arc::new(mock),
+        slug: "acme".to_owned(),
+        id: id.to_owned(),
+    };
+    let mut dom = VirtualDom::new_with_props(root_fn, root);
+    rendered_text(&mut dom)
+}
+
+#[test]
+fn rendered_sales_home_shows_tiles() {
+    let text = dom_for(home_root, Mock::sample(), "");
+    assert!(text.contains("Sales home"), "home text:\n{text}");
+    assert!(text.contains("Quotations"), "home text:\n{text}");
+    assert!(text.contains("Sales orders"), "home text:\n{text}");
+    assert!(text.contains("All shown"), "home text:\n{text}");
+}
+
+#[test]
+fn rendered_sales_home_error_shows_sign_in() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(SalesError::Unauthorized);
+    let text = dom_for(home_root, mock, "");
+    assert!(text.contains("Sign-in required"), "home error text:\n{text}");
+    assert!(!text.contains("All shown"), "home error text:\n{text}");
+}
+
+#[test]
+fn rendered_quote_list_shows_rows_and_filter() {
+    let text = dom_for(quote_list_root, rich_mock(), "");
+    assert!(text.contains("Quotations"), "quote list text:\n{text}");
+    assert!(text.contains("QT-1"), "quote list text:\n{text}");
+    assert!(text.contains("Acme · draft"), "quote list text:\n{text}");
+    assert!(text.contains("1,864.00 THB"), "quote list text:\n{text}");
+    assert!(text.contains("Apply filter"), "quote list text:\n{text}");
+    assert!(text.contains("All statuses"), "quote list text:\n{text}");
+    assert!(!text.contains("SO-1"), "quote list text:\n{text}");
+    assert!(!text.contains("No quotations yet"), "quote list text:\n{text}");
+}
+
+#[test]
+fn rendered_order_list_shows_rows() {
+    let text = dom_for(order_list_root, rich_mock(), "");
+    assert!(text.contains("Sales orders"), "order list text:\n{text}");
+    assert!(text.contains("SO-1"), "order list text:\n{text}");
+    assert!(text.contains("Northstar · confirmed"), "order list text:\n{text}");
+    assert!(text.contains("50.00 THB"), "order list text:\n{text}");
+    assert!(text.contains("SO-2"), "order list text:\n{text}");
+    assert!(text.contains("123.45 THB"), "order list text:\n{text}");
+    assert!(!text.contains("QT-1"), "order list text:\n{text}");
+}
+
+#[test]
+fn rendered_quote_list_empty_shows_empty_state() {
+    let mut mock = rich_mock();
+    mock.quotes = Vec::new();
+    let text = dom_for(quote_list_root, mock, "");
+    assert!(text.contains("No quotations yet"), "empty quote text:\n{text}");
+    assert!(
+        text.contains("New records will appear here as soon as they arrive."),
+        "empty quote text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_quote_list_error_shows_no_permission() {
+    let mut mock = rich_mock();
+    mock.fail = Some(SalesError::Forbidden);
+    let text = dom_for(quote_list_root, mock, "");
+    assert!(text.contains("No permission"), "quote error text:\n{text}");
+    assert!(text.contains("permission"), "quote error text:\n{text}");
+    assert!(!text.contains("QT-1"), "quote error text:\n{text}");
+}
+
+#[test]
+fn rendered_quote_record_shows_detail_and_actions() {
+    let text = dom_for(quote_record_root, rich_mock(), "q1");
+    assert!(text.contains("QT-1"), "quote record text:\n{text}");
+    assert!(text.contains("Acme"), "quote record text:\n{text}");
+    assert!(text.contains("draft"), "quote record text:\n{text}");
+    assert!(text.contains("2026-01-01"), "quote record text:\n{text}");
+    assert!(text.contains("2026-01-15"), "quote record text:\n{text}");
+    assert!(text.contains("1,700.00 THB"), "quote record text:\n{text}");
+    assert!(text.contains("164.00 THB"), "quote record text:\n{text}");
+    assert!(text.contains("1,864.00 THB"), "quote record text:\n{text}");
+    assert!(text.contains("Widget"), "quote record text:\n{text}");
+    assert!(text.contains("SKU1 · 1 pcs"), "quote record text:\n{text}");
+    assert!(text.contains("Submit for review"), "quote record text:\n{text}");
+    assert!(text.contains("Cancel quotation"), "quote record text:\n{text}");
+    assert!(!text.contains("Stock reservation"), "quote record text:\n{text}");
+}
+
+#[test]
+fn rendered_order_record_shows_detail_and_stock() {
+    let text = dom_for(order_record_root, rich_mock(), "o1");
+    assert!(text.contains("SO-1"), "order record text:\n{text}");
+    assert!(text.contains("Northstar"), "order record text:\n{text}");
+    assert!(text.contains("confirmed"), "order record text:\n{text}");
+    assert!(text.contains("Handle with care"), "order record text:\n{text}");
+    assert!(text.contains("40.00 THB"), "order record text:\n{text}");
+    assert!(text.contains("10.00 THB"), "order record text:\n{text}");
+    assert!(text.contains("50.00 THB"), "order record text:\n{text}");
+    assert!(text.contains("Widget"), "order record text:\n{text}");
+    assert!(text.contains("Stock reservation"), "order record text:\n{text}");
+    assert!(text.contains("Cancel sales order"), "order record text:\n{text}");
+    assert!(!text.contains("Submit for review"), "order record text:\n{text}");
+    assert!(!text.contains("Quotation not found"), "order record text:\n{text}");
+}
+
+#[test]
+fn rendered_quote_record_not_found() {
+    let text = dom_for(quote_record_root, rich_mock(), "gone");
+    assert!(
+        text.contains("Quotation not found"),
+        "quote missing text:\n{text}"
+    );
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "quote missing text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_order_record_not_found() {
+    let text = dom_for(order_record_root, rich_mock(), "gone");
+    assert!(
+        text.contains("Sales order not found"),
+        "order missing text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_pricing_list_shows_rows() {
+    let text = dom_for(pricing_list_root, rich_mock(), "");
+    assert!(text.contains("Price lists"), "pricing list text:\n{text}");
+    assert!(text.contains("Standard THB"), "pricing list text:\n{text}");
+    assert!(
+        text.contains("draft · All customers · 2026-01-01 to 2026-12-31"),
+        "pricing list text:\n{text}"
+    );
+    assert!(text.contains("THB · max 5.00%"), "pricing list text:\n{text}");
+    assert!(text.contains("VIP"), "pricing list text:\n{text}");
+    assert!(text.contains("Acme"), "pricing list text:\n{text}");
+    assert!(text.contains("New price list"), "pricing list text:\n{text}");
+    assert!(!text.contains("No price lists yet"), "pricing list text:\n{text}");
+}
+
+#[test]
+fn rendered_pricing_record_shows_detail_and_items() {
+    let text = dom_for(pricing_record_root, rich_mock(), "pl1");
+    assert!(text.contains("Standard THB"), "pricing record text:\n{text}");
+    assert!(text.contains("draft"), "pricing record text:\n{text}");
+    assert!(text.contains("All customers"), "pricing record text:\n{text}");
+    assert!(text.contains("Items"), "pricing record text:\n{text}");
+    assert!(text.contains("Widget"), "pricing record text:\n{text}");
+    assert!(text.contains("Gadget"), "pricing record text:\n{text}");
+    assert!(text.contains("199.00 THB"), "pricing record text:\n{text}");
+    assert!(text.contains("Edit draft price list"), "pricing record text:\n{text}");
+    assert!(text.contains("Activate price list"), "pricing record text:\n{text}");
+    assert!(text.contains("Cancel price list"), "pricing record text:\n{text}");
+    assert!(
+        !text.contains("Price list not found"),
+        "pricing record text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_pricing_record_not_found() {
+    let text = dom_for(pricing_record_root, rich_mock(), "gone");
+    assert!(
+        text.contains("Price list not found"),
+        "pricing missing text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_service_catalogue_shows_products_and_create() {
+    let text = dom_for(service_root, rich_mock(), "");
+    assert!(
+        text.contains("Sales service catalogue"),
+        "service text:\n{text}"
+    );
+    assert!(text.contains("Support"), "service text:\n{text}");
+    assert!(text.contains("SVC-1 · each · Active"), "service text:\n{text}");
+    assert!(text.contains("12.50 THB"), "service text:\n{text}");
+    assert!(text.contains("Add service item"), "service text:\n{text}");
+    assert!(text.contains("Save service item"), "service text:\n{text}");
+    assert!(!text.contains("No service items yet"), "service text:\n{text}");
+}
+
+#[test]
+fn rendered_followup_list_shows_rows() {
+    let text = dom_for(followup_list_root, rich_mock(), "");
+    assert!(text.contains("Customer follow-ups"), "followup list text:\n{text}");
+    assert!(text.contains("SO-1"), "followup list text:\n{text}");
+    assert!(
+        text.contains("Northstar · Ada Owner · Call customer · Open"),
+        "followup list text:\n{text}"
+    );
+    assert!(text.contains("Due 2026-10-01"), "followup list text:\n{text}");
+    assert!(!text.contains("No follow-ups yet"), "followup list text:\n{text}");
+}
+
+#[test]
+fn rendered_followup_record_shows_history_and_actions() {
+    let text = dom_for(followup_record_root, rich_mock(), "f1");
+    assert!(text.contains("Customer follow-up"), "followup record text:\n{text}");
+    assert!(text.contains("SO-1"), "followup record text:\n{text}");
+    assert!(text.contains("Northstar"), "followup record text:\n{text}");
+    assert!(
+        text.contains("v1 create — Call customer (due 2026-10-01)"),
+        "followup record text:\n{text}"
+    );
+    assert!(
+        text.contains("v2 reassign — Cover leave (due 2026-10-01)"),
+        "followup record text:\n{text}"
+    );
+    assert!(text.contains("Complete follow-up"), "followup record text:\n{text}");
+    assert!(text.contains("Cancel follow-up"), "followup record text:\n{text}");
+    assert!(
+        text.contains("Ada Owner (owner)"),
+        "followup record text:\n{text}"
+    );
+    assert!(
+        !text.contains("Follow-up not found"),
+        "followup record text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_followup_record_not_found() {
+    let text = dom_for(followup_record_root, rich_mock(), "gone");
+    assert!(
+        text.contains("Follow-up not found"),
+        "followup missing text:\n{text}"
+    );
 }

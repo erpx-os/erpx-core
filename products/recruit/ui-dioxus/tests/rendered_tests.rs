@@ -1,0 +1,586 @@
+use std::sync::Arc;
+
+use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::prelude::*;
+use erpx_recruit_product_ui::port::{
+    Application, ApplicationDetail, ApplicationEvent, ApplicationPage, Candidate,
+    CandidatePrivacy, Fut, Offer, Owner, PrivacyEvent, Proposal, RecruitError, RecruitPort,
+    Requisition, RequisitionPage, Workspace,
+};
+use erpx_recruit_product_ui::screens::{
+    ApplicationList, ApplicationRecord, CandidatePipeline, CandidatePrivacyRecord, RecruitHome,
+    RequisitionList, RequisitionRecord,
+};
+
+#[derive(Clone)]
+struct Port(Arc<dyn RecruitPort>);
+
+impl PartialEq for Port {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct RootProps {
+    port: Port,
+    holding_slug: String,
+    id: String,
+}
+
+fn home_root(props: RootProps) -> Element {
+    RecruitHome(props.port.0, props.holding_slug)
+}
+
+fn requisition_list_root(props: RootProps) -> Element {
+    RequisitionList(props.port.0, props.holding_slug)
+}
+
+fn requisition_record_root(props: RootProps) -> Element {
+    RequisitionRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn pipeline_root(props: RootProps) -> Element {
+    CandidatePipeline(props.port.0, props.holding_slug)
+}
+
+fn application_list_root(props: RootProps) -> Element {
+    ApplicationList(props.port.0, props.holding_slug)
+}
+
+fn application_record_root(props: RootProps) -> Element {
+    ApplicationRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn privacy_record_root(props: RootProps) -> Element {
+    CandidatePrivacyRecord(props.port.0, props.holding_slug, props.id)
+}
+
+#[derive(Default)]
+struct Rendered {
+    texts: Vec<String>,
+    tags: Vec<String>,
+}
+
+impl Rendered {
+    fn has(&self, needle: &str) -> bool {
+        self.texts.iter().any(|text| text.contains(needle))
+    }
+
+    fn short_texts(&self) -> Vec<&str> {
+        self.texts
+            .iter()
+            .map(String::as_str)
+            .filter(|text| text.len() <= 160)
+            .collect()
+    }
+}
+
+fn collect(out: &mut Rendered, mutations: &Mutations) {
+    for edit in &mutations.edits {
+        match edit {
+            Mutation::CreateText { value } | Mutation::SetText { value } => {
+                out.texts.push(value.clone());
+            }
+            Mutation::CreateElement { tag, .. } => out.tags.push(tag.clone()),
+            Mutation::SetAttribute {
+                value: AttributeValue::Text(value),
+                ..
+            } => out.texts.push(value.clone()),
+            _ => {}
+        }
+    }
+}
+
+fn render<P: Clone + PartialEq + 'static>(root: fn(P) -> Element, props: P) -> Rendered {
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut out = Rendered::default();
+    collect(&mut out, &dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(&mut out, &mutations);
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+fn assert_has(rendered: &Rendered, needle: &str) {
+    assert!(
+        rendered.has(needle),
+        "missing {needle:?} in texts {:?} tags {:?}",
+        rendered.short_texts(),
+        rendered.tags
+    );
+}
+
+fn assert_lacks(rendered: &Rendered, needle: &str) {
+    assert!(
+        !rendered.has(needle),
+        "unexpected {needle:?} in texts {:?} tags {:?}",
+        rendered.short_texts(),
+        rendered.tags
+    );
+}
+
+fn props(fake: Fake, id: &str) -> RootProps {
+    RootProps {
+        port: Port(Arc::new(fake)),
+        holding_slug: "acme".to_owned(),
+        id: id.to_owned(),
+    }
+}
+
+fn sample_requisitions() -> Vec<Requisition> {
+    vec![
+        Requisition {
+            id: "req1".to_owned(),
+            title: "Engineer".to_owned(),
+            openings: 3,
+            starts: "2027-01-15".to_owned(),
+            state: "open".to_owned(),
+            version: 2,
+            created_by: Some("user-1".to_owned()),
+            can_approve: Some(false),
+            can_reject: Some(false),
+            can_open: Some(false),
+            can_close: Some(true),
+            can_cancel: Some(false),
+        },
+        Requisition {
+            id: "req2".to_owned(),
+            title: "Designer".to_owned(),
+            openings: 1,
+            starts: "2027-02-01".to_owned(),
+            state: "draft".to_owned(),
+            version: 1,
+            created_by: Some("user-1".to_owned()),
+            can_approve: Some(true),
+            can_reject: Some(true),
+            can_open: Some(false),
+            can_close: Some(false),
+            can_cancel: Some(true),
+        },
+    ]
+}
+
+fn sample_applications() -> Vec<Application> {
+    vec![
+        Application {
+            id: "app1".to_owned(),
+            title: "Engineer".to_owned(),
+            candidate: "Jane Doe".to_owned(),
+            state: "interview".to_owned(),
+        },
+        Application {
+            id: "app2".to_owned(),
+            title: "Designer".to_owned(),
+            candidate: "John Smith".to_owned(),
+            state: "applied".to_owned(),
+        },
+    ]
+}
+
+fn sample_detail() -> ApplicationDetail {
+    ApplicationDetail {
+        application: sample_applications()[0].clone(),
+        requisition_id: Some("req1".to_owned()),
+        candidate_email: Some("jane.doe@example.com".to_owned()),
+        retention_until: Some("2028-01-01".to_owned()),
+        owner_eligible: Some(true),
+        version: Some(4),
+        can_write: Some(true),
+        proposal_status: Some("submitted".to_owned()),
+        owners: vec![
+            Owner {
+                id: "user-1".to_owned(),
+                name: "Niran Owner".to_owned(),
+            },
+            Owner {
+                id: "user-2".to_owned(),
+                name: "Somsri Reviewer".to_owned(),
+            },
+        ],
+        proposal: Some(Proposal {
+            id: "prop1".to_owned(),
+            recommendation: "hire".to_owned(),
+            score_bps: 8500,
+            evidence: "Strong panel evidence".to_owned(),
+            status: "submitted".to_owned(),
+            submitted_by: Some("user-2".to_owned()),
+            application_id: Some("app1".to_owned()),
+            version: 1,
+        }),
+        offer: None::<Offer>,
+        can_review: Some(true),
+        actor_id: Some("user-1".to_owned()),
+        owner_id: Some("user-1".to_owned()),
+        created_by: Some("user-9".to_owned()),
+        history: vec![ApplicationEvent {
+            id: "evt1".to_owned(),
+            application_id: Some("app1".to_owned()),
+            version: 2,
+            action: "interview".to_owned(),
+            actor_id: "user-1".to_owned(),
+            reason: "Scheduled panel".to_owned(),
+            status: "interview".to_owned(),
+            created_at: 1730000000,
+        }],
+        handoff: None,
+    }
+}
+
+fn sample_privacy() -> CandidatePrivacy {
+    CandidatePrivacy {
+        id: "cand1".to_owned(),
+        status: "active".to_owned(),
+        version: 3,
+        retention_until: "2028-01-01".to_owned(),
+        privacy_hold: false,
+        can_hold: Some(true),
+        can_release: Some(false),
+        can_withdraw: Some(true),
+        can_erase: Some(false),
+        history: vec![PrivacyEvent {
+            id: "pev1".to_owned(),
+            action: "hold".to_owned(),
+            candidate_version: 1,
+            created_at: 1730000000,
+        }],
+        purchase: None,
+    }
+}
+
+#[derive(Clone)]
+struct Fake {
+    requisitions: Vec<Requisition>,
+    applications: Vec<Application>,
+    detail: Option<ApplicationDetail>,
+    privacy: Option<CandidatePrivacy>,
+    workspace: Option<Workspace>,
+    fail: Option<RecruitError>,
+}
+
+impl Fake {
+    fn sample() -> Self {
+        let requisitions = sample_requisitions();
+        Self {
+            workspace: Some(Workspace {
+                requisitions: requisitions.clone(),
+                candidates: vec![Candidate {
+                    id: "cand1".to_owned(),
+                    name: "Jane Doe".to_owned(),
+                    status: "active".to_owned(),
+                    version: 3,
+                }],
+                people: vec![Owner {
+                    id: "user-1".to_owned(),
+                    name: "Niran Owner".to_owned(),
+                }],
+                can_write: Some(true),
+                purchases_present: false,
+                candidate_new_work: true,
+                application_new_work: true,
+            }),
+            requisitions,
+            applications: sample_applications(),
+            detail: Some(sample_detail()),
+            privacy: Some(sample_privacy()),
+            fail: None,
+        }
+    }
+
+    fn failing(error: RecruitError) -> Self {
+        let mut fake = Self::sample();
+        fake.fail = Some(error);
+        fake
+    }
+
+    fn without_requisitions() -> Self {
+        let mut fake = Self::sample();
+        fake.requisitions.clear();
+        fake
+    }
+
+    fn without_applications() -> Self {
+        let mut fake = Self::sample();
+        fake.applications.clear();
+        fake
+    }
+}
+
+impl RecruitPort for Fake {
+    fn list_requisitions<'a>(&'a self) -> Fut<'a, RequisitionPage> {
+        let page = RequisitionPage {
+            items: self.requisitions.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_requisition<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Requisition>> {
+        let found = self.requisitions.iter().find(|req| req.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_applications<'a>(&'a self) -> Fut<'a, ApplicationPage> {
+        let page = ApplicationPage {
+            items: self.applications.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_application<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Application>> {
+        let found = self.applications.iter().find(|app| app.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_application_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ApplicationDetail>> {
+        let found = self
+            .detail
+            .as_ref()
+            .filter(|detail| detail.application.id == id)
+            .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_candidate_privacy<'a>(&'a self, id: &'a str) -> Fut<'a, Option<CandidatePrivacy>> {
+        let found = self
+            .privacy
+            .as_ref()
+            .filter(|view| view.id == id)
+            .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_workspace<'a>(&'a self) -> Fut<'a, Workspace> {
+        let found = self.workspace.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match found {
+                Some(workspace) => Ok(workspace),
+                None => Err(RecruitError::Unavailable(
+                    "Recruit workspace is unavailable here.".to_owned(),
+                )),
+            }
+        })
+    }
+}
+
+#[test]
+fn recruit_home_renders_tiles() {
+    let rendered = render(home_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Recruit · acme");
+    assert_has(&rendered, "Requisitions");
+    assert_has(&rendered, "Applications");
+    assert_has(&rendered, "2");
+    assert_has(&rendered, "First page");
+}
+
+#[test]
+fn requisition_list_renders_rows() {
+    let rendered = render(requisition_list_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Engineer");
+    assert_has(&rendered, "open · 3 openings");
+    assert_has(&rendered, "2027-01-15");
+    assert_has(&rendered, "Designer");
+    assert_has(&rendered, "draft · 1 openings");
+    assert_has(&rendered, "2027-02-01");
+    assert_has(&rendered, "New requisition");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn requisition_record_renders_detail_and_actions() {
+    let rendered = render(requisition_record_root, props(Fake::sample(), "req2"));
+    assert_has(&rendered, "Designer");
+    assert_has(&rendered, "Draft");
+    assert_has(&rendered, "2027-02-01");
+    assert_has(&rendered, "user-1");
+    assert_has(&rendered, "Approve requisition");
+    assert_has(&rendered, "Reject requisition");
+    assert_has(&rendered, "Cancel requisition");
+}
+
+#[test]
+fn candidate_pipeline_renders_board() {
+    let rendered = render(pipeline_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Candidate pipeline");
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "John Smith");
+    assert_has(&rendered, "Interview · 1");
+    assert_has(&rendered, "Applied · 1");
+    assert_has(&rendered, "2 of 2 applications");
+    assert_has(&rendered, "All stages");
+    assert_has(&rendered, "Record candidate consent");
+    assert_has(&rendered, "Create application");
+}
+
+#[test]
+fn application_list_renders_pipeline() {
+    let rendered = render(application_list_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "John Smith");
+    assert_has(&rendered, "Interview");
+    assert_has(&rendered, "2 of 2 applications");
+}
+
+#[test]
+fn application_record_renders_detail_proposal_and_review() {
+    let rendered = render(application_record_root, props(Fake::sample(), "app1"));
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "jane.doe@example.com");
+    assert_has(&rendered, "2028-01-01");
+    assert_has(&rendered, "Record proposal");
+    assert_has(&rendered, "Interview feedback");
+    assert_has(&rendered, "Hire");
+    assert_has(&rendered, "85.00%");
+    assert_has(&rendered, "Strong panel evidence");
+    assert_has(&rendered, "Submitted");
+    assert_has(&rendered, "Review proposal");
+    assert_has(&rendered, "Accept proposal");
+    assert_has(&rendered, "Reject proposal");
+    assert_has(&rendered, "Withdraw candidate");
+    assert_has(&rendered, "Version 2 · interview · Scheduled panel");
+}
+
+#[test]
+fn candidate_privacy_record_renders_detail_and_actions() {
+    let rendered = render(privacy_record_root, props(Fake::sample(), "cand1"));
+    assert_has(&rendered, "cand1");
+    assert_has(&rendered, "Active");
+    assert_has(&rendered, "2028-01-01");
+    assert_has(&rendered, "Released");
+    assert_has(&rendered, "Privacy decisions");
+    assert_has(&rendered, "Preserve candidate contact");
+    assert_has(&rendered, "Withdraw recruitment processing");
+    assert_has(&rendered, "Revision 1 · Preserve candidate contact · 1730000000");
+}
+
+#[test]
+fn requisition_list_empty_shows_empty_state() {
+    let rendered = render(
+        requisition_list_root,
+        props(Fake::without_requisitions(), ""),
+    );
+    assert_has(&rendered, "No requisitions yet");
+    assert_lacks(&rendered, "Engineer");
+}
+
+#[test]
+fn candidate_pipeline_empty_shows_empty_state() {
+    let rendered = render(
+        pipeline_root,
+        props(Fake::without_applications(), ""),
+    );
+    assert_has(&rendered, "No applications yet");
+    assert_lacks(&rendered, "John Smith");
+}
+
+#[test]
+fn requisition_list_unauthorized_shows_sign_in() {
+    let rendered = render(
+        requisition_list_root,
+        props(Fake::failing(RecruitError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Engineer");
+}
+
+#[test]
+fn recruit_home_unavailable_shows_error_tile() {
+    let rendered = render(
+        home_root,
+        props(
+            Fake::failing(RecruitError::Unavailable("down".to_owned())),
+            "",
+        ),
+    );
+    assert_has(&rendered, "down");
+    assert_lacks(&rendered, "First page");
+}
+
+#[test]
+fn requisition_record_missing_shows_not_found() {
+    let rendered = render(requisition_record_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Requisition not found");
+    assert_lacks(&rendered, "Designer");
+}
+
+#[test]
+fn application_record_missing_shows_not_found() {
+    let rendered = render(application_record_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Application not found");
+    assert_lacks(&rendered, "jane.doe@example.com");
+}
+
+#[test]
+fn candidate_privacy_record_missing_shows_not_found() {
+    let rendered = render(privacy_record_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Candidate not found");
+    assert_lacks(&rendered, "Preserve candidate contact");
+}
+
+#[test]
+fn application_record_unauthorized_shows_sign_in() {
+    let rendered = render(
+        application_record_root,
+        props(Fake::failing(RecruitError::Unauthorized), "app1"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "jane.doe@example.com");
+}
+
+#[test]
+fn candidate_privacy_record_unauthorized_shows_sign_in() {
+    let rendered = render(
+        privacy_record_root,
+        props(Fake::failing(RecruitError::Unauthorized), "cand1"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "2028-01-01");
+}

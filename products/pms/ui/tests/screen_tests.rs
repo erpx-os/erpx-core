@@ -124,6 +124,7 @@ struct Mock {
     reservations: Vec<Reservation>,
     guests: Vec<GuestOption>,
     directory: Vec<Guest>,
+    shifts: Vec<Shift>,
     fail: Option<PmsError>,
 }
 
@@ -245,6 +246,19 @@ impl Mock {
                         state: "completed".to_owned(),
                     },
                 ],
+            }],
+            shifts: vec![Shift {
+                id: "sh1".to_owned(),
+                name: "Morning shift".to_owned(),
+                user_id: "u1".to_owned(),
+                date: "2026-01-01".to_owned(),
+                state: "open".to_owned(),
+                opening_minor: 10_000,
+                cash_minor: 12_500,
+                counted_minor: 0,
+                variance_minor: 0,
+                handover: String::new(),
+                reviewed_by: String::new(),
             }],
             fail: None,
         }
@@ -509,6 +523,37 @@ impl PmsPort for Mock {
 
     fn get_guest<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Guest>> {
         let found = self.directory.iter().find(|guest| guest.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_cashier<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CashierPage> {
+        let page = CashierPage {
+            items: self.shifts.clone(),
+            next_cursor: None,
+            permissions: vec!["pms.cashier".to_owned()],
+            user_id: "u1".to_owned(),
+            business_date: "2026-01-01".to_owned(),
+            property_state: "open".to_owned(),
+            currency: "THB".to_owned(),
+            staff: self.staff.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_shift<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Shift>> {
+        let found = self.shifts.iter().find(|shift| shift.id == id).cloned();
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -4404,4 +4449,258 @@ fn default_port_write_actions_fail_closed() {
             "section actions are not supported by this port".to_owned()
         ))
     );
+}
+
+use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::prelude::{Element, VirtualDom};
+use erpx_pms_product_ui::screens::{
+    Cashier, GuestAccounts, Guests, Housekeeping, NightAudit, PmsHome, ReservationRecord,
+    Reservations, RoomList, RoomRecord, StayList, StayRecord, Today,
+};
+
+#[derive(Clone)]
+struct RootProps {
+    port: Arc<dyn PmsPort>,
+    slug: String,
+    screen: fn(Arc<dyn PmsPort>, String) -> Element,
+}
+
+fn root_screen(props: RootProps) -> Element {
+    (props.screen)(props.port, props.slug)
+}
+
+#[derive(Clone)]
+struct RecordProps {
+    port: Arc<dyn PmsPort>,
+    slug: String,
+    id: String,
+    screen: fn(Arc<dyn PmsPort>, String, String) -> Element,
+}
+
+fn root_record(props: RecordProps) -> Element {
+    (props.screen)(props.port, props.slug, props.id)
+}
+
+fn mutation_text(mutations: &Mutations) -> String {
+    let mut out = String::new();
+    for edit in &mutations.edits {
+        match edit {
+            Mutation::CreateText { value } | Mutation::SetText { value } => {
+                if !value.starts_with(".pms-root") {
+                    out.push_str(value);
+                    out.push('\n');
+                }
+            }
+            Mutation::SetAttribute {
+                value: AttributeValue::Text(value),
+                ..
+            } => {
+                out.push_str(value);
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn render_text(mut dom: VirtualDom) -> String {
+    dom.rebuild_in_place();
+    let mut out = String::new();
+    for _ in 0..8 {
+        run(dom.wait_for_suspense());
+        out.push_str(&mutation_text(&dom.render_immediate_to_vec()));
+    }
+    out
+}
+
+fn screen_text(screen: fn(Arc<dyn PmsPort>, String) -> Element, mock: Mock) -> String {
+    let port: Arc<dyn PmsPort> = Arc::new(mock);
+    render_text(VirtualDom::new_with_props(
+        root_screen,
+        RootProps {
+            port,
+            slug: "acme".to_owned(),
+            screen,
+        },
+    ))
+}
+
+fn record_text(
+    screen: fn(Arc<dyn PmsPort>, String, String) -> Element,
+    mock: Mock,
+    id: &str,
+) -> String {
+    let port: Arc<dyn PmsPort> = Arc::new(mock);
+    render_text(VirtualDom::new_with_props(
+        root_record,
+        RecordProps {
+            port,
+            slug: "acme".to_owned(),
+            id: id.to_owned(),
+            screen,
+        },
+    ))
+}
+
+#[test]
+fn rendered_pms_home_tiles() {
+    let text = screen_text(PmsHome, Mock::sample());
+    assert!(text.contains("PMS home"), "home title missing:\n{text}");
+    assert!(text.contains("Rooms"), "rooms tile missing:\n{text}");
+    assert!(
+        text.contains("Front desk stays"),
+        "stays tile missing:\n{text}"
+    );
+    assert!(text.contains("First page"), "ready caption missing:\n{text}");
+}
+
+#[test]
+fn rendered_room_list_rows() {
+    let text = screen_text(RoomList, Mock::sample());
+    assert!(text.contains("Rooms"), "rooms title missing:\n{text}");
+    assert!(text.contains("101"), "room 101 missing:\n{text}");
+    assert!(text.contains("102"), "room 102 missing:\n{text}");
+}
+
+#[test]
+fn rendered_room_record_detail() {
+    let text = record_text(RoomRecord, Mock::sample(), "r1");
+    assert!(text.contains("Room"), "room title missing:\n{text}");
+    assert!(text.contains("101"), "room number missing:\n{text}");
+    assert!(text.contains("deluxe"), "room type missing:\n{text}");
+    assert!(text.contains("Cleanliness"), "cleanliness missing:\n{text}");
+    assert!(text.contains("Active"), "room status missing:\n{text}");
+}
+
+#[test]
+fn rendered_stay_list_rows() {
+    let text = screen_text(StayList, Mock::sample());
+    assert!(
+        text.contains("Reservations & front desk"),
+        "stay title missing:\n{text}"
+    );
+    assert!(
+        text.contains("2026-01-01 · 2026-01-03"),
+        "stay dates missing:\n{text}"
+    );
+    assert!(text.contains("3,978.00 THB"), "stay total missing:\n{text}");
+}
+
+#[test]
+fn rendered_stay_record_detail() {
+    let text = record_text(StayRecord, Mock::sample(), "s1");
+    assert!(text.contains("Stay"), "stay title missing:\n{text}");
+    assert!(text.contains("in_house"), "stay state missing:\n{text}");
+    assert!(text.contains("Nights"), "nights label missing:\n{text}");
+    assert!(text.contains("3,978.00 THB"), "stay total missing:\n{text}");
+    assert!(text.contains("View room r1"), "room link missing:\n{text}");
+}
+
+#[test]
+fn rendered_housekeeping_tasks() {
+    let text = screen_text(Housekeeping, Mock::sample());
+    assert!(text.contains("Housekeeping"), "title missing:\n{text}");
+    assert!(
+        text.contains("Room 101 · After check-out"),
+        "task row missing:\n{text}"
+    );
+    assert!(text.contains("Urgent"), "task priority missing:\n{text}");
+}
+
+#[test]
+fn rendered_night_audit_rows() {
+    let text = screen_text(NightAudit, Mock::sample());
+    assert!(text.contains("Night audit"), "title missing:\n{text}");
+    assert!(text.contains("2025-12-31"), "night date missing:\n{text}");
+    assert!(text.contains("Completed"), "night state missing:\n{text}");
+}
+
+#[test]
+fn rendered_cashier_shifts() {
+    let text = screen_text(Cashier, Mock::sample());
+    assert!(text.contains("Cashier shifts"), "title missing:\n{text}");
+    assert!(text.contains("Morning shift"), "shift row missing:\n{text}");
+    assert!(text.contains("125.00 THB"), "shift cash missing:\n{text}");
+}
+
+#[test]
+fn rendered_today_board() {
+    let text = screen_text(Today, Mock::sample());
+    assert!(text.contains("Today"), "title missing:\n{text}");
+    assert!(
+        text.contains("Arrivals waiting"),
+        "arrivals tile missing:\n{text}"
+    );
+    assert!(
+        text.contains("Rooms to prepare"),
+        "tasks tile missing:\n{text}"
+    );
+    assert!(
+        text.contains("Guests in house"),
+        "guests tile missing:\n{text}"
+    );
+    assert!(text.contains("Occupied"), "room status missing:\n{text}");
+    assert!(
+        text.contains("No arrivals or departures today."),
+        "today work empty missing:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_guest_accounts_rows() {
+    let text = screen_text(GuestAccounts, Mock::sample());
+    assert!(text.contains("Guest accounts"), "title missing:\n{text}");
+    assert!(text.contains("Ada bill"), "account row missing:\n{text}");
+    assert!(text.contains("15.00 THB"), "account due missing:\n{text}");
+}
+
+#[test]
+fn rendered_guests_directory() {
+    let text = screen_text(Guests, Mock::sample());
+    assert!(text.contains("Guests"), "title missing:\n{text}");
+    assert!(text.contains("Ada"), "guest row missing:\n{text}");
+    assert!(
+        text.contains("1 open request"),
+        "open requests missing:\n{text}"
+    );
+    assert!(text.contains("Thai"), "guest sub missing:\n{text}");
+}
+
+#[test]
+fn rendered_reservations_rows() {
+    let text = screen_text(Reservations, Mock::sample());
+    assert!(text.contains("Reservations"), "title missing:\n{text}");
+    assert!(text.contains("R-1"), "reservation row missing:\n{text}");
+    assert!(text.contains("Confirmed"), "reservation state missing:\n{text}");
+}
+
+#[test]
+fn rendered_reservation_record_detail() {
+    let text = record_text(ReservationRecord, Mock::sample(), "res1");
+    assert!(text.contains("Reservation"), "title missing:\n{text}");
+    assert!(text.contains("R-1"), "number missing:\n{text}");
+    assert!(
+        text.contains("101 · in_house"),
+        "linked stay missing:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_pms_home_unauthorized() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(PmsError::Unauthorized);
+    let text = screen_text(PmsHome, mock);
+    assert!(
+        text.contains("your session has expired"),
+        "sign-in error missing:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_room_list_empty() {
+    let mut mock = Mock::sample();
+    mock.rooms.clear();
+    let text = screen_text(RoomList, mock);
+    assert!(text.contains("No rooms yet"), "empty state missing:\n{text}");
 }

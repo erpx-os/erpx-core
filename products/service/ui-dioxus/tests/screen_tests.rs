@@ -3741,3 +3741,287 @@ fn http_change_card_result_unknown_when_reread_stale() {
     assert!(retryable(&err));
     assert_eq!(seq.calls().len(), 2);
 }
+
+fn texts(mutations: &dioxus::prelude::Mutations) -> Vec<String> {
+    mutations
+        .edits
+        .iter()
+        .filter_map(|edit| match edit {
+            dioxus::prelude::Mutation::CreateText { value }
+            | dioxus::prelude::Mutation::SetText { value } => Some(value.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn rendered<P: Clone + 'static>(
+    root: fn(P) -> dioxus::prelude::Element,
+    props: P,
+) -> (String, String) {
+    let mut dom = dioxus::prelude::VirtualDom::new_with_props(root, props);
+    let first = texts(&dom.rebuild_to_vec());
+    let mut all = first.clone();
+    for _ in 0..40 {
+        dom.process_events();
+        all.extend(texts(&dom.render_immediate_to_vec()));
+    }
+    (first.join("\n"), all.join("\n"))
+}
+
+fn has(text: &str, needle: &str) {
+    assert!(text.contains(needle), "missing rendered text: {needle}");
+}
+
+#[derive(Clone)]
+struct HomeProps {
+    port: Arc<dyn ServicePort>,
+    slug: String,
+}
+
+fn home_root(props: HomeProps) -> dioxus::prelude::Element {
+    erpx_service_product_ui::screens::ServiceHome(props.port, props.slug)
+}
+
+#[derive(Clone)]
+struct ListProps {
+    port: Arc<dyn ServicePort>,
+    slug: String,
+}
+
+fn job_list_root(props: ListProps) -> dioxus::prelude::Element {
+    erpx_service_product_ui::screens::JobList(props.port, props.slug)
+}
+
+fn exception_list_root(props: ListProps) -> dioxus::prelude::Element {
+    erpx_service_product_ui::screens::ExceptionList(props.port, props.slug)
+}
+
+fn collab_root(props: ListProps) -> dioxus::prelude::Element {
+    erpx_service_product_ui::screens::CollaborationList(props.port, props.slug)
+}
+
+#[derive(Clone)]
+struct RecordProps {
+    port: Arc<dyn ServicePort>,
+    slug: String,
+    id: String,
+}
+
+fn job_record_root(props: RecordProps) -> dioxus::prelude::Element {
+    erpx_service_product_ui::screens::JobRecord(props.port, props.slug, props.id)
+}
+
+fn exception_record_root(props: RecordProps) -> dioxus::prelude::Element {
+    erpx_service_product_ui::screens::ExceptionRecord(props.port, props.slug, props.id)
+}
+
+fn support_root(props: RecordProps) -> dioxus::prelude::Element {
+    erpx_service_product_ui::screens::SupportRecord(props.port, props.slug, props.id)
+}
+
+fn arc_port(mock: Mock) -> Arc<dyn ServicePort> {
+    Arc::new(mock)
+}
+
+fn empty_mock() -> Mock {
+    Mock {
+        jobs: Vec::new(),
+        exceptions: Vec::new(),
+        people: Vec::new(),
+        policies: Vec::new(),
+        supports: Vec::new(),
+        relations: Vec::new(),
+        cards: Vec::new(),
+        can_write: false,
+        can_review: false,
+        fail: None,
+    }
+}
+
+fn list_props(port: Arc<dyn ServicePort>) -> ListProps {
+    ListProps {
+        port,
+        slug: "acme".to_owned(),
+    }
+}
+
+fn record_props(port: Arc<dyn ServicePort>, id: &str) -> RecordProps {
+    RecordProps {
+        port,
+        slug: "acme".to_owned(),
+        id: id.to_owned(),
+    }
+}
+
+#[test]
+fn rendered_home_tiles_from_fake_port() {
+    let (first, all) = rendered(
+        home_root,
+        HomeProps {
+            port: arc_port(Mock::sample()),
+            slug: "acme".to_owned(),
+        },
+    );
+    has(&first, "Loading");
+    has(&all, "Service home");
+    has(&all, "Service · acme");
+    has(&all, "Jobs");
+    has(&all, "Exceptions");
+    has(&all, "Awaiting scheduling");
+    has(&all, "Ready to dispatch");
+    has(&all, "Dispatched");
+    has(&all, "First page");
+    has(&all, "2");
+    has(&all, "1");
+}
+
+#[test]
+fn rendered_job_list_rows_from_fake_port() {
+    let (first, all) = rendered(job_list_root, list_props(arc_port(Mock::sample())));
+    has(&first, "Loading…");
+    has(&all, "Jobs");
+    has(&all, "Compressor fault");
+    has(&all, "Plant 2 · tech1");
+    has(&all, "2 of 2 jobs");
+    has(&all, "All (2)");
+    has(&all, "Open (1)");
+    has(&all, "Search jobs");
+}
+
+#[test]
+fn rendered_job_list_empty_state() {
+    let (_, all) = rendered(job_list_root, list_props(arc_port(empty_mock())));
+    has(&all, "No jobs yet");
+    has(&all, "New jobs will appear here as soon as they arrive.");
+}
+
+#[test]
+fn rendered_job_list_unavailable_state() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(ServiceError::Unavailable("down".to_owned()));
+    let (_, all) = rendered(job_list_root, list_props(arc_port(mock)));
+    has(&all, "down");
+    has(&all, "Try again");
+}
+
+#[test]
+fn rendered_job_list_unauthorized_state() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(ServiceError::Unauthorized);
+    let (_, all) = rendered(job_list_root, list_props(arc_port(mock)));
+    has(&all, "Sign-in required");
+    has(&all, "session has expired");
+}
+
+#[test]
+fn rendered_job_record_detail_from_fake_port() {
+    let (first, all) = rendered(
+        job_record_root,
+        record_props(arc_port(Mock::sample()), "job1"),
+    );
+    has(&first, "Job");
+    has(&all, "Compressor fault");
+    has(&all, "Plant 2");
+    has(&all, "open");
+    has(&all, "tech1");
+    has(&all, "Parts (0)");
+    has(&all, "No parts recorded yet.");
+    has(&all, "Spare stock");
+    has(&all, "No billing record yet.");
+    has(&all, "Not editable");
+}
+
+#[test]
+fn rendered_job_record_not_found() {
+    let (_, all) = rendered(
+        job_record_root,
+        record_props(arc_port(Mock::sample()), "gone"),
+    );
+    has(&all, "Job not found");
+    has(&all, "It may belong to another workspace, or it may no longer exist.");
+}
+
+#[test]
+fn rendered_exception_list_rows_from_fake_port() {
+    let (_, all) = rendered(
+        exception_list_root,
+        list_props(arc_port(Mock::sample())),
+    );
+    has(&all, "Exceptions");
+    has(&all, "Visit overdue");
+    has(&all, "No visit recorded · field_service · open");
+    has(&all, "high");
+}
+
+#[test]
+fn rendered_exception_list_empty_state() {
+    let (_, all) = rendered(exception_list_root, list_props(arc_port(empty_mock())));
+    has(&all, "No exceptions yet");
+    has(&all, "New exceptions will appear here as soon as they arrive.");
+}
+
+#[test]
+fn rendered_exception_record_detail_from_fake_port() {
+    let (_, all) = rendered(
+        exception_record_root,
+        record_props(arc_port(Mock::sample()), "exc1"),
+    );
+    has(&all, "Exception");
+    has(&all, "Visit overdue");
+    has(&all, "No visit recorded");
+    has(&all, "field_service");
+    has(&all, "high");
+    has(&all, "Source record");
+    has(&all, "Write access");
+    has(&all, "View only");
+    has(&all, "Review access");
+    has(&all, "Not allowed");
+}
+
+#[test]
+fn rendered_exception_record_not_found() {
+    let (_, all) = rendered(
+        exception_record_root,
+        record_props(arc_port(Mock::sample()), "gone"),
+    );
+    has(&all, "Exception not found");
+}
+
+#[test]
+fn rendered_support_record_from_fake_port() {
+    let (_, all) = rendered(
+        support_root,
+        record_props(arc_port(Mock::sample()), "t1"),
+    );
+    has(&all, "Support case");
+    has(&all, "Gate locked");
+    has(&all, "Gate locked on arrival");
+    has(&all, "field_service");
+    has(&all, "managed in Field Service");
+    has(&all, "History (1)");
+}
+
+#[test]
+fn rendered_support_record_not_found() {
+    let (_, all) = rendered(
+        support_root,
+        record_props(arc_port(Mock::sample()), "gone"),
+    );
+    has(&all, "Support case not found");
+}
+
+#[test]
+fn rendered_collaboration_rows_from_fake_port() {
+    let (_, all) = rendered(collab_root, list_props(arc_port(Mock::sample())));
+    has(&all, "Collaboration");
+    has(&all, "field_service_order · job1 · related · support_ticket · t1");
+    has(&all, "Confirm site access");
+    has(&all, "Compressor fault · Tech One · open");
+}
+
+#[test]
+fn rendered_collaboration_empty_state() {
+    let (_, all) = rendered(collab_root, list_props(arc_port(empty_mock())));
+    has(&all, "No links yet");
+    has(&all, "No action cards yet");
+}
