@@ -10,8 +10,9 @@ use crate::port::{
     EligibilityFacts, EligibilityQuery, EvidenceCursor, EvidenceQuery, EvidenceRow,
     EvidenceSearchQuery, ExecutiveMetricKind, ExecutiveMetricQuery, LearnError,
     LearnPort, MetricBreakdown, MetricPage, Person, PurchaseControls, PurchasePurpose,
-    WorkerAccount, WorkerOutcome, WorkerPersonOption, WorkerPlacementRequest, WorkerPrepare,
-    WorkerPreview, WorkerProfile, WorkerSelection, WorkerView, WorkspaceAccess, purchased,
+    UploadFile, WorkerAccount, WorkerOutcome, WorkerPersonOption, WorkerPlacementRequest,
+    WorkerPrepare, WorkerPreview, WorkerProfile, WorkerSelection, WorkerView, WorkspaceAccess,
+    document_key, purchased, upload_file_ok, upload_media_type,
 };
 
 const CSS: &str = include_str!("learn.css");
@@ -618,6 +619,124 @@ pub fn document_lines(page: &DocumentPage) -> Vec<String> {
         }
     }
     out
+}
+
+pub fn can_manage_course_documents(
+    course: &Course,
+    access: Option<&WorkspaceAccess>,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    can_read_course_documents(course)
+        && access.is_some_and(|value| value.can_write && value.can_review)
+        && purchased(controls, CAP_COURSES, PurchasePurpose::NewWork)
+}
+
+pub fn can_manage_certificate_documents(
+    detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    can_read_certificate_documents(detail)
+        && purchased(controls, CAP_CERTIFICATES, PurchasePurpose::SettleExisting)
+}
+
+pub fn can_bind_document_set(page: &DocumentPage) -> Option<String> {
+    page.items
+        .iter()
+        .find(|set| {
+            set.state == "draft"
+                && !set.links.is_empty()
+                && set.links.iter().all(|link| {
+                    !matches!(link.link_state.as_str(), "withdrawn" | "expired")
+                        && link.source_state.as_deref() == Some("available")
+                })
+        })
+        .map(|set| set.id.clone())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentAddDraft {
+    pub target_id: String,
+    pub expected_version: i64,
+    pub file: UploadFile,
+    pub key: String,
+}
+
+pub fn plan_document_add(
+    current: &Option<DocumentAddDraft>,
+    target_id: &str,
+    expected_version: i64,
+    file: &UploadFile,
+) -> Option<DocumentAddDraft> {
+    let target_id = target_id.trim();
+    if target_id.is_empty()
+        || target_id.chars().count() > 180
+        || !(1..=9_007_199_254_740_991).contains(&expected_version)
+        || !upload_file_ok(file)
+    {
+        return None;
+    }
+    let key = match current {
+        Some(held)
+            if held.target_id == target_id
+                && held.expected_version == expected_version
+                && held.file == *file =>
+        {
+            held.key.clone()
+        }
+        _ => document_key(&[
+            "add",
+            target_id,
+            &expected_version.to_string(),
+            file.name.trim(),
+            &file.bytes.len().to_string(),
+        ]),
+    };
+    Some(DocumentAddDraft {
+        target_id: target_id.to_owned(),
+        expected_version,
+        file: file.clone(),
+        key,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentBindDraft {
+    pub set_id: String,
+    pub target_id: String,
+    pub expected_version: i64,
+    pub key: String,
+}
+
+pub fn plan_document_bind(
+    current: &Option<DocumentBindDraft>,
+    page: &DocumentPage,
+    target_id: &str,
+    expected_version: i64,
+) -> Option<DocumentBindDraft> {
+    let target_id = target_id.trim();
+    if target_id.is_empty()
+        || target_id.chars().count() > 180
+        || !(1..=9_007_199_254_740_991).contains(&expected_version)
+    {
+        return None;
+    }
+    let set_id = can_bind_document_set(page)?;
+    let key = match current {
+        Some(held)
+            if held.set_id == set_id
+                && held.target_id == target_id
+                && held.expected_version == expected_version =>
+        {
+            held.key.clone()
+        }
+        _ => document_key(&["bind", set_id.as_str()]),
+    };
+    Some(DocumentBindDraft {
+        set_id,
+        target_id: target_id.to_owned(),
+        expected_version,
+        key,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2972,6 +3091,27 @@ fn course_review_block(
     }
 }
 
+pub struct DocumentManageHandlers {
+    pub pick: Callback<dioxus::html::FileData>,
+    pub submit: Callback<()>,
+    pub bind: Callback<String>,
+    pub retry: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+pub struct DocumentManageView {
+    pub input_id: String,
+    pub available: bool,
+    pub file_name: Option<String>,
+    pub pick_error: Option<String>,
+    pub busy: bool,
+    pub held: bool,
+    pub saved: bool,
+    pub bindable_set: Option<String>,
+    pub error: Option<LearnError>,
+    pub handlers: DocumentManageHandlers,
+}
+
 fn documents_block(
     title: &str,
     page: Option<&DocumentPage>,
@@ -2979,8 +3119,9 @@ fn documents_block(
     blocked: bool,
     error: Option<&LearnError>,
     retry: Callback<()>,
+    manage: Option<DocumentManageView>,
 ) -> Element {
-    if page.is_none() && !waiting && !blocked && error.is_none() {
+    if page.is_none() && !waiting && !blocked && error.is_none() && manage.is_none() {
         return rsx! {};
     }
     let lines = page.map(document_lines);
@@ -3004,6 +3145,82 @@ fn documents_block(
                     ul { class: "lrn-docs",
                         for (index, line) in lines.clone().into_iter().enumerate() {
                             li { key: "{index}", "{line}" }
+                        }
+                    }
+                }
+            }
+            if let Some(manage) = manage {
+                div { class: "lrn-actions-block",
+                    if !manage.available {
+                        p { class: "lrn-muted", "Adding documents is not available in this workspace." }
+                    }
+                    if manage.available {
+                        div { class: "lrn-filter",
+                            label { class: "lrn-label", r#for: "{manage.input_id}", "Document (PDF or image, up to 10 MB)" }
+                            input {
+                                id: "{manage.input_id}",
+                                class: "lrn-input",
+                                r#type: "file",
+                                accept: ".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif",
+                                disabled: manage.busy || manage.held,
+                                onchange: move |event| {
+                                    if let Some(data) = event.files().into_iter().next() {
+                                        manage.handlers.pick.call(data);
+                                    }
+                                },
+                            }
+                        }
+                        if let Some(name) = &manage.file_name {
+                            p { class: "lrn-muted", "{name}" }
+                        }
+                        if let Some(message) = &manage.pick_error {
+                            p { class: "lrn-error", role: "alert", "{message}" }
+                        }
+                        div { class: "lrn-actions",
+                            button {
+                                class: "lrn-btn",
+                                disabled: manage.busy || manage.held || manage.file_name.is_none(),
+                                onclick: move |_| manage.handlers.submit.call(()),
+                                if manage.busy { "Adding…" } else { "Add document" }
+                            }
+                            if let Some(set_id) = &manage.bindable_set {
+                                button {
+                                    class: "lrn-btn lrn-btn-ghost",
+                                    disabled: manage.busy || manage.held,
+                                    onclick: {
+                                        let set_id = set_id.clone();
+                                        move |_| manage.handlers.bind.call(set_id.clone())
+                                    },
+                                    "Bind documents"
+                                }
+                            }
+                            if manage.held {
+                                button {
+                                    class: "lrn-btn lrn-btn-ghost",
+                                    disabled: manage.busy,
+                                    onclick: move |_| manage.handlers.retry.call(()),
+                                    "Retry submitted document action"
+                                }
+                                button {
+                                    class: "lrn-btn lrn-btn-ghost",
+                                    disabled: manage.busy,
+                                    onclick: move |_| manage.handlers.dismiss.call(()),
+                                    "Dismiss"
+                                }
+                            }
+                        }
+                        if manage.saved && !manage.held {
+                            div { class: "lrn-actions",
+                                p { class: "lrn-muted", role: "status", "Document saved." }
+                                button {
+                                    class: "lrn-btn lrn-btn-ghost",
+                                    onclick: move |_| manage.handlers.retry.call(()),
+                                    "Refresh documents"
+                                }
+                            }
+                        }
+                        if let Some(error) = &manage.error {
+                            {fail_block(error, manage.handlers.retry)}
                         }
                     }
                 }
@@ -4352,6 +4569,83 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
             d.restart();
         }
     });
+    let mut doc_picked = use_signal(|| None::<dioxus::html::FileData>);
+    let mut doc_add_draft = use_signal(|| None::<DocumentAddDraft>);
+    let mut doc_bind_draft = use_signal(|| None::<DocumentBindDraft>);
+    let eighth = port.clone();
+    let doc_available = use_resource(move || {
+        let p = eighth.clone();
+        async move { p.document_upload_available().await }
+    });
+    let doc_pick_read = use_resource(move || {
+        let picked = doc_picked;
+        async move {
+            match picked.read().clone() {
+                Some(data) => {
+                    let name = data.name();
+                    let size = data.size();
+                    match upload_media_type(&name, data.content_type().as_deref()) {
+                        Some(media_type) if (1..=10_485_760u64).contains(&size) => {
+                            match data.read_bytes().await {
+                                Ok(bytes) => {
+                                    match UploadFile::new(name, media_type, bytes.to_vec()) {
+                                        Some(file) => Ok(Some(file)),
+                                        None => Err(
+                                            "Select a PDF or image between 1 byte and 10 MB."
+                                                .to_owned(),
+                                        ),
+                                    }
+                                }
+                                Err(_) => Err("The selected file could not be read.".to_owned()),
+                            }
+                        }
+                        _ => Err("Select a PDF or image between 1 byte and 10 MB.".to_owned()),
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let ninth = port.clone();
+    let doc_write = use_resource(move || {
+        let p = ninth.clone();
+        async move {
+            let current = doc_add_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.add_course_document(
+                        &want.file,
+                        &want.target_id,
+                        want.expected_version,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let tenth = port.clone();
+    let doc_bind_write = use_resource(move || {
+        let p = tenth.clone();
+        async move {
+            let current = doc_bind_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.bind_course_documents(
+                        &want.set_id,
+                        &want.target_id,
+                        want.expected_version,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
     let got = record.read();
     let got_enroll = enroll.read();
     let (enroll_items, enroll_error) = match view((*got_enroll).as_ref()) {
@@ -4581,6 +4875,177 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
             })
         },
     };
+    let got_doc_available = doc_available.read();
+    let doc_upload_ok = matches!(view((*got_doc_available).as_ref()), View::Ready(true));
+    let doc_ready_file = match &*doc_pick_read.read() {
+        Some(Ok(Some(file))) => Some(file.clone()),
+        _ => None,
+    };
+    let doc_pick_error = match &*doc_pick_read.read() {
+        Some(Err(message)) => Some(message.clone()),
+        _ => None,
+    };
+    let got_doc_write = doc_write.read();
+    let doc_saved = match view((*got_doc_write).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let doc_fail = match view((*got_doc_write).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let got_doc_bind = doc_bind_write.read();
+    let doc_bind_saved = match view((*got_doc_bind).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let doc_bind_fail = match view((*got_doc_bind).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let doc_effective_page = doc_bind_saved
+        .clone()
+        .or_else(|| doc_saved.clone())
+        .or_else(|| docs_page.clone());
+    let doc_held = replay_held(&doc_add_draft.read().clone(), doc_fail.as_ref())
+        || replay_held(&doc_bind_draft.read().clone(), doc_bind_fail.as_ref());
+    let doc_busy = (doc_add_draft.read().is_some() && (*got_doc_write).is_none())
+        || (doc_bind_draft.read().is_some() && (*got_doc_bind).is_none());
+    let doc_manageable = purchases_ready
+        && shown_course.as_ref().is_some_and(|course| {
+            can_manage_course_documents(course, shown_access.as_ref(), shown_purchases.as_ref())
+        });
+    let doc_handlers = DocumentManageHandlers {
+        pick: {
+            let pick_read = doc_pick_read;
+            Callback::new(move |data: dioxus::html::FileData| {
+                doc_picked.set(Some(data));
+                let mut r = pick_read;
+                r.restart();
+            })
+        },
+        submit: {
+            let course_for_submit = shown_course.clone();
+            let file_for_submit = doc_ready_file.clone();
+            let error_for_submit = doc_fail.clone();
+            let write_for_submit = doc_write;
+            let mut draft_for_submit = doc_add_draft;
+            Callback::new(move |_: ()| {
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    let mut r = write_for_submit;
+                    r.restart();
+                    return;
+                }
+                let Some(course) = course_for_submit.clone() else {
+                    return;
+                };
+                let Some(file) = file_for_submit.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_document_add(
+                    &draft_for_submit.read().clone(),
+                    &course.id,
+                    course.version,
+                    &file,
+                ) else {
+                    return;
+                };
+                draft_for_submit.set(Some(planned));
+                let mut r = write_for_submit;
+                r.restart();
+            })
+        },
+        bind: {
+            let course_for_bind = shown_course.clone();
+            let page_for_bind = doc_effective_page.clone();
+            let error_for_bind = doc_bind_fail.clone();
+            let write_for_bind = doc_bind_write;
+            let mut draft_for_bind = doc_bind_draft;
+            Callback::new(move |_: String| {
+                if replay_held(&draft_for_bind.read().clone(), error_for_bind.as_ref()) {
+                    let mut r = write_for_bind;
+                    r.restart();
+                    return;
+                }
+                let Some(course) = course_for_bind.clone() else {
+                    return;
+                };
+                let Some(page) = page_for_bind.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_document_bind(
+                    &draft_for_bind.read().clone(),
+                    &page,
+                    &course.id,
+                    course.version,
+                ) else {
+                    return;
+                };
+                draft_for_bind.set(Some(planned));
+                let mut r = write_for_bind;
+                r.restart();
+            })
+        },
+        retry: {
+            let write_for_retry = doc_write;
+            let bind_for_retry = doc_bind_write;
+            let docs_for_retry = docs;
+            let add_error = doc_fail.clone();
+            let bind_error = doc_bind_fail.clone();
+            let mut add_for_retry = doc_add_draft;
+            let mut bind_draft_for_retry = doc_bind_draft;
+            Callback::new(move |_: ()| {
+                if replay_held(&bind_draft_for_retry.read().clone(), bind_error.as_ref()) {
+                    let mut r = bind_for_retry;
+                    r.restart();
+                    return;
+                }
+                if replay_held(&add_for_retry.read().clone(), add_error.as_ref()) {
+                    let mut r = write_for_retry;
+                    r.restart();
+                    return;
+                }
+                add_for_retry.set(None);
+                bind_draft_for_retry.set(None);
+                let mut w = write_for_retry;
+                w.restart();
+                let mut b = bind_for_retry;
+                b.restart();
+                let mut d = docs_for_retry;
+                d.restart();
+            })
+        },
+        dismiss: {
+            let write_for_dismiss = doc_write;
+            let bind_for_dismiss = doc_bind_write;
+            Callback::new(move |_: ()| {
+                doc_add_draft.set(None);
+                doc_bind_draft.set(None);
+                let mut r = write_for_dismiss;
+                r.restart();
+                let mut b = bind_for_dismiss;
+                b.restart();
+            })
+        },
+    };
+    let doc_manage = if doc_manageable {
+        Some(DocumentManageView {
+            input_id: "lrn-course-documents-file".to_owned(),
+            available: doc_upload_ok,
+            file_name: doc_ready_file.as_ref().map(|file| {
+                format!("{} · {} bytes", file.name.trim(), file.bytes.len())
+            }),
+            pick_error: doc_pick_error,
+            busy: doc_busy,
+            held: doc_held,
+            saved: (doc_saved.is_some() || doc_bind_saved.is_some()) && !doc_held,
+            bindable_set: doc_effective_page.as_ref().and_then(can_bind_document_set),
+            error: doc_bind_fail.clone().or_else(|| doc_fail.clone()),
+            handlers: doc_handlers,
+        })
+    } else {
+        None
+    };
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
@@ -4591,7 +5056,7 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(course)) => rsx! {
                             {course_detail(course)}
-                            {documents_block("Course material", docs_page.as_ref(), docs_waiting, docs_blocked, docs_error.as_ref(), retry_docs)}
+                            {documents_block("Course material", doc_effective_page.as_ref(), docs_waiting && doc_effective_page.is_none(), docs_blocked, docs_error.as_ref(), retry_docs, doc_manage)}
                             {course_review_block(course, shown_access.as_ref(), shown_purchases.as_ref(), review_pick_now, &review_reason_now, review_saving, replay_held(&review_draft.read().clone(), review_fail.as_ref()), saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
                             {enroll_block(course, shown_access.as_ref(), shown_purchases.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
                         },
@@ -5276,6 +5741,83 @@ pub fn AssignmentRecord(
             d.restart();
         }
     });
+    let mut doc_picked = use_signal(|| None::<dioxus::html::FileData>);
+    let mut doc_add_draft = use_signal(|| None::<DocumentAddDraft>);
+    let mut doc_bind_draft = use_signal(|| None::<DocumentBindDraft>);
+    let doc_port_a = port.clone();
+    let doc_available = use_resource(move || {
+        let p = doc_port_a.clone();
+        async move { p.document_upload_available().await }
+    });
+    let doc_pick_read = use_resource(move || {
+        let picked = doc_picked;
+        async move {
+            match picked.read().clone() {
+                Some(data) => {
+                    let name = data.name();
+                    let size = data.size();
+                    match upload_media_type(&name, data.content_type().as_deref()) {
+                        Some(media_type) if (1..=10_485_760u64).contains(&size) => {
+                            match data.read_bytes().await {
+                                Ok(bytes) => {
+                                    match UploadFile::new(name, media_type, bytes.to_vec()) {
+                                        Some(file) => Ok(Some(file)),
+                                        None => Err(
+                                            "Select a PDF or image between 1 byte and 10 MB."
+                                                .to_owned(),
+                                        ),
+                                    }
+                                }
+                                Err(_) => Err("The selected file could not be read.".to_owned()),
+                            }
+                        }
+                        _ => Err("Select a PDF or image between 1 byte and 10 MB.".to_owned()),
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let doc_port_b = port.clone();
+    let doc_write = use_resource(move || {
+        let p = doc_port_b.clone();
+        async move {
+            let current = doc_add_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.add_certificate_document(
+                        &want.file,
+                        &want.target_id,
+                        want.expected_version,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let doc_port_c = port.clone();
+    let doc_bind_write = use_resource(move || {
+        let p = doc_port_c.clone();
+        async move {
+            let current = doc_bind_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.bind_certificate_documents(
+                        &want.set_id,
+                        &want.target_id,
+                        want.expected_version,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
     let got = record.read();
     let got_write = write.read();
     let saved_detail = match view((*got_write).as_ref()) {
@@ -5335,6 +5877,8 @@ pub fn AssignmentRecord(
         benefit_election.set(String::new());
         benefit_date.set(String::new());
         eligibility_draft.set(None);
+        doc_add_draft.set(None);
+        doc_bind_draft.set(None);
         let mut bw = benefit_write;
         bw.restart();
         let mut er = eligibility_read;
@@ -5343,6 +5887,12 @@ pub fn AssignmentRecord(
         w.restart();
         let mut rw = revoke_write;
         rw.restart();
+        let mut dw = doc_write;
+        dw.restart();
+        let mut db = doc_bind_write;
+        db.restart();
+        let mut d = docs;
+        d.restart();
     });
     let retry_write = Callback::new(move |_: ()| {
         let mut r = write;
@@ -5623,6 +6173,177 @@ pub fn AssignmentRecord(
         let mut d = docs;
         d.restart();
     });
+    let got_doc_available = doc_available.read();
+    let doc_upload_ok = matches!(view((*got_doc_available).as_ref()), View::Ready(true));
+    let doc_ready_file = match &*doc_pick_read.read() {
+        Some(Ok(Some(file))) => Some(file.clone()),
+        _ => None,
+    };
+    let doc_pick_error = match &*doc_pick_read.read() {
+        Some(Err(message)) => Some(message.clone()),
+        _ => None,
+    };
+    let got_doc_write = doc_write.read();
+    let doc_saved = match view((*got_doc_write).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let doc_fail = match view((*got_doc_write).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let got_doc_bind = doc_bind_write.read();
+    let doc_bind_saved = match view((*got_doc_bind).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let doc_bind_fail = match view((*got_doc_bind).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let doc_effective_page = doc_bind_saved
+        .clone()
+        .or_else(|| doc_saved.clone())
+        .or_else(|| docs_page.clone());
+    let doc_held = replay_held(&doc_add_draft.read().clone(), doc_fail.as_ref())
+        || replay_held(&doc_bind_draft.read().clone(), doc_bind_fail.as_ref());
+    let doc_busy = (doc_add_draft.read().is_some() && (*got_doc_write).is_none())
+        || (doc_bind_draft.read().is_some() && (*got_doc_bind).is_none());
+    let doc_manageable = purchases_ready
+        && shown_detail.as_ref().is_some_and(|detail| {
+            can_manage_certificate_documents(detail, shown_purchases.as_ref())
+        });
+    let doc_handlers = DocumentManageHandlers {
+        pick: {
+            let pick_read = doc_pick_read;
+            Callback::new(move |data: dioxus::html::FileData| {
+                doc_picked.set(Some(data));
+                let mut r = pick_read;
+                r.restart();
+            })
+        },
+        submit: {
+            let detail_for_submit = shown_detail.clone();
+            let file_for_submit = doc_ready_file.clone();
+            let error_for_submit = doc_fail.clone();
+            let write_for_submit = doc_write;
+            let mut draft_for_submit = doc_add_draft;
+            Callback::new(move |_: ()| {
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    let mut r = write_for_submit;
+                    r.restart();
+                    return;
+                }
+                let Some(detail) = detail_for_submit.clone() else {
+                    return;
+                };
+                let Some(file) = file_for_submit.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_document_add(
+                    &draft_for_submit.read().clone(),
+                    &detail.assignment.id,
+                    detail.version,
+                    &file,
+                ) else {
+                    return;
+                };
+                draft_for_submit.set(Some(planned));
+                let mut r = write_for_submit;
+                r.restart();
+            })
+        },
+        bind: {
+            let detail_for_bind = shown_detail.clone();
+            let page_for_bind = doc_effective_page.clone();
+            let error_for_bind = doc_bind_fail.clone();
+            let write_for_bind = doc_bind_write;
+            let mut draft_for_bind = doc_bind_draft;
+            Callback::new(move |_: String| {
+                if replay_held(&draft_for_bind.read().clone(), error_for_bind.as_ref()) {
+                    let mut r = write_for_bind;
+                    r.restart();
+                    return;
+                }
+                let Some(detail) = detail_for_bind.clone() else {
+                    return;
+                };
+                let Some(page) = page_for_bind.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_document_bind(
+                    &draft_for_bind.read().clone(),
+                    &page,
+                    &detail.assignment.id,
+                    detail.version,
+                ) else {
+                    return;
+                };
+                draft_for_bind.set(Some(planned));
+                let mut r = write_for_bind;
+                r.restart();
+            })
+        },
+        retry: {
+            let write_for_retry = doc_write;
+            let bind_for_retry = doc_bind_write;
+            let docs_for_retry = docs;
+            let add_error = doc_fail.clone();
+            let bind_error = doc_bind_fail.clone();
+            let mut add_for_retry = doc_add_draft;
+            let mut bind_draft_for_retry = doc_bind_draft;
+            Callback::new(move |_: ()| {
+                if replay_held(&bind_draft_for_retry.read().clone(), bind_error.as_ref()) {
+                    let mut r = bind_for_retry;
+                    r.restart();
+                    return;
+                }
+                if replay_held(&add_for_retry.read().clone(), add_error.as_ref()) {
+                    let mut r = write_for_retry;
+                    r.restart();
+                    return;
+                }
+                add_for_retry.set(None);
+                bind_draft_for_retry.set(None);
+                let mut w = write_for_retry;
+                w.restart();
+                let mut b = bind_for_retry;
+                b.restart();
+                let mut d = docs_for_retry;
+                d.restart();
+            })
+        },
+        dismiss: {
+            let write_for_dismiss = doc_write;
+            let bind_for_dismiss = doc_bind_write;
+            Callback::new(move |_: ()| {
+                doc_add_draft.set(None);
+                doc_bind_draft.set(None);
+                let mut r = write_for_dismiss;
+                r.restart();
+                let mut b = bind_for_dismiss;
+                b.restart();
+            })
+        },
+    };
+    let doc_manage = if doc_manageable {
+        Some(DocumentManageView {
+            input_id: "lrn-certificate-documents-file".to_owned(),
+            available: doc_upload_ok,
+            file_name: doc_ready_file.as_ref().map(|file| {
+                format!("{} · {} bytes", file.name.trim(), file.bytes.len())
+            }),
+            pick_error: doc_pick_error,
+            busy: doc_busy,
+            held: doc_held,
+            saved: (doc_saved.is_some() || doc_bind_saved.is_some()) && !doc_held,
+            bindable_set: doc_effective_page.as_ref().and_then(can_bind_document_set),
+            error: doc_bind_fail.clone().or_else(|| doc_fail.clone()),
+            handlers: doc_handlers,
+        })
+    } else {
+        None
+    };
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
@@ -5631,7 +6352,7 @@ pub fn AssignmentRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {documents_block("Completion certificate", docs_page.as_ref(), docs_waiting, docs_blocked, docs_error.as_ref(), retry_docs)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
+                    View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {documents_block("Completion certificate", doc_effective_page.as_ref(), docs_waiting && doc_effective_page.is_none(), docs_blocked, docs_error.as_ref(), retry_docs, doc_manage)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
                     View::Ready(None) => not_found("Assignment not found"),
                 }
             }
@@ -7947,5 +8668,134 @@ mod tests {
             vec!["Safety · Completed".to_owned()]
         );
         assert!(evidence_lines(&[]).is_empty());
+    }
+
+    fn document_file() -> UploadFile {
+        UploadFile::new(
+            "material.pdf".to_owned(),
+            "application/pdf".to_owned(),
+            b"bytes".to_vec(),
+        )
+        .expect("valid document file")
+    }
+
+    fn document_page(state: &str, source: &str, link_state: &str) -> DocumentPage {
+        DocumentPage {
+            items: vec![crate::port::DocumentSet {
+                id: "set-1".to_owned(),
+                state: state.to_owned(),
+                required_count: 0,
+                expected_target_version: 2,
+                links: vec![DocumentLink {
+                    id: "link-1".to_owned(),
+                    filename: "material.pdf".to_owned(),
+                    media_type: "application/pdf".to_owned(),
+                    bytes: Some(12),
+                    source_state: Some(source.to_owned()),
+                    link_state: link_state.to_owned(),
+                    preview_available: false,
+                    created_at: 10,
+                    expires_at: 99,
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn document_manage_gates_match_roles_and_purchases() {
+        let published = course("published");
+        assert!(can_manage_course_documents(
+            &published,
+            Some(&access()),
+            Some(&granted())
+        ));
+        assert!(can_manage_course_documents(&published, Some(&access()), None));
+        let no_new = with_cap(CAP_COURSES, ctl(false, true));
+        assert!(!can_manage_course_documents(
+            &published,
+            Some(&access()),
+            Some(&no_new)
+        ));
+        let mut write_only = access();
+        write_only.can_review = false;
+        assert!(!can_manage_course_documents(
+            &published,
+            Some(&write_only),
+            Some(&granted())
+        ));
+        let own_done = detail("completed", "", true, false);
+        assert!(can_manage_certificate_documents(&own_done, Some(&granted())));
+        let reviewer_done = detail("completed", "", false, true);
+        assert!(!can_manage_certificate_documents(
+            &reviewer_done,
+            Some(&granted())
+        ));
+        let other_done = detail("completed", "", false, false);
+        assert!(!can_manage_certificate_documents(
+            &other_done,
+            Some(&granted())
+        ));
+        let own_active = detail("in_progress", "", true, false);
+        assert!(!can_manage_certificate_documents(
+            &own_active,
+            Some(&granted())
+        ));
+        let no_settle = with_cap(CAP_CERTIFICATES, ctl(true, false));
+        assert!(!can_manage_certificate_documents(
+            &own_done,
+            Some(&no_settle)
+        ));
+    }
+
+    #[test]
+    fn can_bind_document_set_requires_draft_ready_links() {
+        assert_eq!(
+            can_bind_document_set(&document_page("draft", "available", "draft")),
+            Some("set-1".to_owned())
+        );
+        assert_eq!(
+            can_bind_document_set(&document_page("draft", "quarantined", "draft")),
+            None
+        );
+        assert_eq!(
+            can_bind_document_set(&document_page("bound", "available", "bound")),
+            None
+        );
+        assert_eq!(can_bind_document_set(&DocumentPage { items: vec![] }), None);
+    }
+
+    #[test]
+    fn plan_document_add_and_bind_reuse_keys_for_same_input() {
+        let file = document_file();
+        let planned =
+            plan_document_add(&None, "c1", 2, &file).expect("valid document add");
+        let replayed =
+            plan_document_add(&Some(planned.clone()), "c1", 2, &file).expect("replayed add");
+        assert_eq!(replayed.key, planned.key);
+        let other = UploadFile::new(
+            "other.pdf".to_owned(),
+            "application/pdf".to_owned(),
+            b"bytes".to_vec(),
+        )
+        .expect("valid other file");
+        let replanned =
+            plan_document_add(&Some(planned.clone()), "c1", 2, &other).expect("new add");
+        assert_ne!(replanned.key, planned.key);
+        assert!(plan_document_add(&None, "c1", 0, &file).is_none());
+        let bad = UploadFile {
+            name: "notes.txt".to_owned(),
+            media_type: "text/plain".to_owned(),
+            bytes: Arc::new(vec![1]),
+        };
+        assert!(plan_document_add(&None, "c1", 2, &bad).is_none());
+        let ready = document_page("draft", "available", "draft");
+        let bind = plan_document_bind(&None, &ready, "c1", 2).expect("valid bind");
+        assert_eq!(bind.set_id, "set-1");
+        let bind_replay =
+            plan_document_bind(&Some(bind.clone()), &ready, "c1", 2).expect("replayed bind");
+        assert_eq!(bind_replay.key, bind.key);
+        assert!(plan_document_bind(&None, &ready, "c1", 0).is_none());
+        let waiting = document_page("draft", "quarantined", "draft");
+        assert!(plan_document_bind(&None, &waiting, "c1", 2).is_none());
     }
 }

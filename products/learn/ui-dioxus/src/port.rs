@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
@@ -648,6 +649,109 @@ pub struct DocumentPage {
     pub items: Vec<DocumentSet>,
 }
 
+pub const UPLOAD_MAX_BYTES: i64 = 10 * 1024 * 1024;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct UploadFile {
+    pub name: String,
+    pub media_type: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+impl UploadFile {
+    pub fn new(name: String, media_type: String, bytes: Vec<u8>) -> Option<Self> {
+        let file = Self {
+            name,
+            media_type,
+            bytes: Arc::new(bytes),
+        };
+        upload_file_ok(&file).then_some(file)
+    }
+}
+
+impl fmt::Debug for UploadFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UploadFile")
+            .field("name", &self.name)
+            .field("media_type", &self.media_type)
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+pub fn upload_media_type(name: &str, content_type: Option<&str>) -> Option<String> {
+    const MEDIA: [&str; 6] = [
+        "application/pdf",
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/heic",
+        "image/heif",
+    ];
+    if let Some(content_type) = content_type {
+        let lowered = content_type.trim().to_lowercase();
+        if MEDIA.contains(&lowered.as_str()) {
+            return Some(lowered);
+        }
+    }
+    let lowered = name.to_lowercase();
+    let media = if lowered.ends_with(".pdf") {
+        "application/pdf"
+    } else if lowered.ends_with(".jpg") || lowered.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lowered.ends_with(".png") {
+        "image/png"
+    } else if lowered.ends_with(".webp") {
+        "image/webp"
+    } else if lowered.ends_with(".heic") {
+        "image/heic"
+    } else if lowered.ends_with(".heif") {
+        "image/heif"
+    } else {
+        return None;
+    };
+    Some(media.to_owned())
+}
+
+pub fn upload_file_ok(file: &UploadFile) -> bool {
+    let name = file.name.trim();
+    !name.is_empty()
+        && name.chars().count() <= 255
+        && !name.chars().any(char::is_control)
+        && upload_media_type(&file.name, Some(&file.media_type)).as_deref()
+            == Some(file.media_type.as_str())
+        && (1..=UPLOAD_MAX_BYTES as usize).contains(&file.bytes.len())
+}
+
+pub fn document_key(parts: &[&str]) -> String {
+    erpx_client::wire::command_key("learn-document", parts)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentReservation {
+    pub upload_intent_id: String,
+    pub attachment_link_id: String,
+    pub upload_url: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentUpload {
+    pub upload_intent_id: String,
+    pub attachment_link_id: String,
+    pub source_id: String,
+    pub state: String,
+}
+
+pub trait BytesTransport: Send + Sync {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String>;
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LearnError {
     Unauthorized,
@@ -722,6 +826,66 @@ pub trait LearnPort: Send + Sync {
         Box::pin(async move {
             Err(LearnError::Unavailable(
                 "Certificate documents are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn document_upload_available<'a>(&'a self) -> Fut<'a, bool> {
+        Box::pin(async move { Ok(false) })
+    }
+
+    fn add_course_document<'a>(
+        &'a self,
+        _file: &'a UploadFile,
+        _course_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot add course documents.".into(),
+            ))
+        })
+    }
+
+    fn add_certificate_document<'a>(
+        &'a self,
+        _file: &'a UploadFile,
+        _assignment_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot add certificate documents.".into(),
+            ))
+        })
+    }
+
+    fn bind_course_documents<'a>(
+        &'a self,
+        _set_id: &'a str,
+        _course_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot bind course documents.".into(),
+            ))
+        })
+    }
+
+    fn bind_certificate_documents<'a>(
+        &'a self,
+        _set_id: &'a str,
+        _assignment_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot bind certificate documents.".into(),
             ))
         })
     }
@@ -950,6 +1114,7 @@ pub struct HttpLearnPort<T: Transport> {
     headers: Vec<(String, String)>,
     context: Option<Context>,
     transport: T,
+    documents: Option<Arc<dyn BytesTransport>>,
 }
 
 impl<T: Transport> HttpLearnPort<T> {
@@ -965,7 +1130,13 @@ impl<T: Transport> HttpLearnPort<T> {
             headers,
             context: None,
             transport,
+            documents: None,
         }
+    }
+
+    pub fn with_document_transport(mut self, transport: Arc<dyn BytesTransport>) -> Self {
+        self.documents = Some(transport);
+        self
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
@@ -1060,6 +1231,269 @@ impl<T: Transport> HttpLearnPort<T> {
         let reply = self.get_files(&suffix)?;
         let data = data_of(&reply.body)?;
         document_page_of(&data, target_type, target_id, purpose, expected_version)
+    }
+
+    fn check_document_write(
+        &self,
+        target_id: &str,
+        missing: &str,
+        expected_version: i64,
+        key: &str,
+        adding: bool,
+    ) -> Result<String, LearnError> {
+        if target_id.trim().is_empty() {
+            return Err(LearnError::Invalid(missing.into()));
+        }
+        self.check_record(target_id, missing)?;
+        if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+            return Err(LearnError::Invalid(
+                if adding {
+                    "Refresh the record before adding documents."
+                } else {
+                    "Refresh the record before binding documents."
+                }
+                .into(),
+            ));
+        }
+        let key = key.trim();
+        if !valid_command_key(key) {
+            return Err(LearnError::Invalid(
+                "Use a valid action key. Retry the action.".into(),
+            ));
+        }
+        Ok(key.to_owned())
+    }
+
+    fn create_document_set(
+        &self,
+        target_type: &str,
+        target_id: &str,
+        purpose: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<String, LearnError> {
+        let body = serde_json::json!({
+            "targetType": target_type,
+            "targetId": target_id.trim(),
+            "componentKind": "record",
+            "purposeKey": purpose,
+            "expectedTargetVersion": expected_version,
+        });
+        let url = self.files_url("/attachment-sets");
+        let reply = self.send_post_url(&url, &body.to_string(), Some(key))?;
+        created_set_id_of(
+            &data_of(&reply.body)?,
+            target_type,
+            target_id.trim(),
+            purpose,
+            expected_version,
+        )
+    }
+
+    fn reserve_document_file(
+        &self,
+        set_id: &str,
+        file: &UploadFile,
+        key: &str,
+    ) -> Result<DocumentReservation, LearnError> {
+        let body = serde_json::json!({
+            "filename": file.name.trim(),
+            "mediaType": file.media_type,
+            "bytes": file.bytes.len() as i64,
+        });
+        let url = self.files_url(&format!("/attachment-sets/{}/files", escape(set_id)));
+        let reply = self.send_post_url(&url, &body.to_string(), Some(key))?;
+        reservation_of(&data_of(&reply.body)?)
+    }
+
+    fn document_upload_url_for(
+        &self,
+        reservation: &DocumentReservation,
+    ) -> Result<String, LearnError> {
+        let malformed = || LearnError::Unavailable("malformed document response".into());
+        let expected = format!(
+            "/api/v1/holdings/{}/uploads/{}/content",
+            escape(&self.slug),
+            escape(&reservation.upload_intent_id)
+        );
+        if reservation.upload_url == expected {
+            return Ok(format!("{}{expected}", self.base));
+        }
+        if reservation
+            .upload_url
+            .strip_prefix(self.base.as_str())
+            .is_some_and(|path| path == expected)
+        {
+            return Ok(reservation.upload_url.clone());
+        }
+        Err(malformed())
+    }
+
+    fn upload_document_bytes(
+        &self,
+        reservation: &DocumentReservation,
+        file: &UploadFile,
+    ) -> Result<DocumentUpload, LearnError> {
+        let transport = self.documents.as_ref().ok_or_else(|| {
+            LearnError::Invalid("Adding documents is not available in this workspace.".into())
+        })?;
+        let url = self.document_upload_url_for(reservation)?;
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("content-length")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
+        headers.push(("content-type".to_owned(), file.media_type.clone()));
+        headers.push((
+            "content-length".to_owned(),
+            file.bytes.len().to_string(),
+        ));
+        let reply = transport
+            .put_bytes(&url, &headers, &file.bytes)
+            .map_err(FetchError::Transport)
+            .map_err(FetchError::into_error)?;
+        if !(200..300).contains(&reply.status) {
+            return Err(FetchError::Http {
+                status: reply.status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {}", reply.status)),
+            }
+            .into_error());
+        }
+        upload_of(&data_of(&reply.body)?, reservation)
+    }
+
+    fn add_document(
+        &self,
+        target_type: &str,
+        target_id: &str,
+        purpose: &str,
+        expected_version: i64,
+        file: &UploadFile,
+        key: &str,
+    ) -> Result<DocumentPage, LearnError> {
+        let missing = if target_type == "learning_course" {
+            "course id is required"
+        } else {
+            "assignment id is required"
+        };
+        let key = self.check_document_write(target_id, missing, expected_version, key, true)?;
+        if !upload_file_ok(file) {
+            return Err(LearnError::Invalid(
+                "Select a document between 1 byte and 10 MB.".into(),
+            ));
+        }
+        if self.documents.is_none() {
+            return Err(LearnError::Invalid(
+                "Adding documents is not available in this workspace.".into(),
+            ));
+        }
+        let target_id = target_id.trim();
+        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let set_id = match page.items.iter().find(|set| set.state == "draft") {
+            Some(set) => set.id.clone(),
+            None => {
+                let version = expected_version.to_string();
+                let create_key = document_key(&[
+                    "create",
+                    target_type,
+                    target_id,
+                    purpose,
+                    version.as_str(),
+                    key.as_str(),
+                ]);
+                self.create_document_set(
+                    target_type,
+                    target_id,
+                    purpose,
+                    expected_version,
+                    &create_key,
+                )?
+            }
+        };
+        let len = file.bytes.len().to_string();
+        let reserve_key = document_key(&[
+            "reserve",
+            set_id.as_str(),
+            file.name.trim(),
+            len.as_str(),
+            key.as_str(),
+        ]);
+        let reservation = self.reserve_document_file(&set_id, file, &reserve_key)?;
+        self.upload_document_bytes(&reservation, file)?;
+        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let appeared = page
+            .items
+            .iter()
+            .any(|set| set.links.iter().any(|link| link.id == reservation.attachment_link_id));
+        if !appeared {
+            return Err(LearnError::Unavailable(
+                "The uploaded document did not appear after saving. Refresh the documents."
+                    .into(),
+            ));
+        }
+        Ok(page)
+    }
+
+    fn bind_document(
+        &self,
+        target_type: &str,
+        target_id: &str,
+        purpose: &str,
+        expected_version: i64,
+        set_id: &str,
+        key: &str,
+    ) -> Result<DocumentPage, LearnError> {
+        let missing = if target_type == "learning_course" {
+            "course id is required"
+        } else {
+            "assignment id is required"
+        };
+        let key = self.check_document_write(target_id, missing, expected_version, key, false)?;
+        if !doc_id(set_id) {
+            return Err(LearnError::Invalid("document set is required".into()));
+        }
+        let target_id = target_id.trim();
+        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let set = page
+            .items
+            .iter()
+            .find(|item| item.id == set_id)
+            .ok_or_else(|| {
+                LearnError::Unavailable("The document set is no longer available.".into())
+            })?;
+        if set.state != "draft"
+            || set.links.is_empty()
+            || !set.links.iter().all(|link| {
+                !matches!(link.link_state.as_str(), "withdrawn" | "expired")
+                    && link.source_state.as_deref() == Some("available")
+            })
+        {
+            return Err(LearnError::Invalid(
+                "Wait for every selected file to pass its security scan.".into(),
+            ));
+        }
+        let link_ids: Vec<String> = set.links.iter().map(|link| link.id.clone()).collect();
+        let body = serde_json::json!({ "expectedTargetVersion": expected_version });
+        let url = self.files_url(&format!("/attachment-sets/{}/bind", escape(set_id)));
+        let reply = self.send_post_url(&url, &body.to_string(), Some(&key))?;
+        bind_manifest_ok(&data_of(&reply.body)?, set_id, purpose, &link_ids)?;
+        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let bound = page.items.iter().any(|item| {
+            item.id == set_id
+                && item.state == "bound"
+                && !item.links.is_empty()
+                && item.links.iter().all(|link| link.ready())
+        });
+        if !bound {
+            return Err(LearnError::Unavailable(
+                "The bound documents did not appear after saving. Refresh the documents."
+                    .into(),
+            ));
+        }
+        Ok(page)
     }
 
     fn send_url(&self, url: &str) -> Result<TransportResponse, FetchError> {
@@ -2278,6 +2712,129 @@ fn document_page_of(
     Ok(DocumentPage { items })
 }
 
+fn created_set_id_of(
+    data: &Value,
+    target_type: &str,
+    target_id: &str,
+    purpose: &str,
+    expected_version: i64,
+) -> Result<String, LearnError> {
+    let malformed = || LearnError::Unavailable("malformed document response".into());
+    let id = req_text(data, "id").filter(|value| doc_id(value)).ok_or_else(malformed)?;
+    if req_text(data, "targetType").as_deref() != Some(target_type)
+        || req_text(data, "targetId").as_deref() != Some(target_id)
+        || req_text(data, "componentKind").as_deref() != Some("record")
+        || req_text(data, "purposeKey").as_deref() != Some(purpose)
+        || data
+            .get("expectedTargetVersion")
+            .and_then(Value::as_i64)
+            .filter(|value| *value == expected_version)
+            .is_none()
+        || req_text(data, "state").as_deref() != Some("draft")
+    {
+        return Err(malformed());
+    }
+    Ok(id)
+}
+
+fn reservation_of(data: &Value) -> Result<DocumentReservation, LearnError> {
+    let malformed = || LearnError::Unavailable("malformed document response".into());
+    Ok(DocumentReservation {
+        upload_intent_id: req_text(data, "uploadIntentId")
+            .filter(|value| doc_id(value))
+            .ok_or_else(malformed)?,
+        attachment_link_id: req_text(data, "attachmentLinkId")
+            .filter(|value| doc_id(value))
+            .ok_or_else(malformed)?,
+        upload_url: req_text(data, "uploadUrl")
+            .filter(|value| doc_bounded(value, 2048))
+            .ok_or_else(malformed)?,
+        expires_at: data
+            .get("expiresAt")
+            .and_then(Value::as_i64)
+            .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))
+            .ok_or_else(malformed)?,
+    })
+}
+
+fn upload_of(
+    data: &Value,
+    reservation: &DocumentReservation,
+) -> Result<DocumentUpload, LearnError> {
+    let malformed = || LearnError::Unavailable("malformed document response".into());
+    let upload = DocumentUpload {
+        upload_intent_id: req_text(data, "uploadIntentId").ok_or_else(malformed)?,
+        attachment_link_id: req_text(data, "attachmentLinkId").ok_or_else(malformed)?,
+        source_id: req_text(data, "sourceId")
+            .filter(|value| doc_id(value))
+            .ok_or_else(malformed)?,
+        state: req_text(data, "state")
+            .filter(|value| doc_bounded(value, 64))
+            .ok_or_else(malformed)?,
+    };
+    if upload.upload_intent_id != reservation.upload_intent_id
+        || upload.attachment_link_id != reservation.attachment_link_id
+        || req_text(data, "status").as_deref() != Some("scan_pending")
+    {
+        return Err(malformed());
+    }
+    Ok(upload)
+}
+
+fn bind_manifest_ok(
+    data: &Value,
+    set_id: &str,
+    purpose: &str,
+    link_ids: &[String],
+) -> Result<(), LearnError> {
+    let malformed = || LearnError::Unavailable("malformed document response".into());
+    if req_text(data, "setId").as_deref() != Some(set_id)
+        || data
+            .get("version")
+            .and_then(Value::as_i64)
+            .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
+            .is_none()
+    {
+        return Err(malformed());
+    }
+    let rows = data
+        .get("manifest")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if rows.len() != link_ids.len() || rows.is_empty() || rows.len() > 100 {
+        return Err(malformed());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let link_id = req_text(row, "linkId")
+            .filter(|value| doc_id(value))
+            .ok_or_else(malformed)?;
+        if !link_ids.iter().any(|known| known == &link_id) || !seen.insert(link_id) {
+            return Err(malformed());
+        }
+        let checksum = req_text(row, "checksumSha256").ok_or_else(malformed)?;
+        if checksum.len() != 64
+            || !checksum
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || req_text(row, "sourceId")
+                .filter(|value| doc_id(value))
+                .is_none()
+            || req_text(row, "purposeKey").as_deref() != Some(purpose)
+            || req_text(row, "mediaType")
+                .filter(|value| doc_bounded(value, 100))
+                .is_none()
+            || row.get("bytes")
+                .and_then(Value::as_i64)
+                .filter(|value| (1..=UPLOAD_MAX_BYTES).contains(value))
+                .is_none()
+        {
+            return Err(malformed());
+        }
+    }
+    Ok(())
+}
+
 fn valid_worker_id(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= 180
@@ -3146,6 +3703,86 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                 assignment_id.trim(),
                 "certificate",
                 expected_version,
+            )
+        })
+    }
+
+    fn document_upload_available<'a>(&'a self) -> Fut<'a, bool> {
+        Box::pin(async move { Ok(self.documents.is_some()) })
+    }
+
+    fn add_course_document<'a>(
+        &'a self,
+        file: &'a UploadFile,
+        course_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            self.add_document(
+                "learning_course",
+                course_id,
+                "course_material",
+                expected_version,
+                file,
+                key,
+            )
+        })
+    }
+
+    fn add_certificate_document<'a>(
+        &'a self,
+        file: &'a UploadFile,
+        assignment_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            self.add_document(
+                "learning_assignment",
+                assignment_id,
+                "certificate",
+                expected_version,
+                file,
+                key,
+            )
+        })
+    }
+
+    fn bind_course_documents<'a>(
+        &'a self,
+        set_id: &'a str,
+        course_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            self.bind_document(
+                "learning_course",
+                course_id,
+                "course_material",
+                expected_version,
+                set_id,
+                key,
+            )
+        })
+    }
+
+    fn bind_certificate_documents<'a>(
+        &'a self,
+        set_id: &'a str,
+        assignment_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            self.bind_document(
+                "learning_assignment",
+                assignment_id,
+                "certificate",
+                expected_version,
+                set_id,
+                key,
             )
         })
     }
@@ -4092,5 +4729,457 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    #[derive(Clone, Default)]
+    struct DocRec {
+        gets: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<TransportResponse>>>,
+        posts: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<TransportResponse>>>,
+        log: std::sync::Arc<
+            std::sync::Mutex<Vec<(String, String, String, Vec<(String, String)>)>>,
+        >,
+        puts: std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<(String, String)>, Vec<u8>)>>>,
+        put_status: u16,
+        put_body: String,
+    }
+
+    impl DocRec {
+        fn new(
+            gets: Vec<TransportResponse>,
+            posts: Vec<TransportResponse>,
+            put_status: u16,
+            put_body: &str,
+        ) -> Self {
+            Self {
+                gets: std::sync::Arc::new(std::sync::Mutex::new(gets.into())),
+                posts: std::sync::Arc::new(std::sync::Mutex::new(posts.into())),
+                log: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                puts: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                put_status,
+                put_body: put_body.to_owned(),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, String, Vec<(String, String)>)> {
+            self.log.lock().expect("log lock").clone()
+        }
+
+        fn put_calls(&self) -> Vec<(String, Vec<(String, String)>, Vec<u8>)> {
+            self.puts.lock().expect("puts lock").clone()
+        }
+    }
+
+    impl Transport for DocRec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log
+                .lock()
+                .expect("log lock")
+                .push(("GET".to_owned(), url.to_owned(), String::new(), headers.to_vec()));
+            self.gets
+                .lock()
+                .expect("gets lock")
+                .pop_front()
+                .ok_or_else(|| "no scripted get".to_owned())
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log
+                .lock()
+                .expect("log lock")
+                .push(("POST".to_owned(), url.to_owned(), body.to_owned(), headers.to_vec()));
+            self.posts
+                .lock()
+                .expect("posts lock")
+                .pop_front()
+                .ok_or_else(|| "no scripted post".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by document writes".to_owned())
+        }
+    }
+
+    impl BytesTransport for DocRec {
+        fn put_bytes(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &[u8],
+        ) -> Result<TransportResponse, String> {
+            self.puts
+                .lock()
+                .expect("puts lock")
+                .push((url.to_owned(), headers.to_vec(), body.to_vec()));
+            Ok(TransportResponse {
+                status: self.put_status,
+                body: self.put_body.clone(),
+            })
+        }
+    }
+
+    fn doc_reply(status: u16, body: &str) -> TransportResponse {
+        TransportResponse {
+            status,
+            body: body.to_owned(),
+        }
+    }
+
+    fn doc_data(body: &str) -> TransportResponse {
+        doc_reply(
+            200,
+            &format!("{{\"data\":{body},\"context\":{{\"holdingSlug\":\"acme\"}}}}"),
+        )
+    }
+
+    fn doc_link_json(id: &str, source: &str, link_state: &str) -> String {
+        format!("{{\"id\":\"{id}\",\"filename\":\"material.pdf\",\"mediaType\":\"application/pdf\",\"bytes\":12,\"sourceState\":\"{source}\",\"linkState\":\"{link_state}\",\"previewAvailable\":false,\"createdAt\":10,\"expiresAt\":9999999999}}")
+    }
+
+    fn doc_set_json(
+        id: &str,
+        target_type: &str,
+        target_id: &str,
+        purpose: &str,
+        version: i64,
+        state: &str,
+        links: &str,
+    ) -> String {
+        format!("{{\"id\":\"{id}\",\"targetType\":\"{target_type}\",\"targetId\":\"{target_id}\",\"componentKind\":\"record\",\"purposeKey\":\"{purpose}\",\"expectedTargetVersion\":{version},\"state\":\"{state}\",\"requiredCount\":0,\"maxFiles\":10,\"policyVersion\":1,\"links\":{links}}}")
+    }
+
+    fn doc_list_reply(sets: &str) -> TransportResponse {
+        doc_data(&format!("[{sets}]"))
+    }
+
+    fn doc_file() -> UploadFile {
+        UploadFile::new(
+            "material.pdf".to_owned(),
+            "application/pdf".to_owned(),
+            b"%PDF-fake-bytes".to_vec(),
+        )
+        .expect("valid document file")
+    }
+
+    fn doc_port(rec: DocRec) -> HttpLearnPort<DocRec> {
+        HttpLearnPort::new("https://acme.test", "acme", Vec::new(), rec.clone())
+            .with_document_transport(Arc::new(rec))
+    }
+
+    fn doc_upload_body() -> &'static str {
+        "{\"data\":{\"uploadIntentId\":\"up-1\",\"attachmentLinkId\":\"link-1\",\"sourceId\":\"src-1\",\"state\":\"quarantined\",\"status\":\"scan_pending\"},\"context\":{\"holdingSlug\":\"acme\"}}"
+    }
+
+    fn doc_reserve_body() -> &'static str {
+        "{\"uploadIntentId\":\"up-1\",\"attachmentLinkId\":\"link-1\",\"uploadUrl\":\"/api/v1/holdings/acme/uploads/up-1/content\",\"expiresAt\":9999}"
+    }
+
+    #[test]
+    fn http_add_course_document_creates_reserves_uploads_and_rereads() {
+        let draft = doc_set_json(
+            "set-1",
+            "learning_course",
+            "course-1",
+            "course_material",
+            3,
+            "draft",
+            &format!("[{}]", doc_link_json("link-1", "quarantined", "draft")),
+        );
+        let rec = DocRec::new(
+            vec![doc_list_reply(""), doc_list_reply(&draft)],
+            vec![
+                doc_reply(
+                    201,
+                    &doc_data(&doc_set_json(
+                        "set-1",
+                        "learning_course",
+                        "course-1",
+                        "course_material",
+                        3,
+                        "draft",
+                        "[]",
+                    ))
+                    .body,
+                ),
+                doc_reply(201, &doc_data(&doc_reserve_body()).body),
+            ],
+            202,
+            doc_upload_body(),
+        );
+        let port = doc_port(rec.clone());
+        let page = ev_run(port.add_course_document(
+            &doc_file(),
+            "course-1",
+            3,
+            "learn-doc-add-key-1",
+        ))
+        .expect("course document added");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].links[0].id, "link-1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[1].1.ends_with("/attachment-sets"));
+        assert!(calls[1].2.contains("\"targetType\":\"learning_course\""));
+        assert!(calls[1].2.contains("\"purposeKey\":\"course_material\""));
+        assert!(calls[2].1.ends_with("/attachment-sets/set-1/files"));
+        assert!(calls[2].2.contains("\"filename\":\"material.pdf\""));
+        assert_eq!(calls[3].0, "GET");
+        let puts = rec.put_calls();
+        assert_eq!(puts.len(), 1);
+        assert_eq!(
+            puts[0].0,
+            "https://acme.test/api/v1/holdings/acme/uploads/up-1/content"
+        );
+        assert_eq!(puts[0].2, b"%PDF-fake-bytes");
+        assert!(puts[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "content-type" && value == "application/pdf"));
+        assert!(ev_run(port.document_upload_available()).expect("available"));
+    }
+
+    #[test]
+    fn http_add_certificate_document_reuses_draft_set() {
+        let before = doc_set_json(
+            "set-9",
+            "learning_assignment",
+            "a1",
+            "certificate",
+            2,
+            "draft",
+            &format!("[{}]", doc_link_json("link-0", "available", "draft")),
+        );
+        let after = doc_set_json(
+            "set-9",
+            "learning_assignment",
+            "a1",
+            "certificate",
+            2,
+            "draft",
+            &format!(
+                "[{},{}]",
+                doc_link_json("link-0", "available", "draft"),
+                doc_link_json("link-1", "quarantined", "draft")
+            ),
+        );
+        let reserve = "{\"uploadIntentId\":\"up-1\",\"attachmentLinkId\":\"link-1\",\"uploadUrl\":\"/api/v1/holdings/acme/uploads/up-1/content\",\"expiresAt\":9999}";
+        let rec = DocRec::new(
+            vec![doc_list_reply(&before), doc_list_reply(&after)],
+            vec![doc_reply(201, &doc_data(reserve).body)],
+            202,
+            doc_upload_body(),
+        );
+        let port = doc_port(rec.clone());
+        let page = ev_run(port.add_certificate_document(
+            &doc_file(),
+            "a1",
+            2,
+            "learn-doc-add-key-2",
+        ))
+        .expect("certificate document added");
+        assert_eq!(page.items[0].links.len(), 2);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 3);
+        assert!(calls[1].1.ends_with("/attachment-sets/set-9/files"));
+    }
+
+    #[test]
+    fn http_add_document_validation_stays_local() {
+        let rec = DocRec::new(vec![], vec![], 202, doc_upload_body());
+        let port = doc_port(rec.clone());
+        let bad_file = UploadFile {
+            name: "notes.txt".to_owned(),
+            media_type: "text/plain".to_owned(),
+            bytes: Arc::new(vec![1]),
+        };
+        assert!(matches!(
+            ev_run(port.add_course_document(&bad_file, "course-1", 3, "learn-doc-add-key-1")),
+            Err(LearnError::Invalid(_))
+        ));
+        assert!(matches!(
+            ev_run(port.add_course_document(&doc_file(), "course-1", 0, "learn-doc-add-key-1")),
+            Err(LearnError::Invalid(_))
+        ));
+        assert!(matches!(
+            ev_run(port.add_course_document(&doc_file(), "course-1", 3, "x")),
+            Err(LearnError::Invalid(_))
+        ));
+        assert!(matches!(
+            ev_run(port.add_course_document(&doc_file(), " ", 3, "learn-doc-add-key-1")),
+            Err(LearnError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+        assert!(rec.put_calls().is_empty());
+        let bare = HttpLearnPort::<DocRec>::new("https://acme.test", "acme", Vec::new(), rec.clone());
+        assert!(!ev_run(bare.document_upload_available()).expect("available flag"));
+        assert!(matches!(
+            ev_run(bare.add_course_document(&doc_file(), "course-1", 3, "learn-doc-add-key-1")),
+            Err(LearnError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_add_document_forbidden_and_upload_lock_map_errors() {
+        let rec = DocRec::new(
+            vec![doc_list_reply("")],
+            vec![doc_reply(
+                403,
+                "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"no\"}}",
+            )],
+            202,
+            doc_upload_body(),
+        );
+        let port = doc_port(rec);
+        assert!(matches!(
+            ev_run(port.add_course_document(&doc_file(), "course-1", 3, "learn-doc-add-key-1")),
+            Err(LearnError::Unauthorized)
+        ));
+        let rec = DocRec::new(
+            vec![doc_list_reply("")],
+            vec![
+                doc_reply(
+                    201,
+                    &doc_data(&doc_set_json(
+                        "set-1",
+                        "learning_course",
+                        "course-1",
+                        "course_material",
+                        3,
+                        "draft",
+                        "[]",
+                    ))
+                    .body,
+                ),
+                doc_reply(201, &doc_data(&doc_reserve_body()).body),
+            ],
+            423,
+            "{\"error\":{\"code\":\"ATTACHMENT_NOT_AVAILABLE\",\"message\":\"scan gate\"}}",
+        );
+        let port = doc_port(rec);
+        assert!(matches!(
+            ev_run(port.add_course_document(&doc_file(), "course-1", 3, "learn-doc-add-key-1")),
+            Err(LearnError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn http_bind_course_documents_posts_and_rereads_bound() {
+        let draft = doc_set_json(
+            "set-1",
+            "learning_course",
+            "course-1",
+            "course_material",
+            3,
+            "draft",
+            &format!("[{}]", doc_link_json("link-1", "available", "draft")),
+        );
+        let bound = doc_set_json(
+            "set-1",
+            "learning_course",
+            "course-1",
+            "course_material",
+            3,
+            "bound",
+            &format!("[{}]", doc_link_json("link-1", "available", "bound")),
+        );
+        let checksum = "a".repeat(64);
+        let bind_body = format!("{{\"setId\":\"set-1\",\"version\":4,\"manifest\":[{{\"linkId\":\"link-1\",\"sourceId\":\"src-1\",\"purposeKey\":\"course_material\",\"checksumSha256\":\"{checksum}\",\"mediaType\":\"application/pdf\",\"bytes\":12}}]}}");
+        let rec = DocRec::new(
+            vec![doc_list_reply(&draft), doc_list_reply(&bound)],
+            vec![doc_reply(200, &doc_data(&bind_body).body)],
+            202,
+            doc_upload_body(),
+        );
+        let port = doc_port(rec.clone());
+        let page = ev_run(port.bind_course_documents(
+            "set-1",
+            "course-1",
+            3,
+            "learn-doc-bind-key-1",
+        ))
+        .expect("documents bound");
+        assert_eq!(page.items[0].state, "bound");
+        assert!(page.items[0].links[0].ready());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 3);
+        assert!(calls[1].1.ends_with("/attachment-sets/set-1/bind"));
+        assert!(calls[1].2.contains("\"expectedTargetVersion\":3"));
+    }
+
+    #[test]
+    fn http_bind_and_upload_url_gates_stay_local() {
+        let draft = doc_set_json(
+            "set-1",
+            "learning_course",
+            "course-1",
+            "course_material",
+            3,
+            "draft",
+            &format!("[{}]", doc_link_json("link-1", "quarantined", "draft")),
+        );
+        let rec = DocRec::new(vec![doc_list_reply(&draft)], vec![], 202, doc_upload_body());
+        let port = doc_port(rec.clone());
+        assert!(matches!(
+            ev_run(port.bind_course_documents("set-1", "course-1", 3, "learn-doc-bind-key-1")),
+            Err(LearnError::Invalid(_))
+        ));
+        assert_eq!(rec.calls().len(), 1);
+        let tampered = "{\"uploadIntentId\":\"up-1\",\"attachmentLinkId\":\"link-1\",\"uploadUrl\":\"/api/v1/holdings/acme/uploads/other/content\",\"expiresAt\":9999}";
+        let rec = DocRec::new(
+            vec![doc_list_reply("")],
+            vec![
+                doc_reply(
+                    201,
+                    &doc_data(&doc_set_json(
+                        "set-1",
+                        "learning_course",
+                        "course-1",
+                        "course_material",
+                        3,
+                        "draft",
+                        "[]",
+                    ))
+                    .body,
+                ),
+                doc_reply(201, &doc_data(tampered).body),
+            ],
+            202,
+            doc_upload_body(),
+        );
+        let port = doc_port(rec.clone());
+        assert!(matches!(
+            ev_run(port.add_course_document(&doc_file(), "course-1", 3, "learn-doc-add-key-1")),
+            Err(LearnError::Unavailable(_))
+        ));
+        assert!(rec.put_calls().is_empty());
+    }
+
+    #[test]
+    fn default_port_document_writes_fail_closed() {
+        let port = BarePort;
+        assert!(!ev_run(port.document_upload_available()).expect("available flag"));
+        assert!(matches!(
+            ev_run(port.add_course_document(&doc_file(), "course-1", 3, "learn-doc-add-key-1")),
+            Err(LearnError::Invalid(_))
+        ));
+        assert!(matches!(
+            ev_run(port.bind_certificate_documents("set-1", "a1", 2, "learn-doc-bind-key-1")),
+            Err(LearnError::Invalid(_))
+        ));
     }
 }
