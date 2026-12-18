@@ -7,6 +7,9 @@ use erpx_customer_product_ui::port::{
     Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut, OrgChoice, OrgList,
     TimelineDetail, TimelineItem, TimelinePage,
 };
+use erpx_customer_product_ui::portal_enroll::{
+    PortalAccept, PortalEnrollPort, PortalSignup,
+};
 use erpx_customer_product_ui::public_route::PublicRoute;
 use erpx_customer_product_ui::quick_access::QuickAccess;
 use erpx_customer_product_ui::screens::{
@@ -507,6 +510,84 @@ fn doc_record_missing_shows_not_found() {
     assert_has(&rendered, "Document not found");
     assert_lacks(&rendered, "INV-9");
     assert_lacks(&rendered, "Acknowledge delivery");
+}
+
+#[derive(Clone)]
+struct EnrollWrap(Arc<dyn PortalEnrollPort>);
+
+impl PartialEq for EnrollWrap {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct EnrollRouteProps {
+    port: Port,
+    enroll: EnrollWrap,
+    holding_slug: String,
+    route: PublicRoute,
+}
+
+fn enroll_route_root(props: EnrollRouteProps) -> Element {
+    CustomerPublicRoute(
+        props.port.0,
+        HomePorts::none().with_portal_enroll(props.enroll.0),
+        props.holding_slug,
+        props.route,
+    )
+}
+
+struct StubEnroll;
+
+impl PortalEnrollPort for StubEnroll {
+    fn signup<'a>(
+        &'a self,
+        _token: &'a str,
+        _name: &'a str,
+        _password: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, PortalSignup> {
+        Box::pin(async move {
+            Err(CustomerError::Unavailable("unused".to_owned()))
+        })
+    }
+
+    fn accept<'a>(&'a self, _token: &'a str, _key: &'a str) -> Fut<'a, PortalAccept> {
+        Box::pin(async move {
+            Err(CustomerError::Unavailable("unused".to_owned()))
+        })
+    }
+}
+
+fn enroll_props(route: PublicRoute) -> EnrollRouteProps {
+    EnrollRouteProps {
+        port: Port(Arc::new(Fake::sample())),
+        enroll: EnrollWrap(Arc::new(StubEnroll)),
+        holding_slug: "acme".to_owned(),
+        route,
+    }
+}
+
+#[test]
+fn portal_enroll_route_with_token_renders_invitation_form() {
+    let route = PublicRoute::parse("/customer-portal/enroll#token=secret-token")
+        .expect("portal enroll route");
+    let rendered = render(enroll_route_root, enroll_props(route));
+    assert_has(&rendered, "Accept your Customer Portal invitation");
+    assert_has(&rendered, "Create the invited account");
+    assert_has(&rendered, "Accept while signed in");
+    assert_lacks(&rendered, "secret-token");
+}
+
+#[test]
+fn portal_enroll_route_without_token_shows_link_required() {
+    let rendered = render(
+        enroll_route_root,
+        enroll_props(PublicRoute::portal_enroll(None)),
+    );
+    assert_has(&rendered, "Invitation link required");
+    assert_lacks(&rendered, "Accept while signed in");
 }
 
 #[test]

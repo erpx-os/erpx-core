@@ -2,12 +2,14 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
+use crate::attachments::EvidenceUploadForm;
 use crate::booking::{BookingPanel, BookingPort};
 use crate::forms::{PublicCustomerForm, PublicFormConfig, PublicFormPort};
 use crate::legal_portal::{
     LegalEnrollForm, LegalPortalHome, LegalPortalHomePreselected, LegalPortalPort,
 };
 use crate::notes::CustomerNotes;
+use crate::portal_enroll::{PortalEnrollForm, PortalEnrollPort};
 use crate::public_route::PublicRoute;
 use crate::quick_access::{
     MAX_PINS, QuickIntent, QuickView, pin_id_of, pins_dirty, quick_key, quick_view_for,
@@ -1088,6 +1090,8 @@ fn doc_detail(
     selected_sets: &[String],
     on_load_evidence: Callback<()>,
     on_toggle_set: Callback<String>,
+    port: Arc<dyn CustomerPort>,
+    on_evidence_added: Callback<()>,
 ) -> Element {
     rsx! {
         dl { class: "cus-fields",
@@ -1106,6 +1110,9 @@ fn doc_detail(
         }
         {ack_section(doc, ack, on_ack, on_retry, on_refresh)}
         {support_section(doc, support, support_note, on_support_note, on_support, on_retry_support, on_refresh, evidence, selected_sets, on_load_evidence, on_toggle_set)}
+        if supportable(doc) {
+            { EvidenceUploadForm(port, doc.clone(), on_evidence_added) }
+        }
     }
 }
 
@@ -1292,6 +1299,7 @@ pub struct HomePorts {
     pub booking: Option<Arc<dyn BookingPort>>,
     pub forms: Option<Arc<dyn PublicFormPort>>,
     pub form_config: Option<PublicFormConfig>,
+    pub portal_enroll: Option<Arc<dyn PortalEnrollPort>>,
 }
 
 impl HomePorts {
@@ -1302,6 +1310,7 @@ impl HomePorts {
             booking: None,
             forms: None,
             form_config: None,
+            portal_enroll: None,
         }
     }
 
@@ -1312,6 +1321,7 @@ impl HomePorts {
             booking: None,
             forms: None,
             form_config: None,
+            portal_enroll: None,
         }
     }
 
@@ -1328,6 +1338,11 @@ impl HomePorts {
     pub fn with_form(mut self, forms: Arc<dyn PublicFormPort>, config: PublicFormConfig) -> Self {
         self.forms = Some(forms);
         self.form_config = Some(config);
+        self
+    }
+
+    pub fn with_portal_enroll(mut self, enroll: Arc<dyn PortalEnrollPort>) -> Self {
+        self.portal_enroll = Some(enroll);
         self
     }
 }
@@ -1585,6 +1600,25 @@ pub fn CustomerPublicRoute(
                         }
                     }
                 },
+                None => CustomerRouteUnavailable(),
+            }
+        }
+        PublicRoute::PortalEnroll { token } => {
+            let enroll = ports.portal_enroll.clone().or_else(|| port.portal_enroll_port());
+            match enroll {
+                Some(enroll) => {
+                    let token = token.as_ref().map_or_else(String::new, |t| t.as_str().to_owned());
+                    rsx! {
+                        div { class: "cus-root",
+                            style { "{CSS}" }
+                            {head("Customer portal enrolment", &holding_slug)}
+                            section { class: "cus-home-section", aria_label: "Customer portal enrolment",
+                                h2 { class: "cus-h2", "Customer portal enrolment" }
+                                { PortalEnrollForm(enroll, token) }
+                            }
+                        }
+                    }
+                }
                 None => CustomerRouteUnavailable(),
             }
         }
@@ -2571,7 +2605,13 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
                             } else {
                                 ack_view_for(doc, intent_now.as_ref(), (*got_ack).as_ref())
                             };
-                            doc_detail(doc, &view_now, on_ack, on_retry_ack, ack_refresh, &support_view_now, &support_note_now, on_support_note, on_support, on_retry_support, &evidence_view_now, &support_sets_now, on_load_evidence, on_toggle_set)
+                            doc_detail(doc, &view_now, on_ack, on_retry_ack, ack_refresh, &support_view_now, &support_note_now, on_support_note, on_support, on_retry_support, &evidence_view_now, &support_sets_now, on_load_evidence, on_toggle_set, port.clone(), Callback::new(move |_: ()| {
+                                support_sets.set(Vec::new());
+                                if evidence_intent.read().is_some() {
+                                    let mut e = evidence_list;
+                                    e.restart();
+                                }
+                            }))
                         },
                         View::Ready(None) => not_found("Document not found"),
                     }
@@ -2849,7 +2889,13 @@ pub fn DocRecord(
                             } else {
                                 ack_view_for(doc, intent_now.as_ref(), (*got_ack).as_ref())
                             };
-                            doc_detail(doc, &view_now, on_ack, on_retry_ack, ack_refresh, &support_view_now, &support_note_now, on_support_note, on_support, on_retry_support, &evidence_view_now, &support_sets_now, on_load_evidence, on_toggle_set)
+                            doc_detail(doc, &view_now, on_ack, on_retry_ack, ack_refresh, &support_view_now, &support_note_now, on_support_note, on_support, on_retry_support, &evidence_view_now, &support_sets_now, on_load_evidence, on_toggle_set, port.clone(), Callback::new(move |_: ()| {
+                                support_sets.set(Vec::new());
+                                if evidence_intent.read().is_some() {
+                                    let mut e = evidence_list;
+                                    e.restart();
+                                }
+                            }))
                         },
                     View::Ready(None) => not_found("Document not found"),
                 }

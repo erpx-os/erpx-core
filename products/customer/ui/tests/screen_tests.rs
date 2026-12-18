@@ -4,6 +4,12 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
+use erpx_customer_product_ui::attachments::{
+    AttachmentPort, BytesTransport, EvidenceReservation, HttpAttachmentPort, UPLOAD_MAX_BYTES,
+    UploadFile, UploadIntent, UploadView, evidence_create_key, evidence_reserve_key,
+    evidence_set_for_upload, evidence_withdraw_key, upload_file_ok, upload_media_type,
+    upload_view_for,
+};
 use erpx_customer_product_ui::booking::{
     BookingPort, GuestInput, HttpBookingPort, RoomSelection, SearchInput,
 };
@@ -13,7 +19,17 @@ use erpx_customer_product_ui::forms::{
 use erpx_customer_product_ui::legal_portal::{
     HttpLegalPortalPort, LegalPortalPort, share_ready, snapshot_with_preset,
 };
+use erpx_customer_product_ui::duplicates::{
+    DupChangeInput, DupChangeIntent, DupChangeView, DupReceipt, DupRequestInput,
+    DupRequestIntent, DupRequestView, DupRow, dup_allowed_actions, dup_change_body,
+    dup_change_input_for, dup_change_view_for, dup_evidence_error, dup_pair_error,
+    dup_reason_error, dup_request_body, dup_request_view_for,
+};
 use erpx_customer_product_ui::notes::{NoteChangeInput, NoteCreateInput, note_history};
+use erpx_customer_product_ui::portal_enroll::{
+    AcceptIntent, AcceptView, HttpPortalEnrollPort, PortalAccept, PortalEnrollPort, PortalSignup,
+    SignupIntent, SignupView, accept_view_for, signup_view_for,
+};
 use erpx_customer_product_ui::port::{
     AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut,
     HttpCustomerPort, OrgChoice, OrgList, OrgSwitch, SupportEvidenceLink, SupportEvidenceSet,
@@ -3004,3 +3020,1631 @@ fn org_and_quick_views_follow_intent_results() {
         ))
     );
 }
+
+const ENROLL_KEY: &str = "penroll0123456789abcdef0123456789abcdef";
+const PORTAL_SIGNUP_REPLY: &str = r#"{"token":null,"user":{"id":"u1","name":"Ada","email":"ada@example.test","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}}"#;
+const PORTAL_ACCEPT_REPLY: &str = r#"{"data":{"bindingId":"bind-1","holdingSlug":"acme","accepted":true,"portalUrl":"https://portal.example.test/customer-portal/acme"}}"#;
+
+fn portal_enroll(rec: Rec) -> HttpPortalEnrollPort<Rec> {
+    HttpPortalEnrollPort::for_enroll(
+        "https://account.example.test",
+        vec![
+            (
+                "cookie".to_owned(),
+                "erpx-account.session_token=session-secret".to_owned(),
+            ),
+            ("authorization".to_owned(), "Bearer secret".to_owned()),
+            ("host".to_owned(), "stale.example.test".to_owned()),
+            ("origin".to_owned(), "https://evil.example.test".to_owned()),
+            ("x-erpx-context-company".to_owned(), "co1".to_owned()),
+            ("accept".to_owned(), "application/json".to_owned()),
+        ],
+        rec,
+    )
+    .expect("portal enroll port")
+}
+
+#[test]
+fn http_portal_enroll_signup_posts_action_and_parses_receipt() {
+    let rec = Rec::new(200, PORTAL_SIGNUP_REPLY);
+    let port = portal_enroll(rec.clone());
+    let created = run(port.signup("invite-secret", "  Ada  ", "password-password", ENROLL_KEY))
+        .expect("portal signup");
+    assert_eq!(
+        created,
+        PortalSignup {
+            id: "u1".to_owned(),
+            email: "ada@example.test".to_owned(),
+            email_verified: false,
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/customer-portal/enroll"
+    );
+    assert!(!calls[0].1.contains("invite-secret"));
+    assert_eq!(
+        sent(&calls[0]),
+        serde_json::json!({
+            "action": "signup",
+            "token": "invite-secret",
+            "name": "Ada",
+            "password": "password-password"
+        })
+    );
+    assert_eq!(header(&calls[0].2, "cookie"), None);
+    assert_eq!(header(&calls[0].2, "authorization"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+    assert_eq!(header_count(&calls[0].2, "idempotency-key"), 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(ENROLL_KEY));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header_count(&calls[0].2, "origin"), 1);
+    assert_eq!(
+        header(&calls[0].2, "origin"),
+        Some("https://account.example.test")
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("account.example.test"));
+}
+
+#[test]
+fn http_portal_enroll_accept_keeps_cookie_and_parses_receipt() {
+    let rec = Rec::new(200, PORTAL_ACCEPT_REPLY);
+    let port = portal_enroll(rec.clone());
+    let accepted = run(port.accept("invite-secret", ENROLL_KEY)).expect("portal accept");
+    assert_eq!(
+        accepted,
+        PortalAccept {
+            binding_id: "bind-1".to_owned(),
+            holding_slug: "acme".to_owned(),
+            portal_url: Some("https://portal.example.test/customer-portal/acme".to_owned()),
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/customer-portal/enroll"
+    );
+    assert_eq!(
+        sent(&calls[0]),
+        serde_json::json!({"action": "accept", "token": "invite-secret"})
+    );
+    assert_eq!(
+        header(&calls[0].2, "cookie"),
+        Some("erpx-account.session_token=session-secret")
+    );
+    assert_eq!(header(&calls[0].2, "authorization"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(ENROLL_KEY));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "origin"),
+        Some("https://account.example.test")
+    );
+}
+
+#[test]
+fn http_portal_enroll_accept_replays_same_receipt_with_same_key() {
+    let rec = Rec::new(200, PORTAL_ACCEPT_REPLY);
+    let port = portal_enroll(rec.clone());
+    let first = run(port.accept("invite-secret", ENROLL_KEY)).expect("first accept");
+    let replay = run(port.accept("invite-secret", ENROLL_KEY)).expect("accept replay");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(ENROLL_KEY));
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some(ENROLL_KEY));
+    assert_eq!(sent(&calls[0]), sent(&calls[1]));
+}
+
+#[test]
+fn http_portal_enroll_signup_replay_reuses_key_and_receipt() {
+    let rec = Rec::new(200, PORTAL_SIGNUP_REPLY);
+    let port = portal_enroll(rec.clone());
+    let first = run(port.signup("invite-secret", "Ada", "password-password", ENROLL_KEY))
+        .expect("first signup");
+    let replay = run(port.signup("invite-secret", "Ada", "password-password", ENROLL_KEY))
+        .expect("signup replay");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some(ENROLL_KEY));
+    assert_eq!(sent(&calls[0]), sent(&calls[1]));
+}
+
+#[test]
+fn http_portal_enroll_local_validation_makes_no_call() {
+    let bad_key = CustomerError::Invalid("Use a valid Idempotency-Key for this action.".to_owned());
+    let bad_signup = CustomerError::Invalid(
+        "Check the invitation link, your name, and your password, then try again.".to_owned(),
+    );
+    let bad_accept =
+        CustomerError::Invalid("Check the invitation link, then try again.".to_owned());
+    let rec = Rec::new(200, "{}");
+    let port = portal_enroll(rec.clone());
+    assert_eq!(
+        run(port.signup("invite-secret", "Ada", "password-password", "bad key")),
+        Err(bad_key.clone())
+    );
+    assert_eq!(
+        run(port.signup("", "Ada", "password-password", ENROLL_KEY)),
+        Err(bad_signup.clone())
+    );
+    assert_eq!(
+        run(port.signup(&"t".repeat(2049), "Ada", "password-password", ENROLL_KEY)),
+        Err(bad_signup.clone())
+    );
+    assert_eq!(
+        run(port.signup("invite-secret", "   ", "password-password", ENROLL_KEY)),
+        Err(bad_signup.clone())
+    );
+    assert_eq!(
+        run(port.signup("invite-secret", &"a".repeat(101), "password-password", ENROLL_KEY)),
+        Err(bad_signup.clone())
+    );
+    assert_eq!(
+        run(port.signup("invite-secret", "Ada", "short", ENROLL_KEY)),
+        Err(bad_signup.clone())
+    );
+    assert_eq!(
+        run(port.signup("invite-secret", "Ada", &"p".repeat(201), ENROLL_KEY)),
+        Err(bad_signup)
+    );
+    assert_eq!(run(port.accept("", ENROLL_KEY)), Err(bad_accept.clone()));
+    assert_eq!(
+        run(port.accept(&"t".repeat(2049), ENROLL_KEY)),
+        Err(bad_accept)
+    );
+    assert_eq!(
+        run(port.accept("invite-secret", "bad key")),
+        Err(bad_key)
+    );
+    let bare = HttpPortalEnrollPort::new("", Vec::new(), rec.clone());
+    assert_eq!(
+        run(bare.signup("invite-secret", "Ada", "password-password", ENROLL_KEY)),
+        Err(CustomerError::Invalid("portal address is required".to_owned()))
+    );
+    assert_eq!(
+        run(bare.accept("invite-secret", ENROLL_KEY)),
+        Err(CustomerError::Invalid("portal address is required".to_owned()))
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_portal_enroll_forbidden_and_error_mapping() {
+    let accept = |rec: Rec| run(portal_enroll(rec).accept("invite-secret", ENROLL_KEY));
+    assert_eq!(
+        accept(Rec::new(401, &err_body("Sign in again to accept this invitation."))),
+        Err(CustomerError::Unauthorized)
+    );
+    assert_eq!(
+        accept(Rec::new(403, &err_body("Use the Account application origin."))),
+        Err(CustomerError::Unauthorized)
+    );
+    assert_eq!(
+        accept(Rec::new(404, &err_body("Not found."))),
+        Err(CustomerError::NotFound)
+    );
+    let signup = |rec: Rec| {
+        run(portal_enroll(rec).signup("invite-secret", "Ada", "password-password", ENROLL_KEY))
+    };
+    assert_eq!(
+        signup(Rec::new(429, &err_body("Too many attempts."))),
+        Err(CustomerError::Conflict("Too many attempts.".to_owned()))
+    );
+    assert_eq!(
+        signup(Rec::new(
+            503,
+            &err_body("Verification email could not be sent.")
+        )),
+        Err(CustomerError::Unavailable(
+            "Verification email could not be sent.".to_owned()
+        ))
+    );
+    assert_eq!(
+        signup(Rec::new(409, &err_body("Invitation already used."))),
+        Err(CustomerError::Conflict("Invitation already used.".to_owned()))
+    );
+    assert_eq!(
+        signup(Rec::new(422, &err_body("Provide a complete enrollment request."))),
+        Err(CustomerError::Invalid(
+            "Provide a complete enrollment request.".to_owned()
+        ))
+    );
+    assert_eq!(
+        accept(Rec::down("connection refused")),
+        Err(CustomerError::Unavailable("connection refused".to_owned()))
+    );
+}
+
+#[test]
+fn http_portal_enroll_malformed_and_mismatched_receipts_fail_closed() {
+    let bad = CustomerError::Unavailable("invalid enrollment reply".to_owned());
+    let signup = |body: &str| {
+        run(
+            HttpPortalEnrollPort::new("https://account.example.test", Vec::new(), Rec::new(200, body))
+                .signup("invite-secret", "Ada", "password-password", ENROLL_KEY),
+        )
+    };
+    assert_eq!(
+        signup(
+            r#"{"token":"issued","user":{"id":"u1","name":"Ada","email":"ada@example.test","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}}"#
+        ),
+        Err(bad.clone())
+    );
+    assert_eq!(
+        signup(
+            r#"{"token":null,"user":{"id":"u1","name":"Ada","email":"Ada@Example.Test","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}}"#
+        ),
+        Err(bad.clone())
+    );
+    assert_eq!(
+        signup(
+            r#"{"token":null,"user":{"id":"u1","name":"Ada","email":"ada@example.test","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00.000Z"}}"#
+        ),
+        Err(bad.clone())
+    );
+    assert_eq!(
+        signup(
+            r#"{"token":null,"user":{"id":"u1","name":"Ada","email":"ada@example.test","emailVerified":"no","image":null,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}}"#
+        ),
+        Err(bad.clone())
+    );
+    let accept = |body: &str| {
+        run(
+            HttpPortalEnrollPort::new("https://account.example.test", Vec::new(), Rec::new(200, body))
+                .accept("invite-secret", ENROLL_KEY),
+        )
+    };
+    assert_eq!(
+        accept(
+            r#"{"data":{"bindingId":"bind-1","holdingSlug":"acme","accepted":false}}"#
+        ),
+        Err(bad.clone())
+    );
+    assert_eq!(
+        accept(
+            r#"{"data":{"bindingId":"bind-1","holdingSlug":"acme","accepted":true,"extra":1}}"#
+        ),
+        Err(bad.clone())
+    );
+    assert_eq!(
+        accept(
+            r#"{"data":{"bindingId":"bind-1","holdingSlug":"acme","accepted":true,"portalUrl":"https://portal.example.test/customer-portal/other"}}"#
+        ),
+        Err(bad.clone())
+    );
+    assert_eq!(
+        accept(
+            r#"{"data":{"bindingId":"bind-1","holdingSlug":"acme","accepted":true,"portalUrl":"http://portal.example.test/customer-portal/acme"}}"#
+        ),
+        Err(bad)
+    );
+    let bare = accept(r#"{"data":{"bindingId":"bind-1","holdingSlug":"acme","accepted":true}}"#)
+        .expect("accept without portal url");
+    assert_eq!(bare.portal_url, None);
+    let relative = accept(
+        r#"{"data":{"bindingId":"bind-1","holdingSlug":"acme","accepted":true,"portalUrl":"/customer-portal/acme"}}"#,
+    )
+    .expect("accept with relative portal url");
+    assert_eq!(
+        relative.portal_url.as_deref(),
+        Some("/customer-portal/acme")
+    );
+}
+
+#[test]
+fn portal_enroll_views_follow_intent_results() {
+    let signup_intent = SignupIntent {
+        token: "invite-secret".to_owned(),
+        name: "Ada".to_owned(),
+        password: "password-password".to_owned(),
+        key: ENROLL_KEY.to_owned(),
+    };
+    let created = PortalSignup {
+        id: "u1".to_owned(),
+        email: "ada@example.test".to_owned(),
+        email_verified: false,
+    };
+    assert_eq!(signup_view_for(None, None), SignupView::Idle);
+    assert_eq!(
+        signup_view_for(Some(&signup_intent), None),
+        SignupView::Sending
+    );
+    assert_eq!(
+        signup_view_for(Some(&signup_intent), Some(&Ok(None))),
+        SignupView::Sending
+    );
+    assert_eq!(
+        signup_view_for(Some(&signup_intent), Some(&Ok(Some(created.clone())))),
+        SignupView::Created(created)
+    );
+    let failed = CustomerError::Unauthorized;
+    assert_eq!(
+        signup_view_for(Some(&signup_intent), Some(&Err(failed.clone()))),
+        SignupView::Failed(failed)
+    );
+    let accept_intent = AcceptIntent {
+        token: "invite-secret".to_owned(),
+        key: ENROLL_KEY.to_owned(),
+    };
+    let accepted = PortalAccept {
+        binding_id: "bind-1".to_owned(),
+        holding_slug: "acme".to_owned(),
+        portal_url: Some("/customer-portal/acme".to_owned()),
+    };
+    assert_eq!(accept_view_for(None, None), AcceptView::Idle);
+    assert_eq!(
+        accept_view_for(Some(&accept_intent), None),
+        AcceptView::Sending
+    );
+    assert_eq!(
+        accept_view_for(Some(&accept_intent), Some(&Ok(Some(accepted.clone())))),
+        AcceptView::Accepted(accepted)
+    );
+    assert_eq!(
+        accept_view_for(
+            Some(&accept_intent),
+            Some(&Err(CustomerError::Conflict("used".to_owned())))
+        ),
+        AcceptView::Failed(CustomerError::Conflict("used".to_owned()))
+    );
+}
+
+#[test]
+fn portal_enroll_route_parses_fragment_token_without_path_leak() {
+    let route = PublicRoute::parse("/customer-portal/enroll#token=secret-token").unwrap();
+    assert_eq!(
+        route,
+        PublicRoute::portal_enroll(Some(
+            erpx_customer_product_ui::EnrollToken::new("secret-token").unwrap()
+        ))
+    );
+    assert_eq!(
+        route.enroll_token().unwrap().as_str(),
+        "secret-token"
+    );
+    assert_eq!(route.path(), "/customer-portal/enroll");
+    assert_eq!(route.holding_slug(), None);
+    assert!(route.scoped_to("acme"));
+    assert!(!format!("{route:?}").contains("secret-token"));
+    assert_eq!(
+        PublicRoute::parse("/customer-portal/enroll"),
+        Ok(PublicRoute::portal_enroll(None))
+    );
+    assert_eq!(
+        PublicRoute::parse("/customer-portal/enroll?token=secret-token"),
+        Err(erpx_customer_product_ui::PublicRouteError::InvalidQuery)
+    );
+    assert_eq!(
+        PublicRoute::parse("/customer-portal/enroll#token="),
+        Err(erpx_customer_product_ui::PublicRouteError::InvalidToken)
+    );
+    assert_eq!(
+        PublicRoute::parse("/customer-portal/acme/enroll"),
+        Err(erpx_customer_product_ui::PublicRouteError::UnknownRoute)
+    );
+}
+
+#[test]
+fn mock_portal_enroll_port_default_fails_closed() {
+    let mock = Mock::sample();
+    assert!(mock.portal_enroll_port().is_none());
+}
+
+#[derive(Clone)]
+struct RecBytes {
+    log: Arc<Mutex<Vec<(String, Vec<(String, String)>, Vec<u8>)>>>,
+    reply: Arc<(u16, String)>,
+}
+
+impl RecBytes {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new((status, body.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, Vec<(String, String)>, Vec<u8>)> {
+        self.log.lock().expect("bytes log lock").clone()
+    }
+}
+
+impl BytesTransport for RecBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("bytes log lock").push((
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_vec(),
+        ));
+        let (status, reply) = self.reply.as_ref();
+        Ok(TransportResponse {
+            status: *status,
+            body: reply.clone(),
+        })
+    }
+}
+
+fn attachment_port(rec: Rec) -> HttpAttachmentPort<Rec> {
+    HttpAttachmentPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec,
+    )
+}
+
+fn attachment_upload_file() -> UploadFile {
+    UploadFile {
+        name: "photo.png".to_owned(),
+        media_type: "image/png".to_owned(),
+        bytes: Arc::new(b"png-bytes".to_vec()),
+    }
+}
+
+fn reservation() -> EvidenceReservation {
+    EvidenceReservation {
+        upload_intent_id: "up-1".to_owned(),
+        attachment_link_id: "link-1".to_owned(),
+        upload_url: "/api/customer-portal/acme/attachments/uploads/up-1/content".to_owned(),
+        expires_at: 1_700_000_000_000,
+    }
+}
+
+const CREATED_SET_BODY: &str = r#"{"data":{"id":"set-1","targetType":"customer_access_binding","targetId":"b1","componentKind":"action","componentRef":"request_support","purposeKey":"customer_support_evidence","expectedTargetVersion":1,"requiredCount":0,"state":"draft","links":[]}}"#;
+const RESERVE_BODY: &str = r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-1","uploadUrl":"/api/customer-portal/acme/attachments/uploads/up-1/content","expiresAt":1700000000000}}"#;
+const UPLOAD_BODY: &str = r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-1","sourceId":"src-1","state":"quarantined","status":"scan_pending"}}"#;
+const STATUS_BODY: &str = r#"{"data":{"linkId":"link-1","setId":"set-1","sourceState":"available","linkState":"draft","scan":{"attempts":1,"lastResult":"clean"},"previewAvailable":true,"bindable":true,"expiresAt":1700000000000,"boundAt":null,"withdrawnAt":null}}"#;
+const WITHDRAW_BODY: &str = r#"{"data":{"linkId":"link-1","setId":"set-1","sourceState":"available","linkState":"withdrawn","scan":{"attempts":1,"lastResult":"clean"},"previewAvailable":false,"bindable":false,"expiresAt":1700000000000,"boundAt":null,"withdrawnAt":1700000001000}}"#;
+const ATTACH_KEY: &str = "attach-key-0001";
+
+#[test]
+fn http_attachment_create_set_posts_expected_version_and_parses() {
+    let rec = Rec::new(201, CREATED_SET_BODY);
+    let port = attachment_port(rec.clone());
+    let set = run(port.create_set(&portal_doc(), ATTACH_KEY)).expect("created set");
+    assert_eq!(set.id, "set-1");
+    assert_eq!(set.component_ref, "request_support");
+    assert_eq!(set.expected_target_version, 1);
+    assert_eq!(set.state, "draft");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/attachments/attachment-sets"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(ATTACH_KEY));
+    let body: Value = serde_json::from_str(&calls[0].3).expect("create body");
+    assert_eq!(body["targetType"], "customer_access_binding");
+    assert_eq!(body["targetId"], "b1");
+    assert_eq!(body["componentKind"], "action");
+    assert_eq!(body["componentRef"], "request_support");
+    assert_eq!(body["purposeKey"], "customer_support_evidence");
+    assert_eq!(body["expectedTargetVersion"], 1);
+}
+
+#[test]
+fn http_attachment_create_set_validation_makes_no_call() {
+    let rec = Rec::new(201, CREATED_SET_BODY);
+    let port = attachment_port(rec.clone());
+    let mut stale = portal_doc();
+    stale.binding_version = 0;
+    assert!(matches!(
+        run(port.create_set(&stale, ATTACH_KEY)),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.create_set(&portal_doc(), "short")),
+        Err(CustomerError::Invalid(_))
+    ));
+    let mut blank = portal_doc();
+    blank.id = String::new();
+    assert!(matches!(
+        run(port.create_set(&blank, ATTACH_KEY)),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_attachment_create_set_forbidden_conflict_and_mismatched_receipt() {
+    let denied = attachment_port(Rec::new(403, &err_body("No portal access")));
+    assert_eq!(
+        run(denied.create_set(&portal_doc(), ATTACH_KEY)),
+        Err(CustomerError::Unauthorized)
+    );
+    let conflict = attachment_port(Rec::new(
+        409,
+        &err_body("The document changed before commit."),
+    ));
+    assert!(matches!(
+        run(conflict.create_set(&portal_doc(), ATTACH_KEY)),
+        Err(CustomerError::Conflict(_))
+    ));
+    let wrong_target = CREATED_SET_BODY.replace(r#""targetId":"b1""#, r#""targetId":"b9""#);
+    let port = attachment_port(Rec::new(201, &wrong_target));
+    assert_eq!(
+        run(port.create_set(&portal_doc(), ATTACH_KEY)),
+        Err(CustomerError::Unavailable(
+            "invalid support evidence reply".to_owned()
+        ))
+    );
+    let wrong_state = CREATED_SET_BODY.replace(r#""state":"draft""#, r#""state":"bound""#);
+    let port = attachment_port(Rec::new(201, &wrong_state));
+    assert!(matches!(
+        run(port.create_set(&portal_doc(), ATTACH_KEY)),
+        Err(CustomerError::Unavailable(_))
+    ));
+}
+
+#[test]
+fn http_attachment_reserve_posts_file_and_parses_reservation() {
+    let rec = Rec::new(201, RESERVE_BODY);
+    let port = attachment_port(rec.clone());
+    let file = attachment_upload_file();
+    let reserved = run(port.reserve_file(
+        "set-1",
+        " photo.png ",
+        &file.media_type,
+        file.bytes.len() as i64,
+        ATTACH_KEY,
+    ))
+    .expect("reservation");
+    assert_eq!(reserved, reservation());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/attachments/attachment-sets/set-1/files"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(ATTACH_KEY));
+    let body: Value = serde_json::from_str(&calls[0].3).expect("reserve body");
+    assert_eq!(body["filename"], "photo.png");
+    assert_eq!(body["mediaType"], "image/png");
+    assert_eq!(body["bytes"], 9);
+    assert!(body["caption"].is_null());
+}
+
+#[test]
+fn http_attachment_reserve_validation_makes_no_call() {
+    let rec = Rec::new(201, RESERVE_BODY);
+    let port = attachment_port(rec.clone());
+    assert!(matches!(
+        run(port.reserve_file("", "photo.png", "image/png", 9, ATTACH_KEY)),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.reserve_file("set-1", "  ", "image/png", 9, ATTACH_KEY)),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.reserve_file("set-1", "photo.png", "", 9, ATTACH_KEY)),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.reserve_file("set-1", "photo.png", "image/png", 0, ATTACH_KEY)),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.reserve_file(
+            "set-1",
+            "photo.png",
+            "image/png",
+            UPLOAD_MAX_BYTES + 1,
+            ATTACH_KEY
+        )),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.reserve_file("set-1", "photo.png", "image/png", 9, "short")),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let denied = attachment_port(Rec::new(403, &err_body("No portal access")));
+    assert_eq!(
+        run(denied.reserve_file("set-1", "photo.png", "image/png", 9, ATTACH_KEY)),
+        Err(CustomerError::Unauthorized)
+    );
+}
+
+#[test]
+fn http_attachment_upload_puts_bytes_and_parses_receipt() {
+    let bytes = RecBytes::new(202, UPLOAD_BODY);
+    let port = attachment_port(Rec::new(200, "{}")).with_upload_transport(Arc::new(bytes.clone()));
+    assert!(port.upload_available());
+    let file = attachment_upload_file();
+    let uploaded = run(port.upload_file(&reservation(), &file.media_type, &file.bytes))
+        .expect("upload receipt");
+    assert_eq!(uploaded.upload_intent_id, "up-1");
+    assert_eq!(uploaded.attachment_link_id, "link-1");
+    assert_eq!(uploaded.source_id, "src-1");
+    assert_eq!(uploaded.state, "quarantined");
+    let calls = bytes.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].0,
+        "http://127.0.0.1:4100/api/customer-portal/acme/attachments/uploads/up-1/content"
+    );
+    assert_eq!(header(&calls[0].1, "content-type"), Some("image/png"));
+    assert_eq!(calls[0].2, b"png-bytes".to_vec());
+}
+
+#[test]
+fn http_attachment_upload_without_transport_and_bad_reservation_fail_closed() {
+    let port = attachment_port(Rec::new(202, UPLOAD_BODY));
+    assert!(!port.upload_available());
+    assert_eq!(
+        run(port.upload_file(&reservation(), "image/png", b"png-bytes")),
+        Err(CustomerError::Unavailable(
+            "Support evidence uploads are not available in this workspace.".to_owned()
+        ))
+    );
+    let bytes = RecBytes::new(202, UPLOAD_BODY);
+    let port = attachment_port(Rec::new(200, "{}")).with_upload_transport(Arc::new(bytes.clone()));
+    assert!(matches!(
+        run(port.upload_file(&reservation(), "image/png", b"")),
+        Err(CustomerError::Invalid(_))
+    ));
+    let mut evil = reservation();
+    evil.upload_url = "https://evil.example.test/steal".to_owned();
+    assert_eq!(
+        run(port.upload_file(&evil, "image/png", b"png-bytes")),
+        Err(CustomerError::Unavailable(
+            "invalid support evidence reply".to_owned()
+        ))
+    );
+    assert!(bytes.calls().is_empty());
+}
+
+#[test]
+fn http_attachment_upload_rejects_mismatched_receipt_and_forbidden() {
+    let file = attachment_upload_file();
+    let wrong_intent = UPLOAD_BODY.replace(r#""uploadIntentId":"up-1""#, r#""uploadIntentId":"up-9""#);
+    let bytes = RecBytes::new(202, &wrong_intent);
+    let port = attachment_port(Rec::new(200, "{}")).with_upload_transport(Arc::new(bytes));
+    assert!(matches!(
+        run(port.upload_file(&reservation(), &file.media_type, &file.bytes)),
+        Err(CustomerError::Unavailable(_))
+    ));
+    let wrong_status = UPLOAD_BODY.replace("scan_pending", "available");
+    let bytes = RecBytes::new(202, &wrong_status);
+    let port = attachment_port(Rec::new(200, "{}")).with_upload_transport(Arc::new(bytes));
+    assert!(matches!(
+        run(port.upload_file(&reservation(), &file.media_type, &file.bytes)),
+        Err(CustomerError::Unavailable(_))
+    ));
+    let bytes = RecBytes::new(403, &err_body("No portal access"));
+    let port = attachment_port(Rec::new(200, "{}")).with_upload_transport(Arc::new(bytes));
+    assert_eq!(
+        run(port.upload_file(&reservation(), &file.media_type, &file.bytes)),
+        Err(CustomerError::Unauthorized)
+    );
+}
+
+#[test]
+fn http_attachment_withdraw_posts_reason_and_replays_same_key() {
+    let rec = Rec::new(200, WITHDRAW_BODY);
+    let port = attachment_port(rec.clone());
+    let key = evidence_withdraw_key("link-1", " duplicate upload ");
+    let first = run(port.withdraw_file("link-1", " duplicate upload ", &key)).expect("withdraw");
+    assert_eq!(first.link_state, "withdrawn");
+    assert_eq!(first.withdrawn_at, Some(1_700_000_001_000));
+    let replay = run(port.withdraw_file("link-1", " duplicate upload ", &key)).expect("replay");
+    assert_eq!(replay, first);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/attachments/attachment-links/link-1/withdraw"
+    );
+    assert_eq!(calls[0].3, r#"{"reason":"duplicate upload"}"#);
+    assert_eq!(calls[0].3, calls[1].3);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+}
+
+#[test]
+fn http_attachment_withdraw_validation_and_errors_make_no_wrong_call() {
+    let rec = Rec::new(200, WITHDRAW_BODY);
+    let port = attachment_port(rec.clone());
+    assert!(matches!(
+        run(port.withdraw_file("link-1", " ab ", ATTACH_KEY)),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.withdraw_file("", "duplicate upload", ATTACH_KEY)),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let denied = attachment_port(Rec::new(403, &err_body("No portal access")));
+    assert_eq!(
+        run(denied.withdraw_file("link-1", "duplicate upload", ATTACH_KEY)),
+        Err(CustomerError::Unauthorized)
+    );
+    let still_draft = attachment_port(Rec::new(200, STATUS_BODY));
+    assert_eq!(
+        run(still_draft.withdraw_file("link-1", "duplicate upload", ATTACH_KEY)),
+        Err(CustomerError::Unavailable(
+            "malformed support evidence status".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn http_attachment_link_status_parses_and_denies() {
+    let rec = Rec::new(200, STATUS_BODY);
+    let port = attachment_port(rec.clone());
+    let status = run(port.link_status("link-1")).expect("link status");
+    assert_eq!(status.link_id, "link-1");
+    assert_eq!(status.set_id, "set-1");
+    assert_eq!(status.source_state.as_deref(), Some("available"));
+    assert_eq!(status.link_state, "draft");
+    assert_eq!(status.scan_attempts, 1);
+    assert_eq!(status.scan_last_result.as_deref(), Some("clean"));
+    assert!(status.preview_available);
+    assert!(status.bindable);
+    assert_eq!(status.bound_at, None);
+    assert_eq!(status.withdrawn_at, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/attachments/attachment-links/link-1/status"
+    );
+    let denied = attachment_port(Rec::new(403, &err_body("No portal access")));
+    assert_eq!(run(denied.link_status("link-1")), Err(CustomerError::Unauthorized));
+    let wrong = STATUS_BODY.replace(r#""linkId":"link-1""#, r#""linkId":"link-9""#);
+    let port = attachment_port(Rec::new(200, &wrong));
+    assert_eq!(
+        run(port.link_status("link-1")),
+        Err(CustomerError::Unavailable(
+            "malformed support evidence status".to_owned()
+        ))
+    );
+    assert!(matches!(
+        run(port.link_status("")),
+        Err(CustomerError::Invalid(_))
+    ));
+}
+
+#[test]
+fn upload_view_keys_and_set_reuse_follow_intent() {
+    let doc = portal_doc();
+    let file = attachment_upload_file();
+    let intent = UploadIntent {
+        doc: doc.clone(),
+        file: file.clone(),
+        create_key: evidence_create_key(&doc),
+    };
+    assert_eq!(upload_view_for(&doc, None, None), UploadView::Idle);
+    assert_eq!(
+        upload_view_for(&doc, Some(&intent), None),
+        UploadView::Sending
+    );
+    assert_eq!(
+        upload_view_for(&doc, Some(&intent), Some(&Ok(None))),
+        UploadView::Sending
+    );
+    let uploaded = erpx_customer_product_ui::EvidenceUpload {
+        upload_intent_id: "up-1".to_owned(),
+        attachment_link_id: "link-1".to_owned(),
+        source_id: "src-1".to_owned(),
+        state: "quarantined".to_owned(),
+    };
+    assert_eq!(
+        upload_view_for(
+            &doc,
+            Some(&intent),
+            Some(&Ok(Some(uploaded.clone())))
+        ),
+        UploadView::Uploaded(uploaded)
+    );
+    let down = CustomerError::Unavailable("connection refused".to_owned());
+    assert_eq!(
+        upload_view_for(&doc, Some(&intent), Some(&Err(down.clone()))),
+        UploadView::Failed(down)
+    );
+    let mut stale = portal_doc();
+    stale.binding_version = 2;
+    assert_eq!(
+        upload_view_for(&stale, Some(&intent), None),
+        UploadView::Idle
+    );
+    assert_eq!(evidence_create_key(&doc), evidence_create_key(&doc));
+    assert_ne!(evidence_create_key(&doc), evidence_create_key(&stale));
+    assert_eq!(
+        evidence_reserve_key("set-1", &file),
+        evidence_reserve_key("set-1", &file)
+    );
+    let mut renamed = file.clone();
+    renamed.name = "other.png".to_owned();
+    assert_ne!(
+        evidence_reserve_key("set-1", &file),
+        evidence_reserve_key("set-1", &renamed)
+    );
+    assert_eq!(
+        evidence_withdraw_key("link-1", " duplicate "),
+        evidence_withdraw_key("link-1", "duplicate")
+    );
+    let set = evidence_set();
+    assert_eq!(evidence_set_for_upload(&[set.clone()], &doc), Some("set-1".to_owned()));
+    assert_eq!(evidence_set_for_upload(&[set], &stale), None);
+}
+
+#[test]
+fn upload_file_and_media_helpers_validate() {
+    assert!(upload_file_ok(&attachment_upload_file()));
+    let mut empty = attachment_upload_file();
+    empty.bytes = Arc::new(Vec::new());
+    assert!(!upload_file_ok(&empty));
+    let mut exe = attachment_upload_file();
+    exe.name = "evil.exe".to_owned();
+    exe.media_type = "application/octet-stream".to_owned();
+    assert!(!upload_file_ok(&exe));
+    assert_eq!(
+        upload_media_type("photo.PNG", Some("image/png")),
+        Some("image/png".to_owned())
+    );
+    assert_eq!(
+        upload_media_type("notes.txt", None),
+        Some("text/plain".to_owned())
+    );
+    assert_eq!(upload_media_type("archive.rar", None), None);
+    assert_eq!(
+        upload_media_type("photo.png", Some("IMAGE/PNG")),
+        Some("image/png".to_owned())
+    );
+}
+
+#[test]
+fn mock_and_http_ports_without_upload_transport_fail_closed() {
+    let mock = Mock::sample();
+    assert!(mock.attachment_port().is_none());
+    let rec = Rec::new(201, CREATED_SET_BODY);
+    let port = http(rec.clone());
+    let attachment = port.attachment_port().expect("attachment port");
+    assert!(!attachment.upload_available());
+    assert_eq!(
+        run(attachment.create_set(&portal_doc(), ATTACH_KEY)).map(|set| set.id),
+        Ok("set-1".to_owned())
+    );
+    assert_eq!(
+        run(attachment.upload_file(&reservation(), "image/png", b"png-bytes")),
+        Err(CustomerError::Unavailable(
+            "Support evidence uploads are not available in this workspace.".to_owned()
+        ))
+    );
+}
+
+const DUP_KEY: &str = "dup-test-key-0001";
+
+fn dup_row_json() -> Value {
+    serde_json::json!({
+        "id": "rev-1",
+        "company_id": "co-1",
+        "left_customer_id": "c1",
+        "right_customer_id": "c2",
+        "left_name": "Acme",
+        "right_name": "Acme Clone",
+        "left_code": "ACM-1",
+        "right_code": "ACM-2",
+        "left_tax_registration": "010555",
+        "right_tax_registration": null,
+        "left_status": "active",
+        "right_status": "active",
+        "left_merged_into_id": null,
+        "right_merged_into_id": null,
+        "status": "pending",
+        "canonical_customer_id": null,
+        "evidence": "Same tax registration and phone",
+        "created_by": "u-requester",
+        "reviewed_by": null,
+        "version": 3,
+        "created_at": 1700000000000_i64,
+        "updated_at": 1700000001000_i64,
+        "actor_eligible": true,
+        "canReview": true,
+        "canReopen": false,
+        "canMerge": false,
+    })
+}
+
+fn dup_workspace_body() -> String {
+    serde_json::json!({
+        "data": {
+            "rows": [dup_row_json()],
+            "customers": [
+                {"id": "c1", "name": "Acme", "code": "ACM-1", "tax_registration": "010555", "version": 2},
+                {"id": "c2", "name": "Acme Clone", "code": "ACM-2", "tax_registration": null, "version": 1},
+            ],
+            "canCreate": true,
+        },
+        "context": {},
+    })
+    .to_string()
+}
+
+fn dup_detail_body(row: Value) -> String {
+    serde_json::json!({
+        "data": {
+            "row": row,
+            "history": [
+                {"id": "ev-1", "version": 1, "action": "request", "actor_id": "u-requester", "reason": "Same tax registration and phone", "canonical_customer_id": null, "created_at": 1700000000000_i64},
+                {"id": "ev-2", "version": 2, "action": "duplicate", "actor_id": "u-manager", "reason": "Confirmed same company", "canonical_customer_id": "c1", "created_at": 1700000002000_i64},
+            ],
+        },
+        "context": {},
+    })
+    .to_string()
+}
+
+fn dup_row(
+    status: &str,
+    can_review: bool,
+    can_reopen: bool,
+    can_merge: bool,
+    canonical: Option<&str>,
+) -> DupRow {
+    DupRow {
+        id: "rev-1".to_owned(),
+        company_id: "co-1".to_owned(),
+        left_customer_id: "c1".to_owned(),
+        right_customer_id: "c2".to_owned(),
+        left_name: "Acme".to_owned(),
+        right_name: "Acme Clone".to_owned(),
+        left_code: "ACM-1".to_owned(),
+        right_code: "ACM-2".to_owned(),
+        left_tax_registration: Some("010555".to_owned()),
+        right_tax_registration: None,
+        left_status: "active".to_owned(),
+        right_status: "active".to_owned(),
+        left_merged_into_id: None,
+        right_merged_into_id: None,
+        status: status.to_owned(),
+        canonical_customer_id: canonical.map(str::to_owned),
+        evidence: "Same tax registration and phone".to_owned(),
+        created_by: "u-requester".to_owned(),
+        reviewed_by: None,
+        version: 3,
+        created_at: 1700000000000,
+        updated_at: 1700000001000,
+        actor_eligible: true,
+        can_review,
+        can_reopen,
+        can_merge,
+    }
+}
+
+fn dup_request_input() -> DupRequestInput {
+    DupRequestInput {
+        left_customer_id: "c1".to_owned(),
+        right_customer_id: "c2".to_owned(),
+        evidence: "  Same tax registration and phone  ".to_owned(),
+    }
+}
+
+#[test]
+fn dup_http_list_workspace_populated() {
+    let rec = Rec::new(200, &dup_workspace_body());
+    let port = http(rec.clone());
+    let workspace = run(port.list_duplicates()).expect("duplicate workspace");
+    assert!(workspace.can_create);
+    assert_eq!(workspace.rows.len(), 1);
+    let row = &workspace.rows[0];
+    assert_eq!(row.id, "rev-1");
+    assert_eq!(row.left_name, "Acme");
+    assert_eq!(row.right_name, "Acme Clone");
+    assert_eq!(row.status, "pending");
+    assert_eq!(row.version, 3);
+    assert!(row.can_review);
+    assert!(!row.can_reopen);
+    assert!(!row.can_merge);
+    assert_eq!(workspace.customers.len(), 2);
+    assert_eq!(workspace.customers[1].name, "Acme Clone");
+    assert_eq!(workspace.customers[1].tax_registration, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customer-duplicates"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), Some("asg1"));
+}
+
+#[test]
+fn dup_http_detail_history_and_missing() {
+    let mut decided = dup_row_json();
+    decided["status"] = Value::String("duplicate".to_owned());
+    decided["canonical_customer_id"] = Value::String("c1".to_owned());
+    decided["canReview"] = Value::Bool(false);
+    decided["canMerge"] = Value::Bool(true);
+    decided["version"] = serde_json::json!(4);
+    let rec = Rec::new(200, &dup_detail_body(decided));
+    let port = http(rec.clone());
+    let detail = run(port.get_duplicate("rev-1"))
+        .expect("duplicate detail")
+        .expect("some detail");
+    assert_eq!(detail.row.status, "duplicate");
+    assert_eq!(detail.row.canonical_customer_id.as_deref(), Some("c1"));
+    assert!(detail.row.can_merge);
+    assert_eq!(detail.history.len(), 2);
+    assert_eq!(detail.history[0].action, "request");
+    assert_eq!(detail.history[1].action, "duplicate");
+    assert_eq!(detail.history[1].canonical_customer_id.as_deref(), Some("c1"));
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customer-duplicates?id=rev-1"
+    );
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"CUSTOMER_DUPLICATE_NOT_FOUND","message":"gone"}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(run(port.get_duplicate("rev-1")), Ok(None));
+}
+
+#[test]
+fn dup_http_request_exact_replay_and_receipt() {
+    let receipt =
+        r#"{"data":{"id":"customer-duplicate-dup-test-key-0001","status":"pending","version":1}}"#;
+    let rec = Rec::queued(&[(200, receipt), (200, receipt)]);
+    let port = http(rec.clone());
+    let input = dup_request_input();
+    let first = run(port.request_duplicate(&input, DUP_KEY)).expect("duplicate request");
+    assert_eq!(first.id, "customer-duplicate-dup-test-key-0001");
+    assert_eq!(first.status, "pending");
+    assert_eq!(first.version, 1);
+    assert_eq!(first.canonical_customer_id, None);
+    assert_eq!(first.merged_customer_id, None);
+    let replay = run(port.request_duplicate(&input, DUP_KEY)).expect("duplicate replay");
+    assert_eq!(replay, first);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customer-duplicates"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(DUP_KEY));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let body: Value = serde_json::from_str(&calls[0].3).expect("request body json");
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "leftCustomerId": "c1",
+            "rightCustomerId": "c2",
+            "evidence": "Same tax registration and phone",
+        })
+    );
+}
+
+#[test]
+fn dup_http_change_bodies_exact_per_action() {
+    let cases: [(&str, &str, Option<&str>, &str, i64, Option<&str>); 4] = [
+        (
+            "distinct",
+            r#"{"data":{"id":"rev-1","status":"distinct","version":4}}"#,
+            None,
+            "distinct",
+            4,
+            None,
+        ),
+        (
+            "duplicate",
+            r#"{"data":{"id":"rev-1","status":"duplicate","version":4}}"#,
+            Some("c1"),
+            "duplicate",
+            4,
+            None,
+        ),
+        (
+            "merge",
+            r#"{"data":{"id":"rev-1","status":"merged","version":4,"canonicalCustomerId":"c1","mergedCustomerId":"c2"}}"#,
+            None,
+            "merged",
+            4,
+            Some("c2"),
+        ),
+        (
+            "reopen",
+            r#"{"data":{"id":"rev-1","status":"pending","version":4}}"#,
+            None,
+            "pending",
+            4,
+            None,
+        ),
+    ];
+    for (action, reply, canonical, status, _version, merged) in cases {
+        let rec = Rec::new(200, reply);
+        let port = http(rec.clone());
+        let input = DupChangeInput {
+            id: "rev-1".to_owned(),
+            expected_version: 3,
+            action: action.to_owned(),
+            canonical_customer_id: canonical.map(str::to_owned),
+            reason: "  Manager reviewed both records  ".to_owned(),
+        };
+        let receipt = run(port.change_duplicate(&input, DUP_KEY))
+            .unwrap_or_else(|error| panic!("{action} change must pass: {error}"));
+        assert_eq!(receipt.id, "rev-1", "{action}");
+        assert_eq!(receipt.status, status, "{action}");
+        assert_eq!(receipt.version, 4, "{action}");
+        assert_eq!(receipt.merged_customer_id.as_deref(), merged, "{action}");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1, "{action}");
+        assert_eq!(calls[0].0, "POST", "{action}");
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some(DUP_KEY), "{action}");
+        let body: Value = serde_json::from_str(&calls[0].3).expect("change body json");
+        let mut want = serde_json::json!({
+            "id": "rev-1",
+            "action": action,
+            "expectedVersion": 3,
+            "reason": "Manager reviewed both records",
+        });
+        if action == "duplicate" {
+            want["canonicalCustomerId"] = Value::String("c1".to_owned());
+        }
+        assert_eq!(body, want, "{action}");
+    }
+}
+
+#[test]
+fn dup_bodies_and_gated_input_reject_invalid() {
+    let ok = dup_request_body(&dup_request_input()).expect("valid request body");
+    let parsed: Value = serde_json::from_str(&ok).expect("valid request json");
+    assert_eq!(parsed["evidence"], "Same tax registration and phone");
+    let mut same = dup_request_input();
+    same.right_customer_id = "c1".to_owned();
+    assert!(matches!(
+        dup_request_body(&same),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(dup_pair_error("c1", "c1").is_some());
+    assert!(dup_pair_error("", "c2").is_some());
+    assert!(dup_pair_error("c1", "c2").is_none());
+    for evidence in ["", "ab", "  ab  "] {
+        let input = DupRequestInput {
+            left_customer_id: "c1".to_owned(),
+            right_customer_id: "c2".to_owned(),
+            evidence: evidence.to_owned(),
+        };
+        assert!(
+            matches!(dup_request_body(&input), Err(CustomerError::Invalid(_))),
+            "evidence must fail: {evidence:?}"
+        );
+        assert!(dup_evidence_error(evidence).is_some());
+    }
+    let long = DupRequestInput {
+        left_customer_id: "c1".to_owned(),
+        right_customer_id: "c2".to_owned(),
+        evidence: "x".repeat(2001),
+    };
+    assert!(matches!(
+        dup_request_body(&long),
+        Err(CustomerError::Invalid(_))
+    ));
+    let control = DupRequestInput {
+        left_customer_id: "c1".to_owned(),
+        right_customer_id: "c2".to_owned(),
+        evidence: "bad\u{1}evidence".to_owned(),
+    };
+    assert!(matches!(
+        dup_request_body(&control),
+        Err(CustomerError::Invalid(_))
+    ));
+    let pending = dup_row("pending", true, false, false, None);
+    let distinct = dup_change_input_for(&pending, "distinct", None, "Different companies")
+        .expect("distinct input");
+    assert_eq!(distinct.expected_version, 3);
+    assert_eq!(distinct.canonical_customer_id, None);
+    assert!(dup_change_input_for(&pending, "merge", None, "Merge them now").is_err());
+    assert!(dup_change_input_for(&pending, "reopen", None, "Reopen it please").is_err());
+    assert!(dup_change_input_for(&pending, "duplicate", Some("c9"), "Same company").is_err());
+    assert!(dup_change_input_for(&pending, "duplicate", None, "Same company").is_err());
+    assert!(dup_change_input_for(&pending, "distinct", None, "no").is_err());
+    let kept = dup_change_input_for(&pending, "duplicate", Some("c2"), "Same company")
+        .expect("duplicate input");
+    assert_eq!(kept.canonical_customer_id.as_deref(), Some("c2"));
+    let decided = dup_row("duplicate", false, true, true, Some("c1"));
+    let merge = dup_change_input_for(&decided, "merge", Some("c2"), "Merge the records")
+        .expect("merge input");
+    assert_eq!(merge.canonical_customer_id, None);
+    let base = DupChangeInput {
+        id: "rev-1".to_owned(),
+        expected_version: 3,
+        action: "distinct".to_owned(),
+        canonical_customer_id: None,
+        reason: "Different companies".to_owned(),
+    };
+    let mut zero = base.clone();
+    zero.expected_version = 0;
+    assert!(matches!(dup_change_body(&zero), Err(CustomerError::Invalid(_))));
+    let mut bad_action = base.clone();
+    bad_action.action = "delete".to_owned();
+    assert!(matches!(
+        dup_change_body(&bad_action),
+        Err(CustomerError::Invalid(_))
+    ));
+    let mut no_canonical = base;
+    no_canonical.action = "duplicate".to_owned();
+    assert!(matches!(
+        dup_change_body(&no_canonical),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(dup_reason_error("no").is_some());
+    assert!(dup_reason_error("Recorded after review").is_none());
+}
+
+#[test]
+fn dup_validation_never_reaches_transport() {
+    let rec = Rec::new(200, &dup_workspace_body());
+    let port = http(rec.clone());
+    let mut same = dup_request_input();
+    same.right_customer_id = "c1".to_owned();
+    assert!(matches!(
+        run(port.request_duplicate(&same, DUP_KEY)),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.request_duplicate(&dup_request_input(), "short")),
+        Err(CustomerError::Invalid(_))
+    ));
+    let bad_change = DupChangeInput {
+        id: "rev-1".to_owned(),
+        expected_version: 3,
+        action: "duplicate".to_owned(),
+        canonical_customer_id: None,
+        reason: "Same company".to_owned(),
+    };
+    assert!(matches!(
+        run(port.change_duplicate(&bad_change, DUP_KEY)),
+        Err(CustomerError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn dup_forbidden_and_role_gates() {
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(
+        run(port.list_duplicates()),
+        Err(CustomerError::Unauthorized)
+    );
+    let pending_blocked = dup_row("pending", false, false, false, None);
+    assert!(dup_allowed_actions(&pending_blocked).is_empty());
+    assert_eq!(
+        dup_change_view_for(&pending_blocked, None, None),
+        DupChangeView::Hidden
+    );
+    let pending = dup_row("pending", true, false, false, None);
+    assert_eq!(dup_allowed_actions(&pending), vec!["distinct", "duplicate"]);
+    assert_eq!(dup_change_view_for(&pending, None, None), DupChangeView::Ready);
+    let decided = dup_row("duplicate", false, true, true, Some("c1"));
+    assert_eq!(dup_allowed_actions(&decided), vec!["merge", "reopen"]);
+    let merged = dup_row("merged", false, false, false, Some("c1"));
+    assert!(dup_allowed_actions(&merged).is_empty());
+    assert_eq!(
+        dup_request_view_for(false, None, None),
+        DupRequestView::Hidden
+    );
+    assert_eq!(
+        dup_request_view_for(true, None, None),
+        DupRequestView::Ready
+    );
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.list_duplicates()),
+        Err(CustomerError::Invalid(
+            "Customer duplicate reviews are not available for this account.".to_owned()
+        ))
+    );
+    assert!(matches!(
+        run(mock.get_duplicate("rev-1")),
+        Err(CustomerError::Invalid(_))
+    ));
+}
+
+fn dup_workspace_with(row: Value) -> String {
+    serde_json::json!({
+        "data": {
+            "rows": [row],
+            "customers": [
+                {"id": "c1", "name": "Acme", "code": "ACM-1", "tax_registration": null, "version": 1},
+            ],
+            "canCreate": true,
+        },
+        "context": {},
+    })
+    .to_string()
+}
+
+#[test]
+fn dup_failclosed_workspace_replies() {
+    let bad = CustomerError::Unavailable("invalid customer duplicate review".to_owned());
+    let mut same_pair = dup_row_json();
+    same_pair["right_customer_id"] = Value::String("c1".to_owned());
+    let mut bad_status = dup_row_json();
+    bad_status["status"] = Value::String("bogus".to_owned());
+    let mut zero_version = dup_row_json();
+    zero_version["version"] = serde_json::json!(0);
+    let mut missing_flag = dup_row_json();
+    missing_flag
+        .as_object_mut()
+        .expect("row object")
+        .remove("canReview");
+    let mut merge_pending = dup_row_json();
+    merge_pending["canMerge"] = Value::Bool(true);
+    let mut canonical_pending = dup_row_json();
+    canonical_pending["canonical_customer_id"] = Value::String("c1".to_owned());
+    let mut short_evidence = dup_row_json();
+    short_evidence["evidence"] = Value::String("ab".to_owned());
+    let mut bad_party_status = dup_row_json();
+    bad_party_status["left_status"] = Value::String("merged".to_owned());
+    for row in [
+        same_pair,
+        bad_status,
+        zero_version,
+        missing_flag,
+        merge_pending,
+        canonical_pending,
+        short_evidence,
+        bad_party_status,
+    ] {
+        let rec = Rec::new(200, &dup_workspace_with(row));
+        let port = http(rec);
+        assert_eq!(run(port.list_duplicates()), Err(bad.clone()));
+    }
+    let duplicated = serde_json::json!({
+        "data": {
+            "rows": [dup_row_json(), dup_row_json()],
+            "customers": [],
+            "canCreate": true,
+        },
+        "context": {},
+    })
+    .to_string();
+    let rec = Rec::new(200, &duplicated);
+    let port = http(rec);
+    assert_eq!(run(port.list_duplicates()), Err(bad.clone()));
+    let dup_customer = serde_json::json!({
+        "data": {
+            "rows": [],
+            "customers": [
+                {"id": "c1", "name": "Acme", "code": "ACM-1", "tax_registration": null, "version": 1},
+                {"id": "c1", "name": "Acme Again", "code": "ACM-9", "tax_registration": null, "version": 1},
+            ],
+            "canCreate": true,
+        },
+        "context": {},
+    })
+    .to_string();
+    let rec = Rec::new(200, &dup_customer);
+    let port = http(rec);
+    assert_eq!(run(port.list_duplicates()), Err(bad.clone()));
+    let bad_create = serde_json::json!({
+        "data": {"rows": [], "customers": [], "canCreate": "true"},
+        "context": {},
+    })
+    .to_string();
+    let rec = Rec::new(200, &bad_create);
+    let port = http(rec);
+    assert_eq!(run(port.list_duplicates()), Err(bad));
+}
+
+#[test]
+fn dup_failclosed_detail_and_receipts() {
+    let bad = CustomerError::Unavailable("invalid customer duplicate review".to_owned());
+    let mut wrong_id = dup_row_json();
+    wrong_id["id"] = Value::String("rev-9".to_owned());
+    let rec = Rec::new(200, &dup_detail_body(wrong_id));
+    let port = http(rec);
+    assert_eq!(run(port.get_duplicate("rev-1")), Err(bad.clone()));
+    let flat_history = serde_json::json!({
+        "data": {
+            "row": dup_row_json(),
+            "history": [
+                {"id": "ev-1", "version": 1, "action": "request", "actor_id": "u-1", "reason": "Same tax registration", "canonical_customer_id": null, "created_at": 1},
+                {"id": "ev-2", "version": 1, "action": "distinct", "actor_id": "u-2", "reason": "Different companies", "canonical_customer_id": null, "created_at": 2},
+            ],
+        },
+        "context": {},
+    })
+    .to_string();
+    let rec = Rec::new(200, &flat_history);
+    let port = http(rec);
+    assert_eq!(run(port.get_duplicate("rev-1")), Err(bad));
+    let bad_receipt =
+        CustomerError::Unavailable("invalid customer duplicate result".to_owned());
+    let distinct_input = DupChangeInput {
+        id: "rev-1".to_owned(),
+        expected_version: 3,
+        action: "distinct".to_owned(),
+        canonical_customer_id: None,
+        reason: "Different companies".to_owned(),
+    };
+    for reply in [
+        r#"{"data":{"id":"rev-9","status":"distinct","version":4}}"#,
+        r#"{"data":{"id":"rev-1","status":"pending","version":4}}"#,
+        r#"{"data":{"id":"rev-1","status":"distinct","version":99}}"#,
+        r#"{"data":{"id":"rev-1","status":"distinct","version":4,"extra":1}}"#,
+    ] {
+        let rec = Rec::new(200, reply);
+        let port = http(rec);
+        assert_eq!(
+            run(port.change_duplicate(&distinct_input, DUP_KEY)),
+            Err(bad_receipt.clone()),
+            "reply must fail closed: {reply}"
+        );
+    }
+    let merge_input = DupChangeInput {
+        id: "rev-1".to_owned(),
+        expected_version: 3,
+        action: "merge".to_owned(),
+        canonical_customer_id: None,
+        reason: "Merge the records".to_owned(),
+    };
+    for reply in [
+        r#"{"data":{"id":"rev-1","status":"merged","version":4,"canonicalCustomerId":"c1"}}"#,
+        r#"{"data":{"id":"rev-1","status":"merged","version":4,"canonicalCustomerId":"c1","mergedCustomerId":"c1"}}"#,
+    ] {
+        let rec = Rec::new(200, reply);
+        let port = http(rec);
+        assert_eq!(
+            run(port.change_duplicate(&merge_input, DUP_KEY)),
+            Err(bad_receipt.clone()),
+            "reply must fail closed: {reply}"
+        );
+    }
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(
+        run(port.change_duplicate(&distinct_input, DUP_KEY)),
+        Err(CustomerError::Unauthorized)
+    );
+}
+
+#[test]
+fn dup_view_transitions_and_receipt_checks() {
+    let request_intent = DupRequestIntent {
+        input: dup_request_input(),
+        key: DUP_KEY.to_owned(),
+    };
+    let pending_receipt = DupReceipt {
+        id: format!("customer-duplicate-{DUP_KEY}"),
+        status: "pending".to_owned(),
+        version: 1,
+        canonical_customer_id: None,
+        merged_customer_id: None,
+    };
+    assert_eq!(
+        dup_request_view_for(true, Some(&request_intent), None),
+        DupRequestView::Sending
+    );
+    assert_eq!(
+        dup_request_view_for(
+            true,
+            Some(&request_intent),
+            Some(&Ok(Some(pending_receipt.clone()))),
+        ),
+        DupRequestView::Recorded(pending_receipt.clone())
+    );
+    let mut wrong_id = pending_receipt.clone();
+    wrong_id.id = "customer-duplicate-other".to_owned();
+    assert_eq!(
+        dup_request_view_for(true, Some(&request_intent), Some(&Ok(Some(wrong_id)))),
+        DupRequestView::Failed(CustomerError::Unavailable(
+            "invalid customer duplicate result".to_owned()
+        ))
+    );
+    let pending = dup_row("pending", true, false, false, None);
+    let distinct_input = dup_change_input_for(&pending, "distinct", None, "Different companies")
+        .expect("distinct input");
+    let distinct_intent = DupChangeIntent {
+        input: distinct_input.clone(),
+        key: DUP_KEY.to_owned(),
+    };
+    let distinct_receipt = DupReceipt {
+        id: "rev-1".to_owned(),
+        status: "distinct".to_owned(),
+        version: 4,
+        canonical_customer_id: None,
+        merged_customer_id: None,
+    };
+    assert_eq!(
+        dup_change_view_for(&pending, Some(&distinct_intent), None),
+        DupChangeView::Sending
+    );
+    assert_eq!(
+        dup_change_view_for(
+            &pending,
+            Some(&distinct_intent),
+            Some(&Ok(Some(distinct_receipt))),
+        ),
+        DupChangeView::Recorded(DupReceipt {
+            id: "rev-1".to_owned(),
+            status: "distinct".to_owned(),
+            version: 4,
+            canonical_customer_id: None,
+            merged_customer_id: None,
+        })
+    );
+    let mut merge_on_pending = distinct_intent.clone();
+    merge_on_pending.input.action = "merge".to_owned();
+    assert_eq!(
+        dup_change_view_for(&pending, Some(&merge_on_pending), None),
+        DupChangeView::Hidden
+    );
+    let decided = dup_row("duplicate", false, true, true, Some("c1"));
+    let merge_input = dup_change_input_for(&decided, "merge", None, "Merge the records")
+        .expect("merge input");
+    let merge_intent = DupChangeIntent {
+        input: merge_input,
+        key: DUP_KEY.to_owned(),
+    };
+    let merged_receipt = DupReceipt {
+        id: "rev-1".to_owned(),
+        status: "merged".to_owned(),
+        version: 4,
+        canonical_customer_id: Some("c1".to_owned()),
+        merged_customer_id: Some("c2".to_owned()),
+    };
+    assert_eq!(
+        dup_change_view_for(
+            &decided,
+            Some(&merge_intent),
+            Some(&Ok(Some(merged_receipt.clone()))),
+        ),
+        DupChangeView::Recorded(merged_receipt)
+    );
+    let swapped = DupReceipt {
+        canonical_customer_id: Some("c2".to_owned()),
+        merged_customer_id: Some("c1".to_owned()),
+        ..DupReceipt {
+            id: "rev-1".to_owned(),
+            status: "merged".to_owned(),
+            version: 4,
+            canonical_customer_id: None,
+            merged_customer_id: None,
+        }
+    };
+    assert_eq!(
+        dup_change_view_for(&decided, Some(&merge_intent), Some(&Ok(Some(swapped)))),
+        DupChangeView::Failed(CustomerError::Unavailable(
+            "invalid customer duplicate result".to_owned()
+        ))
+    );
+}
+

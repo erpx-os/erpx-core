@@ -241,6 +241,9 @@ pub enum PublicRoute {
     TicketList {
         holding_slug: String,
     },
+    PortalEnroll {
+        token: Option<EnrollToken>,
+    },
     LegalPortal {
         holding_slug: String,
         share_id: Option<String>,
@@ -341,6 +344,10 @@ impl PublicRoute {
         Self::LegalEnroll { token }
     }
 
+    pub fn portal_enroll(token: Option<EnrollToken>) -> Self {
+        Self::PortalEnroll { token }
+    }
+
     pub fn legal_continue(
         holding_slug: impl Into<String>,
         share_id: impl Into<String>,
@@ -432,6 +439,15 @@ impl PublicRoute {
                 reject_query_fragment(&query, &fragment)?;
                 Self::ticket_list(*slug)
             }
+            ["customer-portal", second] if *second == "enroll" => {
+                reject_query(&query)?;
+                Ok(Self::PortalEnroll {
+                    token: match fragment {
+                        None => None,
+                        Some(value) => Some(parse_enroll_fragment(value)?),
+                    },
+                })
+            }
             ["legal-portal", second] if *second == "enroll" => {
                 reject_query(&query)?;
                 Ok(Self::LegalEnroll {
@@ -493,7 +509,7 @@ impl PublicRoute {
             | Self::TicketList { holding_slug }
             | Self::LegalPortal { holding_slug, .. }
             | Self::LegalContinue { holding_slug, .. } => Some(holding_slug),
-            Self::LegalEnroll { .. } => None,
+            Self::LegalEnroll { .. } | Self::PortalEnroll { .. } => None,
         }
     }
 
@@ -506,7 +522,7 @@ impl PublicRoute {
 
     pub fn enroll_token(&self) -> Option<&EnrollToken> {
         match self {
-            Self::LegalEnroll { token } => token.as_ref(),
+            Self::LegalEnroll { token } | Self::PortalEnroll { token } => token.as_ref(),
             _ => None,
         }
     }
@@ -556,6 +572,7 @@ impl PublicRoute {
                 }
             }
             Self::LegalEnroll { .. } => "/legal-portal/enroll".to_owned(),
+            Self::PortalEnroll { .. } => "/customer-portal/enroll".to_owned(),
             Self::LegalContinue {
                 holding_slug,
                 share_id,

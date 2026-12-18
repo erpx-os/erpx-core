@@ -7,13 +7,20 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_client::wire::{cursor_suffix, error_message, escape, valid_command_key};
 use serde_json::Value;
 
+use crate::attachments::{AttachmentPort, BytesTransport, HttpAttachmentPort};
 use crate::booking::{BookingPort, HttpBookingPort};
+use crate::duplicates::{
+    DupChangeInput, DupDetail, DupReceipt, DupRequestInput, DupWorkspace, bad_receipt,
+    dup_action_status, dup_change_body, dup_detail_of, dup_receipt_of, dup_request_body,
+    dup_workspace_of,
+};
 use crate::forms::{HttpPublicFormPort, PublicFormPort};
 use crate::legal_portal::{HttpLegalPortalPort, LegalPortalPort};
 use crate::notes::{
     NoteChangeInput, NoteCreateInput, NoteResult, NotesView, change_note_body, create_note_body,
     note_result_of, notes_view_of,
 };
+use crate::portal_enroll::{HttpPortalEnrollPort, PortalEnrollPort};
 use crate::quick_access::{QuickAccess, bad_quick, quick_access_of, save_body};
 use crate::tickets::{HttpTicketPort, TicketPort};
 
@@ -233,6 +240,12 @@ pub trait CustomerPort: Send + Sync {
     fn form_port(&self) -> Option<Arc<dyn PublicFormPort>> {
         None
     }
+    fn portal_enroll_port(&self) -> Option<Arc<dyn PortalEnrollPort>> {
+        None
+    }
+    fn attachment_port(&self) -> Option<Arc<dyn AttachmentPort>> {
+        None
+    }
     fn switch_organization<'a>(&'a self, org_id: &'a str, key: &'a str) -> Fut<'a, OrgSwitch> {
         let _ = (org_id, key);
         Box::pin(async move {
@@ -270,6 +283,45 @@ pub trait CustomerPort: Send + Sync {
         Box::pin(async move {
             Err(CustomerError::Invalid(
                 "Contact notes are not available for this account.".into(),
+            ))
+        })
+    }
+    fn list_duplicates<'a>(&'a self) -> Fut<'a, DupWorkspace> {
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer duplicate reviews are not available for this account.".into(),
+            ))
+        })
+    }
+    fn get_duplicate<'a>(&'a self, review_id: &'a str) -> Fut<'a, Option<DupDetail>> {
+        let _ = review_id;
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer duplicate reviews are not available for this account.".into(),
+            ))
+        })
+    }
+    fn request_duplicate<'a>(
+        &'a self,
+        input: &'a DupRequestInput,
+        key: &'a str,
+    ) -> Fut<'a, DupReceipt> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer duplicate reviews are not available for this account.".into(),
+            ))
+        })
+    }
+    fn change_duplicate<'a>(
+        &'a self,
+        input: &'a DupChangeInput,
+        key: &'a str,
+    ) -> Fut<'a, DupReceipt> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer duplicate reviews are not available for this account.".into(),
             ))
         })
     }
@@ -400,6 +452,7 @@ pub struct HttpCustomerPort<T: Transport> {
     context: Arc<Mutex<Option<Context>>>,
     generation: Arc<Mutex<u64>>,
     transport: Shared<T>,
+    upload_transport: Option<Arc<dyn BytesTransport>>,
 }
 
 impl<T: Transport> HttpCustomerPort<T> {
@@ -416,7 +469,13 @@ impl<T: Transport> HttpCustomerPort<T> {
             context: Arc::new(Mutex::new(None)),
             generation: Arc::new(Mutex::new(0)),
             transport: Shared(Arc::new(transport)),
+            upload_transport: None,
         }
+    }
+
+    pub fn with_upload_transport(mut self, transport: Arc<dyn BytesTransport>) -> Self {
+        self.upload_transport = Some(transport);
+        self
     }
 
     pub fn with_context(self, context: Context) -> Self {
@@ -1372,6 +1431,29 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
         ))))
     }
 
+    fn portal_enroll_port(&self) -> Option<Arc<dyn PortalEnrollPort>> {
+        let port = HttpPortalEnrollPort::new(
+            self.base.clone(),
+            self.headers.clone(),
+            Shared(self.transport.0.clone()),
+        );
+        Some(Arc::new(port))
+    }
+
+    fn attachment_port(&self) -> Option<Arc<dyn AttachmentPort>> {
+        let mut port = HttpAttachmentPort::new(
+            self.base.clone(),
+            self.slug.clone(),
+            self.headers.clone(),
+            Shared(self.transport.0.clone()),
+        )
+        .with_live(self.context.clone(), self.generation.clone());
+        if let Some(upload) = &self.upload_transport {
+            port = port.with_upload_transport(upload.clone());
+        }
+        Some(Arc::new(port))
+    }
+
     fn switch_organization<'a>(&'a self, org_id: &'a str, key: &'a str) -> Fut<'a, OrgSwitch> {
         Box::pin(async move {
             self.check(org_id, "organization id is required")?;
@@ -1470,6 +1552,91 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             Ok(result)
+        })
+    }
+
+    fn list_duplicates<'a>(&'a self) -> Fut<'a, DupWorkspace> {
+        Box::pin(async move {
+            let generation = self.generation();
+            let reply = self.get("/customer-duplicates")?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            dup_workspace_of(&data)
+        })
+    }
+
+    fn get_duplicate<'a>(&'a self, review_id: &'a str) -> Fut<'a, Option<DupDetail>> {
+        Box::pin(async move {
+            self.check(review_id, "duplicate review id is required")?;
+            let generation = self.generation();
+            let suffix = format!("/customer-duplicates?id={}", escape(review_id));
+            let reply = self.get_opt(&suffix)?;
+            self.check_generation(generation)?;
+            match reply {
+                None => Ok(None),
+                Some(reply) => {
+                    let data = data_of(&reply.body)?;
+                    Ok(Some(dup_detail_of(&data, review_id)?))
+                }
+            }
+        })
+    }
+
+    fn request_duplicate<'a>(
+        &'a self,
+        input: &'a DupRequestInput,
+        key: &'a str,
+    ) -> Fut<'a, DupReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(CustomerError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = dup_request_body(input)?;
+            let generation = self.generation();
+            let reply = self.post_command("/customer-duplicates", key, &body)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            let receipt = dup_receipt_of(&data)?;
+            if receipt.status != "pending"
+                || receipt.id != format!("customer-duplicate-{key}")
+            {
+                return Err(bad_receipt());
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn change_duplicate<'a>(
+        &'a self,
+        input: &'a DupChangeInput,
+        key: &'a str,
+    ) -> Fut<'a, DupReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(CustomerError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = dup_change_body(input)?;
+            let generation = self.generation();
+            let reply = self.post_command("/customer-duplicates", key, &body)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            let receipt = dup_receipt_of(&data)?;
+            let status_ok = dup_action_status(&input.action) == Some(receipt.status.as_str());
+            let merge_ok = input.action != "merge"
+                || (receipt.canonical_customer_id.is_some()
+                    && receipt.merged_customer_id.is_some());
+            if receipt.id != input.id
+                || !status_ok
+                || !merge_ok
+                || receipt.version != input.expected_version + 1
+            {
+                return Err(bad_receipt());
+            }
+            Ok(receipt)
         })
     }
 
