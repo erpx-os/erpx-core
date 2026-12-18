@@ -276,7 +276,7 @@ describe('Collaboration native owner-read family 2', () => {
     } as unknown as SqlDatabase;
     const guard = nativeCollaborationGuard(db, 'system', 'social_home_draft_version_guard', 'key-1', 'draft-version', ['draft-1', 'user-1', 3]);
     expect((guard as unknown as { __nativeGuard: boolean }).__nativeGuard).toBe(true);
-    await guard.withContext({ db, companyId: 'company-1', key: 'key-1', now: 1 }).run();
+    await guard.withContext({ db, companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', key: 'key-1', now: 1 }).run();
     expect(urls[0]).toContain('/companies/company-1/collaboration/notification-statement');
     expect(bodies[0]).toMatchObject({ kind: 'social_home_draft_version_guard', valuesJson: '["draft-1","user-1",3]' });
     expect(urls[1]).toContain('/companies/company-1/workflow/wave3-command');
