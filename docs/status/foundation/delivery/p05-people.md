@@ -981,6 +981,34 @@ against the live native owner and a rendered standalone/Shell DOM before
 re-submission. Retained-TS retirement deltas (§4) remain zero for People
 until a Dioxus surface passes its live round trip.
 
+### 7.8 Executed-evidence refresh (DOC-PEOPLE-64, 2026-12-18)
+
+Documentation-only refresh. No cargo, docker, or build was run in this
+lane, so every count below is taken from an executed log and receipt under
+`.scratch/dev/managed-fleet/`, never re-run here. Receipt `exit_code` is
+the lane process exit, not a test count; counts are quoted only where the
+log itself states them. This subsection supersedes the stale counts in
+§7.6 (88 tests at HEAD `6777bc0fd5`) and the three-mount Shell statement
+in §7.2 for the working tree only; the pushed state is stated separately
+below. The §7.7 recommendation is unchanged.
+
+| Leg | Executed evidence | Verdict |
+| --- | --- | --- |
+| Screen tests (`screen_tests`) | `IMPL-PEOPLE-JOURNEY-59.log` (receipt `exit_code` 0): `screen_tests` 142 passed, 0 failed, in one sequential container run. Earlier counts in the same log series (88, 113, 123, 134, 142) are superseded by this latest run. | GREEN (executed, working tree at log time) |
+| Rendered tests (`rendered_tests`) | `FIX-PEOPLE-RENDER-31.log`: `cargo test --locked -p erpx-people-product-ui --test rendered_tests` finished `31 passed; 0 failed; 0 ignored`. The same 31 is included in the JOURNEY-59 sequential run. The earlier compile failure in `VFYA-PEOPLE-27.log` (0 executed) is superseded by the FIX lane. | GREEN (executed) |
+| Crate total (lib + screen + rendered + doc) | `IMPL-PEOPLE-JOURNEY-59.log`: lib unit 42 passed, `rendered_tests` 31 passed, `screen_tests` 142 passed, doc-tests 0 — 215 passed, 0 failed, including 7 new payroll-lifecycle tests. Corroborating sequence: JOURNEY-53 totalled 199 (26 + 31 + 142) and JOURNEY-55 totalled 208 (35 + 142 + 31), so the total grows only where a log states it. | GREEN (executed, working tree at log time) |
+| Live Postgres round-trip (`people_live_round_trip_postgres`) | `RUN-PEOPLE-LIVE-ROUND-TRIP-POSTGRES-42.log`: tests passed 0, failed 0, executed 0 (attempt 1 OOM-killed compiling `erpx-finance-server`, attempt 2 stopped unfinished). `RUN2-PEOPLE-LIVE-46.log`: Phase 1 `--no-run` build never finished, no test result. `RUN3-PEOPLE-LIVE-46.log`: six short attempts plus a queued persistent attempt, no result. No later people live log records a pass. | PENDING — missing lane: rerun the RUN2/RUN3 command (`cargo test --locked -p erpx-platform-composition --test people_live_round_trip_postgres --no-run`, then the built binary with `ERPX_TEST_ADMIN_URL` set) in the Foundation container until a `test result` line exists |
+| Shell parity wiring (`platform/ui/src/foundation.rs`) | Pushed HEAD: `PeoplePanel` stacks 3 mounts (`PeopleHome`, `PersonList`, `RunList`) behind `people_active`/`live_people_port`, as in §7.2. Working tree (inspected in this lane, uncommitted): `PeopleScreen` has 38 variants and the panel has 38 match arms, matching the static claim in `IMPL-SHELL-PEOPLE-11.log`. That log also states `cargo test --locked -p erpx-ui` never finished, and no later green `erpx-ui` people log exists. | PENDING (executed test) — wiring present in working tree only; missing command: `cargo test --locked -p erpx-ui` (people panel/`people_active`) in the Foundation container, then commit the working-tree panel |
+| Latest pushed family commit | `git log` on `origin/codex/erpx-dioxus-foundation`: `0fd61750e08b257c158b0e33b736e0abfd171890` (2026-12-18, "people ui: journey implementation [skip ci]", `products/people/ui-dioxus/{lib,port,screens}.rs`). In this lane `git ls-remote` and local HEAD both resolved to `086fc39305bffc44d4c3fdc385056dadb9ae01de`, and no unpushed people commit exists. The working tree still carries uncommitted changes in `platform/ui/src/foundation.rs` and `products/people/ui-dioxus/src/{lib,port,screens}.rs` on top of that push, so the 215-count and 38-arm states above are working-tree evidence, not pushed-state evidence. | PUSHED (cited commit); working-tree delta unpushed |
+| Remaining journeys and browser proof | `IMPL-PEOPLE-JOURNEY-59.log` remaining gaps: run adjustments/corrections, accounting-preview, export-review, issue-payslips, remit/other-remittances, readiness reads, payment batches, pay-group schedules, compensation, directory invitations, engagement transitions, access review, lifecycle cases/packages, org acceptance, Thai profile decisions, templates, worker-startup journeys. No standalone/Shell browser opening, viewport, keyboard, or reduced-motion log exists for People. | PENDING — missing lanes: one journey lane per gap above plus a rendered standalone/Shell opening lane; no command in the fleet logs discharges them yet |
+
+Net effect on §7.7: the crate-quality blocker is now discharged by
+executed evidence (215 passed, rendered suite green), but blockers 2–4
+stand until the live Postgres round-trip executes green, the `erpx-ui`
+Shell test runs green on the 38-arm working-tree panel and that panel is
+pushed, and the remaining journey gaps gain executed proof. Recommendation
+remains **NO-GO for release**; P05-PEOPLE-05 stays submitted-not-certified.
+
 
 ## 2026-12-17 lead acceptance update
 
