@@ -271,7 +271,7 @@ impl<'c> PgPeopleGrants<'c> {
         let Some(node) = scope_node_id else {
             return Ok(None);
         };
-        let branch: Option<String> = sqlx::query_scalar(
+        let branch: Option<String> = sqlx::query_scalar::<_, Option<String>>(
             "SELECT CASE WHEN $2='branch' THEN id WHEN $2='department' THEN branch_id ELSE NULL END \
              FROM organization_nodes WHERE company_id=$1 AND id=$3 AND status='active'",
         )
@@ -279,7 +279,8 @@ impl<'c> PgPeopleGrants<'c> {
         .bind(scope_kind)
         .bind(node)
         .fetch_optional(&mut *self.connection)
-        .await?;
+        .await?
+        .flatten();
         Ok(branch)
     }
 

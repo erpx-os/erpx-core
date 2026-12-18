@@ -713,7 +713,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            let row: Option<(String, Value)> = sqlx::query_as(
+            let row: Option<(String, Option<Value>)> = sqlx::query_as(
                 "SELECT request_hash, result_json FROM command_receipts \
                  WHERE command_id=$1 AND operation=$2 AND record_id=$3",
             )
@@ -726,7 +726,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let _ = actor;
             match row {
                 None => Ok(None),
-                Some((hash, result)) => replay_decision(Some(hash), Some(result), &expected),
+                Some((hash, result)) => replay_decision(Some(hash), result, &expected),
             }
         })
     }

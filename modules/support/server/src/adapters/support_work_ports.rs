@@ -439,7 +439,7 @@ impl<'c> PgTicketPorts<'c> {
             let source_version = input["sourceVersion"]
                 .as_i64()
                 .ok_or_else(ticket_changed)?;
-            let order: Option<(String, Option<String>, String)> = sqlx::query_as(
+            let order: Option<(Option<String>, Option<String>, String)> = sqlx::query_as(
                 "SELECT o.branch_id,o.department_id,o.party_id FROM commerce_orders o JOIN finance_parties p ON p.id=o.party_id AND p.company_id=o.company_id WHERE o.id=$1 AND o.version=$2 AND o.company_id=$3 AND o.kind IN ('sales','quote') AND p.kind='customer' AND ($4::text IS NULL OR o.branch_id=$4) AND ($5::text IS NULL OR o.department_id=$5)",
             )
             .bind(plan.order_id.as_deref().ok_or_else(ticket_changed)?)
@@ -449,7 +449,7 @@ impl<'c> PgTicketPorts<'c> {
             .bind(actor.department_id.as_deref())
             .fetch_optional(&mut *self.connection)
             .await?;
-            let Some((branch_id, department_id, customer_id)) = order else {
+            let Some((Some(branch_id), department_id, customer_id)) = order else {
                 return Err(BusinessError::new(
                     FailureKind::NotFound,
                     "SUPPORT_ORDER_SOURCE_UNAVAILABLE",

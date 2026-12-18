@@ -318,13 +318,14 @@ pub async fn service_invoice_post_runtime(
     actor: &FinanceActor,
     id: &str,
 ) -> Result<bool, Error> {
-    let source: Option<String> = sqlx::query_scalar(
+    let source: Option<String> = sqlx::query_scalar::<_, Option<String>>(
         "SELECT source_type FROM finance_invoices WHERE company_id=$1 AND id=$2 FOR SHARE",
     )
     .bind(actor.company_id.as_str())
     .bind(id)
     .fetch_optional(&mut *c)
-    .await?;
+    .await?
+    .flatten();
     source.map(|s| s == "field_service").ok_or_else(|| {
         BusinessError::new(
             FailureKind::NotFound,

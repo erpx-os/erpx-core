@@ -819,13 +819,13 @@ where
             if source_id.is_empty() {
                 return Err(source_required());
             }
-            let row: Option<(String, String)> =
+            let row: Option<(Option<String>, String)> =
                 sqlx::query_as("SELECT company_id,source_state FROM attachments WHERE id=$1")
                     .bind(source_id)
                     .fetch_optional(&mut *connection)
                     .await
                     .map_err(|_| unavailable())?;
-            let Some((company_id, current_state)) = row else {
+            let Some((Some(company_id), current_state)) = row else {
                 return Err(source_not_found());
             };
             self.provider.require_ready(self.clock.as_ref()).await?;

@@ -281,7 +281,7 @@ impl TaxDocumentRepository for PgTaxDocumentRepository<'_> {
         command: &'a TaxDocumentCommand,
     ) -> TaxDocumentFuture<'a, Option<TaxDocumentResult>> {
         Box::pin(async move {
-            let row: Option<(String, String)> = sqlx::query_as(
+            let row: Option<(String, Option<String>)> = sqlx::query_as(
                 "SELECT request_hash, result_json::text FROM command_receipts \
                  WHERE command_id=$1 AND operation=$2 AND record_id=$3",
             )
@@ -291,7 +291,7 @@ impl TaxDocumentRepository for PgTaxDocumentRepository<'_> {
             .fetch_optional(&mut *self.connection)
             .await
             .map_err(|_| unavailable())?;
-            let Some((stored_hash, result_json)) = row else {
+            let Some((stored_hash, Some(result_json))) = row else {
                 return Ok(None);
             };
             if stored_hash != tax_document_receipt_hash(key, operation, record_id, command) {

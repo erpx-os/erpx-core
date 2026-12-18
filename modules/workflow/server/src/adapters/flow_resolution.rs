@@ -2278,13 +2278,14 @@ async fn resolve_document_inner(
                 }
                 let journal_id = field(&row, "journal_id");
                 if !journal_id.is_empty() {
-                    inputs.expense_journal_posted_by = sqlx::query_scalar::<_, String>(
+                    inputs.expense_journal_posted_by = sqlx::query_scalar::<_, Option<String>>(
                         "SELECT posted_by FROM finance_journals WHERE id=$1 AND company_id=$2",
                     )
                     .bind(journal_id)
                     .bind(&scope.company)
                     .fetch_optional(&mut *connection)
-                    .await?;
+                    .await?
+                    .flatten();
                 }
             }
         }

@@ -212,13 +212,14 @@ pub async fn validate_staff_organization(
         .fetch_all(&mut *connection)
         .await?;
     let positions = position_rows.iter().map(position).collect::<Result<Vec<_>, _>>()?;
-    let level_number: Option<i64> = sqlx::query_scalar(
+    let level_number: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
         "SELECT level_number FROM staff_levels WHERE company_id=$1 AND id=$2 AND active=1",
     )
     .bind(request.company_id)
     .bind(request.level_id)
     .fetch_optional(&mut *connection)
-    .await?;
+    .await?
+    .flatten();
 
     let mut candidate = people
         .iter()
@@ -454,7 +455,7 @@ pub async fn record_head_appointment(
     if !connection.is_in_transaction() {
         return Err(transaction());
     }
-    let position_id: Option<String> = sqlx::query_scalar(
+    let position_id: Option<String> = sqlx::query_scalar::<_, Option<String>>(
         "SELECT e.position_id FROM hr_engagements e JOIN hr_people p \
          ON p.id=e.person_id AND p.company_id=e.company_id \
          WHERE p.id=$1 AND p.company_id=$2 AND e.status='active' LIMIT 1",
@@ -462,7 +463,8 @@ pub async fn record_head_appointment(
     .bind(request.person_id)
     .bind(request.company_id)
     .fetch_optional(&mut *connection)
-    .await?;
+    .await?
+    .flatten();
     let inserted = sqlx::query(
         "WITH authority AS (SELECT EXISTS(SELECT 1 FROM assignments a \
          WHERE a.id=$2 AND a.user_id=$3 AND a.company_id=$1 AND a.role='holding_owner' \

@@ -703,7 +703,7 @@ pub async fn apply_stock_issue(
         )
         .into());
     }
-    let order: Option<(String, i64, String, String, String, String)> = sqlx::query_as(
+    let order: Option<(String, i64, String, Option<String>, Option<String>, String)> = sqlx::query_as(
         "SELECT kind,version,state,warehouse_id,branch_id,order_date FROM commerce_orders \
          WHERE id=$1 AND company_id=$2",
     )
@@ -721,7 +721,9 @@ pub async fn apply_stock_issue(
             "Only sales orders issue stock.",
         ));
     }
-    if order_warehouse != plan.warehouse_id || order_branch != plan.branch_id {
+    if order_warehouse.as_deref() != Some(plan.warehouse_id.as_str())
+        || order_branch.as_deref() != Some(plan.branch_id.as_str())
+    {
         return Err(conflict(
             "STOCK_ISSUE_SCOPE_CHANGED",
             "The delivery warehouse or branch changed. Reload its current sources.",

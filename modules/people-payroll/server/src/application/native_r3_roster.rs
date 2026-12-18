@@ -1207,12 +1207,13 @@ async fn department_branch(
     actor: &RosterActor,
     department_id: &str,
 ) -> Result<Option<String>, BusinessError> {
-    sqlx::query_scalar(SQL_ROSTER_DEPARTMENT_BRANCH)
+    sqlx::query_scalar::<_, Option<String>>(SQL_ROSTER_DEPARTMENT_BRANCH)
         .bind(department_id)
         .bind(&actor.company_id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(|_| unavailable())
+        .map(|o| o.flatten())
 }
 
 /// Production `rosterCommand` port (TS `adapters/people-roster.ts`

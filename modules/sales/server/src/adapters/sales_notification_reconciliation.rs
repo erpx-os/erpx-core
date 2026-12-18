@@ -197,7 +197,7 @@ impl<'c> PgNotificationReconciliation<'c> {
                 && source.provider_message_id.as_deref() == Some(plan.observation.id.as_str())
                 && source.source_hash == plan.attempt.source_hash
         });
-        let attempt: Option<String> = sqlx::query_scalar(
+        let attempt: Option<String> = sqlx::query_scalar::<_, Option<String>>(
             "SELECT provider_message_id FROM sales_notification_execution_attempts \
              WHERE id=$1 AND notification_id=$2 AND company_id=$3 AND state='unknown'",
         )
@@ -205,7 +205,8 @@ impl<'c> PgNotificationReconciliation<'c> {
         .bind(plan.notification_id)
         .bind(&plan.actor.company_id)
         .fetch_optional(&mut *self.connection)
-        .await?;
+        .await?
+        .flatten();
         let reconciliation: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sales_notification_reconciliations \
              WHERE id=$1 AND command_id=$2 AND notification_id=$3 AND attempt_id=$4 \

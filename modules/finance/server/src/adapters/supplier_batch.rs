@@ -1117,11 +1117,13 @@ pub async fn recover_supplier_export(
     let Some(command_id) = batch.export_command_id else {
         return Err(not_found("EXPORT_NOT_FOUND", "No exported file exists."));
     };
-    let result: Option<String> =
-        sqlx::query_scalar("SELECT result_json FROM command_receipts WHERE command_id=$1")
-            .bind(&command_id)
-            .fetch_optional(&mut *c)
-            .await?;
+    let result: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT result_json FROM command_receipts WHERE command_id=$1",
+    )
+    .bind(&command_id)
+    .fetch_optional(&mut *c)
+    .await?
+    .flatten();
     let result = result.ok_or_else(|| not_found("EXPORT_NOT_FOUND", "No exported file exists."))?;
     serde_json::from_str(&result).map_err(|_| unavailable())
 }
