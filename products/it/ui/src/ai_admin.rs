@@ -581,6 +581,9 @@ fn rows_req<'a>(data: &'a Value, key: &str) -> Result<&'a Vec<Value>, ItError> {
 
 fn connection_of(row: &Value) -> Option<AiConnectionView> {
     let id = row.get("id")?.as_str()?.to_owned();
+    if id.is_empty() {
+        return None;
+    }
     let active = row
         .get("active")
         .filter(|v| !v.is_null())
@@ -638,21 +641,25 @@ fn connection_of(row: &Value) -> Option<AiConnectionView> {
 }
 
 fn overview_of(data: &Value) -> Result<AiOverview, ItError> {
-    let connections = rows_req(data, "connections")?
+    let connections: Vec<AiConnectionView> = rows_req(data, "connections")?
         .iter()
-        .filter_map(connection_of)
-        .collect();
+        .map(|row| {
+            connection_of(row).ok_or_else(|| {
+                ItError::Unavailable("malformed AI connection row".into())
+            })
+        })
+        .collect::<Result<Vec<AiConnectionView>, ItError>>()?;
     let sel = data
         .get("selection")
         .ok_or_else(|| ItError::Unavailable("missing selection".into()))?;
-    let usage = rows_req(data, "usage")?
+    let usage: Vec<AiUsageRow> = rows_req(data, "usage")?
         .iter()
-        .filter_map(|row| {
+        .map(|row| {
             let model = text_of(row, &["model"]);
             if model.is_empty() {
-                return None;
+                return Err(ItError::Unavailable("malformed AI usage row".into()));
             }
-            Some(AiUsageRow {
+            Ok(AiUsageRow {
                 connection_id: opt_text_of(row, &["connection_id", "connectionId"]),
                 model,
                 requests: num_of(row, &["requests"]),
@@ -661,7 +668,7 @@ fn overview_of(data: &Value) -> Result<AiOverview, ItError> {
                 failures: num_of(row, &["failures"]),
             })
         })
-        .collect();
+        .collect::<Result<Vec<AiUsageRow>, ItError>>()?;
     Ok(AiOverview {
         connections,
         selection: AiSelectionView {
@@ -744,10 +751,14 @@ impl<T: Transport + Send + Sync> AiAdminPort for HttpAiAdminPort<T> {
             let body = input.value().to_string();
             let reply = self.post("/discover", &body, None)?;
             let data = data_of(&reply.body)?;
-            let models = rows_req(&data, "models")?
+            let models: Vec<String> = rows_req(&data, "models")?
                 .iter()
-                .filter_map(|row| row.as_str().map(str::to_owned))
-                .collect();
+                .map(|row| {
+                    row.as_str().map(str::to_owned).ok_or_else(|| {
+                        ItError::Unavailable("malformed model row".into())
+                    })
+                })
+                .collect::<Result<Vec<String>, ItError>>()?;
             Ok(AiDiscovery {
                 models,
                 total_models: num_of(&data, &["totalModels", "total_models"]),

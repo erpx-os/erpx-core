@@ -18,7 +18,7 @@ use erpx_it_product_ui::readiness::{
 use erpx_it_product_ui::screens::{
     AccessSetup, AgentList, AgentRecord, AiAdminSection, ApprovalSection, AssignmentList,
     AssignmentRecord, EntryList, EntryRecord, ExecutiveSection, ItSuite, NotificationsSection,
-    ReadinessSection, UsageSection, it_home,
+    PlatformUsageSection, ReadinessSection, UsageSection, it_home,
 };
 use erpx_it_product_ui::usage::{
     BranchUsage, CompanyUsage, HoldingUsage, Meter, UsageReport, UsageScope,
@@ -100,6 +100,10 @@ fn ready_root(props: RootProps) -> Element {
 
 fn usage_root(props: RootProps) -> Element {
     UsageSection(props.port.0, props.slug, props.month)
+}
+
+fn platform_usage_root(props: RootProps) -> Element {
+    PlatformUsageSection(props.port.0, props.month)
 }
 
 #[derive(Default)]
@@ -1111,6 +1115,14 @@ fn usage_section_renders_totals() {
     let rendered = render(usage_root, props(Fake::sample(), ""));
     assert_has(&rendered, "AI requests");
     assert_has(&rendered, "1,234");
+    assert_has(&rendered, "Acme Holding");
+    assert_has(&rendered, "Company and branch breakdown");
+}
+
+#[test]
+fn platform_usage_renders_customer_holdings() {
+    let rendered = render(platform_usage_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "AI requests");
     assert_has(&rendered, "Acme Holding");
     assert_has(&rendered, "Customer holdings");
 }

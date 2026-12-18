@@ -32,7 +32,19 @@ use crate::readiness::{
     Feature, PlatformHealth, Readiness, ReadinessPort, ReadinessSuite, RolloutReceipt,
     pending_gate_count,
 };
-use crate::usage::{UsageFut, UsageList, UsagePort, UsageReport};
+use crate::directory::{
+    DirCase, DirConnection, DirFut, DirJob, DirReceipt, DirRefresh, DirectoryData, DirectoryList,
+    DirectoryPort, directory_grant,
+};
+use crate::resources::{
+    ResFut, ResOperation, ResPackage, ResReceipt, ResourcesData, ResourcesList, ResourcesPort,
+    resources_grant,
+};
+use crate::settings::{
+    MappingProposal, SetFut, SetGroup, SetMapping, SetReceipt, SetRole, SettingsData,
+    SettingsList, SettingsPort, settings_grant,
+};
+use crate::usage::{PlatformUsageList, UsageFut, UsageList, UsagePort, UsageReport};
 
 const CSS: &str = concat!(include_str!("it.css"), include_str!("administration.css"));
 const SIGN_IN_TEXT: &str = "Sign-in required — your session has expired, or this area is not open to your access. Sign in again, then try again.";
@@ -128,6 +140,134 @@ pub fn assignment_rows(page: &AssignmentPage) -> Vec<Row> {
     page.items.iter().map(assignment_row).collect()
 }
 
+pub fn dir_connection_row(connection: &DirConnection) -> Row {
+    Row {
+        id: connection.id.clone(),
+        title: connection.name.clone(),
+        sub: join_bits(&[
+            &connection.provider,
+            &format!("version {}", connection.version),
+        ]),
+        tag: match connection.inventory_objects {
+            Some(count) => format!("{count} objects"),
+            None => "Not refreshed".to_owned(),
+        },
+    }
+}
+
+pub fn dir_job_row(job: &DirJob) -> Row {
+    Row {
+        id: job.id.clone(),
+        title: job.status.clone(),
+        sub: join_bits(&[&job.connection_id, &format!("version {}", job.version)]),
+        tag: format_millis(job.created_at),
+    }
+}
+
+pub fn dir_case_row(case: &DirCase) -> Row {
+    Row {
+        id: case.id.clone(),
+        title: case.name.clone(),
+        sub: case.kind.clone(),
+        tag: format!("{} accounts", case.account_ids.len()),
+    }
+}
+
+pub fn dir_connection_rows(data: &DirectoryData) -> Vec<Row> {
+    data.connections.iter().map(dir_connection_row).collect()
+}
+
+pub fn dir_job_rows(data: &DirectoryData) -> Vec<Row> {
+    data.jobs.iter().map(dir_job_row).collect()
+}
+
+pub fn dir_case_rows(data: &DirectoryData) -> Vec<Row> {
+    data.cases.iter().map(dir_case_row).collect()
+}
+
+pub fn res_package_row(package: &ResPackage) -> Row {
+    Row {
+        id: package.id.clone(),
+        title: package.package_id.clone(),
+        sub: join_bits(&[
+            &package.person_id,
+            &package.source_kind,
+            &format!("revision {}", package.package_revision),
+        ]),
+        tag: if package.active {
+            "Active".to_owned()
+        } else {
+            "Ended".to_owned()
+        },
+    }
+}
+
+pub fn res_operation_row(operation: &ResOperation) -> Row {
+    Row {
+        id: operation.id.clone(),
+        title: operation.status.clone(),
+        sub: join_bits(&[
+            &format!("version {}", operation.version),
+            &format!("{} steps", operation.steps),
+        ]),
+        tag: format_millis(operation.created_at),
+    }
+}
+
+pub fn res_package_rows(data: &ResourcesData) -> Vec<Row> {
+    data.packages.iter().map(res_package_row).collect()
+}
+
+pub fn res_operation_rows(data: &ResourcesData) -> Vec<Row> {
+    data.operations.iter().map(res_operation_row).collect()
+}
+
+pub fn set_mapping_row(mapping: &SetMapping) -> Row {
+    Row {
+        id: mapping.id.clone(),
+        title: mapping.role_id.clone(),
+        sub: join_bits(&[
+            &mapping.group_id,
+            &mapping.scope_kind,
+            &format!("version {}", mapping.version),
+        ]),
+        tag: mapping.status.clone(),
+    }
+}
+
+pub fn set_group_row(group: &SetGroup) -> Row {
+    Row {
+        id: format!("{}\u{1f}{}", group.connection_id, group.external_id),
+        title: group.name.clone(),
+        sub: join_bits(&[&group.connection_id, &group.external_id]),
+        tag: if group.preview { "Preview group" } else { "Known group" }.to_owned(),
+    }
+}
+
+pub fn set_role_row(role: &SetRole) -> Row {
+    Row {
+        id: role.id.clone(),
+        title: role.name.clone(),
+        sub: role.id.clone(),
+        tag: match role.revision {
+            Some(revision) => format!("Revision {revision}"),
+            None => "No revision".to_owned(),
+        },
+    }
+}
+
+pub fn set_mapping_rows(data: &SettingsData) -> Vec<Row> {
+    data.mappings.iter().map(set_mapping_row).collect()
+}
+
+pub fn set_group_rows(data: &SettingsData) -> Vec<Row> {
+    data.groups.iter().map(set_group_row).collect()
+}
+
+pub fn set_role_rows(data: &SettingsData) -> Vec<Row> {
+    data.roles.iter().map(set_role_row).collect()
+}
+
 pub fn find_entry<'a>(page: &'a EntryPage, id: &str) -> Option<&'a Entry> {
     page.items.iter().find(|entry| entry.id == id)
 }
@@ -161,6 +301,9 @@ pub enum Section {
     Home,
     Entries,
     Assignments,
+    Directory,
+    Resources,
+    Settings,
     Agents,
     AccessSetup,
     Approvals,
@@ -172,11 +315,14 @@ pub enum Section {
 }
 
 impl Section {
-    pub fn all() -> [Section; 11] {
+    pub fn all() -> [Section; 14] {
         [
             Section::Home,
             Section::Entries,
             Section::Assignments,
+            Section::Directory,
+            Section::Resources,
+            Section::Settings,
             Section::Agents,
             Section::AccessSetup,
             Section::Approvals,
@@ -193,6 +339,9 @@ impl Section {
             Section::Home => "Home",
             Section::Entries => "People & access",
             Section::Assignments => "Assignments",
+            Section::Directory => "Directory",
+            Section::Resources => "Resources",
+            Section::Settings => "Access settings",
             Section::Agents => "Agents",
             Section::AccessSetup => "Access setup",
             Section::Approvals => "Approvals",
@@ -223,6 +372,9 @@ pub fn tab_id(section: Section) -> String {
         Section::Home => "it-tab-home".to_owned(),
         Section::Entries => "it-tab-entries".to_owned(),
         Section::Assignments => "it-tab-assignments".to_owned(),
+        Section::Directory => "it-tab-directory".to_owned(),
+        Section::Resources => "it-tab-resources".to_owned(),
+        Section::Settings => "it-tab-settings".to_owned(),
         Section::Agents => "it-tab-agents".to_owned(),
         Section::AccessSetup => "it-tab-access-setup".to_owned(),
         Section::Approvals => "it-tab-approvals".to_owned(),
@@ -263,6 +415,9 @@ pub fn section_grant(
         Section::Assignments => probe_grant(assignments),
         Section::Agents => probe_grant(agents),
         Section::Approvals
+        | Section::Directory
+        | Section::Resources
+        | Section::Settings
         | Section::AiProviders
         | Section::Notifications
         | Section::ExecutiveReports
@@ -323,6 +478,9 @@ pub struct Probes<'a> {
     pub ai: Option<&'a Result<AiOverview, ItError>>,
     pub notif: Option<&'a Result<PushSettings, ItError>>,
     pub exec: Option<&'a Result<ExecutiveLibrary, ItError>>,
+    pub directory: Option<&'a Result<DirectoryData, ItError>>,
+    pub resources: Option<&'a Result<ResourcesData, ItError>>,
+    pub settings: Option<&'a Result<SettingsData, ItError>>,
     pub ready: Option<&'a Result<Readiness, ItError>>,
     pub usage_month: &'a str,
     pub usage: Option<&'a Result<UsageReport, ItError>>,
@@ -334,6 +492,9 @@ pub fn suite_grant(section: Section, probes: Probes) -> Grant {
         Section::AiProviders => ai_grant(probes.ai),
         Section::Notifications => notification_grant(probes.notif),
         Section::ExecutiveReports => executive_grant(probes.exec),
+        Section::Directory => directory_grant(probes.directory),
+        Section::Resources => resources_grant(probes.resources),
+        Section::Settings => settings_grant(probes.settings),
         Section::Readiness => readiness_grant(probes.ready),
         Section::Usage => {
             if probes.usage_month.is_empty() {
@@ -1534,11 +1695,118 @@ impl UsagePort for UsageBridge {
 }
 
 #[allow(non_snake_case)]
+struct DirectoryBridge(Arc<dyn ItPort>);
+
+impl DirectoryPort for DirectoryBridge {
+    fn list_directory<'a>(&'a self) -> DirFut<'a, DirectoryData> {
+        self.0.list_directory()
+    }
+
+    fn retry_job<'a>(&'a self, job: &'a DirJob, key: &'a str) -> DirFut<'a, DirReceipt> {
+        self.0.retry_job(job, key)
+    }
+
+    fn cancel_job<'a>(&'a self, job: &'a DirJob, key: &'a str) -> DirFut<'a, DirReceipt> {
+        self.0.cancel_job(job, key)
+    }
+
+    fn refresh_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirRefresh> {
+        self.0.refresh_connection(connection, key)
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.0.directory_scope_stamp()
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn DirectorySection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let bridge: Arc<dyn DirectoryPort> = Arc::new(DirectoryBridge(port));
+    rsx! {
+        section { class: "it-admin-section", aria_label: "Directory",
+            { DirectoryList(bridge, holding_slug) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+struct ResourcesBridge(Arc<dyn ItPort>);
+
+impl ResourcesPort for ResourcesBridge {
+    fn list_resources<'a>(&'a self) -> ResFut<'a, ResourcesData> {
+        self.0.list_resources()
+    }
+
+    fn retry_operation<'a>(&'a self, operation: &'a ResOperation, key: &'a str) -> ResFut<'a, ResReceipt> {
+        self.0.retry_operation(operation, key)
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.0.resources_scope_stamp()
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ResourcesSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let bridge: Arc<dyn ResourcesPort> = Arc::new(ResourcesBridge(port));
+    rsx! {
+        section { class: "it-admin-section", aria_label: "Resources",
+            { ResourcesList(bridge, holding_slug) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+struct SettingsBridge(Arc<dyn ItPort>);
+
+impl SettingsPort for SettingsBridge {
+    fn list_settings<'a>(&'a self) -> SetFut<'a, SettingsData> {
+        self.0.list_settings()
+    }
+
+    fn propose_mapping<'a>(
+        &'a self,
+        proposal: &'a MappingProposal,
+        key: &'a str,
+    ) -> SetFut<'a, SetReceipt> {
+        self.0.propose_mapping(proposal, key)
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.0.settings_scope_stamp()
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SettingsSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let bridge: Arc<dyn SettingsPort> = Arc::new(SettingsBridge(port));
+    rsx! {
+        section { class: "it-admin-section", aria_label: "Access settings",
+            { SettingsList(bridge, holding_slug) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn UsageSection(port: Arc<dyn ItPort>, holding_slug: String, month: String) -> Element {
     let bridge: Arc<dyn UsagePort> = Arc::new(UsageBridge(port));
     rsx! {
         section { class: "it-admin-section", aria_label: "Usage and cost details",
             { UsageList(bridge, holding_slug, month) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PlatformUsageSection(port: Arc<dyn ItPort>, month: String) -> Element {
+    let bridge: Arc<dyn UsagePort> = Arc::new(UsageBridge(port));
+    rsx! {
+        section { class: "it-admin-section", aria_label: "Customer usage",
+            { PlatformUsageList(bridge, month) }
         }
     }
 }
@@ -1834,6 +2102,7 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         div { class: "it-root it-admin-root",
             style { "{CSS}" }
             {head("Technology home", &holding_slug)}
+            if settled_home {
             section { class: "it-tiles", aria_label: "Technology summary",
                 if tile_open(ent_g) {
                     div { class: "it-tile",
@@ -1898,6 +2167,7 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                         span { class: "it-tile-caption", "{usage_caption}" }
                     }
                 }
+            }
             }
             if none_open {
                 section { class: "it-card", aria_label: "Technology sections",
@@ -4457,6 +4727,21 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         let p = exc_port.clone();
         async move { p.list_executive_reports().await }
     });
+    let dir_port = port.clone();
+    let dir_probe = use_resource(move || {
+        let p = dir_port.clone();
+        async move { p.list_directory().await }
+    });
+    let res_port = port.clone();
+    let res_probe = use_resource(move || {
+        let p = res_port.clone();
+        async move { p.list_resources().await }
+    });
+    let set_port = port.clone();
+    let set_probe = use_resource(move || {
+        let p = set_port.clone();
+        async move { p.list_settings().await }
+    });
     let rdy_port = port.clone();
     let rdy_probe = use_resource(move || {
         let p = rdy_port.clone();
@@ -4485,6 +4770,9 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         let got_ai = ai_probe.read();
         let got_ntf = ntf_probe.read();
         let got_exc = exc_probe.read();
+        let got_dir = dir_probe.read();
+        let got_res = res_probe.read();
+        let got_set = set_probe.read();
         let got_rdy = rdy_probe.read();
         let got_usg = usg_probe.read();
         let (usage_month, usage_outcome): (String, Option<Result<UsageReport, ItError>>) =
@@ -4501,6 +4789,9 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
             ai: (*got_ai).as_ref(),
             notif: (*got_ntf).as_ref(),
             exec: (*got_exc).as_ref(),
+            directory: (*got_dir).as_ref(),
+            resources: (*got_res).as_ref(),
+            settings: (*got_set).as_ref(),
             ready: (*got_rdy).as_ref(),
             usage_month: &usage_month,
             usage: usage_outcome.as_ref(),
@@ -4521,6 +4812,9 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
     let got_ai = ai_probe.read();
     let got_ntf = ntf_probe.read();
     let got_exc = exc_probe.read();
+    let got_dir = dir_probe.read();
+    let got_res = res_probe.read();
+    let got_set = set_probe.read();
     let got_rdy = rdy_probe.read();
     let got_usg = usg_probe.read();
     let (usage_month, usage_outcome): (String, Option<Result<UsageReport, ItError>>) =
@@ -4537,6 +4831,9 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         ai: (*got_ai).as_ref(),
         notif: (*got_ntf).as_ref(),
         exec: (*got_exc).as_ref(),
+        directory: (*got_dir).as_ref(),
+        resources: (*got_res).as_ref(),
+        settings: (*got_set).as_ref(),
         ready: (*got_rdy).as_ref(),
         usage_month: &usage_month,
         usage: usage_outcome.as_ref(),
@@ -4550,6 +4847,9 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         && (*got_ai).is_some()
         && (*got_ntf).is_some()
         && (*got_exc).is_some()
+        && (*got_dir).is_some()
+        && (*got_res).is_some()
+        && (*got_set).is_some()
         && (*got_rdy).is_some()
         && (*got_usg).is_some();
     let cur = *section.read();
@@ -4589,6 +4889,18 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
             _ => "Something went wrong. Try again.".to_owned(),
         },
         Section::ExecutiveReports => match &*got_exc {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::Directory => match &*got_dir {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::Resources => match &*got_res {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::Settings => match &*got_set {
             Some(Err(error)) => error_line(error),
             _ => "Something went wrong. Try again.".to_owned(),
         },
@@ -4633,6 +4945,9 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
     let ai_unknown = section_retry(ai_grant((*got_ai).as_ref()));
     let ntf_unknown = section_retry(notification_grant((*got_ntf).as_ref()));
     let exc_unknown = section_retry(executive_grant((*got_exc).as_ref()));
+    let dir_unknown = section_retry(directory_grant((*got_dir).as_ref()));
+    let res_unknown = section_retry(resources_grant((*got_res).as_ref()));
+    let set_unknown = section_retry(settings_grant((*got_set).as_ref()));
     let rdy_unknown = section_retry(readiness_grant((*got_rdy).as_ref()));
     let usg_unknown = section_retry(suite_grant(Section::Usage, probes_now));
     rsx! {
@@ -4657,6 +4972,9 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                             let got_ai = ai_probe.read();
                             let got_ntf = ntf_probe.read();
                             let got_exc = exc_probe.read();
+                            let got_dir = dir_probe.read();
+                            let got_res = res_probe.read();
+                            let got_set = set_probe.read();
                             let got_rdy = rdy_probe.read();
                             let got_usg = usg_probe.read();
                             let (usage_month, usage_outcome): (
@@ -4677,6 +4995,9 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                                 ai: (*got_ai).as_ref(),
                                 notif: (*got_ntf).as_ref(),
                                 exec: (*got_exc).as_ref(),
+                                directory: (*got_dir).as_ref(),
+                                resources: (*got_res).as_ref(),
+                                settings: (*got_set).as_ref(),
                                 ready: (*got_rdy).as_ref(),
                                 usage_month: &usage_month,
                                 usage: usage_outcome.as_ref(),
@@ -4724,6 +5045,9 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                         Section::AiProviders => rsx! { { AiAdminSection(port.clone(), holding_slug.clone()) } },
                         Section::Notifications => rsx! { { NotificationsSection(port.clone(), holding_slug.clone()) } },
                         Section::ExecutiveReports => rsx! { { ExecutiveSection(port.clone(), holding_slug.clone()) } },
+                        Section::Directory => rsx! { { DirectorySection(port.clone(), holding_slug.clone()) } },
+                        Section::Resources => rsx! { { ResourcesSection(port.clone(), holding_slug.clone()) } },
+                        Section::Settings => rsx! { { SettingsSection(port.clone(), holding_slug.clone()) } },
                         Section::Readiness => rsx! { { ReadinessSection(port.clone(), holding_slug.clone()) } },
                         Section::Usage => rsx! { { UsageSection(port.clone(), holding_slug.clone(), usage_month.clone()) } },
                     }
@@ -4766,6 +5090,18 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                             if exc_unknown {
                                 let mut exc = exc_probe;
                                 exc.restart();
+                            }
+                            if dir_unknown {
+                                let mut dir = dir_probe;
+                                dir.restart();
+                            }
+                            if res_unknown {
+                                let mut res = res_probe;
+                                res.restart();
+                            }
+                            if set_unknown {
+                                let mut set = set_probe;
+                                set.restart();
                             }
                             if rdy_unknown {
                                 let mut rdy = rdy_probe;
@@ -4810,7 +5146,10 @@ mod suite_tests {
     fn section_step_wraps_both_ways() {
         assert_eq!(section_step(Section::Home, true), Section::Entries);
         assert_eq!(section_step(Section::Entries, true), Section::Assignments);
-        assert_eq!(section_step(Section::Assignments, true), Section::Agents);
+        assert_eq!(section_step(Section::Assignments, true), Section::Directory);
+        assert_eq!(section_step(Section::Directory, true), Section::Resources);
+        assert_eq!(section_step(Section::Resources, true), Section::Settings);
+        assert_eq!(section_step(Section::Settings, true), Section::Agents);
         assert_eq!(section_step(Section::Agents, true), Section::AccessSetup);
         assert_eq!(section_step(Section::AccessSetup, true), Section::Approvals);
         assert_eq!(section_step(Section::Approvals, true), Section::AiProviders);
@@ -4831,13 +5170,16 @@ mod suite_tests {
         assert_eq!(section_step(Section::Home, false), Section::Usage);
         assert_eq!(section_step(Section::Usage, false), Section::Readiness);
         assert_eq!(section_step(Section::AccessSetup, false), Section::Agents);
-        assert_eq!(section_step(Section::Agents, false), Section::Assignments);
+        assert_eq!(section_step(Section::Agents, false), Section::Settings);
+        assert_eq!(section_step(Section::Settings, false), Section::Resources);
+        assert_eq!(section_step(Section::Resources, false), Section::Directory);
+        assert_eq!(section_step(Section::Directory, false), Section::Assignments);
         assert_eq!(section_step(Section::Entries, false), Section::Home);
     }
 
     #[test]
     fn tab_ids_are_stable_and_unique() {
-        assert_eq!(Section::all().len(), 11);
+        assert_eq!(Section::all().len(), 14);
         let ids: Vec<String> = Section::all().iter().map(|sec| tab_id(*sec)).collect();
         assert_eq!(
             ids,
@@ -4845,6 +5187,9 @@ mod suite_tests {
                 "it-tab-home",
                 "it-tab-entries",
                 "it-tab-assignments",
+                "it-tab-directory",
+                "it-tab-resources",
+                "it-tab-settings",
                 "it-tab-agents",
                 "it-tab-access-setup",
                 "it-tab-approvals",

@@ -171,6 +171,177 @@ fn usage_ready(month: &str, id: &str) -> bool {
     month_ready(month) && item_ready(id)
 }
 
+fn executive_ready(text: &str) -> bool {
+    erpx_it_product_ui::executive::report_id_ok(text.trim())
+}
+
+fn plain_id(text: &str) -> bool {
+    id_ok(text) && !text.chars().any(char::is_whitespace)
+}
+
+fn segment_ok(text: &str) -> bool {
+    !text.is_empty() && text.trim() == text && !text.chars().any(char::is_whitespace)
+}
+
+fn clean_plain(text: &str) -> Option<String> {
+    let text = text.trim();
+    plain_id(text).then(|| text.to_owned())
+}
+
+fn clean_executive(text: &str) -> Option<String> {
+    let text = text.trim();
+    (segment_ok(text) && executive_ready(text)).then(|| text.to_owned())
+}
+
+fn clean_agent(kind: &str, id: &str) -> Option<(String, String)> {
+    let kind = kind.trim();
+    let id = id.trim();
+    (agent_ready(kind, id) && segment_ok(id)).then(|| (kind.to_owned(), id.to_owned()))
+}
+
+fn clean_approval(kind: &str, id: &str) -> Option<(String, String)> {
+    let kind = kind.trim();
+    let id = id.trim();
+    (approval_ready(kind, id) && segment_ok(id)).then(|| (kind.to_owned(), id.to_owned()))
+}
+
+fn clean_usage(month: &str, id: &str) -> Option<(String, String)> {
+    let month = month.trim();
+    let id = id.trim();
+    usage_ready(month, id).then(|| (month.to_owned(), id.to_owned()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Entry(String),
+    Assignment(String),
+    Agent(String, String),
+    Approval(String, String),
+    Executive(String),
+    Usage(String, String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/it/") {
+        return Entry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "it" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() < 5 || parts[0] != "" || parts[1] != "it" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "entry" if parts.len() == 5 && segment_ok(parts[4]) && plain_id(parts[4]) => {
+            Entry::Link(Link::Entry(parts[4].to_owned()))
+        }
+        "assignment" if parts.len() == 5 && segment_ok(parts[4]) && plain_id(parts[4]) => {
+            Entry::Link(Link::Assignment(parts[4].to_owned()))
+        }
+        "agent"
+            if parts.len() == 6
+                && AgentKind::parse(parts[4]).is_some()
+                && segment_ok(parts[5])
+                && agent_id_ok(parts[5]) =>
+        {
+            Entry::Link(Link::Agent(parts[4].to_owned(), parts[5].to_owned()))
+        }
+        "approval"
+            if parts.len() == 6 && segment_ok(parts[5]) && approval_ready(parts[4], parts[5]) =>
+        {
+            Entry::Link(Link::Approval(parts[4].to_owned(), parts[5].to_owned()))
+        }
+        "executive" if parts.len() == 5 && segment_ok(parts[4]) && executive_ready(parts[4]) => {
+            Entry::Link(Link::Executive(parts[4].to_owned()))
+        }
+        "usage"
+            if parts.len() == 6 && segment_ok(parts[5]) && usage_ready(parts[4], parts[5]) =>
+        {
+            Entry::Link(Link::Usage(parts[4].to_owned(), parts[5].to_owned()))
+        }
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_IT_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_IT_ENTRY_ID").and_then(|value| clean_plain(&value))
+    {
+        return Some(format!("/it/{slug}/entry/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_IT_ASSIGNMENT_ID").and_then(|value| clean_plain(&value))
+    {
+        return Some(format!("/it/{slug}/assignment/{id}"));
+    }
+    if let (Some(kind), Some(id)) = (
+        crate::select::setting("ERPX_IT_AGENT_KIND"),
+        crate::select::setting("ERPX_IT_AGENT_ID"),
+    ) {
+        if let Some((kind, id)) = clean_agent(&kind, &id) {
+            return Some(format!("/it/{slug}/agent/{kind}/{id}"));
+        }
+    }
+    if let (Some(kind), Some(id)) = (
+        crate::select::setting("ERPX_IT_APPROVAL_KIND"),
+        crate::select::setting("ERPX_IT_APPROVAL_ID"),
+    ) {
+        if let Some((kind, id)) = clean_approval(&kind, &id) {
+            return Some(format!("/it/{slug}/approval/{kind}/{id}"));
+        }
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_IT_EXECUTIVE_ID").and_then(|value| clean_executive(&value))
+    {
+        return Some(format!("/it/{slug}/executive/{id}"));
+    }
+    if let (Some(month), Some(id)) = (
+        crate::select::setting("ERPX_IT_USAGE_MONTH"),
+        crate::select::setting("ERPX_IT_USAGE_ID"),
+    ) {
+        if let Some((month, id)) = clean_usage(&month, &id) {
+            return Some(format!("/it/{slug}/usage/{month}/{id}"));
+        }
+    }
+    None
+}
+
 fn month_now() -> String {
     #[cfg(target_arch = "wasm32")]
     {
@@ -422,23 +593,64 @@ pub fn ItStandalone() -> Element {
     let approval_port: Arc<dyn ApprovalPort> = Arc::new(make());
     let executive_port: Arc<dyn ExecutivePort> = Arc::new(make());
     let usage_port: Arc<dyn UsagePort> = Arc::new(make());
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
-    let entry_text = use_signal(String::new);
-    let entry_id = use_signal(|| None::<String>);
-    let assignment_text = use_signal(String::new);
-    let assignment_id = use_signal(|| None::<String>);
-    let agent_kind_text = use_signal(String::new);
-    let agent_id_text = use_signal(String::new);
-    let agent_pick = use_signal(|| None::<(String, String)>);
-    let approval_kind_text = use_signal(String::new);
-    let approval_id_text = use_signal(String::new);
-    let approval_pick = use_signal(|| None::<(String, String)>);
-    let executive_text = use_signal(String::new);
-    let executive_id = use_signal(|| None::<String>);
-    let record_month_text = use_signal(month_now);
-    let usage_item_text = use_signal(String::new);
-    let usage_pick = use_signal(|| None::<(String, String)>);
+    let linked_screen = match &entry {
+        Entry::Link(Link::Entry(_)) => Screen::Entry,
+        Entry::Link(Link::Assignment(_)) => Screen::Assignment,
+        Entry::Link(Link::Agent(..)) => Screen::Agent,
+        Entry::Link(Link::Approval(..)) => Screen::ApprovalRecord,
+        Entry::Link(Link::Executive(_)) => Screen::ExecutiveRecord,
+        Entry::Link(Link::Usage(..)) => Screen::UsageRecord,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    };
+    let linked_entry = match &entry {
+        Entry::Link(Link::Entry(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_assignment = match &entry {
+        Entry::Link(Link::Assignment(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_agent = match &entry {
+        Entry::Link(Link::Agent(kind, id)) => Some((kind.clone(), id.clone())),
+        _ => None,
+    };
+    let linked_agent_kind = linked_agent.as_ref().map(|(kind, _)| kind.clone());
+    let linked_agent_id = linked_agent.as_ref().map(|(_, id)| id.clone());
+    let linked_approval = match &entry {
+        Entry::Link(Link::Approval(kind, id)) => Some((kind.clone(), id.clone())),
+        _ => None,
+    };
+    let linked_approval_kind = linked_approval.as_ref().map(|(kind, _)| kind.clone());
+    let linked_approval_id = linked_approval.as_ref().map(|(_, id)| id.clone());
+    let linked_executive = match &entry {
+        Entry::Link(Link::Executive(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_usage = match &entry {
+        Entry::Link(Link::Usage(month, id)) => Some((month.clone(), id.clone())),
+        _ => None,
+    };
+    let linked_usage_month = linked_usage.as_ref().map(|(month, _)| month.clone());
+    let linked_usage_id = linked_usage.as_ref().map(|(_, id)| id.clone());
+    let mut screen = use_signal(|| linked_screen);
+    let entry_text = use_signal(|| linked_entry.clone().unwrap_or_default());
+    let entry_id = use_signal(|| linked_entry.clone());
+    let assignment_text = use_signal(|| linked_assignment.clone().unwrap_or_default());
+    let assignment_id = use_signal(|| linked_assignment.clone());
+    let agent_kind_text = use_signal(|| linked_agent_kind.clone().unwrap_or_default());
+    let agent_id_text = use_signal(|| linked_agent_id.clone().unwrap_or_default());
+    let agent_pick = use_signal(|| linked_agent.clone());
+    let approval_kind_text = use_signal(|| linked_approval_kind.clone().unwrap_or_default());
+    let approval_id_text = use_signal(|| linked_approval_id.clone().unwrap_or_default());
+    let approval_pick = use_signal(|| linked_approval.clone());
+    let executive_text = use_signal(|| linked_executive.clone().unwrap_or_default());
+    let executive_id = use_signal(|| linked_executive.clone());
+    let record_month_text =
+        use_signal(|| linked_usage_month.clone().unwrap_or_else(month_now));
+    let usage_item_text = use_signal(|| linked_usage_id.clone().unwrap_or_default());
+    let usage_pick = use_signal(|| linked_usage.clone());
     let seed_month = use_signal(month_now);
     let active = *screen.read();
     let open_entry = entry_id.read().clone();
@@ -452,6 +664,16 @@ pub fn ItStandalone() -> Element {
     let approval_view = ApP(approval_port.clone());
     let executive_view = ExP(executive_port.clone());
     let usage_view = UsP(usage_port.clone());
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "it-root",
+                section { class: "it-card", aria_label: "IT record link unavailable",
+                    h2 { class: "it-h2", "Record link unavailable" }
+                    p { class: "it-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div { key: "{Screen::Home.key()}",
@@ -586,7 +808,10 @@ pub fn ItStandalone() -> Element {
 
 #[cfg(test)]
 mod screen_tests {
-    use super::{agent_ready, approval_ready, id_ok, item_ready, month_ready, usage_ready, Screen};
+    use super::{
+        Entry, Link, Screen, agent_ready, approval_ready, entry_for, executive_ready, id_ok,
+        item_ready, month_ready, usage_ready,
+    };
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -622,6 +847,150 @@ mod screen_tests {
         assert!(!approval_ready("bogus", "rec-1"));
         assert!(!approval_ready("expense", "has space"));
         assert!(!approval_ready("expense", ""));
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/entry/entry-1".to_owned())),
+            Entry::Link(Link::Entry("entry-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/assignment/assign-1".to_owned())),
+            Entry::Link(Link::Assignment("assign-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/it/acme/agent/agent_pool/pool-1".to_owned())
+            ),
+            Entry::Link(Link::Agent(
+                "agent_pool".to_owned(),
+                "pool-1".to_owned()
+            ))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/it/acme/approval/expense/rec-1".to_owned())
+            ),
+            Entry::Link(Link::Approval(
+                "expense".to_owned(),
+                "rec-1".to_owned()
+            ))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/executive/report-1".to_owned())),
+            Entry::Link(Link::Executive("report-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/it/acme/usage/2026-12/item-1".to_owned())
+            ),
+            Entry::Link(Link::Usage(
+                "2026-12".to_owned(),
+                "item-1".to_owned()
+            ))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/it/acme/entry/entry-1?tab=detail".to_owned())
+            ),
+            Entry::Link(Link::Entry("entry-1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(entry_for("acme", Some("/it/acme".to_owned())), Entry::Nav);
+        assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert!(executive_ready("report-1"));
+        assert!(!executive_ready(""));
+        assert!(!executive_ready("has space"));
+        assert!(!executive_ready(&"x".repeat(201)));
+        assert_eq!(
+            entry_for("acme", Some("/it/other/entry/entry-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/entry/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/entry".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/bogus/record-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it//acme/entry/entry-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/entry/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/entry/entry-1/extra".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/it/acme/entry/{}", "x".repeat(201)))
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/agent/bogus/pool-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/it/acme/agent/agent_pool/{}", "x".repeat(201)))
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/approval/bogus/rec-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/it/acme/approval/expense/has space".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/it/acme/executive/{}", "x".repeat(201)))
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/usage/2026-13/item-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/it/acme/usage/2026-12/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/it/acme/usage/2026-12/{}", "x".repeat(513)))
+            ),
+            Entry::Unavailable
+        );
     }
 
     #[test]

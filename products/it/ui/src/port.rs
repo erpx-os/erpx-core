@@ -23,6 +23,16 @@ use crate::notifications::{
 use crate::readiness::{
     Feature, HttpReadiness, PlatformHealth, Readiness, ReadinessPort, RolloutReceipt,
 };
+use crate::directory::{
+    DirConnection, DirFut, DirJob, DirReceipt, DirRefresh, DirectoryData, DirectoryPort,
+    HttpDirectoryPort,
+};
+use crate::resources::{
+    HttpResourcesPort, ResFut, ResOperation, ResReceipt, ResourcesData, ResourcesPort,
+};
+use crate::settings::{
+    HttpSettingsPort, MappingProposal, SetFut, SetReceipt, SettingsData, SettingsPort,
+};
 use crate::usage::{HttpUsagePort, UsageFut, UsagePort, UsageReport};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -723,6 +733,99 @@ pub trait ItPort: Send + Sync {
     fn usage_scope_stamp(&self) -> String {
         String::new()
     }
+
+    fn list_directory<'a>(&'a self) -> DirFut<'a, DirectoryData> {
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn retry_job<'a>(&'a self, job: &'a DirJob, key: &'a str) -> DirFut<'a, DirReceipt> {
+        let _ = (job, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory work actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn cancel_job<'a>(&'a self, job: &'a DirJob, key: &'a str) -> DirFut<'a, DirReceipt> {
+        let _ = (job, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory work actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn refresh_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirRefresh> {
+        let _ = (connection, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory work actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn directory_scope_stamp(&self) -> String {
+        String::new()
+    }
+
+    fn list_resources<'a>(&'a self) -> ResFut<'a, ResourcesData> {
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "resources are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn retry_operation<'a>(
+        &'a self,
+        operation: &'a ResOperation,
+        key: &'a str,
+    ) -> ResFut<'a, ResReceipt> {
+        let _ = (operation, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "resource work actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn resources_scope_stamp(&self) -> String {
+        String::new()
+    }
+
+    fn list_settings<'a>(&'a self) -> SetFut<'a, SettingsData> {
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "settings are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn propose_mapping<'a>(
+        &'a self,
+        proposal: &'a MappingProposal,
+        key: &'a str,
+    ) -> SetFut<'a, SetReceipt> {
+        let _ = (proposal, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "settings actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn settings_scope_stamp(&self) -> String {
+        String::new()
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -869,6 +972,45 @@ impl<T: Transport> HttpItPort<T> {
 
     fn readiness_adapter<'a>(&'a self) -> HttpReadiness<SharedTransport<'a, T>> {
         let port = HttpReadiness::new(
+            self.base.clone(),
+            self.slug.clone(),
+            self.headers.clone(),
+            SharedTransport { inner: self },
+        );
+        match &self.context {
+            Some(context) => port.with_context(context.clone()),
+            None => port,
+        }
+    }
+
+    fn directory_adapter<'a>(&'a self) -> HttpDirectoryPort<SharedTransport<'a, T>> {
+        let port = HttpDirectoryPort::new(
+            self.base.clone(),
+            self.slug.clone(),
+            self.headers.clone(),
+            SharedTransport { inner: self },
+        );
+        match &self.context {
+            Some(context) => port.with_context(context.clone()),
+            None => port,
+        }
+    }
+
+    fn resources_adapter<'a>(&'a self) -> HttpResourcesPort<SharedTransport<'a, T>> {
+        let port = HttpResourcesPort::new(
+            self.base.clone(),
+            self.slug.clone(),
+            self.headers.clone(),
+            SharedTransport { inner: self },
+        );
+        match &self.context {
+            Some(context) => port.with_context(context.clone()),
+            None => port,
+        }
+    }
+
+    fn settings_adapter<'a>(&'a self) -> HttpSettingsPort<SharedTransport<'a, T>> {
+        let port = HttpSettingsPort::new(
             self.base.clone(),
             self.slug.clone(),
             self.headers.clone(),
@@ -1029,8 +1171,13 @@ fn opt_bool_of(row: &Value, keys: &[&str]) -> Option<bool> {
         .find_map(|key| row.get(*key).and_then(Value::as_bool))
 }
 
-fn entry_of(row: &Value) -> Option<Entry> {
+fn id_of(row: &Value) -> Option<String> {
     let id = row.get("id")?.as_str()?.to_owned();
+    if id.is_empty() { None } else { Some(id) }
+}
+
+fn entry_of(row: &Value) -> Option<Entry> {
+    let id = id_of(row)?;
     let label = {
         let found = text_of(row, &["label"]);
         if found.is_empty() { id.clone() } else { found }
@@ -1053,7 +1200,7 @@ fn entry_of(row: &Value) -> Option<Entry> {
 }
 
 fn assignment_of(row: &Value) -> Option<Assignment> {
-    let id = row.get("id")?.as_str()?.to_owned();
+    let id = id_of(row)?;
     let role = {
         let found = text_of(row, &["role"]);
         if found.is_empty() { id.clone() } else { found }
@@ -1491,17 +1638,16 @@ pub fn format_millis(millis: i64) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
 }
 
-fn str_list_of(row: &Value, key: &str) -> Vec<String> {
-    row.get(key)
-        .and_then(Value::as_array)
-        .map(|items| {
+fn str_list_of(row: &Value, key: &str) -> Option<Vec<String>> {
+    match row.get(key) {
+        None => Some(Vec::new()),
+        Some(value) => value.as_array().and_then(|items| {
             items
                 .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect::<Option<Vec<String>>>()
+        }),
+    }
 }
 
 fn opt_num_of(row: &Value, keys: &[&str]) -> Option<i64> {
@@ -1519,7 +1665,7 @@ fn agent_title(row: &Value, id: &str, keys: &[&str]) -> String {
 }
 
 fn catalog_of(row: &Value) -> Option<AgentCatalog> {
-    let id = row.get("id")?.as_str()?.to_owned();
+    let id = id_of(row)?;
     Some(AgentCatalog {
         name: agent_title(row, &id, &["name", "label"]),
         status: text_of(row, &["status", "effective_status", "effectiveStatus"]),
@@ -1531,7 +1677,7 @@ fn catalog_of(row: &Value) -> Option<AgentCatalog> {
 }
 
 fn agent_version_of(row: &Value) -> Option<AgentVersion> {
-    let id = row.get("id")?.as_str()?.to_owned();
+    let id = id_of(row)?;
     Some(AgentVersion {
         agent_id: text_of(row, &["agent_id", "agentId"]),
         agent_name: agent_title(row, &id, &["agent_name", "agentName", "name", "label"]),
@@ -1545,7 +1691,7 @@ fn agent_version_of(row: &Value) -> Option<AgentVersion> {
 }
 
 fn agent_pool_of(row: &Value, members: &[String]) -> Option<AgentPool> {
-    let id = row.get("id")?.as_str()?.to_owned();
+    let id = id_of(row)?;
     Some(AgentPool {
         name: agent_title(row, &id, &["name", "label"]),
         status: text_of(row, &["status", "effective_status", "effectiveStatus"]),
@@ -1558,7 +1704,7 @@ fn agent_pool_of(row: &Value, members: &[String]) -> Option<AgentPool> {
 }
 
 fn agent_assign_of(row: &Value) -> Option<AgentAssign> {
-    let id = row.get("id")?.as_str()?.to_owned();
+    let id = id_of(row)?;
     Some(AgentAssign {
         agent_version_id: text_of(row, &["agent_version_id", "agentVersionId"]),
         version_number: num_of(row, &["version_number", "versionNumber"]),
@@ -1576,7 +1722,7 @@ fn agent_assign_of(row: &Value) -> Option<AgentAssign> {
 }
 
 fn agent_invocation_of(row: &Value) -> Option<AgentInvocation> {
-    let id = row.get("id")?.as_str()?.to_owned();
+    let id = id_of(row)?;
     Some(AgentInvocation {
         session_id: text_of(row, &["session_id", "sessionId"]),
         turn_id: text_of(row, &["turn_id", "turnId", "name"]),
@@ -1591,7 +1737,7 @@ fn agent_invocation_of(row: &Value) -> Option<AgentInvocation> {
 }
 
 fn agent_session_of(row: &Value) -> Option<AgentSession> {
-    let id = row.get("id")?.as_str()?.to_owned();
+    let id = id_of(row)?;
     Some(AgentSession {
         user_id: text_of(row, &["user_id", "userId"]),
         assignment_id: text_of(row, &["assignment_id", "assignmentId"]),
@@ -1609,55 +1755,43 @@ fn agent_session_of(row: &Value) -> Option<AgentSession> {
 }
 
 fn agent_page_of(data: &Value) -> Result<AgentPage, ItError> {
-    let members: Vec<(String, String)> = rows_req(data, "members")?
-        .iter()
-        .filter_map(|row| {
-            if row.get("revoked_at").is_some_and(|value| !value.is_null()) {
-                return None;
-            }
-            let pool_id = text_of(row, &["pool_id", "poolId"]);
-            let user_id = text_of(row, &["user_id", "userId"]);
-            if pool_id.is_empty() || user_id.is_empty() {
-                None
-            } else {
-                Some((pool_id, user_id))
-            }
-        })
-        .collect();
-    let pools = rows_req(data, "pools")?
-        .iter()
-        .filter_map(|row| {
-            let id = row.get("id")?.as_str()?;
-            let own: Vec<String> = members
-                .iter()
-                .filter(|(pool_id, _)| pool_id == id)
-                .map(|(_, user_id)| user_id.clone())
-                .collect();
-            agent_pool_of(row, &own)
-        })
-        .collect();
+    let mut members: Vec<(String, String)> = Vec::new();
+    for row in rows_req(data, "members")? {
+        if row.get("revoked_at").is_some_and(|value| !value.is_null()) {
+            continue;
+        }
+        let pool_id = text_of(row, &["pool_id", "poolId"]);
+        let user_id = text_of(row, &["user_id", "userId"]);
+        if pool_id.is_empty() || user_id.is_empty() {
+            return Err(malformed("member"));
+        }
+        members.push((pool_id, user_id));
+    }
+    let mut pools = Vec::new();
+    for row in rows_req(data, "pools")? {
+        let id = id_of(row).ok_or_else(|| malformed("pool"))?;
+        let own: Vec<String> = members
+            .iter()
+            .filter(|(pool_id, _)| pool_id == &id)
+            .map(|(_, user_id)| user_id.clone())
+            .collect();
+        pools.push(agent_pool_of(row, &own).ok_or_else(|| malformed("pool"))?);
+    }
     Ok(AgentPage {
-        catalog: rows_req(data, "agents")?
-            .iter()
-            .filter_map(|row| catalog_of(row))
-            .collect(),
-        versions: rows_req(data, "versions")?
-            .iter()
-            .filter_map(|row| agent_version_of(row))
-            .collect(),
+        catalog: strict_rows(&rows_req(data, "agents")?, "agent", catalog_of)?,
+        versions: strict_rows(&rows_req(data, "versions")?, "agent version", agent_version_of)?,
         pools,
-        assignments: rows_req(data, "assignments")?
-            .iter()
-            .filter_map(|row| agent_assign_of(row))
-            .collect(),
-        invocations: rows_req(data, "invocations")?
-            .iter()
-            .filter_map(|row| agent_invocation_of(row))
-            .collect(),
-        sessions: rows_req(data, "sessions")?
-            .iter()
-            .filter_map(|row| agent_session_of(row))
-            .collect(),
+        assignments: strict_rows(
+            &rows_req(data, "assignments")?,
+            "agent assignment",
+            agent_assign_of,
+        )?,
+        invocations: strict_rows(
+            &rows_req(data, "invocations")?,
+            "agent invocation",
+            agent_invocation_of,
+        )?,
+        sessions: strict_rows(&rows_req(data, "sessions")?, "agent session", agent_session_of)?,
     })
 }
 
@@ -1709,7 +1843,7 @@ fn opt_text_of(row: &Value, keys: &[&str]) -> Option<String> {
 }
 
 fn subject_of(row: &Value) -> Option<AccessSubject> {
-    let id = row.get("id")?.as_str()?.to_owned();
+    let id = id_of(row)?;
     let email = text_of(row, &["email"]);
     let name = {
         let found = text_of(row, &["name", "label"]);
@@ -1734,7 +1868,7 @@ fn subject_of(row: &Value) -> Option<AccessSubject> {
 }
 
 fn access_role_of(row: &Value) -> Option<AccessRole> {
-    let id = row.get("id")?.as_str()?.to_owned();
+    let id = id_of(row)?;
     let name = {
         let found = text_of(row, &["name", "label"]);
         if found.is_empty() { id.clone() } else { found }
@@ -1744,14 +1878,14 @@ fn access_role_of(row: &Value) -> Option<AccessRole> {
         name,
         revision: num_of(row, &["revision", "version"]),
         built_in: bool_of(row, &["builtIn", "built_in"]),
-        permissions: str_list_of(row, "permissions"),
-        grantable_permissions: str_list_of(row, "grantablePermissions"),
-        scopes: str_list_of(row, "scopes"),
+        permissions: str_list_of(row, "permissions")?,
+        grantable_permissions: str_list_of(row, "grantablePermissions")?,
+        scopes: str_list_of(row, "scopes")?,
     })
 }
 
 fn unit_of(row: &Value) -> Option<AccessUnit> {
-    let id = row.get("id")?.as_str()?.to_owned();
+    let id = id_of(row)?;
     let name = {
         let found = text_of(row, &["name", "label"]);
         if found.is_empty() { id.clone() } else { found }
@@ -1765,7 +1899,7 @@ fn unit_of(row: &Value) -> Option<AccessUnit> {
 }
 
 fn permission_of(row: &Value) -> Option<AccessPermission> {
-    let id = row.get("id")?.as_str()?.to_owned();
+    let id = id_of(row)?;
     if PROTECTED_PERMISSIONS.contains(&id.as_str()) {
         return None;
     }
@@ -1774,6 +1908,20 @@ fn permission_of(row: &Value) -> Option<AccessPermission> {
         if found.is_empty() { id.clone() } else { found }
     };
     Some(AccessPermission { id, label })
+}
+
+fn malformed(label: &str) -> ItError {
+    ItError::Unavailable(format!("malformed {label} row"))
+}
+
+fn strict_rows<T>(
+    rows: &[&Value],
+    label: &str,
+    parse: impl Fn(&Value) -> Option<T>,
+) -> Result<Vec<T>, ItError> {
+    rows.iter()
+        .map(|row| parse(row).ok_or_else(|| malformed(label)))
+        .collect()
 }
 
 fn rows_req<'a>(data: &'a Value, key: &str) -> Result<Vec<&'a Value>, ItError> {
@@ -1789,10 +1937,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
             let suffix = format!("/people/access/entries{}", cursor_suffix(cursor));
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            let items = rows_req(&data, "items")?
-                .iter()
-                .filter_map(|row| entry_of(row))
-                .collect();
+            let items = strict_rows(&rows_req(&data, "items")?, "entry", entry_of)?;
             Ok(EntryPage {
                 items,
                 total: num_of(&data, &["total"]),
@@ -1819,14 +1964,12 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
             };
             Ok(Some(EntryDetail {
                 entry,
-                assignments: rows_req(&data, "assignments")?
-                    .iter()
-                    .filter_map(|row| assignment_of(row))
-                    .collect(),
-                linked: rows_req(&data, "linked")?
-                    .iter()
-                    .filter_map(|row| entry_of(row))
-                    .collect(),
+                assignments: strict_rows(
+                    &rows_req(&data, "assignments")?,
+                    "assignment",
+                    assignment_of,
+                )?,
+                linked: strict_rows(&rows_req(&data, "linked")?, "entry", entry_of)?,
             }))
         })
     }
@@ -1835,10 +1978,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
         Box::pin(async move {
             let reply = self.get("/iam/assignments")?;
             let data = data_of(&reply.body)?;
-            let items = rows_req(&data, "assignments")?
-                .iter()
-                .filter_map(|row| assignment_of(row))
-                .collect();
+            let items = strict_rows(&rows_req(&data, "assignments")?, "assignment", assignment_of)?;
             Ok(AssignmentPage { items })
         })
     }
@@ -1846,19 +1986,17 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
     fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>> {
         Box::pin(async move {
             self.check_record(id, "assignment id is required")?;
-            let Some(reply) = self.get_opt("/iam/assignments")? else {
-                return Ok(None);
-            };
+            let reply = self.get("/iam/assignments")?;
             let data = data_of(&reply.body)?;
-            let rows = rows_req(&data, "assignments")?;
-            let mut matching = rows.iter().filter(|row| text_of(row, &["id"]) == id);
+            let items = strict_rows(&rows_req(&data, "assignments")?, "assignment", assignment_of)?;
+            let mut matching = items.iter().filter(|item| item.id == id);
             let Some(row) = matching.next() else {
                 return Ok(None);
             };
             if matching.next().is_some() {
                 return Err(ItError::Unavailable("duplicate assignment".into()));
             }
-            Ok(assignment_of(row))
+            Ok(Some(row.clone()))
         })
     }
 
@@ -1926,22 +2064,19 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
         Box::pin(async move {
             let reply = self.get("/iam/people-access")?;
             let data = data_of(&reply.body)?;
-            let subjects = rows_req(&data, "subjects")?
-                .iter()
-                .filter_map(|row| subject_of(row))
-                .collect();
-            let roles = rows_req(&data, "roles")?
-                .iter()
-                .filter_map(|row| access_role_of(row))
-                .collect();
-            let units = rows_req(&data, "units")?
-                .iter()
-                .filter_map(|row| unit_of(row))
-                .collect();
-            let permissions = rows_req(&data, "permissions")?
-                .iter()
-                .filter_map(|row| permission_of(row))
-                .collect();
+            let subjects = strict_rows(&rows_req(&data, "subjects")?, "subject", subject_of)?;
+            let roles = strict_rows(&rows_req(&data, "roles")?, "role", access_role_of)?;
+            let units = strict_rows(&rows_req(&data, "units")?, "unit", unit_of)?;
+            let mut permissions = Vec::new();
+            for row in rows_req(&data, "permissions")? {
+                match permission_of(row) {
+                    Some(permission) => permissions.push(permission),
+                    None => match row.get("id").and_then(Value::as_str) {
+                        Some(id) if PROTECTED_PERMISSIONS.contains(&id) => {}
+                        _ => return Err(malformed("permission")),
+                    },
+                }
+            }
             Ok(AccessSnapshot {
                 subjects,
                 roles,
@@ -2402,6 +2537,86 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
     }
 
     fn usage_scope_stamp(&self) -> String {
+        self.scope_stamp()
+    }
+
+    fn list_directory<'a>(&'a self) -> DirFut<'a, DirectoryData> {
+        Box::pin(async move {
+            let port = self.directory_adapter();
+            port.list_directory().await
+        })
+    }
+
+    fn retry_job<'a>(&'a self, job: &'a DirJob, key: &'a str) -> DirFut<'a, DirReceipt> {
+        Box::pin(async move {
+            let port = self.directory_adapter();
+            port.retry_job(job, key).await
+        })
+    }
+
+    fn cancel_job<'a>(&'a self, job: &'a DirJob, key: &'a str) -> DirFut<'a, DirReceipt> {
+        Box::pin(async move {
+            let port = self.directory_adapter();
+            port.cancel_job(job, key).await
+        })
+    }
+
+    fn refresh_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirRefresh> {
+        Box::pin(async move {
+            let port = self.directory_adapter();
+            port.refresh_connection(connection, key).await
+        })
+    }
+
+    fn directory_scope_stamp(&self) -> String {
+        self.scope_stamp()
+    }
+
+    fn list_resources<'a>(&'a self) -> ResFut<'a, ResourcesData> {
+        Box::pin(async move {
+            let port = self.resources_adapter();
+            port.list_resources().await
+        })
+    }
+
+    fn retry_operation<'a>(
+        &'a self,
+        operation: &'a ResOperation,
+        key: &'a str,
+    ) -> ResFut<'a, ResReceipt> {
+        Box::pin(async move {
+            let port = self.resources_adapter();
+            port.retry_operation(operation, key).await
+        })
+    }
+
+    fn resources_scope_stamp(&self) -> String {
+        self.scope_stamp()
+    }
+
+    fn list_settings<'a>(&'a self) -> SetFut<'a, SettingsData> {
+        Box::pin(async move {
+            let port = self.settings_adapter();
+            port.list_settings().await
+        })
+    }
+
+    fn propose_mapping<'a>(
+        &'a self,
+        proposal: &'a MappingProposal,
+        key: &'a str,
+    ) -> SetFut<'a, SetReceipt> {
+        Box::pin(async move {
+            let port = self.settings_adapter();
+            port.propose_mapping(proposal, key).await
+        })
+    }
+
+    fn settings_scope_stamp(&self) -> String {
         self.scope_stamp()
     }
 }

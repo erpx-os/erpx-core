@@ -6,9 +6,22 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_it_product_ui::port::{
     Assignment, AssignmentPage, Entry, EntryDetail, EntryPage, Fut, HttpItPort, ItError, ItPort,
 };
+use erpx_it_product_ui::directory::{
+    DirCase, DirConnection, DirJob, DirReceipt, DirRefresh, DirectoryData, dir_cancel_key,
+    dir_can_cancel, dir_can_refresh, dir_can_retry, dir_refresh_key, dir_retry_key,
+};
+use erpx_it_product_ui::resources::{
+    ResOperation, ResPackage, ResReceipt, ResourcesData, res_can_retry, res_retry_key,
+};
+use erpx_it_product_ui::settings::{
+    MappingProposal, SetGroup, SetMapping, SetNode, SetReceipt, SetRole, SettingsData,
+    new_mapping_proposal, set_mapping_key,
+};
 use erpx_it_product_ui::screens::{
-    Pick, assignment_rows, can_revoke, entry_rows, error_line, find_assignment, find_entry,
-    pick_assignment, pick_entry, retryable, state_line,
+    Grant, Pick, Probes, Section, assignment_rows, can_revoke, dir_case_rows,
+    dir_connection_rows, dir_job_rows, entry_rows, error_line, find_assignment, find_entry,
+    pick_assignment, pick_entry, res_operation_rows, res_package_rows, retryable,
+    set_group_rows, set_mapping_rows, set_role_rows, state_line, suite_grant, suite_open,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -140,7 +153,75 @@ fn sample_assignment() -> Assignment {
 struct Mock {
     entries: Vec<Entry>,
     assignments: Vec<Assignment>,
+    directory: Option<Result<DirectoryData, ItError>>,
+    dir_retry: Option<Result<DirReceipt, ItError>>,
+    dir_cancel: Option<Result<DirReceipt, ItError>>,
+    dir_refresh: Option<Result<DirRefresh, ItError>>,
+    resources: Option<Result<ResourcesData, ItError>>,
+    res_retry: Option<Result<ResReceipt, ItError>>,
+    settings: Option<Result<SettingsData, ItError>>,
+    set_propose: Option<Result<SetReceipt, ItError>>,
     fail: Option<ItError>,
+}
+
+fn sample_directory() -> DirectoryData {
+    DirectoryData {
+        connections: vec![DirConnection {
+            id: "conn-1".to_owned(),
+            name: "Main AD".to_owned(),
+            provider: "active_directory".to_owned(),
+            version: 4,
+            write_enabled: true,
+            tested_version: Some(4),
+            inventory_objects: Some(2),
+            mappings: 1,
+        }],
+        jobs: vec![DirJob {
+            id: "job-1".to_owned(),
+            connection_id: "conn-1".to_owned(),
+            status: "completed".to_owned(),
+            version: 2,
+            created_at: 1000,
+            last_error: None,
+            review_id: None,
+            approval_mode: None,
+        }],
+        cases: vec![DirCase {
+            id: "case-1".to_owned(),
+            name: "Ada".to_owned(),
+            kind: "offboarding".to_owned(),
+            effective_at: 2000,
+            account_ids: vec!["acct-1".to_owned()],
+        }],
+        can_apply: true,
+        can_manage: false,
+        can_review: true,
+    }
+}
+
+fn sample_resources() -> ResourcesData {
+    ResourcesData {
+        packages: vec![ResPackage {
+            id: "app-1".to_owned(),
+            person_id: "p-1".to_owned(),
+            package_id: "pkg-standard".to_owned(),
+            package_revision: 3,
+            source_kind: "position".to_owned(),
+            active: true,
+            created_at: 1700000000000,
+            valid_until: Some(1800000000000),
+            ended_at: None,
+        }],
+        operations: vec![ResOperation {
+            id: "op-1".to_owned(),
+            status: "retry".to_owned(),
+            version: 2,
+            last_error: Some("PROVISIONING_RETRY_REQUIRED".to_owned()),
+            steps: 2,
+            reviews_pending: 1,
+            created_at: 1700000001000,
+        }],
+    }
 }
 
 impl Mock {
@@ -189,6 +270,14 @@ impl Mock {
                     directory_enabled: None,
                 },
             ],
+            directory: None,
+            dir_retry: None,
+            dir_cancel: None,
+            dir_refresh: None,
+            resources: None,
+            res_retry: None,
+            settings: None,
+            set_propose: None,
             fail: None,
         }
     }
@@ -246,6 +335,122 @@ impl ItPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn list_directory<'a>(&'a self) -> Fut<'a, DirectoryData> {
+        let directory = self.directory.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match directory {
+                    Some(result) => result,
+                    None => Err(ItError::Invalid(
+                        "directory is not available on this access path".to_owned(),
+                    )),
+                },
+            }
+        })
+    }
+
+    fn retry_job<'a>(&'a self, _job: &'a DirJob, _key: &'a str) -> Fut<'a, DirReceipt> {
+        let stored = self.dir_retry.clone();
+        Box::pin(async move {
+            match stored {
+                Some(result) => result,
+                None => Err(ItError::Invalid(
+                    "directory work actions are not available on this access path".to_owned(),
+                )),
+            }
+        })
+    }
+
+    fn cancel_job<'a>(&'a self, _job: &'a DirJob, _key: &'a str) -> Fut<'a, DirReceipt> {
+        let stored = self.dir_cancel.clone();
+        Box::pin(async move {
+            match stored {
+                Some(result) => result,
+                None => Err(ItError::Invalid(
+                    "directory work actions are not available on this access path".to_owned(),
+                )),
+            }
+        })
+    }
+
+    fn refresh_connection<'a>(
+        &'a self,
+        _connection: &'a DirConnection,
+        _key: &'a str,
+    ) -> Fut<'a, DirRefresh> {
+        let stored = self.dir_refresh.clone();
+        Box::pin(async move {
+            match stored {
+                Some(result) => result,
+                None => Err(ItError::Invalid(
+                    "directory work actions are not available on this access path".to_owned(),
+                )),
+            }
+        })
+    }
+
+    fn list_resources<'a>(&'a self) -> Fut<'a, ResourcesData> {
+        let resources = self.resources.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match resources {
+                    Some(result) => result,
+                    None => Err(ItError::Invalid(
+                        "resources are not available on this access path".to_owned(),
+                    )),
+                },
+            }
+        })
+    }
+
+    fn retry_operation<'a>(&'a self, _operation: &'a ResOperation, _key: &'a str) -> Fut<'a, ResReceipt> {
+        let stored = self.res_retry.clone();
+        Box::pin(async move {
+            match stored {
+                Some(result) => result,
+                None => Err(ItError::Invalid(
+                    "resource work actions are not available on this access path".to_owned(),
+                )),
+            }
+        })
+    }
+
+    fn list_settings<'a>(&'a self) -> Fut<'a, SettingsData> {
+        let settings = self.settings.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match settings {
+                    Some(result) => result,
+                    None => Err(ItError::Invalid(
+                        "settings are not available on this access path".to_owned(),
+                    )),
+                },
+            }
+        })
+    }
+
+    fn propose_mapping<'a>(
+        &'a self,
+        _proposal: &'a MappingProposal,
+        _key: &'a str,
+    ) -> Fut<'a, SetReceipt> {
+        let stored = self.set_propose.clone();
+        Box::pin(async move {
+            match stored {
+                Some(result) => result,
+                None => Err(ItError::Invalid(
+                    "settings actions are not available on this access path".to_owned(),
+                )),
             }
         })
     }
@@ -659,12 +864,15 @@ fn http_get_assignment_missing_assignments_is_unavailable() {
 }
 
 #[test]
-fn http_get_assignment_list_not_found_is_none() {
-    let port = http(Rec::new(
+fn http_get_assignment_list_not_found_is_error() {
+    let rec = Rec::new(
         404,
         r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
-    ));
-    assert_eq!(run(port.get_assignment("as-1")).expect("read"), None);
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_assignment("as-1")).expect_err("list 404 must fail, not read as not found");
+    assert_eq!(err, ItError::NotFound);
+    assert_eq!(rec.calls().len(), 1);
 }
 
 #[test]
@@ -718,6 +926,152 @@ fn http_get_entry_transport_failure_is_unavailable() {
     let err = run(port.get_entry("person:p-1")).expect_err("must be unavailable");
     assert_eq!(err, ItError::Unavailable("connection refused".to_owned()));
     assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_list_entries_id_less_row_is_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"person:p-1","kind":"person","label":"Ada","status":"active"},{"kind":"person","label":"No id"}],"total":2,"nextCursor":null},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.list_entries(None)).expect_err("id-less entry row must fail");
+    assert_eq!(err, ItError::Unavailable("malformed entry row".to_owned()));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_list_entries_empty_id_row_is_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"","kind":"person","label":"Empty id"}],"total":1,"nextCursor":null},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.list_entries(None)).expect_err("empty-id entry row must fail");
+    assert_eq!(err, ItError::Unavailable("malformed entry row".to_owned()));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_list_assignments_id_less_row_is_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","scope_kind":"company","source":"manual","version":3,"active":true},{"user_id":"u-2","role":"role-viewer"}],"roles":[],"evaluatedAt":99},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.list_assignments()).expect_err("id-less assignment row must fail");
+    assert_eq!(
+        err,
+        ItError::Unavailable("malformed assignment row".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_entry_id_less_detail_row_is_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"entry":{"id":"person:p-1","kind":"person","label":"Ada"},"assignments":[{"user_id":"u-1","role":"role-admin"}],"linked":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_entry("person:p-1")).expect_err("id-less assignment must fail");
+    assert_eq!(
+        err,
+        ItError::Unavailable("malformed assignment row".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"entry":{"id":"person:p-1","kind":"person","label":"Ada"},"assignments":[],"linked":[{"kind":"identity","label":"No id"}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_entry("person:p-1")).expect_err("id-less linked entry must fail");
+    assert_eq!(err, ItError::Unavailable("malformed entry row".to_owned()));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_assignment_id_less_row_is_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","scope_kind":"company","source":"manual","version":3,"active":true},{"user_id":"u-9","role":"role-viewer"}],"roles":[],"evaluatedAt":99},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_assignment("as-1")).expect_err("id-less list row must fail");
+    assert_eq!(
+        err,
+        ItError::Unavailable("malformed assignment row".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_access_snapshot_id_less_rows_are_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"subjects":[{"email":"no-id@example.test"}],"roles":[],"units":[],"permissions":[],"canApply":false,"authorizingUntil":0},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_access_snapshot()).expect_err("id-less subject must fail");
+    assert_eq!(err, ItError::Unavailable("malformed subject row".to_owned()));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"subjects":[],"roles":[],"units":[],"permissions":[{"label":"No id"}],"canApply":false,"authorizingUntil":0},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_access_snapshot()).expect_err("id-less permission must fail");
+    assert_eq!(
+        err,
+        ItError::Unavailable("malformed permission row".to_owned())
+    );
+}
+
+#[test]
+fn http_access_snapshot_protected_permissions_still_excluded() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"subjects":[],"roles":[],"units":[],"permissions":[{"id":"company.owner","label":"Owner"},{"id":"module.x.read","label":"X read"}],"canApply":false,"authorizingUntil":0},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let snap = run(port.get_access_snapshot()).expect("snapshot");
+    assert_eq!(snap.permissions.len(), 1);
+    assert_eq!(snap.permissions[0].id, "module.x.read");
+}
+
+#[test]
+fn http_list_agents_id_less_row_is_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"agents":[{"name":"No id"}],"versions":[],"pools":[],"assignments":[],"invocations":[],"sessions":[],"members":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.list_agents()).expect_err("id-less agent row must fail");
+    assert_eq!(err, ItError::Unavailable("malformed agent row".to_owned()));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_ai_overview_id_less_rows_are_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"connections":[{"name":"No id"}],"selection":{"version":1,"mode":"deployment"},"usage":[],"deploymentAvailable":false,"keyStorageReady":false},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.ai_overview()).expect_err("id-less connection must fail");
+    assert_eq!(
+        err,
+        ItError::Unavailable("malformed AI connection row".to_owned())
+    );
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"connections":[],"selection":{"version":1,"mode":"deployment"},"usage":[{"requests":3}],"deploymentAvailable":false,"keyStorageReady":false},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.ai_overview()).expect_err("model-less usage row must fail");
+    assert_eq!(
+        err,
+        ItError::Unavailable("malformed AI usage row".to_owned())
+    );
 }
 
 #[test]
@@ -2714,4 +3068,1482 @@ fn http_set_pilot_rollout_result_unknown_is_uncertain() {
         run(port.set_pilot_rollout(&feature, "pilot", "Hotel pilot starts", &key)),
         Err(ItError::Uncertain(_))
     ));
+}
+
+const DIRECTORY_BODY: &str = r#"{"data":{"cases":[{"id":"case-1","name":"Ada","kind":"offboarding","effectiveAt":2000,"accountIds":["acct-1"]}],"connections":[{"id":"conn-1","name":"Main AD","provider":"active_directory","version":4,"writeEnabled":true,"testedVersion":4,"inventory":{"objects":[{"id":"o-1","dn":"CN=Ops","version":"v1"},{"id":"o-2","dn":"CN=Dev","version":"v1"}],"providerVersion":"p1","observedAt":5,"complete":true},"mappings":[{"id":"m-1"}]}],"jobs":[{"id":"job-1","connection_id":"conn-1","status":"completed","version":2,"definition":{},"last_error":null,"result":null,"review_id":null,"created_at":1000,"approval_mode":null,"steps":[]}],"canApply":true,"canManage":false,"canReview":true},"context":{}}"#;
+
+#[test]
+fn http_list_directory_parse_populated() {
+    let rec = Rec::new(200, DIRECTORY_BODY);
+    let port = http(rec.clone());
+    let data = run(port.list_directory()).expect("directory");
+    assert_eq!(data.connections.len(), 1);
+    let connection = &data.connections[0];
+    assert_eq!(connection.id, "conn-1");
+    assert_eq!(connection.name, "Main AD");
+    assert_eq!(connection.provider, "active_directory");
+    assert_eq!(connection.version, 4);
+    assert!(connection.write_enabled);
+    assert_eq!(connection.tested_version, Some(4));
+    assert_eq!(connection.inventory_objects, Some(2));
+    assert_eq!(connection.mappings, 1);
+    assert_eq!(data.jobs.len(), 1);
+    assert_eq!(data.jobs[0].status, "completed");
+    assert_eq!(data.jobs[0].connection_id, "conn-1");
+    assert_eq!(data.cases.len(), 1);
+    assert_eq!(data.cases[0].name, "Ada");
+    assert_eq!(data.cases[0].account_ids, vec!["acct-1".to_owned()]);
+    assert!(data.can_apply);
+    assert!(!data.can_manage);
+    assert!(data.can_review);
+    assert!(!data.is_empty());
+    let rows = dir_connection_rows(&data);
+    assert_eq!(rows[0].title, "Main AD");
+    assert_eq!(rows[0].sub, "active_directory · version 4");
+    assert_eq!(rows[0].tag, "2 objects");
+    assert_eq!(dir_job_rows(&data)[0].title, "completed");
+    assert_eq!(dir_case_rows(&data)[0].tag, "1 accounts");
+    let result = Ok(data);
+    let probes = Probes {
+        directory: Some(&result),
+        ..Default::default()
+    };
+    assert_eq!(suite_grant(Section::Directory, probes), Grant::Granted);
+    assert!(suite_open(probes).contains(&Section::Directory));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/directory-operations"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+}
+
+#[test]
+fn http_list_directory_empty_has_no_rows() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"cases":[],"connections":[],"jobs":[],"canApply":false,"canManage":false,"canReview":false},"context":{}}"#,
+    );
+    let port = http(rec);
+    let data = run(port.list_directory()).expect("directory");
+    assert!(data.is_empty());
+    assert!(dir_connection_rows(&data).is_empty());
+    assert!(dir_job_rows(&data).is_empty());
+    assert!(dir_case_rows(&data).is_empty());
+    assert!(!data.can_apply && !data.can_manage && !data.can_review);
+    let result = Ok(data);
+    let probes = Probes {
+        directory: Some(&result),
+        ..Default::default()
+    };
+    assert_eq!(suite_grant(Section::Directory, probes), Grant::Granted);
+}
+
+#[test]
+fn http_list_directory_denied_is_unauthorized() {
+    for status in [401u16, 403] {
+        let rec = Rec::new(status, r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#);
+        let port = http(rec.clone());
+        let result = run(port.list_directory());
+        assert_eq!(result, Err(ItError::Unauthorized));
+        let probes = Probes {
+            directory: Some(&result),
+            ..Default::default()
+        };
+        assert_eq!(suite_grant(Section::Directory, probes), Grant::Denied);
+        assert!(!suite_open(probes).contains(&Section::Directory));
+        assert_eq!(rec.calls().len(), 1);
+    }
+}
+
+#[test]
+fn http_list_directory_malformed_fails_closed() {
+    let bodies = [
+        r#"{"data":{"cases":[],"jobs":[],"canApply":true,"canManage":true,"canReview":true},"context":{}}"#,
+        r#"{"data":{"cases":[],"connections":[{"name":"No id","provider":"active_directory","version":1,"writeEnabled":false,"testedVersion":null,"inventory":null,"mappings":[]}],"jobs":[],"canApply":true,"canManage":true,"canReview":true},"context":{}}"#,
+        r#"{"data":{"cases":[],"connections":[{"id":"c-1","name":"A","provider":"active_directory","version":1,"writeEnabled":false,"testedVersion":null,"inventory":{"objects":[{"id":"o-1","dn":"CN=A","version":"1"},{"id":"o-1","dn":"CN=B","version":"1"}]},"mappings":[]},{"id":"c-1","name":"B","provider":"active_directory","version":1,"writeEnabled":false,"testedVersion":null,"inventory":null,"mappings":[]}],"jobs":[],"canApply":true,"canManage":true,"canReview":true},"context":{}}"#,
+        r#"{"data":{"cases":[],"connections":[{"id":"c-1","name":"A","provider":"active_directory","version":1,"writeEnabled":false,"testedVersion":null,"inventory":{"objects":[{"id":"o-1","dn":"CN=A","version":"1"},{"id":"o-1","dn":"CN=B","version":"1"}]},"mappings":[]}],"jobs":[],"canApply":true,"canManage":true,"canReview":true},"context":{}}"#,
+        r#"{"data":{"cases":[],"connections":[],"jobs":[{"id":"j-1","connection_id":"c-1","version":1,"created_at":5}],"canApply":true,"canManage":true,"canReview":true},"context":{}}"#,
+        r#"{"data":{"cases":[],"connections":[],"jobs":[],"canManage":true,"canReview":true},"context":{}}"#,
+        r#"{"data":[],"context":{}}"#,
+    ];
+    for body in bodies {
+        let rec = Rec::new(200, body);
+        let port = http(rec);
+        assert_eq!(
+            run(port.list_directory()),
+            Err(ItError::Unavailable("invalid directory data".to_owned()))
+        );
+    }
+}
+
+#[test]
+fn http_list_directory_transport_failure_is_unavailable() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.list_directory()),
+        Err(ItError::Unavailable("connection refused".to_owned()))
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_list_directory_empty_slug_stays_local() {
+    let rec = Rec::new(200, DIRECTORY_BODY);
+    let port = HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    assert!(matches!(
+        run(port.list_directory()),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn mock_directory_populated_then_denied() {
+    let mut mock = Mock::sample();
+    mock.directory = Some(Ok(sample_directory()));
+    let data = run(mock.list_directory()).expect("directory");
+    assert_eq!(dir_connection_rows(&data).len(), 1);
+    assert_eq!(dir_job_rows(&data).len(), 1);
+    assert_eq!(dir_case_rows(&data)[0].title, "Ada");
+    mock.directory = Some(Err(ItError::Unauthorized));
+    assert_eq!(run(mock.list_directory()), Err(ItError::Unauthorized));
+    let result = Err(ItError::Unauthorized);
+    let probes = Probes {
+        directory: Some(&result),
+        ..Default::default()
+    };
+    assert_eq!(suite_grant(Section::Directory, probes), Grant::Denied);
+    assert!(!suite_open(probes).contains(&Section::Directory));
+}
+
+fn sample_retry_job() -> DirJob {
+    DirJob {
+        id: "job-9".to_owned(),
+        connection_id: "conn-1".to_owned(),
+        status: "retry".to_owned(),
+        version: 3,
+        created_at: 1000,
+        last_error: None,
+        review_id: None,
+        approval_mode: Some("direct".to_owned()),
+    }
+}
+
+fn sample_connection() -> DirConnection {
+    DirConnection {
+        id: "conn-1".to_owned(),
+        name: "Main AD".to_owned(),
+        provider: "active_directory".to_owned(),
+        version: 4,
+        write_enabled: true,
+        tested_version: Some(4),
+        inventory_objects: Some(2),
+        mappings: 1,
+    }
+}
+
+#[test]
+fn http_directory_retry_success_receipt_and_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"job-9","status":"queued"},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let job = sample_retry_job();
+    let key = dir_retry_key(&job);
+    let receipt = run(port.retry_job(&job, &key)).expect("retry receipt");
+    assert_eq!(receipt.id, "job-9");
+    assert_eq!(receipt.status, "queued");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/directory-operations/retry"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let sent: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("retry body is json");
+    assert_eq!(sent["id"], "job-9");
+    assert_eq!(sent["expectedVersion"], 3);
+}
+
+#[test]
+fn http_directory_cancel_success_receipt_and_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"job-9","status":"cancelled"},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let job = sample_retry_job();
+    let key = dir_cancel_key(&job);
+    let receipt = run(port.cancel_job(&job, &key)).expect("cancel receipt");
+    assert_eq!(receipt.id, "job-9");
+    assert_eq!(receipt.status, "cancelled");
+    assert_ne!(key, dir_retry_key(&job));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/directory-operations/cancel"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let sent: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("cancel body is json");
+    assert_eq!(sent["id"], "job-9");
+    assert_eq!(sent["expectedVersion"], 3);
+}
+
+#[test]
+fn http_directory_refresh_success_receipt_and_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"count":42,"providerVersion":"p-9"},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let connection = sample_connection();
+    let key = dir_refresh_key(&connection);
+    let done = run(port.refresh_connection(&connection, &key)).expect("refresh receipt");
+    assert_eq!(done.count, 42);
+    assert_eq!(done.provider_version, "p-9");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/directory-operations/refresh"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let sent: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("refresh body is json");
+    assert_eq!(sent["connectionId"], "conn-1");
+    assert_eq!(sent["expectedVersion"], 4);
+}
+
+#[test]
+fn http_directory_retry_replay_reuses_same_key_and_body() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"job-9","status":"queued"},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let job = sample_retry_job();
+    let first_key = dir_retry_key(&job);
+    assert_eq!(first_key, dir_retry_key(&job));
+    let first = run(port.retry_job(&job, &first_key)).expect("first retry");
+    let second = run(port.retry_job(&job, &first_key)).expect("replayed retry");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(calls[0].3, calls[1].3);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+}
+
+#[test]
+fn http_directory_writes_validation_stays_local() {
+    let job = sample_retry_job();
+    let zero_version = DirJob {
+        version: 0,
+        ..sample_retry_job()
+    };
+    let blank_id = DirJob {
+        id: String::new(),
+        ..sample_retry_job()
+    };
+    let spaced_id = DirJob {
+        id: "job 9".to_owned(),
+        ..sample_retry_job()
+    };
+    let connection = sample_connection();
+    let zero_connection = DirConnection {
+        version: 0,
+        ..sample_connection()
+    };
+    for (make_job, key) in [
+        (&job, "bad key!"),
+        (&zero_version, "erpx-v1-validkey0001"),
+        (&blank_id, "erpx-v1-validkey0001"),
+        (&spaced_id, "erpx-v1-validkey0001"),
+    ] {
+        let rec = PostRec::new(
+            200,
+            r#"{"data":{"id":"job-9","status":"queued"},"context":{}}"#,
+        );
+        let port = wport(rec.clone());
+        assert!(matches!(
+            run(port.retry_job(make_job, key)),
+            Err(ItError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.cancel_job(make_job, key)),
+            Err(ItError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+    }
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"count":1,"providerVersion":"p"},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    assert!(matches!(
+        run(port.refresh_connection(&zero_connection, "erpx-v1-validkey0001")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.refresh_connection(&connection, "x")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"job-9","status":"queued"},"context":{}}"#,
+    );
+    let port = HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    assert!(matches!(
+        run(port.retry_job(&job, &dir_retry_key(&job))),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_directory_writes_denied_and_conflict() {
+    let job = sample_retry_job();
+    let key = dir_retry_key(&job);
+    for status in [401u16, 403] {
+        let rec = PostRec::new(status, &err_json("FORBIDDEN", "No access"));
+        let port = wport(rec);
+        assert_eq!(run(port.retry_job(&job, &key)), Err(ItError::Unauthorized));
+    }
+    let rec = PostRec::new(409, &err_json("CONNECTION_CHANGED", "The connection changed."));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.retry_job(&job, &key)),
+        Err(ItError::Conflict("The connection changed.".to_owned()))
+    );
+    let rec = PostRec::new(404, &err_json("NOT_FOUND", "Not found."));
+    let port = wport(rec);
+    let connection = sample_connection();
+    assert_eq!(
+        run(port.refresh_connection(&connection, &dir_refresh_key(&connection))),
+        Err(ItError::NotFound)
+    );
+}
+
+#[test]
+fn http_directory_write_receipt_mismatch_is_uncertain() {
+    let job = sample_retry_job();
+    let key = dir_retry_key(&job);
+    for body in [
+        r#"{"data":{"id":"other","status":"queued"},"context":{}}"#,
+        r#"{"data":{"id":"job-9","status":"cancelled"},"context":{}}"#,
+        r#"{"data":{"id":"job-9"},"context":{}}"#,
+        r#"{"data":{"status":"queued"},"context":{}}"#,
+        r#"{"context":{}}"#,
+    ] {
+        let rec = PostRec::new(200, body);
+        let port = wport(rec);
+        assert!(
+            matches!(run(port.retry_job(&job, &key)), Err(ItError::Uncertain(_))),
+            "body {body} must fail closed"
+        );
+    }
+    let connection = sample_connection();
+    let refresh_key = dir_refresh_key(&connection);
+    for body in [
+        r#"{"data":{"providerVersion":"p"},"context":{}}"#,
+        r#"{"data":{"count":1},"context":{}}"#,
+        r#"{"data":{"count":-1,"providerVersion":"p"},"context":{}}"#,
+        r#"{"data":{"count":1,"providerVersion":""},"context":{}}"#,
+    ] {
+        let rec = PostRec::new(200, body);
+        let port = wport(rec);
+        assert!(
+            matches!(
+                run(port.refresh_connection(&connection, &refresh_key)),
+                Err(ItError::Uncertain(_))
+            ),
+            "body {body} must fail closed"
+        );
+    }
+}
+
+#[test]
+fn http_directory_write_transport_failure_is_uncertain() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"job-9","status":"queued"},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let job = sample_retry_job();
+    assert!(matches!(
+        run(port.retry_job(&job, &dir_retry_key(&job))),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    assert!(rec.calls()[0].0.starts_with("POST {"));
+}
+
+#[test]
+fn directory_write_gates_follow_permissions_and_status() {
+    let mut data = sample_directory();
+    let mut job = sample_retry_job();
+    assert!(dir_can_retry(&data, &job));
+    assert!(!dir_can_refresh(&data, &sample_connection()));
+    data.can_manage = true;
+    assert!(dir_can_refresh(&data, &sample_connection()));
+    data.can_apply = false;
+    assert!(!dir_can_retry(&data, &job));
+    data.can_apply = true;
+    job.status = "completed".to_owned();
+    assert!(!dir_can_retry(&data, &job));
+    assert!(!dir_can_cancel(&data, &job));
+    job.status = "queued".to_owned();
+    assert!(dir_can_cancel(&data, &job));
+    job.status = "pending_review".to_owned();
+    assert!(dir_can_cancel(&data, &job));
+    job.status = "blocked".to_owned();
+    job.last_error = Some("OTHER".to_owned());
+    job.approval_mode = Some("direct".to_owned());
+    assert!(!dir_can_retry(&data, &job));
+    assert!(dir_can_cancel(&data, &job));
+    job.last_error = Some("FRESH_MFA_REQUIRED".to_owned());
+    assert!(dir_can_retry(&data, &job));
+    job.approval_mode = Some("reviewed".to_owned());
+    assert!(!dir_can_retry(&data, &job));
+    job.approval_mode = None;
+    assert!(!dir_can_retry(&data, &job));
+    job.version = 0;
+    job.status = "retry".to_owned();
+    job.approval_mode = Some("direct".to_owned());
+    assert!(!dir_can_retry(&data, &job));
+    assert!(!dir_can_cancel(&data, &job));
+    data.can_manage = false;
+    assert!(!dir_can_refresh(&data, &sample_connection()));
+    data.can_manage = true;
+    let stale_connection = DirConnection {
+        version: 0,
+        ..sample_connection()
+    };
+    assert!(!dir_can_refresh(&data, &stale_connection));
+}
+
+#[test]
+fn mock_directory_write_round_trip() {
+    let mut mock = Mock::sample();
+    let job = sample_retry_job();
+    assert!(matches!(
+        run(mock.retry_job(&job, &dir_retry_key(&job))),
+        Err(ItError::Invalid(_))
+    ));
+    mock.dir_retry = Some(Ok(DirReceipt {
+        id: "job-9".to_owned(),
+        status: "queued".to_owned(),
+    }));
+    mock.dir_cancel = Some(Ok(DirReceipt {
+        id: "job-9".to_owned(),
+        status: "cancelled".to_owned(),
+    }));
+    mock.dir_refresh = Some(Ok(DirRefresh {
+        count: 7,
+        provider_version: "p-7".to_owned(),
+    }));
+    assert_eq!(
+        run(mock.retry_job(&job, &dir_retry_key(&job))).expect("mock retry"),
+        DirReceipt {
+            id: "job-9".to_owned(),
+            status: "queued".to_owned(),
+        }
+    );
+    assert_eq!(
+        run(mock.cancel_job(&job, &dir_cancel_key(&job))).expect("mock cancel"),
+        DirReceipt {
+            id: "job-9".to_owned(),
+            status: "cancelled".to_owned(),
+        }
+    );
+    let connection = sample_connection();
+    assert_eq!(
+        run(mock.refresh_connection(&connection, &dir_refresh_key(&connection)))
+            .expect("mock refresh"),
+        DirRefresh {
+            count: 7,
+            provider_version: "p-7".to_owned(),
+        }
+    );
+    mock.dir_retry = Some(Err(ItError::Unauthorized));
+    assert_eq!(
+        run(mock.retry_job(&job, &dir_retry_key(&job))),
+        Err(ItError::Unauthorized)
+    );
+}
+
+const RESOURCES_BODY: &str = r#"{"data":{"applications":[{"id":"app-1","company_id":"co1","person_id":"p-1","engagement_id":"e-1","position_id":"pos-1","package_id":"pkg-standard","package_revision":3,"definition":{},"source_kind":"position","scope":{},"case_id":"case-1","operation_id":"op-1","authorizing_assignment_id":"asg-1","valid_from":1700000000000,"valid_until":1800000000000,"ended_at":null,"created_at":1700000000000,"active":true},{"id":"app-2","company_id":"co1","person_id":"p-2","engagement_id":"e-2","position_id":null,"package_id":"pkg-legacy","package_revision":1,"definition":{},"source_kind":"supplemental","scope":{},"case_id":null,"operation_id":"op-2","authorizing_assignment_id":"asg-1","valid_from":1690000000000,"valid_until":null,"ended_at":1710000000000,"created_at":1690000000000,"active":false}],"operations":[{"id":"op-1","status":"retry","version":2,"last_error":"PROVISIONING_RETRY_REQUIRED","steps":[{"kind":"grant"},{"kind":"directory"}],"created_at":1700000001000,"reviewsPending":1},{"id":"op-2","status":"completed","version":5,"last_error":null,"steps":[],"created_at":1690000001000,"reviewsPending":0}]},"context":{}}"#;
+
+#[test]
+fn http_list_resources_parse_populated() {
+    let rec = Rec::new(200, RESOURCES_BODY);
+    let port = http(rec.clone());
+    let data = run(port.list_resources()).expect("resources");
+    assert_eq!(data.packages.len(), 2);
+    let package = &data.packages[0];
+    assert_eq!(package.id, "app-1");
+    assert_eq!(package.person_id, "p-1");
+    assert_eq!(package.package_id, "pkg-standard");
+    assert_eq!(package.package_revision, 3);
+    assert_eq!(package.source_kind, "position");
+    assert!(package.active);
+    assert_eq!(package.valid_until, Some(1800000000000));
+    assert_eq!(package.ended_at, None);
+    assert_eq!(data.packages[1].active, false);
+    assert_eq!(data.packages[1].ended_at, Some(1710000000000));
+    assert_eq!(data.operations.len(), 2);
+    assert_eq!(data.operations[0].status, "retry");
+    assert_eq!(data.operations[0].steps, 2);
+    assert_eq!(data.operations[0].reviews_pending, 1);
+    assert_eq!(data.active_count(), 1);
+    assert!(!data.is_empty());
+    let rows = res_package_rows(&data);
+    assert_eq!(rows[0].title, "pkg-standard");
+    assert_eq!(rows[0].sub, "p-1 · position · revision 3");
+    assert_eq!(rows[0].tag, "Active");
+    assert_eq!(rows[1].tag, "Ended");
+    assert_eq!(res_operation_rows(&data)[0].title, "retry");
+    assert_eq!(res_operation_rows(&data)[0].sub, "version 2 · 2 steps");
+    let result = Ok(data);
+    let probes = Probes {
+        resources: Some(&result),
+        ..Default::default()
+    };
+    assert_eq!(suite_grant(Section::Resources, probes), Grant::Granted);
+    assert!(suite_open(probes).contains(&Section::Resources));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/technology"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+}
+
+#[test]
+fn http_list_resources_empty_has_no_rows() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"applications":[],"operations":[]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let data = run(port.list_resources()).expect("resources");
+    assert!(data.is_empty());
+    assert_eq!(data.active_count(), 0);
+    assert!(res_package_rows(&data).is_empty());
+    assert!(res_operation_rows(&data).is_empty());
+    let result = Ok(data);
+    let probes = Probes {
+        resources: Some(&result),
+        ..Default::default()
+    };
+    assert_eq!(suite_grant(Section::Resources, probes), Grant::Granted);
+}
+
+#[test]
+fn http_list_resources_denied_is_unauthorized() {
+    for status in [401u16, 403] {
+        let rec = Rec::new(status, r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#);
+        let port = http(rec.clone());
+        let result = run(port.list_resources());
+        assert_eq!(result, Err(ItError::Unauthorized));
+        let probes = Probes {
+            resources: Some(&result),
+            ..Default::default()
+        };
+        assert_eq!(suite_grant(Section::Resources, probes), Grant::Denied);
+        assert!(!suite_open(probes).contains(&Section::Resources));
+        assert_eq!(rec.calls().len(), 1);
+    }
+}
+
+#[test]
+fn http_list_resources_malformed_fails_closed() {
+    let bodies = [
+        r#"{"data":{"applications":[]},"context":{}}"#,
+        r#"{"data":{"operations":[]},"context":{}}"#,
+        r#"{"data":{"applications":[{"id":"app-1","person_id":"p-1","package_id":"pkg-1","package_revision":1,"source_kind":"position","created_at":1}],"operations":[]},"context":{}}"#,
+        r#"{"data":{"applications":[{"person_id":"p-1","package_id":"pkg-1","package_revision":1,"source_kind":"position","active":true,"created_at":1}],"operations":[]},"context":{}}"#,
+        r#"{"data":{"applications":[{"id":"app-1","person_id":"p-1","package_id":"pkg-1","package_revision":0,"source_kind":"position","active":true,"created_at":1}],"operations":[]},"context":{}}"#,
+        r#"{"data":{"applications":[{"id":"app-1","person_id":"p-1","package_id":"pkg-1","package_revision":1,"source_kind":"position","active":true,"created_at":1},{"id":"app-1","person_id":"p-2","package_id":"pkg-2","package_revision":1,"source_kind":"position","active":true,"created_at":2}],"operations":[]},"context":{}}"#,
+        r#"{"data":{"applications":[],"operations":[{"id":"op-1","status":"retry","version":2,"last_error":null,"steps":{},"created_at":1,"reviewsPending":0}]},"context":{}}"#,
+        r#"{"data":{"applications":[],"operations":[{"id":"op-1","status":"retry","version":2,"last_error":null,"steps":[],"created_at":1,"reviewsPending":-1}]},"context":{}}"#,
+        r#"{"data":{"applications":[],"operations":[{"id":"op-1","status":"retry","version":2,"last_error":null,"steps":[],"created_at":1,"reviewsPending":0},{"id":"op-1","status":"completed","version":1,"last_error":null,"steps":[],"created_at":2,"reviewsPending":0}]},"context":{}}"#,
+        r#"{"data":[],"context":{}}"#,
+    ];
+    for body in bodies {
+        let rec = Rec::new(200, body);
+        let port = http(rec);
+        assert_eq!(
+            run(port.list_resources()),
+            Err(ItError::Unavailable("invalid resources data".to_owned()))
+        );
+    }
+}
+
+#[test]
+fn http_list_resources_transport_failure_is_unavailable() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.list_resources()),
+        Err(ItError::Unavailable("connection refused".to_owned()))
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_list_resources_empty_slug_stays_local() {
+    let rec = Rec::new(200, RESOURCES_BODY);
+    let port = HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    assert!(matches!(
+        run(port.list_resources()),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn mock_resources_populated_then_denied() {
+    let mut mock = Mock::sample();
+    mock.resources = Some(Ok(sample_resources()));
+    let data = run(mock.list_resources()).expect("resources");
+    assert_eq!(res_package_rows(&data).len(), 1);
+    assert_eq!(res_operation_rows(&data).len(), 1);
+    assert_eq!(res_package_rows(&data)[0].title, "pkg-standard");
+    mock.resources = Some(Err(ItError::Unauthorized));
+    assert_eq!(run(mock.list_resources()), Err(ItError::Unauthorized));
+    let result = Err(ItError::Unauthorized);
+    let probes = Probes {
+        resources: Some(&result),
+        ..Default::default()
+    };
+    assert_eq!(suite_grant(Section::Resources, probes), Grant::Denied);
+    assert!(!suite_open(probes).contains(&Section::Resources));
+}
+
+fn sample_retry_operation() -> ResOperation {
+    ResOperation {
+        id: "op-9".to_owned(),
+        status: "retry".to_owned(),
+        version: 3,
+        last_error: Some("PROVISIONING_RETRY_REQUIRED".to_owned()),
+        steps: 1,
+        reviews_pending: 0,
+        created_at: 1700000001000,
+    }
+}
+
+#[test]
+fn http_resources_retry_success_receipt_and_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"op-9","status":"queued"},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let operation = sample_retry_operation();
+    let key = res_retry_key(&operation);
+    let receipt = run(port.retry_operation(&operation, &key)).expect("retry receipt");
+    assert_eq!(receipt.id, "op-9");
+    assert_eq!(receipt.status, "queued");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/technology/provisioning/retry"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let sent: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("retry body is json");
+    assert_eq!(sent["id"], "op-9");
+    assert_eq!(sent["expectedVersion"], 3);
+}
+
+#[test]
+fn http_resources_retry_replay_reuses_same_key_and_body() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"op-9","status":"queued"},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let operation = sample_retry_operation();
+    let first_key = res_retry_key(&operation);
+    assert_eq!(first_key, res_retry_key(&operation));
+    let first = run(port.retry_operation(&operation, &first_key)).expect("first retry");
+    let second = run(port.retry_operation(&operation, &first_key)).expect("replayed retry");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(calls[0].3, calls[1].3);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+}
+
+#[test]
+fn http_resources_retry_validation_stays_local() {
+    let operation = sample_retry_operation();
+    let zero_version = ResOperation {
+        version: 0,
+        ..sample_retry_operation()
+    };
+    let blank_id = ResOperation {
+        id: String::new(),
+        ..sample_retry_operation()
+    };
+    let spaced_id = ResOperation {
+        id: "op 9".to_owned(),
+        ..sample_retry_operation()
+    };
+    for (make_operation, key) in [
+        (&operation, "bad key!"),
+        (&zero_version, "erpx-v1-validkey0001"),
+        (&blank_id, "erpx-v1-validkey0001"),
+        (&spaced_id, "erpx-v1-validkey0001"),
+    ] {
+        let rec = PostRec::new(
+            200,
+            r#"{"data":{"id":"op-9","status":"queued"},"context":{}}"#,
+        );
+        let port = wport(rec.clone());
+        assert!(matches!(
+            run(port.retry_operation(make_operation, key)),
+            Err(ItError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+    }
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"op-9","status":"queued"},"context":{}}"#,
+    );
+    let port = HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    assert!(matches!(
+        run(port.retry_operation(&operation, &res_retry_key(&operation))),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_resources_retry_denied_and_conflict() {
+    let operation = sample_retry_operation();
+    let key = res_retry_key(&operation);
+    for status in [401u16, 403] {
+        let rec = PostRec::new(status, &err_json("FORBIDDEN", "No access"));
+        let port = wport(rec);
+        assert_eq!(
+            run(port.retry_operation(&operation, &key)),
+            Err(ItError::Unauthorized)
+        );
+    }
+    let rec = PostRec::new(409, &err_json("PROVISIONING_CHANGED", "The operation changed."));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.retry_operation(&operation, &key)),
+        Err(ItError::Conflict("The operation changed.".to_owned()))
+    );
+    let rec = PostRec::new(404, &err_json("NOT_FOUND", "Not found."));
+    let port = wport(rec);
+    assert_eq!(
+        run(port.retry_operation(&operation, &key)),
+        Err(ItError::NotFound)
+    );
+}
+
+#[test]
+fn http_resources_write_receipt_mismatch_is_uncertain() {
+    let operation = sample_retry_operation();
+    let key = res_retry_key(&operation);
+    for body in [
+        r#"{"data":{"id":"other","status":"queued"},"context":{}}"#,
+        r#"{"data":{"id":"op-9","status":"completed"},"context":{}}"#,
+        r#"{"data":{"id":"op-9"},"context":{}}"#,
+        r#"{"data":{"status":"queued"},"context":{}}"#,
+        r#"{"context":{}}"#,
+    ] {
+        let rec = PostRec::new(200, body);
+        let port = wport(rec);
+        assert!(
+            matches!(run(port.retry_operation(&operation, &key)), Err(ItError::Uncertain(_))),
+            "body {body} must fail closed"
+        );
+    }
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"op-9","status":"queued"},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.retry_operation(&operation, &key)),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    assert!(rec.calls()[0].0.starts_with("POST {"));
+}
+
+#[test]
+fn resources_retry_gate_follows_server_resumable_shape() {
+    let mut operation = sample_retry_operation();
+    assert!(res_can_retry(&operation));
+    operation.last_error = Some("FRESH_MFA_REQUIRED".to_owned());
+    assert!(res_can_retry(&operation));
+    operation.status = "blocked".to_owned();
+    assert!(res_can_retry(&operation));
+    operation.status = "completed".to_owned();
+    assert!(!res_can_retry(&operation));
+    operation.status = "retry".to_owned();
+    operation.last_error = Some("OTHER".to_owned());
+    assert!(!res_can_retry(&operation));
+    operation.last_error = None;
+    assert!(!res_can_retry(&operation));
+    operation.last_error = Some("PROVISIONING_RETRY_REQUIRED".to_owned());
+    operation.version = 0;
+    assert!(!res_can_retry(&operation));
+}
+
+#[test]
+fn mock_resources_retry_round_trip() {
+    let mut mock = Mock::sample();
+    let operation = sample_retry_operation();
+    assert!(matches!(
+        run(mock.retry_operation(&operation, &res_retry_key(&operation))),
+        Err(ItError::Invalid(_))
+    ));
+    mock.res_retry = Some(Ok(ResReceipt {
+        id: "op-9".to_owned(),
+        status: "queued".to_owned(),
+    }));
+    assert_eq!(
+        run(mock.retry_operation(&operation, &res_retry_key(&operation))).expect("mock retry"),
+        ResReceipt {
+            id: "op-9".to_owned(),
+            status: "queued".to_owned(),
+        }
+    );
+    mock.res_retry = Some(Err(ItError::Unauthorized));
+    assert_eq!(
+        run(mock.retry_operation(&operation, &res_retry_key(&operation))),
+        Err(ItError::Unauthorized)
+    );
+}
+
+fn sample_settings() -> SettingsData {
+    SettingsData {
+        mappings: vec![SetMapping {
+            id: "map-1".to_owned(),
+            connection_id: "conn-1".to_owned(),
+            group_id: "g-ops".to_owned(),
+            role_id: "role-admin".to_owned(),
+            scope_kind: "branch".to_owned(),
+            scope_node_id: Some("br-1".to_owned()),
+            valid_until: 1800000000000,
+            version: 2,
+            status: "active".to_owned(),
+        }],
+        groups: vec![
+            SetGroup {
+                connection_id: "conn-1".to_owned(),
+                external_id: "g-ops".to_owned(),
+                name: "Ops".to_owned(),
+                preview: false,
+            },
+            SetGroup {
+                connection_id: "conn-1".to_owned(),
+                external_id: "g-dev".to_owned(),
+                name: "Devs".to_owned(),
+                preview: true,
+            },
+        ],
+        roles: vec![
+            SetRole {
+                id: "role-admin".to_owned(),
+                name: "Admin".to_owned(),
+                revision: Some(7),
+            },
+            SetRole {
+                id: "role-viewer".to_owned(),
+                name: "Viewer".to_owned(),
+                revision: None,
+            },
+        ],
+        nodes: vec![SetNode {
+            id: "br-1".to_owned(),
+            name: "Main branch".to_owned(),
+            kind: "branch".to_owned(),
+            branch_id: Some("br-1".to_owned()),
+        }],
+        can_manage: true,
+    }
+}
+
+fn sample_proposal() -> MappingProposal {
+    new_mapping_proposal(
+        &sample_settings(),
+        "conn-1",
+        "g-dev",
+        "role-admin",
+        "branch",
+        Some("br-1"),
+        1800000000000,
+        "Map the Devs group to the admin role",
+    )
+    .expect("proposal builds")
+}
+
+const SETTINGS_BODY: &str = r#"{"data":{"companyId":"co-1","mappings":[{"id":"map-1","company_id":"co-1","connection_id":"conn-1","group_id":"g-ops","role_id":"role-admin","scope_kind":"branch","scope_node_id":"br-1","valid_until":1800000000000,"parent_id":"rev-0","version":2,"status":"active"}],"groups":[{"connection_id":"conn-1","external_id":"g-ops","name":"Ops"},{"connection_id":"conn-1","external_id":"g-dev","name":"Devs","observed_at":5,"preview":true}],"roles":[{"id":"role-admin","name":"Admin","revision":7,"permissions":[]},{"id":"role-viewer","name":"Viewer","permissions_json":"[]"}],"nodes":[{"id":"br-1","display_name":"Main branch","kind":"branch","branch_id":"br-1"}],"permissions":["iam.read","iam.manage"],"platform":false},"context":{}}"#;
+
+#[test]
+fn http_list_settings_parse_populated() {
+    let rec = Rec::new(200, SETTINGS_BODY);
+    let port = http(rec.clone());
+    let data = run(port.list_settings()).expect("settings");
+    assert_eq!(data.mappings.len(), 1);
+    assert_eq!(data.mappings[0].group_id, "g-ops");
+    assert_eq!(data.mappings[0].scope_node_id.as_deref(), Some("br-1"));
+    assert_eq!(data.active_count(), 1);
+    assert_eq!(data.groups.len(), 2);
+    assert!(!data.groups[0].preview);
+    assert!(data.groups[1].preview);
+    assert_eq!(data.roles[0].revision, Some(7));
+    assert_eq!(data.roles[1].revision, None);
+    assert_eq!(data.nodes[0].name, "Main branch");
+    assert!(data.can_manage);
+    assert!(!data.is_empty());
+    let rows = set_mapping_rows(&data);
+    assert_eq!(rows[0].title, "role-admin");
+    assert_eq!(rows[0].sub, "g-ops · branch · version 2");
+    assert_eq!(rows[0].tag, "active");
+    assert_eq!(set_group_rows(&data)[1].tag, "Preview group");
+    assert_eq!(set_role_rows(&data)[0].tag, "Revision 7");
+    assert_eq!(set_role_rows(&data)[1].tag, "No revision");
+    let result = Ok(data);
+    let probes = Probes {
+        settings: Some(&result),
+        ..Default::default()
+    };
+    assert_eq!(suite_grant(Section::Settings, probes), Grant::Granted);
+    assert!(suite_open(probes).contains(&Section::Settings));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/overview"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+}
+
+#[test]
+fn http_list_settings_empty_has_no_rows() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"companyId":"co-1","mappings":[],"groups":[],"roles":[],"nodes":[],"permissions":["iam.read"]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let data = run(port.list_settings()).expect("settings");
+    assert!(data.is_empty());
+    assert!(set_mapping_rows(&data).is_empty());
+    assert!(set_group_rows(&data).is_empty());
+    assert!(set_role_rows(&data).is_empty());
+    assert!(!data.can_manage);
+    let result = Ok(data);
+    let probes = Probes {
+        settings: Some(&result),
+        ..Default::default()
+    };
+    assert_eq!(suite_grant(Section::Settings, probes), Grant::Granted);
+}
+
+#[test]
+fn http_list_settings_denied_is_unauthorized() {
+    for status in [401u16, 403] {
+        let rec = Rec::new(status, r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#);
+        let port = http(rec.clone());
+        let result = run(port.list_settings());
+        assert_eq!(result, Err(ItError::Unauthorized));
+        let probes = Probes {
+            settings: Some(&result),
+            ..Default::default()
+        };
+        assert_eq!(suite_grant(Section::Settings, probes), Grant::Denied);
+        assert!(!suite_open(probes).contains(&Section::Settings));
+        assert_eq!(rec.calls().len(), 1);
+    }
+}
+
+#[test]
+fn http_list_settings_malformed_fails_closed() {
+    let bodies = [
+        r#"{"data":{"companyId":"co-1","groups":[],"roles":[],"nodes":[],"permissions":[]},"context":{}}"#,
+        r#"{"data":{"mappings":[],"groups":[],"roles":[],"nodes":[],"permissions":[]},"context":{}}"#,
+        r#"{"data":{"companyId":"co-1","mappings":[],"groups":[],"roles":[],"nodes":[]},"context":{}}"#,
+        r#"{"data":{"companyId":"co-1","mappings":[{"connection_id":"conn-1","group_id":"g-ops","role_id":"role-admin","scope_kind":"branch","scope_node_id":null,"valid_until":5,"version":1,"status":"active"}],"groups":[],"roles":[],"nodes":[],"permissions":[]},"context":{}}"#,
+        r#"{"data":{"companyId":"co-1","mappings":[],"groups":[{"connection_id":"conn-1","external_id":"g-ops","name":"Ops"},{"connection_id":"conn-1","external_id":"g-ops","name":"Ops again"}],"roles":[],"nodes":[],"permissions":[]},"context":{}}"#,
+        r#"{"data":{"companyId":"co-1","mappings":[],"groups":[],"roles":[{"id":"role-admin","name":"Admin","revision":0}],"nodes":[],"permissions":[]},"context":{}}"#,
+        r#"{"data":{"companyId":"co-1","mappings":[],"groups":[],"roles":[{"id":"role-admin","name":"Admin","revision":7},{"id":"role-admin","name":"Admin again","revision":8}],"nodes":[],"permissions":[]},"context":{}}"#,
+        r#"{"data":{"companyId":"co-1","mappings":[],"groups":[],"roles":[],"nodes":[{"id":"br-1","kind":"branch","branch_id":null}],"permissions":[]},"context":{}}"#,
+        r#"{"data":{"companyId":"co-1","mappings":[],"groups":[],"roles":[],"nodes":[],"permissions":["iam.read",7]},"context":{}}"#,
+        r#"{"data":[],"context":{}}"#,
+    ];
+    for body in bodies {
+        let rec = Rec::new(200, body);
+        let port = http(rec);
+        assert_eq!(
+            run(port.list_settings()),
+            Err(ItError::Unavailable("invalid access settings data".to_owned()))
+        );
+    }
+}
+
+#[test]
+fn http_list_settings_transport_failure_is_unavailable() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.list_settings()),
+        Err(ItError::Unavailable("connection refused".to_owned()))
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_list_settings_empty_slug_stays_local() {
+    let rec = Rec::new(200, SETTINGS_BODY);
+    let port = HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    assert!(matches!(
+        run(port.list_settings()),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn mock_settings_populated_then_denied() {
+    let mut mock = Mock::sample();
+    mock.settings = Some(Ok(sample_settings()));
+    let data = run(mock.list_settings()).expect("settings");
+    assert_eq!(set_mapping_rows(&data).len(), 1);
+    assert_eq!(set_group_rows(&data).len(), 2);
+    assert_eq!(set_role_rows(&data)[0].title, "Admin");
+    mock.settings = Some(Err(ItError::Unauthorized));
+    assert_eq!(run(mock.list_settings()), Err(ItError::Unauthorized));
+    let result = Err(ItError::Unauthorized);
+    let probes = Probes {
+        settings: Some(&result),
+        ..Default::default()
+    };
+    assert_eq!(suite_grant(Section::Settings, probes), Grant::Denied);
+    assert!(!suite_open(probes).contains(&Section::Settings));
+}
+
+#[test]
+fn http_settings_propose_success_receipt_and_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"rev-9","status":"pending","message":"Submitted for independent review."},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let proposal = sample_proposal();
+    assert_eq!(proposal.expected_role_revision, 7);
+    let key = set_mapping_key(&proposal);
+    let receipt = run(port.propose_mapping(&proposal, &key)).expect("proposal receipt");
+    assert_eq!(receipt.id, "rev-9");
+    assert_eq!(receipt.status, "pending");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/mappings"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let sent: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("proposal body is json");
+    assert_eq!(
+        sent,
+        serde_json::json!({
+            "connectionId": "conn-1",
+            "groupId": "g-dev",
+            "roleId": "role-admin",
+            "scopeKind": "branch",
+            "scopeNodeId": "br-1",
+            "validUntil": 1800000000000i64,
+            "reason": "Map the Devs group to the admin role",
+            "expectedRoleRevision": 7,
+        })
+    );
+}
+
+#[test]
+fn http_settings_propose_replay_reuses_same_key_and_body() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"rev-9","status":"pending"},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let proposal = sample_proposal();
+    let first_key = set_mapping_key(&proposal);
+    assert_eq!(first_key, set_mapping_key(&proposal));
+    let first = run(port.propose_mapping(&proposal, &first_key)).expect("first proposal");
+    let second = run(port.propose_mapping(&proposal, &first_key)).expect("replayed proposal");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(calls[0].3, calls[1].3);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+}
+
+#[test]
+fn http_settings_propose_validation_stays_local() {
+    let good = sample_proposal();
+    let cases: Vec<MappingProposal> = vec![
+        MappingProposal {
+            connection_id: String::new(),
+            ..good.clone()
+        },
+        MappingProposal {
+            connection_id: "conn 1".to_owned(),
+            ..good.clone()
+        },
+        MappingProposal {
+            group_id: String::new(),
+            ..good.clone()
+        },
+        MappingProposal {
+            role_id: String::new(),
+            ..good.clone()
+        },
+        MappingProposal {
+            scope_kind: "platform".to_owned(),
+            ..good.clone()
+        },
+        MappingProposal {
+            scope_kind: "holding".to_owned(),
+            ..good.clone()
+        },
+        MappingProposal {
+            scope_node_id: None,
+            ..good.clone()
+        },
+        MappingProposal {
+            valid_until: 0,
+            ..good.clone()
+        },
+        MappingProposal {
+            expected_role_revision: 0,
+            ..good.clone()
+        },
+        MappingProposal {
+            reason: "no".to_owned(),
+            ..good.clone()
+        },
+    ];
+    for bad in cases {
+        let rec = PostRec::new(
+            200,
+            r#"{"data":{"id":"rev-9","status":"pending"},"context":{}}"#,
+        );
+        let port = wport(rec.clone());
+        assert!(matches!(
+            run(port.propose_mapping(&bad, &set_mapping_key(&good))),
+            Err(ItError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+    }
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"rev-9","status":"pending"},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    assert!(matches!(
+        run(port.propose_mapping(&good, "bad key!")),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let blank = HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    assert!(matches!(
+        run(blank.propose_mapping(&good, &set_mapping_key(&good))),
+        Err(ItError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_settings_propose_denied_and_conflict() {
+    let proposal = sample_proposal();
+    let key = set_mapping_key(&proposal);
+    let rec = PostRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    );
+    let port = wport(rec.clone());
+    assert_eq!(
+        run(port.propose_mapping(&proposal, &key)),
+        Err(ItError::Unauthorized)
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let rec = PostRec::new(
+        409,
+        r#"{"error":{"code":"REVISION_CONFLICT","message":"Stale role revision"}}"#,
+    );
+    let port = wport(rec.clone());
+    assert_eq!(
+        run(port.propose_mapping(&proposal, &key)),
+        Err(ItError::Conflict("Stale role revision".to_owned()))
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_settings_write_receipt_mismatch_is_uncertain() {
+    let proposal = sample_proposal();
+    let key = set_mapping_key(&proposal);
+    for body in [
+        r#"{"data":{"id":"rev-9","status":"active"},"context":{}}"#,
+        r#"{"data":{"status":"pending"},"context":{}}"#,
+        r#"{"data":{"id":"bad id","status":"pending"},"context":{}}"#,
+        "not json",
+    ] {
+        let rec = PostRec::new(200, body);
+        let port = wport(rec);
+        assert!(matches!(
+            run(port.propose_mapping(&proposal, &key)),
+            Err(ItError::Uncertain(_))
+        ));
+    }
+}
+
+#[test]
+fn http_settings_write_transport_failure_is_uncertain() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"rev-9","status":"pending"},"context":{}}"#,
+    );
+    let proposal = sample_proposal();
+    let key = set_mapping_key(&proposal);
+    let port = HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    assert!(matches!(
+        run(port.propose_mapping(&proposal, &key)),
+        Err(ItError::Uncertain(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn settings_proposal_gates_follow_permissions_group_role_and_revision() {
+    let data = sample_settings();
+    assert!(new_mapping_proposal(
+        &data,
+        "conn-1",
+        "g-dev",
+        "role-admin",
+        "branch",
+        Some("br-1"),
+        1800000000000,
+        "Map the Devs group to the admin role",
+    )
+    .is_some());
+    assert!(new_mapping_proposal(
+        &data,
+        "conn-1",
+        "g-dev",
+        "role-admin",
+        "holding",
+        None,
+        1800000000000,
+        "Map the Devs group to the admin role",
+    )
+    .is_some());
+    let mut readonly = sample_settings();
+    readonly.can_manage = false;
+    assert!(new_mapping_proposal(
+        &readonly,
+        "conn-1",
+        "g-dev",
+        "role-admin",
+        "holding",
+        None,
+        1800000000000,
+        "Map the Devs group to the admin role",
+    )
+    .is_none());
+    assert!(new_mapping_proposal(
+        &data,
+        "conn-1",
+        "g-unknown",
+        "role-admin",
+        "holding",
+        None,
+        1800000000000,
+        "Map the Devs group to the admin role",
+    )
+    .is_none());
+    assert!(new_mapping_proposal(
+        &data,
+        "conn-9",
+        "g-dev",
+        "role-admin",
+        "holding",
+        None,
+        1800000000000,
+        "Map the Devs group to the admin role",
+    )
+    .is_none());
+    assert!(new_mapping_proposal(
+        &data,
+        "conn-1",
+        "g-dev",
+        "role-viewer",
+        "holding",
+        None,
+        1800000000000,
+        "Map the Devs group to the admin role",
+    )
+    .is_none());
+    assert!(new_mapping_proposal(
+        &data,
+        "conn-1",
+        "g-dev",
+        "role-admin",
+        "branch",
+        None,
+        1800000000000,
+        "Map the Devs group to the admin role",
+    )
+    .is_none());
+    assert!(new_mapping_proposal(
+        &data,
+        "conn-1",
+        "g-dev",
+        "role-admin",
+        "holding",
+        Some("br-1"),
+        1800000000000,
+        "Map the Devs group to the admin role",
+    )
+    .is_none());
+    assert!(new_mapping_proposal(
+        &data,
+        "conn-1",
+        "g-dev",
+        "role-admin",
+        "holding",
+        None,
+        0,
+        "Map the Devs group to the admin role",
+    )
+    .is_none());
+    assert!(new_mapping_proposal(
+        &data,
+        "conn-1",
+        "g-dev",
+        "role-admin",
+        "holding",
+        None,
+        1800000000000,
+        "no",
+    )
+    .is_none());
+}
+
+#[test]
+fn mock_settings_propose_round_trip() {
+    let mut mock = Mock::sample();
+    let proposal = sample_proposal();
+    assert!(matches!(
+        run(mock.propose_mapping(&proposal, &set_mapping_key(&proposal))),
+        Err(ItError::Invalid(_))
+    ));
+    mock.set_propose = Some(Ok(SetReceipt {
+        id: "rev-9".to_owned(),
+        status: "pending".to_owned(),
+    }));
+    assert_eq!(
+        run(mock.propose_mapping(&proposal, &set_mapping_key(&proposal)))
+            .expect("mock proposal"),
+        SetReceipt {
+            id: "rev-9".to_owned(),
+            status: "pending".to_owned(),
+        }
+    );
+    mock.set_propose = Some(Err(ItError::Unauthorized));
+    assert_eq!(
+        run(mock.propose_mapping(&proposal, &set_mapping_key(&proposal))),
+        Err(ItError::Unauthorized)
+    );
 }
