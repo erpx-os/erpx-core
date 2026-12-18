@@ -8045,7 +8045,7 @@ mod tests {
     #[test]
     fn job_detail_partial_stock_row_fails_whole_read() {
         let partial = serde_json::json!({
-            "order": {"id": "job1", "version": 4, "status": "in_visit", "technician_id": "tech1", "issue": "Compressor fault", "site": "Plant 2", "scheduled_at": 1700003600000, "exception_reason": null},
+            "order": {"id": "job1", "version": 4, "status": "in_visit", "technician_id": "tech1", "issue": "Compressor fault", "site": "Plant 2", "scheduled_at": 1700003600000i64, "exception_reason": null},
             "spares": {"stock": [{"warehouse_id": "wh1", "available_milli": 2500}], "lots": []},
             "parts": [], "consumptions": [], "history": [],
             "canEditVisitFiles": false, "billing": null
@@ -8056,7 +8056,7 @@ mod tests {
             ServiceError::Unavailable("malformed stock row".to_owned())
         );
         let full = serde_json::json!({
-            "order": {"id": "job1", "version": 4, "status": "in_visit", "technician_id": "tech1", "issue": "Compressor fault", "site": "Plant 2", "scheduled_at": 1700003600000, "exception_reason": null},
+            "order": {"id": "job1", "version": 4, "status": "in_visit", "technician_id": "tech1", "issue": "Compressor fault", "site": "Plant 2", "scheduled_at": 1700003600000i64, "exception_reason": null},
             "spares": {"stock": [{"warehouse_id": "wh1", "warehouse_name": "Main", "product_id": "p1", "sku": "VLV-1", "product_name": "Valve", "unit": "pcs", "tracking_mode": "none", "available_milli": 2500}], "lots": []},
             "parts": [], "consumptions": [], "history": [],
             "canEditVisitFiles": false, "billing": null
