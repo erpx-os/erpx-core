@@ -1882,7 +1882,8 @@ fn http_enroll_posts_trimmed_body_to_unscoped_route() {
         header_value(&posts[0].1, "x-erpx-context-company"),
         Some("company-1")
     );
-    assert_eq!(header_value(&posts[0].1, "idempotency-key"), None);
+    let key = header_value(&posts[0].1, "idempotency-key").expect("enroll idempotency key");
+    assert!(valid_uuid(key), "{key}");
 }
 
 #[test]
@@ -1968,6 +1969,109 @@ fn http_enroll_errors_stay_distinct_and_transport_is_generic() {
         run(http_map(down).enroll(&input)),
         Err(LegalPortalError::Unavailable(
             "Unable to complete enrollment. Try again.".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn http_enroll_retry_after_transport_loss_reuses_key_and_body() {
+    let map = Map::posting(
+        &[(ENROLL_URL, 200, r#"{"data":{"enrolled":true}}"#)],
+        true,
+    );
+    let port = http_map(map.clone());
+    let input = enroll_input("tok-1", "Ada Lovelace", "correct horse battery");
+    assert_eq!(
+        run(port.enroll(&input)),
+        Err(LegalPortalError::Unavailable(
+            "Unable to complete enrollment. Try again.".into()
+        ))
+    );
+    run(port.enroll(&input)).expect("enroll replay");
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0].2, posts[1].2);
+    let first = header_value(&posts[0].1, "idempotency-key").expect("first key");
+    let second = header_value(&posts[1].1, "idempotency-key").expect("replay key");
+    assert!(valid_uuid(first), "{first}");
+    assert_eq!(first, second);
+}
+
+#[test]
+fn http_enroll_changed_details_after_uncertain_outcome_stay_local() {
+    let map = Map::posting(
+        &[(ENROLL_URL, 200, r#"{"data":{"enrolled":true}}"#)],
+        true,
+    );
+    let port = http_map(map.clone());
+    let input = enroll_input("tok-1", "Ada Lovelace", "correct horse battery");
+    assert!(run(port.enroll(&input)).is_err());
+    assert_eq!(
+        run(port.enroll(&enroll_input(
+            "tok-1",
+            "Ada Lovelace",
+            "a different passphrase"
+        ))),
+        Err(LegalPortalError::Invalid(
+            "Check the previous enrollment result before changing your details.".into()
+        ))
+    );
+    assert_eq!(map.post_calls().len(), 1);
+    run(port.enroll(&input)).expect("enroll replay");
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0].2, posts[1].2);
+    assert_eq!(
+        header_value(&posts[0].1, "idempotency-key"),
+        header_value(&posts[1].1, "idempotency-key")
+    );
+}
+
+#[test]
+fn http_enroll_definitive_reply_mints_a_fresh_key() {
+    let map = Map::posting(
+        &[(
+            ENROLL_URL,
+            403,
+            r#"{"error":{"code":"LEGAL_ENROLLMENT_ACCOUNT_REQUIRED","message":"Continue invitation enrollment on ERPX Account."}}"#,
+        )],
+        false,
+    );
+    let port = http_map(map.clone());
+    let input = enroll_input("tok-1", "Ada Lovelace", "correct horse battery");
+    let denied = LegalPortalError::Forbidden(
+        "Continue invitation enrollment on ERPX Account.".into(),
+    );
+    assert_eq!(run(port.enroll(&input)), Err(denied.clone()));
+    assert_eq!(run(port.enroll(&input)), Err(denied));
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 2);
+    let first = header_value(&posts[0].1, "idempotency-key").expect("first key");
+    let second = header_value(&posts[1].1, "idempotency-key").expect("second key");
+    assert!(valid_uuid(first), "{first}");
+    assert!(valid_uuid(second), "{second}");
+    assert_ne!(first, second);
+}
+
+#[test]
+fn http_enroll_receipt_conflict_is_conflict() {
+    let map = Map::posting(
+        &[(
+            ENROLL_URL,
+            409,
+            r#"{"error":{"code":"IDEMPOTENCY_CONFLICT","message":"This command key belongs to a different request."}}"#,
+        )],
+        false,
+    );
+    let port = http_map(map);
+    assert_eq!(
+        run(port.enroll(&enroll_input(
+            "tok-1",
+            "Ada Lovelace",
+            "correct horse battery"
+        ))),
+        Err(LegalPortalError::Conflict(
+            "This command key belongs to a different request.".into()
         ))
     );
 }

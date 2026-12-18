@@ -269,7 +269,7 @@ impl Fake {
         Arc::new(self)
     }
 
-    fn ready<T>(&self, value: T) -> Fut<'_, T> {
+    fn ready<'a, T: std::marker::Send + 'a>(&'a self, value: T) -> Fut<'a, T> {
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {

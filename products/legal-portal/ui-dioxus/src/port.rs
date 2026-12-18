@@ -349,6 +349,7 @@ pub struct HttpLegalPortalPort<T: Transport> {
     transport: T,
     held: Mutex<Option<HeldAttempt>>,
     pin_key: Mutex<Option<(String, String)>>,
+    enroll_key: Mutex<Option<(String, String)>>,
     in_flight: Mutex<bool>,
     file_cache: Mutex<Option<Arc<UploadFile>>>,
 }
@@ -368,6 +369,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             transport,
             held: Mutex::new(None),
             pin_key: Mutex::new(None),
+            enroll_key: Mutex::new(None),
             in_flight: Mutex::new(false),
             file_cache: Mutex::new(None),
         }
@@ -555,12 +557,31 @@ impl<T: Transport> HttpLegalPortalPort<T> {
 
     fn fetch_enroll(&self, input: &EnrollInput) -> Result<(), LegalPortalError> {
         let body = enroll_body(input)?;
-        let mut headers: Vec<(String, String)> = self
-            .send_headers()
-            .into_iter()
-            .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
-            .collect();
-        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let mut retained = self
+            .enroll_key
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let key = match retained.as_ref() {
+            Some((saved, key)) if *saved == body => key.clone(),
+            Some(_) => {
+                return Err(LegalPortalError::Invalid(
+                    "Check the previous enrollment result before changing your details."
+                        .into(),
+                ));
+            }
+            None => {
+                let key = mint_uuid().ok_or_else(|| {
+                    LegalPortalError::Invalid(
+                        "Secure request key is unavailable. Reload the page, then try again."
+                            .into(),
+                    )
+                })?;
+                *retained = Some((body.clone(), key.clone()));
+                key
+            }
+        };
+        drop(retained);
+        let headers = self.write_headers(&key, "application/json", None);
         let url = format!("{}/api/legal-portal/enroll", self.base);
         let reply = match self.transport.post(&url, &headers, &body) {
             Ok(reply) => reply,
@@ -570,6 +591,10 @@ impl<T: Transport> HttpLegalPortalPort<T> {
                 ));
             }
         };
+        *self
+            .enroll_key
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
         if !(200..300).contains(&reply.status) {
             return Err(FetchError::Http {
                 status: reply.status,

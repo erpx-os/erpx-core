@@ -210,6 +210,28 @@ pub fn billing_ready(
     amount >= 0 && (entry_type != "time" || amount == 0)
 }
 
+pub fn billing_is_dirty(
+    entry_type: &str,
+    description: &str,
+    minutes: &str,
+    amount: &str,
+    evidence: &str,
+) -> bool {
+    entry_type != "time"
+        || !description.is_empty()
+        || minutes != "0"
+        || amount != "0"
+        || !evidence.is_empty()
+}
+
+pub fn draft_dirty(comment: &str, has_file: bool, billing_dirty: bool, pending: bool) -> bool {
+    !comment.is_empty() || has_file || billing_dirty || pending
+}
+
+pub fn needs_leave_confirm(dirty: bool, current: Option<&str>, want: &str) -> bool {
+    dirty && current != Some(want)
+}
+
 pub fn home_href(slug: &str) -> String {
     format!("/legal-portal/{}", escape(slug))
 }
@@ -303,6 +325,52 @@ fn picked_is(want: &Option<String>, id: &str) -> bool {
     want.as_deref() == Some(id)
 }
 
+#[derive(Clone, PartialEq)]
+enum Leave {
+    Share(String),
+    Href(String),
+}
+
+fn guarded_leave(dirty: bool, href: &str) -> Option<Leave> {
+    if dirty {
+        Some(Leave::Href(href.to_owned()))
+    } else {
+        None
+    }
+}
+
+fn leave_href(href: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(window) = web_sys::window() {
+        let _ = window.location().set_href(href);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = href;
+}
+
+fn leave_dialog(stay: Callback<()>, go: Callback<()>) -> Element {
+    rsx! {
+        div { class: "lp-leave-backdrop",
+            div { class: "lp-leave", role: "dialog", aria_label: "Leave unsaved shared-document work?", aria_modal: "true",
+                h2 { "Leave unsaved shared-document work?" }
+                p { class: "lp-muted", "Your draft has not been saved. Any action with an uncertain result keeps its original key for review in this account session." }
+                div { class: "lp-actions",
+                    button {
+                        class: "lp-btn lp-btn-ghost",
+                        onclick: move |_| stay.call(()),
+                        "Keep editing"
+                    }
+                    button {
+                        class: "lp-btn",
+                        onclick: move |_| go.call(()),
+                        "Leave this draft"
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn head(title: &str, slug: &str) -> Element {
     rsx! {
         div { class: "lp-head",
@@ -347,17 +415,38 @@ fn detail_block(
     scope: &str,
     refresh: Callback<()>,
     back_href: Option<String>,
+    draft: Signal<bool>,
+    leave: Callback<Leave>,
 ) -> Element {
     rsx! {
         div { class: "lp-card",
             if let Some(href) = &back_href {
-                a { href: "{href}", "← Shared documents" }
+                {
+                    let guard_href = href.clone();
+                    let guard_draft = draft;
+                    let guard_leave = leave;
+                    rsx! {
+                        a {
+                            href: "{href}",
+                            onclick: move |evt| {
+                                if cfg!(target_arch = "wasm32")
+                                    && let Some(target) =
+                                        guarded_leave(*guard_draft.read(), &guard_href)
+                                {
+                                    evt.prevent_default();
+                                    guard_leave.call(target);
+                                }
+                            },
+                            "← Shared documents"
+                        }
+                    }
+                }
             }
             h2 { "{detail.doc.name} · v{detail.doc.version}" }
             p { class: "lp-meta", "SHA-256: {detail.doc.checksum}" }
             p { class: "lp-meta", "Kind: {detail.kind}" }
             pre { class: "lp-pre", "{detail.doc.body}" }
-            { DetailActions(port, detail.clone(), scope.to_owned(), refresh) }
+            { DetailActions(port, detail.clone(), scope.to_owned(), refresh, draft, leave) }
         }
     }
 }
@@ -371,6 +460,8 @@ fn envelope_block(
     saving: bool,
     busy: bool,
     submit_ok: bool,
+    draft: Signal<bool>,
+    leave: Callback<Leave>,
 ) -> Element {
     let pending = can_view(&envelope);
     let sign_ok = can_sign(detail, &envelope);
@@ -387,7 +478,25 @@ fn envelope_block(
             h3 { "Signature · {envelope.state}" }
             p { class: "lp-pre", "{envelope.consent}" }
             p {
-                a { href: "/security", "Verify MFA" }
+                {
+                    let mfa_draft = draft;
+                    let mfa_leave = leave;
+                    rsx! {
+                        a {
+                            href: "/security",
+                            onclick: move |evt| {
+                                if cfg!(target_arch = "wasm32")
+                                    && let Some(target) =
+                                        guarded_leave(*mfa_draft.read(), "/security")
+                                {
+                                    evt.prevent_default();
+                                    mfa_leave.call(target);
+                                }
+                            },
+                            "Verify MFA"
+                        }
+                    }
+                }
                 " before signing."
             }
             if pending {
@@ -444,6 +553,8 @@ fn DetailActions(
     detail: ShareDetail,
     scope: String,
     refresh: Callback<()>,
+    draft: Signal<bool>,
+    leave: Callback<Leave>,
 ) -> Element {
     let source = CommandSource::of(&detail);
     let accept_source = source.clone();
@@ -615,6 +726,24 @@ fn DetailActions(
             None => {}
         }
     });
+    let mut draft_out = draft;
+    use_effect(move || {
+        let dirty = draft_dirty(
+            &comment.read(),
+            file.read().is_some(),
+            billing_is_dirty(
+                &entry_type.read(),
+                &description.read(),
+                &minutes.read(),
+                &amount.read(),
+                &evidence.read(),
+            ),
+            pending.read().is_some(),
+        );
+        if *draft_out.read() != dirty {
+            draft_out.set(dirty);
+        }
+    });
     let submit = Callback::new(move |next: Intent| {
         if intent.read().is_some() {
             return;
@@ -635,11 +764,13 @@ fn DetailActions(
     let file_now = file.read().clone();
     let submit_ok = can_submit(&detail.purchase);
     let recover_ok = can_recover(&detail.purchase);
-    let billing_dirty = entry_type.read().as_str() != "time"
-        || !description.read().is_empty()
-        || minutes.read().as_str() != "0"
-        || amount.read().as_str() != "0"
-        || !evidence.read().is_empty();
+    let billing_dirty = billing_is_dirty(
+        &entry_type.read(),
+        &description.read(),
+        &minutes.read(),
+        &amount.read(),
+        &evidence.read(),
+    );
     let billing_open_now = billing_open.read().clone();
     let busy_note = pending_now.is_some();
     let entry_now = entry_type.read().clone();
@@ -876,6 +1007,8 @@ fn DetailActions(
                         saving,
                         busy_note,
                         submit_ok,
+                        draft,
+                        leave,
                     )
                 }
             }
@@ -911,20 +1044,34 @@ pub fn ShareRecord(
         let mut r = record;
         r.restart();
     });
+    let draft = use_signal(|| false);
+    let mut leave = use_signal(|| None::<Leave>);
+    let ask_leave = Callback::new(move |target: Leave| leave.set(Some(target)));
+    let stay = Callback::new(move |_: ()| leave.set(None));
+    let go = Callback::new(move |_: ()| {
+        if let Some(Leave::Href(href)) = leave.read().clone() {
+            leave_href(&href);
+        }
+        leave.set(None);
+    });
     rsx! {
-        div { class: "lp-root",
+        div { class: "lp-root", id: "legal-portal-content",
             style { "{CSS}" }
+            a { class: "lp-skip", href: "#legal-portal-content", "Skip to shared documents" }
             {head("Shared document", &holding_slug)}
             match view((*got).as_ref()) {
                 View::Wait => rsx! { p { class: "lp-muted", "Loading…" } },
                 View::Fail(error) => fail_block(error, retry),
                 View::Ready(Some(detail)) if detail_matches(detail, &id) => {
-                    detail_block(port.clone(), detail, &command_scope, retry, Some(home_href(&holding_slug)))
+                    detail_block(port.clone(), detail, &command_scope, retry, Some(home_href(&holding_slug)), draft, ask_leave)
                 }
                 View::Ready(Some(_)) => rsx! {
                     p { class: "lp-error", role: "alert", "The shared-document source changed." }
                 },
                 View::Ready(None) => not_found(),
+            }
+            if leave.read().is_some() {
+                { leave_dialog(stay, go) }
             }
         }
     }
@@ -1147,7 +1294,7 @@ fn portal_home(
         let p = first.clone();
         async move { p.snapshot(None).await }
     });
-    let picked = use_signal(move || share.clone());
+    let mut picked = use_signal(move || share.clone());
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -1210,6 +1357,25 @@ fn portal_home(
             None => {}
         }
     });
+    let draft = use_signal(|| false);
+    let mut leave = use_signal(|| None::<Leave>);
+    let ask_leave = Callback::new(move |target: Leave| leave.set(Some(target)));
+    let stay = Callback::new(move |_: ()| leave.set(None));
+    let go = Callback::new(move |_: ()| {
+        match leave.read().clone() {
+            Some(Leave::Share(id)) => picked.set(Some(id)),
+            Some(Leave::Href(href)) => leave_href(&href),
+            None => {}
+        }
+        leave.set(None);
+    });
+    let open = Callback::new(move |id: String| {
+        if needs_leave_confirm(*draft.read(), picked.read().as_deref(), &id) {
+            leave.set(Some(Leave::Share(id)));
+        } else {
+            picked.set(Some(id));
+        }
+    });
     let toggle = Callback::new(move |id: String| {
         if pin_intent.read().is_some() {
             return;
@@ -1252,20 +1418,21 @@ fn portal_home(
     let pin_notice_now = pin_notice.read().clone();
     let pin_error_now = pin_error.read().clone();
     rsx! {
-        div { class: "lp-root",
+        div { class: "lp-root", id: "legal-portal-content",
             style { "{CSS}" }
+            a { class: "lp-skip", href: "#legal-portal-content", "Skip to shared documents" }
             {head("Legal portal", &holding_slug)}
             p { class: "lp-muted", "Only document versions explicitly shared with your account appear here." }
             match view((*got).as_ref()) {
                 View::Wait => rsx! { p { class: "lp-muted", "Loading…" } },
                 View::Fail(error) => fail_block(error, retry_home),
                 View::Ready(snapshot) => rsx! {
-                    {home_block(snapshot, &slug_now, want.clone(), picked, pref_now.as_ref().unwrap_or(&snapshot.preferences), pin_saving, pin_notice_now, pin_error_now, toggle)}
+                    {home_block(snapshot, &slug_now, want.clone(), open, pref_now.as_ref().unwrap_or(&snapshot.preferences), pin_saving, pin_notice_now, pin_error_now, toggle, draft, ask_leave)}
                     match (&want, (*got_record).as_ref()) {
                         (Some(id), Some(Ok(Some(detail))))
                             if picked_is(&want, id) && detail_matches(detail, id) =>
                         {
-                            detail_block(port.clone(), detail, &snapshot.command_scope, retry_both, None)
+                            detail_block(port.clone(), detail, &snapshot.command_scope, retry_both, None, draft, ask_leave)
                         }
                         (Some(_), Some(Ok(Some(_)))) => rsx! {
                             p { class: "lp-error", role: "alert", "The shared-document source changed." }
@@ -1277,6 +1444,9 @@ fn portal_home(
                     }
                 },
             }
+            if leave.read().is_some() {
+                { leave_dialog(stay, go) }
+            }
         }
     }
 }
@@ -1285,12 +1455,14 @@ fn home_block(
     snapshot: &Snapshot,
     slug: &str,
     _want: Option<String>,
-    mut picked: Signal<Option<String>>,
+    open: Callback<String>,
     preference: &PortalPreference,
     saving: bool,
     notice: String,
     error: String,
     toggle: Callback<String>,
+    draft: Signal<bool>,
+    leave: Callback<Leave>,
 ) -> Element {
     let rows = share_rows(&snapshot.shares);
     let rail = pinned_first(&snapshot.shares, preference);
@@ -1325,7 +1497,7 @@ fn home_block(
                             div { class: "lp-rowbox",
                                 button {
                                     class: "lp-btn lp-row",
-                                    onclick: move |_| picked.set(Some(open_id.clone())),
+                                    onclick: move |_| open.call(open_id.clone()),
                                     span { "{row.title} · {row.sub}" }
                                     span { class: "lp-meta", "Access expires {expiry_text(row.expires_at)}" }
                                 }
@@ -1348,10 +1520,71 @@ fn home_block(
             if !items.is_empty() {
                 div { class: "lp-list", aria_label: "Quick access",
                     for item in items {
-                        a { href: "{item.href}", "{item.title} · {item.description}" }
+                        {
+                            let guard_href = item.href.clone();
+                            let guard_draft = draft;
+                            let guard_leave = leave;
+                            rsx! {
+                                a {
+                                    href: "{item.href}",
+                                    onclick: move |evt| {
+                                        if cfg!(target_arch = "wasm32")
+                                            && let Some(target) =
+                                                guarded_leave(*guard_draft.read(), &guard_href)
+                                        {
+                                            evt.prevent_default();
+                                            guard_leave.call(target);
+                                        }
+                                    },
+                                    "{item.title} · {item.description}"
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Leave, billing_is_dirty, draft_dirty, guarded_leave, needs_leave_confirm};
+
+    #[test]
+    fn draft_dirty_mirrors_legacy_truthiness() {
+        assert!(!draft_dirty("", false, false, false));
+        assert!(draft_dirty("x", false, false, false));
+        assert!(draft_dirty(" ", false, false, false));
+        assert!(draft_dirty("", true, false, false));
+        assert!(draft_dirty("", false, true, false));
+        assert!(draft_dirty("", false, false, true));
+    }
+
+    #[test]
+    fn billing_is_dirty_mirrors_empty_billing() {
+        assert!(!billing_is_dirty("time", "", "0", "0", ""));
+        assert!(billing_is_dirty("fee", "", "0", "0", ""));
+        assert!(billing_is_dirty("time", "x", "0", "0", ""));
+        assert!(billing_is_dirty("time", "", "1", "0", ""));
+        assert!(billing_is_dirty("time", "", "0", "1", ""));
+        assert!(billing_is_dirty("time", "", "0", "0", "x"));
+    }
+
+    #[test]
+    fn guarded_leave_only_when_dirty() {
+        assert!(matches!(
+            guarded_leave(true, "/security"),
+            Some(Leave::Href(href)) if href == "/security"
+        ));
+        assert!(guarded_leave(false, "/security").is_none());
+    }
+
+    #[test]
+    fn needs_leave_confirm_only_for_dirty_switch() {
+        assert!(!needs_leave_confirm(false, Some("s1"), "s2"));
+        assert!(!needs_leave_confirm(true, Some("s1"), "s1"));
+        assert!(needs_leave_confirm(true, Some("s1"), "s2"));
+        assert!(needs_leave_confirm(true, None, "s1"));
     }
 }
