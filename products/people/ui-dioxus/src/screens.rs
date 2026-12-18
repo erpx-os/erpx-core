@@ -35,7 +35,8 @@ use crate::port::{
     PaymentBatch, PaymentBatchView, PaymentConfirm, PaymentConfirmRow, PaymentCreate,
     PaymentExport, PaymentItem, PaymentRetry, PayslipDetail, PayslipItem,
     TimeEntryApprove, TimeEntryCreate, TimeEntryReview, TimeEntryUpdate,
-    PayslipPage, clock_ok, country_pack_allowed_transition, date_span, key_ok, org_definition_ok,
+    PayslipPage, ThaiConfiguration, ThaiEmployeeRow, ThaiProfileCreate, ThaiProfileDecision,
+    ThaiProfileRow, clock_ok, country_pack_allowed_transition, date_span, key_ok, org_definition_ok,
     run_digest_ok,
     person_email_ok, record_id_ok, segment_ok, valid_date, valid_local_time, valid_monday,
 };
@@ -17043,6 +17044,351 @@ pub fn PayrollDashboard(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elem
 }
 
 #[allow(non_snake_case)]
+pub fn thai_employee_of<'a>(
+    configuration: &'a ThaiConfiguration,
+    engagement_id: &str,
+) -> Option<&'a ThaiEmployeeRow> {
+    configuration
+        .employees
+        .iter()
+        .find(|employee| employee.id == engagement_id.trim())
+}
+
+pub fn thai_profile_row(profile: &ThaiProfileRow, employees: &[ThaiEmployeeRow]) -> Row {
+    let title = employees
+        .iter()
+        .find(|employee| employee.id == profile.engagement_id)
+        .map(|employee| employee.legal_name.clone())
+        .unwrap_or_else(|| profile.engagement_id.clone());
+    let span = format!(
+        "{} · {} – {}",
+        profile.tax_year, profile.effective_from, profile.effective_to
+    );
+    Row {
+        id: profile.id.clone(),
+        title,
+        sub: join_bits(&[&profile.status, &span]),
+        amount: format!("record v{}", profile.version),
+    }
+}
+
+pub fn thai_profile_rows(profiles: &[ThaiProfileRow], employees: &[ThaiEmployeeRow]) -> Vec<Row> {
+    profiles
+        .iter()
+        .map(|profile| thai_profile_row(profile, employees))
+        .collect()
+}
+
+pub fn thai_profile_statuses_of(profiles: &[ThaiProfileRow]) -> Vec<String> {
+    distinct(profiles.iter().map(|profile| profile.status.clone()))
+}
+
+pub fn filter_thai_profiles(
+    profiles: &[ThaiProfileRow],
+    employees: &[ThaiEmployeeRow],
+    query: &str,
+    status: &str,
+) -> Vec<ThaiProfileRow> {
+    let needle = query.trim().to_lowercase();
+    let status = status.trim();
+    profiles
+        .iter()
+        .filter(|profile| status.is_empty() || profile.status.eq_ignore_ascii_case(status))
+        .filter(|profile| {
+            let tax_year = profile.tax_year.to_string();
+            needle.is_empty()
+                || [
+                    profile.id.as_str(),
+                    profile.engagement_id.as_str(),
+                    employees
+                        .iter()
+                        .find(|employee| employee.id == profile.engagement_id)
+                        .map(|employee| employee.legal_name.as_str())
+                        .unwrap_or_default(),
+                    profile.status.as_str(),
+                    tax_year.as_str(),
+                    profile.effective_from.as_str(),
+                    profile.effective_to.as_str(),
+                ]
+                .iter()
+                .any(|field| field.to_lowercase().contains(&needle))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn selected_thai_profile<'a>(
+    profiles: &'a [ThaiProfileRow],
+    id: &str,
+) -> Option<&'a ThaiProfileRow> {
+    profiles.iter().find(|profile| profile.id == id)
+}
+
+pub fn can_decide_thai_profile(profile: &ThaiProfileRow, action: &str) -> bool {
+    matches!(
+        (profile.status.trim(), action.trim()),
+        ("draft", "approve") | ("approved", "supersede")
+    )
+}
+
+pub fn thai_decide_actions(profile: &ThaiProfileRow) -> Vec<&'static str> {
+    match profile.status.trim() {
+        "draft" => vec!["approve"],
+        "approved" => vec!["supersede"],
+        _ => vec![],
+    }
+}
+
+pub fn can_create_thai_profile(configuration: &ThaiConfiguration) -> bool {
+    !configuration.employees.is_empty()
+}
+
+fn thai_minor_of(value: &str) -> Option<i64> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let parsed: i128 = trimmed.parse().ok()?;
+    if parsed > 9_007_199_254_740_991 {
+        return None;
+    }
+    i64::try_from(parsed).ok()
+}
+
+fn thai_flag_of(value: &str) -> Option<bool> {
+    match value.trim() {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThaiProfileCreateForm {
+    pub engagement_id: String,
+    pub tax_year: String,
+    pub effective_from: String,
+    pub effective_to: String,
+    pub verified_annual_deductions_minor: String,
+    pub scheduled_pays_in_year: String,
+    pub social_security_eligible: String,
+    pub social_security_exemption_evidence: String,
+    pub opening_through_date: String,
+    pub opening_taxable_minor: String,
+    pub opening_irregular_minor: String,
+    pub opening_withheld_minor: String,
+    pub prior_income_complete: String,
+    pub evidence_ref: String,
+}
+
+impl ThaiProfileCreateForm {
+    pub fn error(&self, configuration: &ThaiConfiguration) -> Option<String> {
+        if thai_employee_of(configuration, &self.engagement_id).is_none() {
+            return Some("Choose a listed THB employee.".to_owned());
+        }
+        let tax_year: i64 = match self.tax_year.trim().parse() {
+            Ok(value) if (2000..=2200).contains(&value) => value,
+            _ => return Some("taxYear must be an integer from 2000 to 2200.".to_owned()),
+        };
+        for value in [
+            self.effective_from.trim(),
+            self.effective_to.trim(),
+            self.opening_through_date.trim(),
+        ] {
+            if !valid_date(value) {
+                return Some("Field must be a valid date.".to_owned());
+            }
+        }
+        match self.scheduled_pays_in_year.trim().parse::<i64>() {
+            Ok(value) if (1..=12).contains(&value) => {}
+            _ => {
+                return Some(
+                    "scheduledPaysInYear must be an integer from 1 to 12.".to_owned(),
+                );
+            }
+        }
+        for value in [
+            self.verified_annual_deductions_minor.as_str(),
+            self.opening_taxable_minor.as_str(),
+            self.opening_irregular_minor.as_str(),
+            self.opening_withheld_minor.as_str(),
+        ] {
+            if thai_minor_of(value).is_none() {
+                return Some("Field must be a nonnegative integer amount.".to_owned());
+            }
+        }
+        let eligible = match thai_flag_of(&self.social_security_eligible) {
+            Some(value) => value,
+            None => return Some("Choose whether Section 33 applies.".to_owned()),
+        };
+        let exemption = self.social_security_exemption_evidence.trim();
+        if !eligible && exemption.is_empty() {
+            return Some("Record the verified Section 33 exemption evidence.".to_owned());
+        }
+        if !exemption.is_empty() {
+            let count = exemption.chars().count();
+            if count < 3 {
+                return Some("Field is too short.".to_owned());
+            }
+            if count > 2000 {
+                return Some("Field is too long.".to_owned());
+            }
+        }
+        if thai_flag_of(&self.prior_income_complete).is_none() {
+            return Some("Confirm whether prior income is complete.".to_owned());
+        }
+        if !(8..=2000).contains(&self.evidence_ref.trim().chars().count()) {
+            return Some("Evidence reference must be between 8 and 2000 characters.".to_owned());
+        }
+        let taxable = thai_minor_of(&self.opening_taxable_minor).unwrap_or(0);
+        let irregular = thai_minor_of(&self.opening_irregular_minor).unwrap_or(0);
+        let year = tax_year.to_string();
+        let from = self.effective_from.trim();
+        let to = self.effective_to.trim();
+        if from > to
+            || !from.starts_with(&year)
+            || !to.starts_with(&year)
+            || self.opening_through_date.trim() >= from
+            || irregular > taxable
+        {
+            return Some(
+                "Use an evidence interval within one tax year and opening YTD ending before it."
+                    .to_owned(),
+            );
+        }
+        None
+    }
+
+    pub fn ok(&self, configuration: &ThaiConfiguration) -> bool {
+        self.error(configuration).is_none()
+    }
+
+    pub fn request(&self, configuration: &ThaiConfiguration) -> Option<ThaiProfileCreate> {
+        if !self.ok(configuration) {
+            return None;
+        }
+        let employee = thai_employee_of(configuration, &self.engagement_id)?;
+        let exemption = self.social_security_exemption_evidence.trim();
+        Some(ThaiProfileCreate {
+            engagement_id: employee.id.clone(),
+            expected_engagement_version: employee.version,
+            tax_year: self.tax_year.trim().parse().ok()?,
+            effective_from: self.effective_from.trim().to_owned(),
+            effective_to: self.effective_to.trim().to_owned(),
+            verified_annual_deductions_minor: thai_minor_of(
+                &self.verified_annual_deductions_minor,
+            )?,
+            scheduled_pays_in_year: self.scheduled_pays_in_year.trim().parse().ok()?,
+            social_security_eligible: thai_flag_of(&self.social_security_eligible)?,
+            social_security_exemption_evidence: if exemption.is_empty() {
+                None
+            } else {
+                Some(exemption.to_owned())
+            },
+            opening_through_date: self.opening_through_date.trim().to_owned(),
+            opening_taxable_minor: thai_minor_of(&self.opening_taxable_minor)?,
+            opening_irregular_minor: thai_minor_of(&self.opening_irregular_minor)?,
+            opening_withheld_minor: thai_minor_of(&self.opening_withheld_minor)?,
+            prior_income_complete: thai_flag_of(&self.prior_income_complete)?,
+            evidence_ref: self.evidence_ref.trim().to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThaiProfileCreateDraft {
+    pub req: ThaiProfileCreate,
+    pub key: String,
+}
+
+pub fn plan_thai_profile_create(
+    current: &Option<ThaiProfileCreateDraft>,
+    form: &ThaiProfileCreateForm,
+    configuration: &ThaiConfiguration,
+) -> Option<ThaiProfileCreateDraft> {
+    let req = form.request(configuration)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-thai-profile")?;
+    Some(ThaiProfileCreateDraft { req, key })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThaiProfileDecisionForm {
+    pub action: String,
+    pub reason: String,
+}
+
+impl ThaiProfileDecisionForm {
+    pub fn error(&self, profile: &ThaiProfileRow) -> Option<String> {
+        if !can_decide_thai_profile(profile, &self.action) {
+            return Some("This profile cannot take that decision now.".to_owned());
+        }
+        if !(8..=2000).contains(&self.reason.trim().chars().count()) {
+            return Some("Decision reason must be between 8 and 2000 characters.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self, profile: &ThaiProfileRow) -> bool {
+        self.error(profile).is_none()
+    }
+
+    pub fn request(&self, profile: &ThaiProfileRow) -> Option<ThaiProfileDecision> {
+        if !self.ok(profile) {
+            return None;
+        }
+        Some(ThaiProfileDecision {
+            id: profile.id.clone(),
+            expected_version: profile.version,
+            action: self.action.trim().to_owned(),
+            reason: self.reason.trim().to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiProfileDecisionDraft {
+    pub req: ThaiProfileDecision,
+    pub key: String,
+}
+
+pub fn plan_thai_profile_decision(
+    current: &Option<ThaiProfileDecisionDraft>,
+    profile: &ThaiProfileRow,
+    form: &ThaiProfileDecisionForm,
+) -> Option<ThaiProfileDecisionDraft> {
+    let req = form.request(profile)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-thai-profile-decision")?;
+    Some(ThaiProfileDecisionDraft { req, key })
+}
+
+fn thai_profile_detail(profile: &ThaiProfileRow, employees: &[ThaiEmployeeRow]) -> Element {
+    let named = employees
+        .iter()
+        .find(|employee| employee.id == profile.engagement_id)
+        .map(|employee| employee.legal_name.clone())
+        .unwrap_or_else(|| profile.engagement_id.clone());
+    let span = format!("{} – {}", profile.effective_from, profile.effective_to);
+    rsx! {
+        dl { class: "ppl-fields",
+            div { class: "ppl-field", dt { "Employee" } dd { "{named}" } }
+            div { class: "ppl-field", dt { "Tax year" } dd { "{profile.tax_year}" } }
+            div { class: "ppl-field", dt { "Effective" } dd { "{span}" } }
+            div { class: "ppl-field", dt { "Status" } dd { "{profile.status} · record v{profile.version}" } }
+            div { class: "ppl-field", dt { "Created by" } dd { "{profile.created_by}" } }
+        }
+    }
+}
+
 pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let options_res = use_resource(move || {
@@ -17054,8 +17400,130 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
         let p = second.clone();
         async move { p.get_thai_configuration().await }
     });
+    let mut thai_query = use_signal(String::new);
+    let mut thai_status = use_signal(String::new);
+    let mut thai_page = use_signal(|| 0usize);
+    let mut thai_selected = use_signal(String::new);
+    let mut thai_create_employee = use_signal(String::new);
+    let mut thai_create_tax_year = use_signal(String::new);
+    let mut thai_create_from = use_signal(String::new);
+    let mut thai_create_to = use_signal(String::new);
+    let mut thai_create_deductions = use_signal(String::new);
+    let mut thai_create_scheduled = use_signal(String::new);
+    let mut thai_create_eligible = use_signal(String::new);
+    let mut thai_create_exemption = use_signal(String::new);
+    let mut thai_create_opening_through = use_signal(String::new);
+    let mut thai_create_opening_taxable = use_signal(String::new);
+    let mut thai_create_opening_irregular = use_signal(String::new);
+    let mut thai_create_opening_withheld = use_signal(String::new);
+    let mut thai_create_prior = use_signal(String::new);
+    let mut thai_create_evidence = use_signal(String::new);
+    let mut thai_create_held = use_signal(|| None::<ThaiProfileCreateDraft>);
+    let mut thai_create_note = use_signal(String::new);
+    let mut thai_decide_action = use_signal(String::new);
+    let mut thai_decide_reason = use_signal(String::new);
+    let mut thai_decide_held = use_signal(|| None::<ThaiProfileDecisionDraft>);
+    let mut thai_decide_note = use_signal(String::new);
+    let third = port.clone();
+    let thai_create_sent = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match thai_create_held.read().clone() {
+                Some(draft) => {
+                    let result = p.create_thai_profile(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let fourth = port.clone();
+    let thai_decide_sent = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match thai_decide_held.read().clone() {
+                Some(draft) => {
+                    let result = p.decide_thai_profile(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
     let got_options = options_res.read();
     let got_thai = thai_res.read();
+    let thai_now = match view((*got_thai).as_ref()) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let thai_total = thai_now.as_ref().map(|found| found.profiles.len()).unwrap_or(0);
+    let thai_query_text = thai_query.read().clone();
+    let thai_status_text = thai_status.read().clone();
+    let thai_filtered = thai_now
+        .as_ref()
+        .map(|found| {
+            filter_thai_profiles(
+                &found.profiles,
+                &found.employees,
+                &thai_query_text,
+                &thai_status_text,
+            )
+        })
+        .unwrap_or_default();
+    let thai_filtered_total = thai_filtered.len();
+    let thai_page_now = clamp_page(thai_filtered_total, *thai_page.read());
+    let thai_page_rows = page_slice(
+        &thai_profile_rows(
+            &thai_filtered,
+            &thai_now.as_ref().map(|found| found.employees.clone()).unwrap_or_default(),
+        ),
+        thai_page_now,
+    );
+    let thai_status_options = thai_now
+        .as_ref()
+        .map(|found| thai_profile_statuses_of(&found.profiles))
+        .unwrap_or_default();
+    let thai_filter_active = !thai_query_text.trim().is_empty() || !thai_status_text.trim().is_empty();
+    let thai_selected_profile = thai_now
+        .as_ref()
+        .and_then(|found| selected_thai_profile(&found.profiles, &thai_selected.read()))
+        .cloned();
+    let thai_create_held_now = thai_create_held.read().clone();
+    let thai_create_paired = (*thai_create_sent.read()).clone().flatten();
+    let thai_create_result = match (&thai_create_paired, &thai_create_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let thai_create_busy = thai_create_held_now.is_some() && thai_create_result.is_none();
+    let thai_create_done = match &thai_create_result {
+        Some(Ok(done)) => Some(format!(
+            "Thai payroll profile created · {} · record v{}",
+            done.status, done.version
+        )),
+        _ => None,
+    };
+    let thai_create_error = match &thai_create_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+    let thai_decide_held_now = thai_decide_held.read().clone();
+    let thai_decide_paired = (*thai_decide_sent.read()).clone().flatten();
+    let thai_decide_result = match (&thai_decide_paired, &thai_decide_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let thai_decide_busy = thai_decide_held_now.is_some() && thai_decide_result.is_none();
+    let thai_decide_done = match &thai_decide_result {
+        Some(Ok(done)) => Some(format!(
+            "Thai payroll profile {} · record v{}",
+            done.status, done.version
+        )),
+        _ => None,
+    };
+    let thai_decide_error = match &thai_decide_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
     let retry_options = Callback::new(move |_: ()| {
         let mut r = options_res;
         r.restart();
@@ -17064,6 +17532,129 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
         let mut r = thai_res;
         r.restart();
     });
+    let thai_clear_filters = Callback::new(move |_: ()| {
+        thai_query.set(String::new());
+        thai_status.set(String::new());
+        thai_page.set(0);
+    });
+    let thai_prev_page = Callback::new(move |_: ()| {
+        let now = clamp_page(thai_filtered_total, *thai_page.read()).saturating_sub(1);
+        thai_page.set(now);
+    });
+    let thai_next_page = Callback::new(move |_: ()| {
+        let now = clamp_page(thai_filtered_total, *thai_page.read()) + 1;
+        thai_page.set(now);
+    });
+    let thai_open_profile = {
+        let profiles_snap = thai_now.clone();
+        Callback::new(move |id: String| {
+            thai_selected.set(id.clone());
+            if let Some(profile) = profiles_snap
+                .as_ref()
+                .and_then(|found| selected_thai_profile(&found.profiles, &id))
+            {
+                thai_decide_action.set(
+                    thai_decide_actions(profile)
+                        .first()
+                        .copied()
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
+            }
+        })
+    };
+    let thai_submit_create = {
+        let config_snap = thai_now.clone();
+        let sent_res = thai_create_sent;
+        Callback::new(move |_: ()| {
+            if thai_create_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            thai_create_note.set(String::new());
+            let Some(configuration) = config_snap.clone() else {
+                return;
+            };
+            let form = ThaiProfileCreateForm {
+                engagement_id: thai_create_employee.read().clone(),
+                tax_year: thai_create_tax_year.read().clone(),
+                effective_from: thai_create_from.read().clone(),
+                effective_to: thai_create_to.read().clone(),
+                verified_annual_deductions_minor: thai_create_deductions.read().clone(),
+                scheduled_pays_in_year: thai_create_scheduled.read().clone(),
+                social_security_eligible: thai_create_eligible.read().clone(),
+                social_security_exemption_evidence: thai_create_exemption.read().clone(),
+                opening_through_date: thai_create_opening_through.read().clone(),
+                opening_taxable_minor: thai_create_opening_taxable.read().clone(),
+                opening_irregular_minor: thai_create_opening_irregular.read().clone(),
+                opening_withheld_minor: thai_create_opening_withheld.read().clone(),
+                prior_income_complete: thai_create_prior.read().clone(),
+                evidence_ref: thai_create_evidence.read().clone(),
+            };
+            let held_now = thai_create_held.read().clone();
+            match plan_thai_profile_create(&held_now, &form, &configuration) {
+                Some(draft) => {
+                    thai_create_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    thai_create_note.set(
+                        form.error(&configuration)
+                            .unwrap_or_else(|| "Review this profile and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let thai_submit_decide = {
+        let profile_snap = thai_selected_profile.clone();
+        let sent_res = thai_decide_sent;
+        Callback::new(move |_: ()| {
+            if thai_decide_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            thai_decide_note.set(String::new());
+            let Some(profile) = profile_snap.clone() else {
+                return;
+            };
+            let form = ThaiProfileDecisionForm {
+                action: thai_decide_action.read().clone(),
+                reason: thai_decide_reason.read().clone(),
+            };
+            let held_now = thai_decide_held.read().clone();
+            match plan_thai_profile_decision(&held_now, &profile, &form) {
+                Some(draft) => {
+                    thai_decide_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    thai_decide_note.set(
+                        form.error(&profile)
+                            .unwrap_or_else(|| "Review this decision and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let thai_create_employee_text = thai_create_employee.read().clone();
+    let thai_create_tax_year_text = thai_create_tax_year.read().clone();
+    let thai_create_from_text = thai_create_from.read().clone();
+    let thai_create_to_text = thai_create_to.read().clone();
+    let thai_create_deductions_text = thai_create_deductions.read().clone();
+    let thai_create_scheduled_text = thai_create_scheduled.read().clone();
+    let thai_create_eligible_text = thai_create_eligible.read().clone();
+    let thai_create_exemption_text = thai_create_exemption.read().clone();
+    let thai_create_opening_through_text = thai_create_opening_through.read().clone();
+    let thai_create_opening_taxable_text = thai_create_opening_taxable.read().clone();
+    let thai_create_opening_irregular_text = thai_create_opening_irregular.read().clone();
+    let thai_create_opening_withheld_text = thai_create_opening_withheld.read().clone();
+    let thai_create_prior_text = thai_create_prior.read().clone();
+    let thai_create_evidence_text = thai_create_evidence.read().clone();
+    let thai_create_note_text = thai_create_note.read().clone();
+    let thai_decide_action_text = thai_decide_action.read().clone();
+    let thai_decide_reason_text = thai_decide_reason.read().clone();
+    let thai_decide_note_text = thai_decide_note.read().clone();
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
@@ -17106,32 +17697,336 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             }
             section { class: "ppl-card", aria_label: "Thai payroll configuration",
                 h2 { class: "ppl-h2", "Thai payroll configuration" }
+                p { class: "ppl-muted", "Verified Thai statutory evidence for one tax year per employee. A draft is approved by a different person with compensation approval; an approved profile is later superseded. Amounts are entered in minor units." }
                 match view((*got_thai).as_ref()) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_thai),
                     View::Ready(found) => rsx! {
-                        {
-                            let sections: Vec<(&str, &Vec<NamedRow>)> = vec![
-                                ("Profiles", &found.profiles),
-                                ("Employees", &found.employees),
-                            ];
-                            rsx! {
-                                for (label, rows) in sections {
-                                    h3 { class: "ppl-h2", "{label} · {rows.len()}" }
-                                    if rows.is_empty() {
-                                        p { class: "ppl-muted", "None configured." }
+                        if thai_total > 0 {
+                            div { class: "ppl-filters", role: "search",
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-search", "Search profiles" }
+                                    input {
+                                        id: "ppl-thai-search",
+                                        class: "ppl-input",
+                                        r#type: "search",
+                                        placeholder: "Employee, engagement, state or period",
+                                        value: "{thai_query_text}",
+                                        oninput: move |event| {
+                                            thai_query.set(event.value());
+                                            thai_page.set(0);
+                                        },
                                     }
-                                    div { class: "ppl-rows",
-                                        for row in named_rows(rows) {
-                                            div { key: "{row.id}", class: "ppl-row",
-                                                span {
-                                                    span { class: "ppl-row-title", "{row.title}" }
-                                                }
+                                }
+                                if thai_status_options.len() > 1 {
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-thai-state", "State" }
+                                        select {
+                                            id: "ppl-thai-state",
+                                            class: "ppl-input",
+                                            value: "{thai_status_text}",
+                                            onchange: move |event| {
+                                                thai_status.set(event.value());
+                                                thai_page.set(0);
+                                            },
+                                            option { value: "", "All states" }
+                                            for state in thai_status_options.clone() {
+                                                option { key: "{state}", value: "{state}", "{state}" }
                                             }
                                         }
                                     }
                                 }
+                                if thai_filter_active {
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost ppl-filter-clear",
+                                        onclick: move |_| thai_clear_filters.call(()),
+                                        "Clear search"
+                                    }
+                                }
                             }
+                            p { class: "ppl-muted ppl-count", aria_live: "polite", "{thai_filtered_total} of {thai_total} profiles" }
+                        }
+                        if thai_total == 0 {
+                            div { class: "ppl-empty",
+                                p { class: "ppl-empty-title", "No Thai profiles yet" }
+                                p { class: "ppl-muted", "Create statutory evidence for a listed THB employee below." }
+                            }
+                        }
+                        if thai_total > 0 && thai_page_rows.is_empty() {
+                            div { class: "ppl-empty",
+                                p { class: "ppl-empty-title", "No profiles match" }
+                                p { class: "ppl-muted", "Try a different search or clear the filters." }
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    onclick: move |_| thai_clear_filters.call(()),
+                                    "Clear search"
+                                }
+                            }
+                        }
+                        div { class: "ppl-rows",
+                            for row in thai_page_rows.clone() {
+                                div { key: "{row.id}", class: "ppl-row",
+                                    span {
+                                        span { class: "ppl-row-title", "{row.title}" }
+                                        span { class: "ppl-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "ppl-row-amount", "{row.amount}" }
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        onclick: {
+                                            let row_id = row.id.clone();
+                                            move |_| thai_open_profile.call(row_id.clone())
+                                        },
+                                        "Open"
+                                    }
+                                }
+                            }
+                        }
+                        {pager(thai_filtered_total, thai_page_now, thai_prev_page, thai_next_page)}
+                        if let Some(profile) = &thai_selected_profile {
+                            {thai_profile_detail(profile, &found.employees)}
+                            if !thai_decide_actions(profile).is_empty() {
+                                h3 { class: "ppl-h2", "Decide this profile" }
+                                div { class: "ppl-filters",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-thai-action", "Decision" }
+                                        select {
+                                            id: "ppl-thai-action",
+                                            class: "ppl-input",
+                                            value: "{thai_decide_action_text}",
+                                            onchange: move |event| thai_decide_action.set(event.value()),
+                                            option { value: "", "Choose decision" }
+                                            for action in thai_decide_actions(profile) {
+                                                option { key: "{action}", value: "{action}", "{action}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-thai-reason", "Reason" }
+                                        input {
+                                            id: "ppl-thai-reason",
+                                            class: "ppl-input",
+                                            r#type: "text",
+                                            placeholder: "Why this decision is sound",
+                                            value: "{thai_decide_reason_text}",
+                                            oninput: move |event| thai_decide_reason.set(event.value()),
+                                        }
+                                    }
+                                }
+                                if !thai_decide_note_text.is_empty() {
+                                    p { class: "ppl-error", role: "alert", "{thai_decide_note_text}" }
+                                }
+                                if let Some(text) = thai_decide_done.clone() {
+                                    p { class: "ppl-muted", role: "status", "{text}" }
+                                }
+                                if let Some(text) = thai_decide_error {
+                                    p { class: "ppl-error", role: "alert", "{text}" }
+                                }
+                                div { class: "ppl-form-actions",
+                                    button {
+                                        class: "ppl-btn",
+                                        disabled: thai_decide_busy,
+                                        onclick: move |_| thai_submit_decide.call(()),
+                                        if thai_decide_busy { "Deciding…" } else { "Decide profile" }
+                                    }
+                                    if thai_decide_done.is_some() {
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            onclick: move |_| retry_thai.call(()),
+                                            "Reload profiles"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if can_create_thai_profile(found) {
+                            h3 { class: "ppl-h2", "Create a Thai profile" }
+                            div { class: "ppl-filters",
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-employee", "Employee" }
+                                    select {
+                                        id: "ppl-thai-employee",
+                                        class: "ppl-input",
+                                        value: "{thai_create_employee_text}",
+                                        onchange: move |event| thai_create_employee.set(event.value()),
+                                        option { value: "", "Choose employee" }
+                                        for employee in found.employees.clone() {
+                                            option { key: "{employee.id}", value: "{employee.id}", "{employee.legal_name}" }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-year", "Tax year" }
+                                    input {
+                                        id: "ppl-thai-year",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "2026",
+                                        value: "{thai_create_tax_year_text}",
+                                        oninput: move |event| thai_create_tax_year.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-from", "Effective from" }
+                                    input {
+                                        id: "ppl-thai-from",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "2026-01-01",
+                                        value: "{thai_create_from_text}",
+                                        oninput: move |event| thai_create_from.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-to", "Effective to" }
+                                    input {
+                                        id: "ppl-thai-to",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "2026-12-31",
+                                        value: "{thai_create_to_text}",
+                                        oninput: move |event| thai_create_to.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-deductions", "Verified annual deductions (minor)" }
+                                    input {
+                                        id: "ppl-thai-deductions",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "6000000",
+                                        value: "{thai_create_deductions_text}",
+                                        oninput: move |event| thai_create_deductions.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-scheduled", "Scheduled pays in year" }
+                                    input {
+                                        id: "ppl-thai-scheduled",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "12",
+                                        value: "{thai_create_scheduled_text}",
+                                        oninput: move |event| thai_create_scheduled.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-eligible", "Section 33 eligible" }
+                                    select {
+                                        id: "ppl-thai-eligible",
+                                        class: "ppl-input",
+                                        value: "{thai_create_eligible_text}",
+                                        onchange: move |event| thai_create_eligible.set(event.value()),
+                                        option { value: "", "Choose" }
+                                        option { value: "yes", "yes" }
+                                        option { value: "no", "no" }
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-exemption", "Section 33 exemption evidence" }
+                                    input {
+                                        id: "ppl-thai-exemption",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "Required when not eligible",
+                                        value: "{thai_create_exemption_text}",
+                                        oninput: move |event| thai_create_exemption.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-opening-through", "Opening YTD through" }
+                                    input {
+                                        id: "ppl-thai-opening-through",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "2025-12-31",
+                                        value: "{thai_create_opening_through_text}",
+                                        oninput: move |event| thai_create_opening_through.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-opening-taxable", "Opening taxable (minor)" }
+                                    input {
+                                        id: "ppl-thai-opening-taxable",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "12000000",
+                                        value: "{thai_create_opening_taxable_text}",
+                                        oninput: move |event| thai_create_opening_taxable.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-opening-irregular", "Opening irregular (minor)" }
+                                    input {
+                                        id: "ppl-thai-opening-irregular",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "0",
+                                        value: "{thai_create_opening_irregular_text}",
+                                        oninput: move |event| thai_create_opening_irregular.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-opening-withheld", "Opening withheld (minor)" }
+                                    input {
+                                        id: "ppl-thai-opening-withheld",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "500000",
+                                        value: "{thai_create_opening_withheld_text}",
+                                        oninput: move |event| thai_create_opening_withheld.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-prior", "Prior income complete" }
+                                    select {
+                                        id: "ppl-thai-prior",
+                                        class: "ppl-input",
+                                        value: "{thai_create_prior_text}",
+                                        onchange: move |event| thai_create_prior.set(event.value()),
+                                        option { value: "", "Choose" }
+                                        option { value: "yes", "yes" }
+                                        option { value: "no", "no" }
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-thai-evidence", "Evidence reference" }
+                                    input {
+                                        id: "ppl-thai-evidence",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "rd-filing-ref-2026",
+                                        value: "{thai_create_evidence_text}",
+                                        oninput: move |event| thai_create_evidence.set(event.value()),
+                                    }
+                                }
+                            }
+                            if !thai_create_note_text.is_empty() {
+                                p { class: "ppl-error", role: "alert", "{thai_create_note_text}" }
+                            }
+                            if let Some(text) = thai_create_done.clone() {
+                                p { class: "ppl-muted", role: "status", "{text}" }
+                            }
+                            if let Some(text) = thai_create_error {
+                                p { class: "ppl-error", role: "alert", "{text}" }
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: thai_create_busy,
+                                    onclick: move |_| thai_submit_create.call(()),
+                                    if thai_create_busy { "Creating…" } else { "Create profile" }
+                                }
+                                if thai_create_done.is_some() {
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        onclick: move |_| retry_thai.call(()),
+                                        "Reload profiles"
+                                    }
+                                }
+                            }
+                        } else {
+                            p { class: "ppl-muted", "No THB employees are listed for statutory evidence." }
                         }
                     },
                 }
@@ -20983,5 +21878,279 @@ mod payment_tests {
         let mut bad_version = ready.clone();
         bad_version[0].bank_version = "0".to_owned();
         assert!(plan_payment_confirm(&None, &exported, &bad_version).is_none());
+    }
+}
+
+#[cfg(test)]
+mod thai_tests {
+    use super::*;
+
+    fn thai_configuration() -> ThaiConfiguration {
+        ThaiConfiguration {
+            profiles: vec![
+                ThaiProfileRow {
+                    id: "profile-1".to_owned(),
+                    engagement_id: "eng-1".to_owned(),
+                    tax_year: 2026,
+                    effective_from: "2026-01-01".to_owned(),
+                    effective_to: "2026-12-31".to_owned(),
+                    status: "draft".to_owned(),
+                    version: 1,
+                    created_by: "user-1".to_owned(),
+                },
+                ThaiProfileRow {
+                    id: "profile-2".to_owned(),
+                    engagement_id: "eng-2".to_owned(),
+                    tax_year: 2026,
+                    effective_from: "2026-01-01".to_owned(),
+                    effective_to: "2026-12-31".to_owned(),
+                    status: "approved".to_owned(),
+                    version: 3,
+                    created_by: "user-2".to_owned(),
+                },
+            ],
+            employees: vec![
+                ThaiEmployeeRow {
+                    id: "eng-1".to_owned(),
+                    version: 4,
+                    status: "active".to_owned(),
+                    legal_name: "Ada Lovelace".to_owned(),
+                },
+                ThaiEmployeeRow {
+                    id: "eng-2".to_owned(),
+                    version: 2,
+                    status: "active".to_owned(),
+                    legal_name: "Grace Hopper".to_owned(),
+                },
+            ],
+        }
+    }
+
+    fn thai_create_form() -> ThaiProfileCreateForm {
+        ThaiProfileCreateForm {
+            engagement_id: "eng-1".to_owned(),
+            tax_year: "2026".to_owned(),
+            effective_from: "2026-01-01".to_owned(),
+            effective_to: "2026-12-31".to_owned(),
+            verified_annual_deductions_minor: "6000000".to_owned(),
+            scheduled_pays_in_year: "12".to_owned(),
+            social_security_eligible: "yes".to_owned(),
+            social_security_exemption_evidence: String::new(),
+            opening_through_date: "2025-12-31".to_owned(),
+            opening_taxable_minor: "12000000".to_owned(),
+            opening_irregular_minor: "0".to_owned(),
+            opening_withheld_minor: "500000".to_owned(),
+            prior_income_complete: "yes".to_owned(),
+            evidence_ref: "rd-filing-ref-1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn thai_create_form_gates_match_server() {
+        let configuration = thai_configuration();
+        let form = thai_create_form();
+        assert!(form.error(&configuration).is_none());
+        let req = form.request(&configuration).expect("valid request");
+        assert_eq!(req.engagement_id, "eng-1");
+        assert_eq!(req.expected_engagement_version, 4);
+        assert_eq!(req.verified_annual_deductions_minor, 6_000_000);
+        assert_eq!(req.social_security_exemption_evidence, None);
+        assert_eq!(req.evidence_ref, "rd-filing-ref-1");
+
+        let mut unlisted = thai_create_form();
+        unlisted.engagement_id = "eng-9".to_owned();
+        assert!(unlisted.error(&configuration).is_some());
+
+        let mut bad_year = thai_create_form();
+        bad_year.tax_year = "1999".to_owned();
+        assert!(bad_year.error(&configuration).is_some());
+
+        let mut bad_date = thai_create_form();
+        bad_date.effective_from = "2026-02-30".to_owned();
+        assert!(bad_date.error(&configuration).is_some());
+
+        for scheduled in ["0", "13", "monthly"] {
+            let mut form = thai_create_form();
+            form.scheduled_pays_in_year = scheduled.to_owned();
+            assert!(form.error(&configuration).is_some(), "{scheduled}");
+        }
+        for amount in ["12.5", "-1", "9007199254740992", ""] {
+            let mut form = thai_create_form();
+            form.opening_withheld_minor = amount.to_owned();
+            assert!(form.error(&configuration).is_some(), "{amount}");
+        }
+
+        let mut no_sso_evidence = thai_create_form();
+        no_sso_evidence.social_security_eligible = "no".to_owned();
+        assert_eq!(
+            no_sso_evidence.error(&configuration).unwrap(),
+            "Record the verified Section 33 exemption evidence."
+        );
+        let mut short_exemption = thai_create_form();
+        short_exemption.social_security_eligible = "no".to_owned();
+        short_exemption.social_security_exemption_evidence = "ab".to_owned();
+        assert!(short_exemption.error(&configuration).is_some());
+
+        let mut exempt = thai_create_form();
+        exempt.social_security_eligible = "no".to_owned();
+        exempt.social_security_exemption_evidence = " sso-letter-7 ".to_owned();
+        assert!(exempt.error(&configuration).is_none());
+        assert_eq!(
+            exempt.request(&configuration).unwrap().social_security_exemption_evidence,
+            Some("sso-letter-7".to_owned())
+        );
+
+        let mut no_prior = thai_create_form();
+        no_prior.prior_income_complete = String::new();
+        assert!(no_prior.error(&configuration).is_some());
+
+        let mut short_evidence = thai_create_form();
+        short_evidence.evidence_ref = "short".to_owned();
+        assert!(short_evidence.error(&configuration).is_some());
+
+        let mut reversed = thai_create_form();
+        reversed.effective_from = "2026-12-31".to_owned();
+        reversed.effective_to = "2026-01-01".to_owned();
+        assert!(reversed.error(&configuration).is_some());
+
+        let mut cross_year = thai_create_form();
+        cross_year.effective_to = "2027-01-01".to_owned();
+        assert!(cross_year.error(&configuration).is_some());
+
+        let mut opening_same_day = thai_create_form();
+        opening_same_day.opening_through_date = "2026-01-01".to_owned();
+        assert!(opening_same_day.error(&configuration).is_some());
+
+        let mut irregular_over = thai_create_form();
+        irregular_over.opening_irregular_minor = "12000001".to_owned();
+        assert!(irregular_over.error(&configuration).is_some());
+    }
+
+    #[test]
+    fn thai_decide_gates_match_server_states() {
+        let configuration = thai_configuration();
+        let draft = &configuration.profiles[0];
+        let approved = &configuration.profiles[1];
+        assert!(can_decide_thai_profile(draft, "approve"));
+        assert!(!can_decide_thai_profile(draft, "supersede"));
+        assert!(can_decide_thai_profile(approved, "supersede"));
+        assert!(!can_decide_thai_profile(approved, "approve"));
+        assert_eq!(thai_decide_actions(draft), vec!["approve"]);
+        assert_eq!(thai_decide_actions(approved), vec!["supersede"]);
+
+        let mut superseded = approved.clone();
+        superseded.status = "superseded".to_owned();
+        assert!(thai_decide_actions(&superseded).is_empty());
+        assert!(!can_decide_thai_profile(&superseded, "approve"));
+        assert!(!can_decide_thai_profile(&superseded, "supersede"));
+
+        let form = ThaiProfileDecisionForm {
+            action: "approve".to_owned(),
+            reason: "Verified against current RD and SSO rules".to_owned(),
+        };
+        assert!(form.error(draft).is_none());
+        let req = form.request(draft).expect("decision request");
+        assert_eq!(req.id, "profile-1");
+        assert_eq!(req.expected_version, 1);
+
+        let mut short_reason = form.clone();
+        short_reason.reason = "short".to_owned();
+        assert!(short_reason.error(draft).is_some());
+
+        let supersede = ThaiProfileDecisionForm {
+            action: "supersede".to_owned(),
+            reason: "Replaced by a corrected filing".to_owned(),
+        };
+        assert_eq!(supersede.request(approved).unwrap().expected_version, 3);
+    }
+
+    #[test]
+    fn thai_plans_reuse_key_until_input_changes() {
+        let configuration = thai_configuration();
+        let form = thai_create_form();
+        let first = plan_thai_profile_create(&None, &form, &configuration).expect("create plan");
+        assert!(key_ok(&first.key));
+        let replay =
+            plan_thai_profile_create(&Some(first.clone()), &form, &configuration).expect("replay");
+        assert_eq!(replay, first);
+
+        let mut changed = form.clone();
+        changed.opening_withheld_minor = "600000".to_owned();
+        let reminted =
+            plan_thai_profile_create(&Some(first.clone()), &changed, &configuration)
+                .expect("remint");
+        assert_ne!(reminted.key, first.key);
+
+        let mut invalid = form.clone();
+        invalid.tax_year = "1999".to_owned();
+        assert!(plan_thai_profile_create(&None, &invalid, &configuration).is_none());
+
+        let profile = &configuration.profiles[0];
+        let decision = ThaiProfileDecisionForm {
+            action: "approve".to_owned(),
+            reason: "Verified against current RD and SSO rules".to_owned(),
+        };
+        let first =
+            plan_thai_profile_decision(&None, profile, &decision).expect("decision plan");
+        assert!(key_ok(&first.key));
+        let replay =
+            plan_thai_profile_decision(&Some(first.clone()), profile, &decision).expect("replay");
+        assert_eq!(replay, first);
+
+        let mut changed_reason = decision.clone();
+        changed_reason.reason = "Rechecked against the latest RD filing".to_owned();
+        let reminted = plan_thai_profile_decision(&Some(first.clone()), profile, &changed_reason)
+            .expect("remint");
+        assert_ne!(reminted.key, first.key);
+    }
+
+    #[test]
+    fn thai_rows_filter_and_selection() {
+        let configuration = thai_configuration();
+        assert!(can_create_thai_profile(&configuration));
+        let empty = ThaiConfiguration {
+            profiles: vec![],
+            employees: vec![],
+        };
+        assert!(!can_create_thai_profile(&empty));
+
+        let rows = thai_profile_rows(&configuration.profiles, &configuration.employees);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "Ada Lovelace");
+        assert!(rows[0].sub.contains("draft"));
+        assert_eq!(rows[0].amount, "record v1");
+        assert_eq!(rows[1].title, "Grace Hopper");
+
+        let mut orphan = configuration.profiles[0].clone();
+        orphan.engagement_id = "eng-unknown".to_owned();
+        assert_eq!(
+            thai_profile_row(&orphan, &configuration.employees).title,
+            "eng-unknown"
+        );
+
+        assert_eq!(
+            thai_profile_statuses_of(&configuration.profiles),
+            vec!["approved".to_owned(), "draft".to_owned()]
+        );
+        let by_name = filter_thai_profiles(
+            &configuration.profiles,
+            &configuration.employees,
+            "grace",
+            "",
+        );
+        assert_eq!(by_name.len(), 1);
+        assert_eq!(by_name[0].id, "profile-2");
+        let by_status = filter_thai_profiles(
+            &configuration.profiles,
+            &configuration.employees,
+            "",
+            "approved",
+        );
+        assert_eq!(by_status.len(), 1);
+        assert_eq!(
+            selected_thai_profile(&configuration.profiles, "profile-1").unwrap().status,
+            "draft"
+        );
+        assert!(selected_thai_profile(&configuration.profiles, "profile-9").is_none());
     }
 }

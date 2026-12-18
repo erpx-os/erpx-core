@@ -2140,11 +2140,75 @@ pub struct PostingOptions {
     pub groups: Vec<NamedRow>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiProfileRow {
+    pub id: String,
+    pub engagement_id: String,
+    pub tax_year: i64,
+    pub effective_from: String,
+    pub effective_to: String,
+    pub status: String,
+    pub version: i64,
+    pub created_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiEmployeeRow {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+    pub legal_name: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThaiConfiguration {
-    pub profiles: Vec<NamedRow>,
-    pub employees: Vec<NamedRow>,
+    pub profiles: Vec<ThaiProfileRow>,
+    pub employees: Vec<ThaiEmployeeRow>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiProfileCreate {
+    pub engagement_id: String,
+    pub expected_engagement_version: i64,
+    pub tax_year: i64,
+    pub effective_from: String,
+    pub effective_to: String,
+    pub verified_annual_deductions_minor: i64,
+    pub scheduled_pays_in_year: i64,
+    pub social_security_eligible: bool,
+    pub social_security_exemption_evidence: Option<String>,
+    pub opening_through_date: String,
+    pub opening_taxable_minor: i64,
+    pub opening_irregular_minor: i64,
+    pub opening_withheld_minor: i64,
+    pub prior_income_complete: bool,
+    pub evidence_ref: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiProfileCreated {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiProfileDecision {
+    pub id: String,
+    pub expected_version: i64,
+    pub action: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiProfileDecided {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+pub const THAI_PROFILE_STATUSES: [&str; 3] = ["draft", "approved", "superseded"];
+pub const THAI_PROFILE_DECIDE_ACTIONS: [&str; 2] = ["approve", "supersede"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostingGroup {
@@ -3090,6 +3154,28 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "Thai payroll configuration is unavailable".into(),
+            ))
+        })
+    }
+    fn create_thai_profile<'a>(
+        &'a self,
+        _req: &'a ThaiProfileCreate,
+        _key: &'a str,
+    ) -> Fut<'a, ThaiProfileCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "Thai payroll profile create is unavailable".into(),
+            ))
+        })
+    }
+    fn decide_thai_profile<'a>(
+        &'a self,
+        _req: &'a ThaiProfileDecision,
+        _key: &'a str,
+    ) -> Fut<'a, ThaiProfileDecided> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "Thai payroll profile decision is unavailable".into(),
             ))
         })
     }
@@ -8686,11 +8772,206 @@ fn posting_options_of(data: &Value) -> Option<PostingOptions> {
     })
 }
 
+fn thai_profile_row_of(row: &Value) -> Option<ThaiProfileRow> {
+    let tax_year = int_of(row, "tax_year")?;
+    let status = req_str(row, "status")?;
+    if !(2000..=2200).contains(&tax_year) || !THAI_PROFILE_STATUSES.contains(&status.as_str()) {
+        return None;
+    }
+    Some(ThaiProfileRow {
+        id: id_of(row)?,
+        engagement_id: word_of(row, "engagement_id")?,
+        tax_year,
+        effective_from: date_of(row, "effective_from")?,
+        effective_to: date_of(row, "effective_to")?,
+        status,
+        version: version_of(row, "version")?,
+        created_by: word_of(row, "created_by")?,
+    })
+}
+
+fn thai_employee_row_of(row: &Value) -> Option<ThaiEmployeeRow> {
+    Some(ThaiEmployeeRow {
+        id: id_of(row)?,
+        version: version_of(row, "version")?,
+        status: word_of(row, "status")?,
+        legal_name: req_str(row, "legal_name").filter(|value| !value.trim().is_empty())?,
+    })
+}
+
 fn thai_configuration_of(data: &Value) -> Option<ThaiConfiguration> {
     Some(ThaiConfiguration {
-        profiles: benefit_rows(data, "profiles", 1000, named_row_of)?,
-        employees: benefit_rows(data, "employees", 1000, named_row_of)?,
+        profiles: benefit_rows(data, "profiles", 1000, thai_profile_row_of)?,
+        employees: benefit_rows(data, "employees", 1000, thai_employee_row_of)?,
     })
+}
+
+const THAI_MINOR_MAX: i64 = 9_007_199_254_740_991;
+
+fn check_thai_minor(value: i64) -> Result<(), PeopleError> {
+    if !(0..=THAI_MINOR_MAX).contains(&value) {
+        return Err(PeopleError::Invalid(
+            "Field must be a nonnegative integer amount.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_thai_profile_create(req: &ThaiProfileCreate) -> Result<(), PeopleError> {
+    if !query_id_ok(req.engagement_id.trim()) {
+        return Err(PeopleError::Invalid("engagementId is required.".into()));
+    }
+    if req.expected_engagement_version < 1 {
+        return Err(PeopleError::Invalid(
+            "expectedEngagementVersion must be a positive integer.".into(),
+        ));
+    }
+    if !(2000..=2200).contains(&req.tax_year) {
+        return Err(PeopleError::Invalid(
+            "taxYear must be an integer from 2000 to 2200.".into(),
+        ));
+    }
+    for value in [
+        req.effective_from.trim(),
+        req.effective_to.trim(),
+        req.opening_through_date.trim(),
+    ] {
+        if !valid_date(value) {
+            return Err(PeopleError::Invalid("Field must be a valid date.".into()));
+        }
+    }
+    if !(1..=12).contains(&req.scheduled_pays_in_year) {
+        return Err(PeopleError::Invalid(
+            "scheduledPaysInYear must be an integer from 1 to 12.".into(),
+        ));
+    }
+    for value in [
+        req.verified_annual_deductions_minor,
+        req.opening_taxable_minor,
+        req.opening_irregular_minor,
+        req.opening_withheld_minor,
+    ] {
+        check_thai_minor(value)?;
+    }
+    if let Some(evidence) = &req.social_security_exemption_evidence {
+        let count = evidence.trim().chars().count();
+        if count < 3 {
+            return Err(PeopleError::Invalid("Field is too short.".into()));
+        }
+        if count > 2000 {
+            return Err(PeopleError::Invalid("Field is too long.".into()));
+        }
+    }
+    if !trimmed_in(&req.evidence_ref, 8, 2000) {
+        return Err(PeopleError::Invalid(
+            "Evidence reference must be between 8 and 2000 characters.".into(),
+        ));
+    }
+    let year = req.tax_year.to_string();
+    let from = req.effective_from.trim();
+    let to = req.effective_to.trim();
+    if from > to
+        || !from.starts_with(&year)
+        || !to.starts_with(&year)
+        || req.opening_through_date.trim() >= from
+        || req.opening_irregular_minor > req.opening_taxable_minor
+    {
+        return Err(PeopleError::Invalid(
+            "Use an evidence interval within one tax year and opening YTD ending before it."
+                .into(),
+        ));
+    }
+    if !req.social_security_eligible && req.social_security_exemption_evidence.is_none() {
+        return Err(PeopleError::Invalid(
+            "Record the verified Section 33 exemption evidence.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn thai_profile_create_value(req: &ThaiProfileCreate) -> Value {
+    let mut value = serde_json::json!({
+        "engagementId": req.engagement_id.trim(),
+        "expectedEngagementVersion": req.expected_engagement_version,
+        "taxYear": req.tax_year,
+        "effectiveFrom": req.effective_from.trim(),
+        "effectiveTo": req.effective_to.trim(),
+        "verifiedAnnualDeductionsMinor": req.verified_annual_deductions_minor,
+        "scheduledPaysInYear": req.scheduled_pays_in_year,
+        "socialSecurityEligible": req.social_security_eligible,
+        "openingThroughDate": req.opening_through_date.trim(),
+        "openingTaxableMinor": req.opening_taxable_minor,
+        "openingIrregularMinor": req.opening_irregular_minor,
+        "openingWithheldMinor": req.opening_withheld_minor,
+        "priorIncomeComplete": req.prior_income_complete,
+        "evidenceRef": req.evidence_ref.trim(),
+    });
+    if let Some(evidence) = &req.social_security_exemption_evidence {
+        value["socialSecurityExemptionEvidence"] = Value::String(evidence.trim().to_owned());
+    }
+    value
+}
+
+fn thai_profile_created_of(data: &Value, expected_id: &str) -> Option<ThaiProfileCreated> {
+    let done = ThaiProfileCreated {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+    };
+    if done.id != expected_id || done.status != "draft" || done.version != 1 {
+        return None;
+    }
+    Some(done)
+}
+
+fn check_thai_profile_decision(req: &ThaiProfileDecision) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("profile id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "expectedVersion must be a positive integer.".into(),
+        ));
+    }
+    if !THAI_PROFILE_DECIDE_ACTIONS.contains(&req.action.trim()) {
+        return Err(PeopleError::Invalid(
+            "action must be one of approve, supersede.".into(),
+        ));
+    }
+    if !trimmed_in(&req.reason, 8, 2000) {
+        return Err(PeopleError::Invalid(
+            "Decision reason must be between 8 and 2000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn thai_profile_decision_value(req: &ThaiProfileDecision) -> Value {
+    serde_json::json!({
+        "expectedVersion": req.expected_version,
+        "action": req.action.trim(),
+        "reason": req.reason.trim(),
+    })
+}
+
+fn thai_profile_decided_of(data: &Value, req: &ThaiProfileDecision) -> Option<ThaiProfileDecided> {
+    let wanted = if req.action.trim() == "approve" {
+        "approved"
+    } else {
+        "superseded"
+    };
+    let done = ThaiProfileDecided {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+    };
+    if done.id != req.id.trim()
+        || done.status != wanted
+        || done.version != req.expected_version + 1
+    {
+        return None;
+    }
+    Some(done)
 }
 
 fn posting_group_of(row: &Value) -> Option<PostingGroup> {
@@ -11278,6 +11559,43 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
         })
     }
 
+    fn create_thai_profile<'a>(
+        &'a self,
+        req: &'a ThaiProfileCreate,
+        key: &'a str,
+    ) -> Fut<'a, ThaiProfileCreated> {
+        Box::pin(async move {
+            check_thai_profile_create(req)?;
+            let body = thai_profile_create_value(req).to_string();
+            let reply = self.post("/people/payroll/thai-profiles", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let expected_id = format!("thai-payroll-profile-{key}");
+            thai_profile_created_of(&data, &expected_id).ok_or_else(|| {
+                PeopleError::Unavailable("malformed Thai payroll profile result".into())
+            })
+        })
+    }
+
+    fn decide_thai_profile<'a>(
+        &'a self,
+        req: &'a ThaiProfileDecision,
+        key: &'a str,
+    ) -> Fut<'a, ThaiProfileDecided> {
+        Box::pin(async move {
+            check_thai_profile_decision(req)?;
+            let body = thai_profile_decision_value(req).to_string();
+            let suffix = format!(
+                "/people/payroll/thai-profiles/{}/decision",
+                escape(req.id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            thai_profile_decided_of(&data, req).ok_or_else(|| {
+                PeopleError::Unavailable("malformed Thai payroll profile decision".into())
+            })
+        })
+    }
+
     fn get_posting_prerequisites<'a>(
         &'a self,
         pay_group_id: Option<&'a str>,
@@ -12491,6 +12809,291 @@ mod tests {
         ))
         .expect_err("conflict transition");
         assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    fn thai_profile_create() -> ThaiProfileCreate {
+        ThaiProfileCreate {
+            engagement_id: "eng-1".to_owned(),
+            expected_engagement_version: 4,
+            tax_year: 2026,
+            effective_from: "2026-01-01".to_owned(),
+            effective_to: "2026-12-31".to_owned(),
+            verified_annual_deductions_minor: 6_000_000,
+            scheduled_pays_in_year: 12,
+            social_security_eligible: true,
+            social_security_exemption_evidence: None,
+            opening_through_date: "2025-12-31".to_owned(),
+            opening_taxable_minor: 12_000_000,
+            opening_irregular_minor: 0,
+            opening_withheld_minor: 500_000,
+            prior_income_complete: true,
+            evidence_ref: "rd-filing-ref-1".to_owned(),
+        }
+    }
+
+    fn thai_profile_decision() -> ThaiProfileDecision {
+        ThaiProfileDecision {
+            id: "profile-1".to_owned(),
+            expected_version: 1,
+            action: "approve".to_owned(),
+            reason: " Verified against current RD and SSO rules ".to_owned(),
+        }
+    }
+
+    fn thai_configuration_body() -> String {
+        r#"{"data":{"supportedPack":{},"profiles":[{"id":"profile-1","company_id":"co1","engagement_id":"eng-1","tax_year":2026,"effective_from":"2026-01-01","effective_to":"2026-12-31","annual_deductions_minor":6000000,"scheduled_pays":12,"social_security_eligible":true,"social_security_exemption_evidence":null,"opening_through_date":"2025-12-31","opening_taxable_minor":12000000,"opening_irregular_minor":0,"opening_withheld_minor":500000,"prior_income_complete":true,"evidence_ref":"rd-filing-ref-1","status":"draft","created_by":"user-1","approved_by":null,"version":1,"created_at":1,"updated_at":1}],"employees":[{"id":"eng-1","version":4,"status":"active","worker_type":"employee","employment_type":"salaried","legal_name":"Ada Lovelace"}]}}"#.to_owned()
+    }
+
+    #[test]
+    fn http_get_thai_configuration_parse_typed_rows() {
+        let rec = Rec::new(200, &thai_configuration_body());
+        let port = http(rec.clone());
+        let done = run(port.get_thai_configuration()).expect("thai configuration");
+        assert_eq!(done.profiles.len(), 1);
+        assert_eq!(done.profiles[0].engagement_id, "eng-1");
+        assert_eq!(done.profiles[0].tax_year, 2026);
+        assert_eq!(done.profiles[0].status, "draft");
+        assert_eq!(done.profiles[0].version, 1);
+        assert_eq!(done.profiles[0].created_by, "user-1");
+        assert_eq!(done.employees.len(), 1);
+        assert_eq!(done.employees[0].legal_name, "Ada Lovelace");
+        assert_eq!(done.employees[0].version, 4);
+        assert!(rec.calls()[0].1.ends_with("/people/payroll/thai-configuration"));
+
+        let bad = thai_configuration_body().replace(r#""status":"draft""#, r#""status":"pending""#);
+        let rec = Rec::new(200, &bad);
+        let port = http(rec.clone());
+        let err = run(port.get_thai_configuration()).expect_err("unknown status must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_create_thai_profile_shape_and_parse() {
+        let key = "people-thai-profile:abc123";
+        let body = format!(
+            "{{\"data\":{{\"id\":\"thai-payroll-profile-{key}\",\"status\":\"draft\",\"version\":1}}}}"
+        );
+        let rec = Rec::new(201, &body);
+        let port = http(rec.clone());
+        let done = run(port.create_thai_profile(&thai_profile_create(), key)).expect("created");
+        assert_eq!(done.id, format!("thai-payroll-profile-{key}"));
+        assert_eq!(done.status, "draft");
+        assert_eq!(done.version, 1);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/thai-profiles"));
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["engagementId"], "eng-1");
+        assert_eq!(sent["expectedEngagementVersion"], 4);
+        assert_eq!(sent["taxYear"], 2026);
+        assert_eq!(sent["effectiveFrom"], "2026-01-01");
+        assert_eq!(sent["verifiedAnnualDeductionsMinor"], 6_000_000);
+        assert_eq!(sent["scheduledPaysInYear"], 12);
+        assert_eq!(sent["socialSecurityEligible"], true);
+        assert!(sent.get("socialSecurityExemptionEvidence").is_none());
+        assert_eq!(sent["openingThroughDate"], "2025-12-31");
+        assert_eq!(sent["openingTaxableMinor"], 12_000_000);
+        assert_eq!(sent["priorIncomeComplete"], true);
+        assert_eq!(sent["evidenceRef"], "rd-filing-ref-1");
+
+        let mut exempt = thai_profile_create();
+        exempt.social_security_eligible = false;
+        exempt.social_security_exemption_evidence =
+            Some(" sso-exemption-letter-7 ".to_owned());
+        let rec = Rec::new(201, &body);
+        let port = http(rec.clone());
+        run(port.create_thai_profile(&exempt, key)).expect("exempt created");
+        let calls = rec.calls();
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["socialSecurityEligible"], false);
+        assert_eq!(sent["socialSecurityExemptionEvidence"], "sso-exemption-letter-7");
+    }
+
+    #[test]
+    fn http_create_thai_profile_receipts_fail_closed() {
+        let key = "people-thai-profile:abc123";
+        for receipt in [
+            format!(
+                "{{\"data\":{{\"id\":\"thai-payroll-profile-{key}\",\"status\":\"approved\",\"version\":1}}}}"
+            ),
+            r#"{"data":{"id":"thai-payroll-profile-other","status":"draft","version":1}}"#
+                .to_owned(),
+            format!(
+                "{{\"data\":{{\"id\":\"thai-payroll-profile-{key}\",\"status\":\"draft\",\"version\":2}}}}"
+            ),
+        ] {
+            let rec = Rec::new(201, &receipt);
+            let port = http(rec.clone());
+            let err = run(port.create_thai_profile(&thai_profile_create(), key))
+                .expect_err("receipt must fail closed");
+            assert!(matches!(err, PeopleError::Unavailable(_)), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn http_create_thai_profile_validation_stays_local() {
+        let mut cases = Vec::new();
+        let mut bad_year = thai_profile_create();
+        bad_year.tax_year = 1999;
+        cases.push(bad_year);
+        let mut reversed = thai_profile_create();
+        reversed.effective_from = "2026-12-31".to_owned();
+        reversed.effective_to = "2026-01-01".to_owned();
+        cases.push(reversed);
+        let mut cross_year = thai_profile_create();
+        cross_year.effective_to = "2027-01-01".to_owned();
+        cases.push(cross_year);
+        let mut opening_same_day = thai_profile_create();
+        opening_same_day.opening_through_date = "2026-01-01".to_owned();
+        cases.push(opening_same_day);
+        let mut irregular_over = thai_profile_create();
+        irregular_over.opening_irregular_minor = 12_000_001;
+        cases.push(irregular_over);
+        let mut no_sso_evidence = thai_profile_create();
+        no_sso_evidence.social_security_eligible = false;
+        cases.push(no_sso_evidence);
+        let mut negative = thai_profile_create();
+        negative.opening_withheld_minor = -1;
+        cases.push(negative);
+        let mut pays = thai_profile_create();
+        pays.scheduled_pays_in_year = 13;
+        cases.push(pays);
+        let mut short_evidence = thai_profile_create();
+        short_evidence.evidence_ref = "short".to_owned();
+        cases.push(short_evidence);
+        let mut bad_date = thai_profile_create();
+        bad_date.effective_from = "2026-02-30".to_owned();
+        cases.push(bad_date);
+        for case in cases {
+            let rec = Rec::new(201, r#"{"data":{}}"#);
+            let port = http(rec.clone());
+            let err = run(port.create_thai_profile(&case, "people-thai-profile:abc123"))
+                .expect_err("invalid create must stay local");
+            assert!(matches!(err, PeopleError::Invalid(_)), "{err:?}");
+            assert!(rec.calls().is_empty());
+        }
+    }
+
+    #[test]
+    fn http_decide_thai_profile_shape_and_parse() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"profile-1","status":"approved","version":2}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.decide_thai_profile(
+            &thai_profile_decision(),
+            "people-thai-profile-decision:abc123",
+        ))
+        .expect("decided");
+        assert_eq!(done.status, "approved");
+        assert_eq!(done.version, 2);
+        let calls = rec.calls();
+        assert!(calls[0]
+            .1
+            .ends_with("/people/payroll/thai-profiles/profile-1/decision"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-thai-profile-decision:abc123")
+        );
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["expectedVersion"], 1);
+        assert_eq!(sent["action"], "approve");
+        assert_eq!(sent["reason"], "Verified against current RD and SSO rules");
+
+        let mut supersede = thai_profile_decision();
+        supersede.action = "supersede".to_owned();
+        supersede.expected_version = 2;
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"profile-1","status":"superseded","version":3}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.decide_thai_profile(
+            &supersede,
+            "people-thai-profile-decision:def456",
+        ))
+        .expect("superseded");
+        assert_eq!(done.status, "superseded");
+        assert_eq!(done.version, 3);
+    }
+
+    #[test]
+    fn http_decide_thai_profile_validation_and_receipts() {
+        let mut bad_action = thai_profile_decision();
+        bad_action.action = "reject".to_owned();
+        let mut short_reason = thai_profile_decision();
+        short_reason.reason = "short".to_owned();
+        let mut zero_version = thai_profile_decision();
+        zero_version.expected_version = 0;
+        for case in [bad_action, short_reason, zero_version] {
+            let rec = Rec::new(200, r#"{"data":{}}"#);
+            let port = http(rec.clone());
+            let err = run(port.decide_thai_profile(&case, "people-thai-profile-decision:abc123"))
+                .expect_err("invalid decision must stay local");
+            assert!(matches!(err, PeopleError::Invalid(_)), "{err:?}");
+            assert!(rec.calls().is_empty());
+        }
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"profile-1","status":"approved","version":3}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.decide_thai_profile(
+            &thai_profile_decision(),
+            "people-thai-profile-decision:abc123",
+        ))
+        .expect_err("version skip must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"profile-1","status":"superseded","version":2}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.decide_thai_profile(
+            &thai_profile_decision(),
+            "people-thai-profile-decision:abc123",
+        ))
+        .expect_err("wrong status must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_thai_profile_errors_map_honestly() {
+        let forbidden = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#;
+        let rec = Rec::new(403, forbidden);
+        let port = http(rec.clone());
+        let err = run(port.create_thai_profile(
+            &thai_profile_create(),
+            "people-thai-profile:abc123",
+        ))
+        .expect_err("denied create");
+        assert!(matches!(err, PeopleError::Unauthorized));
+
+        let conflict = r#"{"error":{"code":"PAYROLL_PROFILE_CHANGED","message":"The payroll evidence changed. Reload before deciding."}}"#;
+        let rec = Rec::new(409, conflict);
+        let port = http(rec.clone());
+        let err = run(port.decide_thai_profile(
+            &thai_profile_decision(),
+            "people-thai-profile-decision:abc123",
+        ))
+        .expect_err("conflict decision");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let invalid = r#"{"error":{"code":"SSO_ELIGIBILITY_UNVERIFIED","message":"Record the verified Section 33 exemption evidence."}}"#;
+        let rec = Rec::new(422, invalid);
+        let port = http(rec.clone());
+        let err = run(port.create_thai_profile(
+            &thai_profile_create(),
+            "people-thai-profile:abc123",
+        ))
+        .expect_err("server validation");
+        assert!(matches!(err, PeopleError::Invalid(_)));
     }
 
     fn time_create() -> TimeEntryCreate {
