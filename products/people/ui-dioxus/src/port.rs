@@ -62,6 +62,90 @@ pub struct RunApproved {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunDetail {
+    pub id: String,
+    pub state: String,
+    pub mode: String,
+    pub version: i64,
+    pub input_digest: Option<String>,
+    pub submitted_by: Option<String>,
+    pub approved_by: Option<String>,
+    pub posted_by: Option<String>,
+    pub adjustment_of_run_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCalculate {
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCalculated {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub gross_minor: i64,
+    pub deductions_minor: i64,
+    pub employer_minor: i64,
+    pub net_minor: i64,
+    pub headcount: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunSubmitReview {
+    pub id: String,
+    pub expected_version: i64,
+    pub input_digest: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunSubmitted {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub submitted_by: String,
+    pub input_digest: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCancel {
+    pub id: String,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCancelled {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub cancellation_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunPost {
+    pub id: String,
+    pub expected_version: i64,
+    pub entry_date: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunPosted {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub journal_id: String,
+    pub net_payable_minor: i64,
+}
+
+pub fn run_digest_ok(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonPage {
     pub items: Vec<Person>,
 }
@@ -2369,6 +2453,49 @@ pub trait PeoplePort: Send + Sync {
             ))
         })
     }
+    fn get_run_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<RunDetail>> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll run detail is unavailable".into(),
+            ))
+        })
+    }
+    fn calculate_run<'a>(
+        &'a self,
+        _req: &'a RunCalculate,
+        _key: &'a str,
+    ) -> Fut<'a, RunCalculated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll run calculate is unavailable".into(),
+            ))
+        })
+    }
+    fn submit_run_review<'a>(
+        &'a self,
+        _req: &'a RunSubmitReview,
+        _key: &'a str,
+    ) -> Fut<'a, RunSubmitted> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll run submit review is unavailable".into(),
+            ))
+        })
+    }
+    fn cancel_run<'a>(&'a self, _req: &'a RunCancel, _key: &'a str) -> Fut<'a, RunCancelled> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll run cancel is unavailable".into(),
+            ))
+        })
+    }
+    fn post_run<'a>(&'a self, _req: &'a RunPost, _key: &'a str) -> Fut<'a, RunPosted> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll run post is unavailable".into(),
+            ))
+        })
+    }
     fn create_benefit_election<'a>(
         &'a self,
         _req: &'a BenefitElectionCreate,
@@ -4033,6 +4160,34 @@ fn run_of(row: &Value) -> Option<Run> {
     })
 }
 
+fn run_detail_of(row: &Value) -> Option<RunDetail> {
+    let mode = req_str(row, "mode")?;
+    if !matches!(mode.as_str(), "preview" | "final_pay" | "production") {
+        return None;
+    }
+    let version = row.get("version").and_then(Value::as_i64)?;
+    if version < 1 {
+        return None;
+    }
+    let input_digest = opt_id_of(row, "input_digest")?;
+    if let Some(digest) = &input_digest {
+        if !run_digest_ok(digest) {
+            return None;
+        }
+    }
+    Some(RunDetail {
+        id: id_of(row)?,
+        state: req_str(row, "status")?,
+        mode,
+        version,
+        input_digest,
+        submitted_by: opt_id_of(row, "submitted_by")?,
+        approved_by: opt_id_of(row, "approved_by")?,
+        posted_by: opt_id_of(row, "posted_by")?,
+        adjustment_of_run_id: opt_id_of(row, "adjustment_of_run_id")?,
+    })
+}
+
 fn data_of(body: &str) -> Result<Value, PeopleError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| PeopleError::Unavailable(error.to_string()))?;
@@ -5443,6 +5598,67 @@ fn check_run_create(req: &RunCreate) -> Result<(), PeopleError> {
     }
     if !matches!(req.mode.as_str(), "preview" | "production") {
         return Err(PeopleError::Invalid("Choose a valid payroll mode.".into()));
+    }
+    Ok(())
+}
+
+fn check_run_calculate(req: &RunCalculate) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    Ok(())
+}
+
+fn check_run_submit_review(req: &RunSubmitReview) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the payroll run before submitting it for review.".into(),
+        ));
+    }
+    if !run_digest_ok(&req.input_digest) {
+        return Err(PeopleError::Invalid(
+            "Input digest must be a SHA-256 hex digest.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_run_cancel(req: &RunCancel) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the payroll run before cancelling it.".into(),
+        ));
+    }
+    let reason = req.reason.trim();
+    if reason.len() < 8 || reason.len() > 1000 || reason != req.reason {
+        return Err(PeopleError::Invalid(
+            "Review the cancellation reason before continuing.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_run_post(req: &RunPost) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the payroll run before posting it.".into(),
+        ));
+    }
+    if let Some(entry_date) = &req.entry_date {
+        if !valid_date(entry_date) {
+            return Err(PeopleError::Invalid(
+                "Review the payroll posting accounts.".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -9359,6 +9575,164 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
         })
     }
 
+    fn get_run_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<RunDetail>> {
+        Box::pin(async move {
+            self.check_record(id, "payroll run id is required")?;
+            let suffix = format!("/people/payroll/runs/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["PAYROLL_RUN_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let raw = data
+                .get("run")
+                .ok_or_else(|| PeopleError::Unavailable("missing run".into()))?;
+            let entry =
+                run_detail_of(raw).ok_or_else(|| PeopleError::Unavailable("malformed run".into()))?;
+            if entry.id != id {
+                return Err(PeopleError::Unavailable("run id mismatch".into()));
+            }
+            Ok(Some(entry))
+        })
+    }
+
+    fn calculate_run<'a>(&'a self, req: &'a RunCalculate, key: &'a str) -> Fut<'a, RunCalculated> {
+        Box::pin(async move {
+            check_run_calculate(req)?;
+            let suffix = format!("/people/payroll/runs/{}/calculate", escape(&req.id));
+            let reply = self.post(&suffix, "{}", Some(key))?;
+            let data = data_of(&reply.body)?;
+            let totals = data
+                .get("totals")
+                .ok_or_else(|| PeopleError::Unavailable("malformed payroll calculation result".into()))?;
+            let calculated = RunCalculated {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+                gross_minor: totals.get("gross").and_then(Value::as_i64).unwrap_or(0),
+                deductions_minor: totals.get("deductions").and_then(Value::as_i64).unwrap_or(0),
+                employer_minor: totals.get("employer").and_then(Value::as_i64).unwrap_or(0),
+                net_minor: totals.get("net").and_then(Value::as_i64).unwrap_or(0),
+                headcount: totals.get("headcount").and_then(Value::as_i64).unwrap_or(0),
+            };
+            if calculated.id != req.id
+                || calculated.status != "preview"
+                || calculated.version < 1
+                || totals.get("gross").and_then(Value::as_i64).is_none()
+                || totals.get("deductions").and_then(Value::as_i64).is_none()
+                || totals.get("employer").and_then(Value::as_i64).is_none()
+                || totals.get("net").and_then(Value::as_i64).is_none()
+                || totals.get("headcount").and_then(Value::as_i64).is_none()
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed payroll calculation result".into(),
+                ));
+            }
+            Ok(calculated)
+        })
+    }
+
+    fn submit_run_review<'a>(
+        &'a self,
+        req: &'a RunSubmitReview,
+        key: &'a str,
+    ) -> Fut<'a, RunSubmitted> {
+        Box::pin(async move {
+            check_run_submit_review(req)?;
+            let body = serde_json::json!({
+                "expectedVersion": req.expected_version,
+                "inputDigest": req.input_digest,
+            })
+            .to_string();
+            let suffix = format!("/people/payroll/runs/{}/submit-review", escape(&req.id));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let submitted = RunSubmitted {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+                submitted_by: req_str(&data, "submittedBy").unwrap_or_default(),
+                input_digest: req_str(&data, "inputDigest").unwrap_or_default(),
+            };
+            if submitted.id != req.id
+                || submitted.status != "in_review"
+                || submitted.version != req.expected_version + 1
+                || submitted.submitted_by.trim().is_empty()
+                || submitted.input_digest != req.input_digest
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed payroll submit result".into(),
+                ));
+            }
+            Ok(submitted)
+        })
+    }
+
+    fn cancel_run<'a>(&'a self, req: &'a RunCancel, key: &'a str) -> Fut<'a, RunCancelled> {
+        Box::pin(async move {
+            check_run_cancel(req)?;
+            let body = serde_json::json!({
+                "expectedVersion": req.expected_version,
+                "reason": req.reason,
+            })
+            .to_string();
+            let suffix = format!("/people/payroll/runs/{}/cancel", escape(&req.id));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let cancelled = RunCancelled {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+                cancellation_id: req_str(&data, "cancellationId").unwrap_or_default(),
+            };
+            if cancelled.id != req.id
+                || cancelled.status != "cancelled"
+                || cancelled.version != req.expected_version + 1
+                || cancelled.cancellation_id.trim().is_empty()
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed payroll cancellation result".into(),
+                ));
+            }
+            Ok(cancelled)
+        })
+    }
+
+    fn post_run<'a>(&'a self, req: &'a RunPost, key: &'a str) -> Fut<'a, RunPosted> {
+        Box::pin(async move {
+            check_run_post(req)?;
+            let mut body = serde_json::json!({
+                "expectedVersion": req.expected_version,
+            });
+            if let Some(entry_date) = &req.entry_date {
+                body["entryDate"] = Value::String(entry_date.clone());
+            }
+            let suffix = format!("/people/payroll/runs/{}/post", escape(&req.id));
+            let reply = self.post(&suffix, &body.to_string(), Some(key))?;
+            let data = data_of(&reply.body)?;
+            let posted = RunPosted {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+                journal_id: req_str(&data, "journalId").unwrap_or_default(),
+                net_payable_minor: data
+                    .get("netPayableMinor")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0),
+            };
+            if posted.id != req.id
+                || posted.status != "posted"
+                || posted.version != req.expected_version + 1
+                || posted.journal_id.trim().is_empty()
+                || data.get("netPayableMinor").and_then(Value::as_i64).is_none()
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed payroll posting result".into(),
+                ));
+            }
+            Ok(posted)
+        })
+    }
+
     fn create_benefit_election<'a>(
         &'a self,
         req: &'a BenefitElectionCreate,
@@ -11648,5 +12022,264 @@ mod tests {
                 .expect_err("zero version");
         assert!(matches!(err, PeopleError::Invalid(_)));
         assert!(rec.calls().is_empty());
+    }
+
+    fn run_calculate_req() -> RunCalculate {
+        RunCalculate {
+            id: "run-1".to_owned(),
+        }
+    }
+
+    fn run_submit_req() -> RunSubmitReview {
+        RunSubmitReview {
+            id: "run-1".to_owned(),
+            expected_version: 2,
+            input_digest: "a".repeat(64),
+        }
+    }
+
+    fn run_cancel_req() -> RunCancel {
+        RunCancel {
+            id: "run-1".to_owned(),
+            expected_version: 2,
+            reason: "Duplicate run created in error".to_owned(),
+        }
+    }
+
+    fn run_post_req() -> RunPost {
+        RunPost {
+            id: "run-1".to_owned(),
+            expected_version: 5,
+            entry_date: None,
+        }
+    }
+
+    #[test]
+    fn http_calculate_run_shape_replay_and_parse() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"run-1","status":"preview","version":3,"totals":{"gross":1000,"deductions":100,"employer":50,"net":900,"headcount":2}}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.calculate_run(
+            &run_calculate_req(),
+            "people-payroll-calculate:abc123",
+        ))
+        .expect("calculated");
+        assert_eq!(done.version, 3);
+        assert_eq!(done.net_minor, 900);
+        assert_eq!(done.headcount, 2);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/runs/run-1/calculate"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-payroll-calculate:abc123")
+        );
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body, serde_json::json!({}));
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"run-1","status":"approved","version":3,"totals":{"gross":1000,"deductions":100,"employer":50,"net":900,"headcount":2}}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.calculate_run(
+            &run_calculate_req(),
+            "people-payroll-calculate:abc123",
+        ))
+        .expect_err("wrong status must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let mut bad = run_calculate_req();
+        bad.id = String::new();
+        let rec = Rec::new(200, r#"{"data":{}}"#);
+        let port = http(rec.clone());
+        let err = run(port.calculate_run(&bad, "people-payroll-calculate:abc123"))
+            .expect_err("empty id must fail locally");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_submit_run_review_shape_replay_and_parse() {
+        let digest = "a".repeat(64);
+        let reply = format!(
+            r#"{{"data":{{"id":"run-1","status":"in_review","version":3,"submittedBy":"preparer-1","inputDigest":"{digest}"}}}} "#
+        )
+        .trim()
+        .to_owned();
+        let rec = Rec::new(200, &reply);
+        let port = http(rec.clone());
+        let done = run(port.submit_run_review(&run_submit_req(), "people-payroll-submit:abc123"))
+            .expect("submitted");
+        assert_eq!(done.version, 3);
+        assert_eq!(done.submitted_by, "preparer-1");
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/runs/run-1/submit-review"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-payroll-submit:abc123")
+        );
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["expectedVersion"], 2);
+        assert_eq!(body["inputDigest"], digest.as_str());
+
+        let skipped = format!(
+            r#"{{"data":{{"id":"run-1","status":"in_review","version":4,"submittedBy":"preparer-1","inputDigest":"{digest}"}}}} "#
+        )
+        .trim()
+        .to_owned();
+        let rec = Rec::new(200, &skipped);
+        let port = http(rec.clone());
+        let err = run(port.submit_run_review(&run_submit_req(), "people-payroll-submit:abc123"))
+            .expect_err("version skip must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let mut bad_digest = run_submit_req();
+        bad_digest.input_digest = "xyz".to_owned();
+        let rec = Rec::new(200, r#"{"data":{}}"#);
+        let port = http(rec.clone());
+        let err = run(port.submit_run_review(&bad_digest, "people-payroll-submit:abc123"))
+            .expect_err("bad digest must fail locally");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut zero = run_submit_req();
+        zero.expected_version = 0;
+        let rec = Rec::new(200, r#"{"data":{}}"#);
+        let port = http(rec.clone());
+        let err = run(port.submit_run_review(&zero, "people-payroll-submit:abc123"))
+            .expect_err("zero version must fail locally");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_cancel_run_shape_replay_and_parse() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"run-1","status":"cancelled","version":3,"cancellationId":"payroll-cancellation-abc123"}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.cancel_run(&run_cancel_req(), "people-payroll-cancel:abc123"))
+            .expect("cancelled");
+        assert_eq!(done.version, 3);
+        assert_eq!(done.cancellation_id, "payroll-cancellation-abc123");
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/runs/run-1/cancel"));
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["expectedVersion"], 2);
+        assert_eq!(body["reason"], "Duplicate run created in error");
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"run-1","status":"cancelled","version":4,"cancellationId":"payroll-cancellation-abc123"}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.cancel_run(&run_cancel_req(), "people-payroll-cancel:abc123"))
+            .expect_err("version skip must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let mut short = run_cancel_req();
+        short.reason = "nope".to_owned();
+        let rec = Rec::new(200, r#"{"data":{}}"#);
+        let port = http(rec.clone());
+        let err = run(port.cancel_run(&short, "people-payroll-cancel:abc123"))
+            .expect_err("short reason must fail locally");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut untrimmed = run_cancel_req();
+        untrimmed.reason = " Duplicate run created in error".to_owned();
+        let rec = Rec::new(200, r#"{"data":{}}"#);
+        let port = http(rec.clone());
+        let err = run(port.cancel_run(&untrimmed, "people-payroll-cancel:abc123"))
+            .expect_err("untrimmed reason must fail locally");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_post_run_shape_replay_and_parse() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"run-1","status":"posted","version":6,"journalId":"journal-1","netPayableMinor":900,"payslipIds":[]}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.post_run(&run_post_req(), "people-payroll-post:abc123"))
+            .expect("posted");
+        assert_eq!(done.version, 6);
+        assert_eq!(done.journal_id, "journal-1");
+        assert_eq!(done.net_payable_minor, 900);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/runs/run-1/post"));
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["expectedVersion"], 5);
+        assert!(body.get("entryDate").is_none());
+
+        let mut dated = run_post_req();
+        dated.entry_date = Some("2026-02-10".to_owned());
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"run-1","status":"posted","version":6,"journalId":"journal-1","netPayableMinor":900,"payslipIds":[]}}"#,
+        );
+        let port = http(rec.clone());
+        run(port.post_run(&dated, "people-payroll-post:abc123")).expect("dated post");
+        let calls = rec.calls();
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["entryDate"], "2026-02-10");
+
+        let mut bad_date = run_post_req();
+        bad_date.entry_date = Some("2026-02-30".to_owned());
+        let rec = Rec::new(200, r#"{"data":{}}"#);
+        let port = http(rec.clone());
+        let err = run(port.post_run(&bad_date, "people-payroll-post:abc123"))
+            .expect_err("impossible date must fail locally");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_get_run_detail_parse_and_mismatch() {
+        let digest = "a".repeat(64);
+        let reply = format!(
+            r#"{{"data":{{"run":{{"id":"run-1","status":"preview","mode":"production","version":2,"input_digest":"{digest}","submitted_by":null,"approved_by":null,"posted_by":null,"adjustment_of_run_id":null}}}}}} "#
+        )
+        .trim()
+        .to_owned();
+        let rec = Rec::new(200, &reply);
+        let port = http(rec.clone());
+        let detail = run(port.get_run_detail("run-1"))
+            .expect("detail")
+            .expect("present");
+        assert_eq!(detail.state, "preview");
+        assert_eq!(detail.mode, "production");
+        assert_eq!(detail.version, 2);
+        assert_eq!(detail.input_digest.as_deref(), Some(digest.as_str()));
+        assert!(detail.submitted_by.is_none());
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/runs/run-1"));
+
+        let mismatch = format!(
+            r#"{{"data":{{"run":{{"id":"run-2","status":"preview","mode":"production","version":2,"input_digest":"{digest}","submitted_by":null,"approved_by":null,"posted_by":null,"adjustment_of_run_id":null}}}}}} "#
+        )
+        .trim()
+        .to_owned();
+        let rec = Rec::new(200, &mismatch);
+        let port = http(rec.clone());
+        let err = run(port.get_run_detail("run-1")).expect_err("id mismatch must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let bad_digest = r#"{"data":{"run":{"id":"run-1","status":"preview","mode":"production","version":2,"input_digest":"zz","submitted_by":null,"approved_by":null,"posted_by":null,"adjustment_of_run_id":null}}}"#;
+        let rec = Rec::new(200, bad_digest);
+        let port = http(rec.clone());
+        let err =
+            run(port.get_run_detail("run-1")).expect_err("bad digest must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
     }
 }

@@ -24,7 +24,9 @@ use crate::port::{
     RecoveryWorkspace, RelationshipApply, RelationshipChange, RelationshipOrganization,
     RelationshipPreview, RelationshipSubject, RelationshipTeam, RelationshipsSnapshot,
     RosterAssignment, RosterCommand, RosterData, RosterPurchase, RosterRequest, RosterShift,
-    RosterTemplate, RosterWeek, Run, RunApprove, RunApproved, RunCreate, RunPage,
+    RosterTemplate, RosterWeek, Run, RunApprove, RunApproved, RunCalculate, RunCalculated,
+    RunCancel, RunCancelled, RunCreate, RunDetail, RunPage, RunPost, RunPosted,
+    RunSubmitReview, RunSubmitted,
     BenefitCommand, BenefitDependent, BenefitDependentCreate, BenefitDetail, BenefitElection,
     BenefitElectionCreate, BenefitPlan, BenefitPurchase, BenefitWindow, BenefitWorkspace,
     HIRE_PAY_GROUP_FREQUENCIES, HIRE_PRORATION_METHODS, HireConsume, HireHandoffQueueRow,
@@ -32,6 +34,7 @@ use crate::port::{
     CountryPack, CountryPackCreate, CountryPackTransition, PayslipDetail, PayslipItem,
     TimeEntryApprove, TimeEntryCreate, TimeEntryReview, TimeEntryUpdate,
     PayslipPage, clock_ok, country_pack_allowed_transition, date_span, key_ok, org_definition_ok,
+    run_digest_ok,
     person_email_ok, record_id_ok, segment_ok, valid_date, valid_local_time, valid_monday,
 };
 
@@ -1915,6 +1918,173 @@ pub fn plan_run_approve(
     Some(RunApproveDraft { req, key })
 }
 
+pub fn can_calculate_run(detail: &RunDetail) -> bool {
+    matches!(
+        detail.state.as_str(),
+        "draft" | "calculating" | "preview" | "failed"
+    ) && matches!(
+        detail.mode.as_str(),
+        "preview" | "final_pay" | "production"
+    ) && detail.adjustment_of_run_id.is_none()
+        && detail.version >= 1
+        && !detail.id.trim().is_empty()
+}
+
+pub fn can_submit_run_review(detail: &RunDetail) -> bool {
+    detail.state == "preview"
+        && detail.version >= 1
+        && !detail.id.trim().is_empty()
+        && detail
+            .input_digest
+            .as_deref()
+            .is_some_and(run_digest_ok)
+}
+
+pub fn can_post_run(detail: &RunDetail) -> bool {
+    detail.state == "approved"
+        && detail.version >= 1
+        && !detail.id.trim().is_empty()
+        && detail.input_digest.is_some()
+        && detail.approved_by.is_some()
+        && detail.submitted_by != detail.approved_by
+}
+
+pub fn can_cancel_run(detail: &RunDetail) -> bool {
+    matches!(
+        detail.state.as_str(),
+        "draft" | "calculating" | "preview" | "failed"
+    ) && detail.mode != "final_pay"
+        && detail.submitted_by.is_none()
+        && detail.approved_by.is_none()
+        && detail.posted_by.is_none()
+        && detail.version >= 1
+        && !detail.id.trim().is_empty()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCalculateDraft {
+    pub req: RunCalculate,
+    pub key: String,
+}
+
+pub fn plan_run_calculate(
+    current: &Option<RunCalculateDraft>,
+    detail: &RunDetail,
+    asked_id: &str,
+) -> Option<RunCalculateDraft> {
+    if detail.id != asked_id || !can_calculate_run(detail) {
+        return None;
+    }
+    let req = RunCalculate {
+        id: detail.id.clone(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-calculate")?;
+    Some(RunCalculateDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunSubmitReviewDraft {
+    pub req: RunSubmitReview,
+    pub key: String,
+}
+
+pub fn plan_run_submit_review(
+    current: &Option<RunSubmitReviewDraft>,
+    detail: &RunDetail,
+    asked_id: &str,
+) -> Option<RunSubmitReviewDraft> {
+    if detail.id != asked_id || !can_submit_run_review(detail) {
+        return None;
+    }
+    let req = RunSubmitReview {
+        id: detail.id.clone(),
+        expected_version: detail.version,
+        input_digest: detail.input_digest.clone()?,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-submit-review")?;
+    Some(RunSubmitReviewDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCancelDraft {
+    pub req: RunCancel,
+    pub key: String,
+}
+
+pub fn plan_run_cancel(
+    current: &Option<RunCancelDraft>,
+    detail: &RunDetail,
+    asked_id: &str,
+    reason: &str,
+) -> Option<RunCancelDraft> {
+    if detail.id != asked_id || !can_cancel_run(detail) {
+        return None;
+    }
+    let reason = reason.trim().to_owned();
+    if reason.len() < 8 || reason.len() > 1000 {
+        return None;
+    }
+    let req = RunCancel {
+        id: detail.id.clone(),
+        expected_version: detail.version,
+        reason,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-cancel")?;
+    Some(RunCancelDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunPostDraft {
+    pub req: RunPost,
+    pub key: String,
+}
+
+pub fn plan_run_post(
+    current: &Option<RunPostDraft>,
+    detail: &RunDetail,
+    asked_id: &str,
+    entry_date: &str,
+) -> Option<RunPostDraft> {
+    if detail.id != asked_id || !can_post_run(detail) {
+        return None;
+    }
+    let entry_date = entry_date.trim();
+    let entry_date = if entry_date.is_empty() {
+        None
+    } else if valid_date(entry_date) {
+        Some(entry_date.to_owned())
+    } else {
+        return None;
+    };
+    let req = RunPost {
+        id: detail.id.clone(),
+        expected_version: detail.version,
+        entry_date,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-post")?;
+    Some(RunPostDraft { req, key })
+}
+
 fn run_approve_view(
     run: &Run,
     approved: Option<&RunApproved>,
@@ -1936,6 +2106,90 @@ fn run_approve_view(
         }
         if let Some(done) = approved {
             p { class: "ppl-muted", aria_live: "polite", "Approved — {done.status} (version {done.version})" }
+        }
+        if let Some(error) = error {
+            {fail_block(error, retry)}
+        }
+    }
+}
+
+fn run_calculate_view(
+    show: bool,
+    done: Option<&RunCalculated>,
+    error: Option<&PeopleError>,
+    busy: bool,
+    act: Callback<()>,
+    retry: Callback<()>,
+) -> Element {
+    rsx! {
+        if show {
+            div { class: "ppl-form-actions",
+                button {
+                    class: "ppl-btn",
+                    disabled: busy,
+                    onclick: move |_| act.call(()),
+                    "Calculate preview"
+                }
+            }
+        }
+        if let Some(done) = done {
+            p { class: "ppl-muted", aria_live: "polite", "Calculated — {done.status} (version {done.version}, {done.headcount} people)" }
+        }
+        if let Some(error) = error {
+            {fail_block(error, retry)}
+        }
+    }
+}
+
+fn run_submit_view(
+    show: bool,
+    done: Option<&RunSubmitted>,
+    error: Option<&PeopleError>,
+    busy: bool,
+    act: Callback<()>,
+    retry: Callback<()>,
+) -> Element {
+    rsx! {
+        if show {
+            div { class: "ppl-form-actions",
+                button {
+                    class: "ppl-btn",
+                    disabled: busy,
+                    onclick: move |_| act.call(()),
+                    "Submit for review"
+                }
+            }
+        }
+        if let Some(done) = done {
+            p { class: "ppl-muted", aria_live: "polite", "Submitted for review — {done.status} (version {done.version})" }
+        }
+        if let Some(error) = error {
+            {fail_block(error, retry)}
+        }
+    }
+}
+
+fn run_post_view(
+    show: bool,
+    done: Option<&RunPosted>,
+    error: Option<&PeopleError>,
+    busy: bool,
+    act: Callback<()>,
+    retry: Callback<()>,
+) -> Element {
+    rsx! {
+        if show {
+            div { class: "ppl-form-actions",
+                button {
+                    class: "ppl-btn",
+                    disabled: busy,
+                    onclick: move |_| act.call(()),
+                    "Post payroll run"
+                }
+            }
+        }
+        if let Some(done) = done {
+            p { class: "ppl-muted", aria_live: "polite", "Posted — {done.status} (version {done.version}, journal {done.journal_id})" }
         }
         if let Some(error) = error {
             {fail_block(error, retry)}
@@ -2423,7 +2677,77 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
             }
         }
     });
+    let third = port.clone();
+    let want_detail = id.clone();
+    let detail_res = use_resource(move || {
+        let p = third.clone();
+        let want = want_detail.clone();
+        async move { p.get_run_detail(&want).await }
+    });
+    let mut calc_held = use_signal(|| None::<RunCalculateDraft>);
+    let mut calc_error = use_signal(String::new);
+    let fourth = port.clone();
+    let run_calc = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match calc_held.read().clone() {
+                Some(draft) => {
+                    let result = p.calculate_run(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut submit_held = use_signal(|| None::<RunSubmitReviewDraft>);
+    let mut submit_error = use_signal(String::new);
+    let fifth = port.clone();
+    let run_submit = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            match submit_held.read().clone() {
+                Some(draft) => {
+                    let result = p.submit_run_review(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut cancel_held = use_signal(|| None::<RunCancelDraft>);
+    let mut cancel_error = use_signal(String::new);
+    let mut cancel_reason = use_signal(String::new);
+    let sixth = port.clone();
+    let run_cancel = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            match cancel_held.read().clone() {
+                Some(draft) => {
+                    let result = p.cancel_run(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut post_held = use_signal(|| None::<RunPostDraft>);
+    let mut post_error = use_signal(String::new);
+    let mut post_entry = use_signal(String::new);
+    let seventh = port.clone();
+    let run_post = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            match post_held.read().clone() {
+                Some(draft) => {
+                    let result = p.post_run(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
     let got = record.read();
+    let got_detail = detail_res.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -2478,6 +2802,215 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
         let mut r = run_approve;
         r.restart();
     });
+    let detail_now = match view((*got_detail).as_ref()) {
+        View::Ready(Some(detail)) => Some(detail.clone()),
+        _ => None,
+    };
+    let calc_held_now = calc_held.read().clone();
+    let got_calc = run_calc.read();
+    let calc_paired = (*got_calc).clone().flatten();
+    let calc_result = match (&calc_paired, &calc_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let calc_done = match &calc_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let calc_call_error = match &calc_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let calculating = calc_held_now.is_some() && calc_result.is_none();
+    let calc_note = calc_error.read().clone();
+    let submit_held_now = submit_held.read().clone();
+    let got_submit = run_submit.read();
+    let submit_paired = (*got_submit).clone().flatten();
+    let submit_result = match (&submit_paired, &submit_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let submit_done = match &submit_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let submit_call_error = match &submit_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let submitting = submit_held_now.is_some() && submit_result.is_none();
+    let submit_note = submit_error.read().clone();
+    let cancel_held_now = cancel_held.read().clone();
+    let got_cancel = run_cancel.read();
+    let cancel_paired = (*got_cancel).clone().flatten();
+    let cancel_result = match (&cancel_paired, &cancel_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let cancel_done = match &cancel_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let cancel_call_error = match &cancel_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let cancelling = cancel_held_now.is_some() && cancel_result.is_none();
+    let cancel_note = cancel_error.read().clone();
+    let cancel_reason_text = cancel_reason.read().clone();
+    let post_held_now = post_held.read().clone();
+    let got_post = run_post.read();
+    let post_paired = (*got_post).clone().flatten();
+    let post_result = match (&post_paired, &post_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let post_done = match &post_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let post_call_error = match &post_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let posting = post_held_now.is_some() && post_result.is_none();
+    let post_note = post_error.read().clone();
+    let post_entry_text = post_entry.read().clone();
+    let submit_calc_now = {
+        let detail_now = detail_now.clone();
+        let want_now = id.clone();
+        let calc_res = run_calc;
+        Callback::new(move |_: ()| {
+            if calc_held.read().is_some() && (*calc_res.read()).is_none() {
+                return;
+            }
+            calc_error.set(String::new());
+            let Some(detail_val) = detail_now.clone() else {
+                return;
+            };
+            let held_now = calc_held.read().clone();
+            match plan_run_calculate(&held_now, &detail_val, &want_now) {
+                Some(draft) => {
+                    calc_held.set(Some(draft));
+                    let mut r = calc_res;
+                    r.restart();
+                }
+                None => {
+                    calc_error.set("Reload the payroll run before calculating it.".to_owned());
+                }
+            }
+        })
+    };
+    let submit_review_now = {
+        let detail_now = detail_now.clone();
+        let want_now = id.clone();
+        let submit_res = run_submit;
+        Callback::new(move |_: ()| {
+            if submit_held.read().is_some() && (*submit_res.read()).is_none() {
+                return;
+            }
+            submit_error.set(String::new());
+            let Some(detail_val) = detail_now.clone() else {
+                return;
+            };
+            let held_now = submit_held.read().clone();
+            match plan_run_submit_review(&held_now, &detail_val, &want_now) {
+                Some(draft) => {
+                    submit_held.set(Some(draft));
+                    let mut r = submit_res;
+                    r.restart();
+                }
+                None => {
+                    submit_error
+                        .set("Refresh the payroll preview before submitting review.".to_owned());
+                }
+            }
+        })
+    };
+    let submit_cancel_now = {
+        let detail_now = detail_now.clone();
+        let want_now = id.clone();
+        let cancel_res = run_cancel;
+        Callback::new(move |_: ()| {
+            if cancel_held.read().is_some() && (*cancel_res.read()).is_none() {
+                return;
+            }
+            cancel_error.set(String::new());
+            let Some(detail_val) = detail_now.clone() else {
+                return;
+            };
+            let reason_now = cancel_reason.read().clone();
+            let held_now = cancel_held.read().clone();
+            match plan_run_cancel(&held_now, &detail_val, &want_now, &reason_now) {
+                Some(draft) => {
+                    cancel_held.set(Some(draft));
+                    let mut r = cancel_res;
+                    r.restart();
+                }
+                None => {
+                    cancel_error.set("Review the cancellation reason before continuing.".to_owned());
+                }
+            }
+        })
+    };
+    let submit_post_now = {
+        let detail_now = detail_now.clone();
+        let want_now = id.clone();
+        let post_res = run_post;
+        Callback::new(move |_: ()| {
+            if post_held.read().is_some() && (*post_res.read()).is_none() {
+                return;
+            }
+            post_error.set(String::new());
+            let Some(detail_val) = detail_now.clone() else {
+                return;
+            };
+            let entry_now = post_entry.read().clone();
+            let held_now = post_held.read().clone();
+            match plan_run_post(&held_now, &detail_val, &want_now, &entry_now) {
+                Some(draft) => {
+                    post_held.set(Some(draft));
+                    let mut r = post_res;
+                    r.restart();
+                }
+                None => {
+                    post_error.set("Reload the payroll run before posting it.".to_owned());
+                }
+            }
+        })
+    };
+    let retry_calc = Callback::new(move |_: ()| {
+        let mut r = run_calc;
+        r.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut r = run_submit;
+        r.restart();
+    });
+    let retry_cancel = Callback::new(move |_: ()| {
+        let mut r = run_cancel;
+        r.restart();
+    });
+    let retry_post = Callback::new(move |_: ()| {
+        let mut r = run_post;
+        r.restart();
+    });
+    let reload_run = Callback::new(move |_: ()| {
+        approve_held.set(None);
+        calc_held.set(None);
+        submit_held.set(None);
+        cancel_held.set(None);
+        post_held.set(None);
+        approve_error.set(String::new());
+        calc_error.set(String::new());
+        submit_error.set(String::new());
+        cancel_error.set(String::new());
+        post_error.set(String::new());
+        let mut r = record;
+        r.restart();
+        let mut d = detail_res;
+        d.restart();
+    });
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
@@ -2492,6 +3025,13 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
                         } else {
                             rsx! {
                                 {run_detail(run)}
+                                div { class: "ppl-form-actions",
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        onclick: move |_| reload_run.call(()),
+                                        "Reload payroll run"
+                                    }
+                                }
                                 if !approve_note.is_empty() {
                                     p { class: "ppl-error", role: "alert", "{approve_note}" }
                                 }
@@ -2503,6 +3043,89 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
                                     approve_run_now,
                                     retry_approve,
                                 )}
+                                if let Some(detail) = &detail_now {
+                                    if detail.id == run.id {
+                                        p { class: "ppl-muted", "Mode: {detail.mode}" }
+                                        if !calc_note.is_empty() {
+                                            p { class: "ppl-error", role: "alert", "{calc_note}" }
+                                        }
+                                        {run_calculate_view(
+                                            can_calculate_run(detail),
+                                            calc_done.as_ref().filter(|done| done.id == run.id),
+                                            calc_call_error.as_ref(),
+                                            calculating,
+                                            submit_calc_now,
+                                            retry_calc,
+                                        )}
+                                        if !submit_note.is_empty() {
+                                            p { class: "ppl-error", role: "alert", "{submit_note}" }
+                                        }
+                                        {run_submit_view(
+                                            can_submit_run_review(detail),
+                                            submit_done.as_ref().filter(|done| done.id == run.id),
+                                            submit_call_error.as_ref(),
+                                            submitting,
+                                            submit_review_now,
+                                            retry_submit,
+                                        )}
+                                        if can_cancel_run(detail) {
+                                            div { class: "ppl-fields",
+                                                div { class: "ppl-field",
+                                                    label { class: "ppl-label", r#for: "ppl-run-cancel-reason", "Cancellation reason" }
+                                                    textarea {
+                                                        id: "ppl-run-cancel-reason",
+                                                        class: "ppl-input ppl-textarea",
+                                                        value: "{cancel_reason_text}",
+                                                        placeholder: "Explain why this payroll run should be cancelled.",
+                                                        oninput: move |event| cancel_reason.set(event.value()),
+                                                    }
+                                                }
+                                            }
+                                            div { class: "ppl-form-actions",
+                                                button {
+                                                    class: "ppl-btn",
+                                                    disabled: cancelling,
+                                                    onclick: move |_| submit_cancel_now.call(()),
+                                                    "Cancel payroll run"
+                                                }
+                                            }
+                                        }
+                                        if !cancel_note.is_empty() {
+                                            p { class: "ppl-error", role: "alert", "{cancel_note}" }
+                                        }
+                                        if let Some(done) = &cancel_done {
+                                            p { class: "ppl-muted", aria_live: "polite", "Cancelled — {done.status} (version {done.version})" }
+                                        }
+                                        if let Some(error) = &cancel_call_error {
+                                            {fail_block(error, retry_cancel)}
+                                        }
+                                        if can_post_run(detail) {
+                                            div { class: "ppl-fields",
+                                                div { class: "ppl-field",
+                                                    label { class: "ppl-label", r#for: "ppl-run-post-entry", "Posting entry date (optional)" }
+                                                    input {
+                                                        id: "ppl-run-post-entry",
+                                                        class: "ppl-input",
+                                                        r#type: "date",
+                                                        value: "{post_entry_text}",
+                                                        oninput: move |event| post_entry.set(event.value()),
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if !post_note.is_empty() {
+                                            p { class: "ppl-error", role: "alert", "{post_note}" }
+                                        }
+                                        {run_post_view(
+                                            can_post_run(detail),
+                                            post_done.as_ref().filter(|done| done.id == run.id),
+                                            post_call_error.as_ref(),
+                                            posting,
+                                            submit_post_now,
+                                            retry_post,
+                                        )}
+                                    }
+                                }
                             }
                         }
                     }
@@ -12468,6 +13091,114 @@ mod tests {
         let mut bad = form.clone();
         bad.work_date = "2026-13-01".to_owned();
         assert_eq!(plan_time_entry_create(&None, &bad), None);
+    }
+
+    fn run_detail(state: &str, mode: &str, version: i64) -> RunDetail {
+        RunDetail {
+            id: "run-1".to_owned(),
+            state: state.to_owned(),
+            mode: mode.to_owned(),
+            version,
+            input_digest: Some("a".repeat(64)),
+            submitted_by: None,
+            approved_by: None,
+            posted_by: None,
+            adjustment_of_run_id: None,
+        }
+    }
+
+    #[test]
+    fn run_lifecycle_gates_match_server_states() {
+        let draft = run_detail("draft", "preview", 1);
+        assert!(can_calculate_run(&draft));
+        assert!(!can_submit_run_review(&draft));
+        assert!(!can_post_run(&draft));
+        assert!(can_cancel_run(&draft));
+
+        let preview = run_detail("preview", "production", 2);
+        assert!(can_calculate_run(&preview));
+        assert!(can_submit_run_review(&preview));
+        assert!(!can_post_run(&preview));
+        assert!(can_cancel_run(&preview));
+
+        let mut no_digest = preview.clone();
+        no_digest.input_digest = None;
+        assert!(!can_submit_run_review(&no_digest));
+
+        let in_review = run_detail("in_review", "production", 3);
+        assert!(!can_calculate_run(&in_review));
+        assert!(!can_submit_run_review(&in_review));
+        assert!(!can_post_run(&in_review));
+        assert!(!can_cancel_run(&in_review));
+
+        let mut approved = run_detail("approved", "production", 4);
+        approved.submitted_by = Some("preparer-1".to_owned());
+        approved.approved_by = Some("reviewer-1".to_owned());
+        assert!(can_post_run(&approved));
+        assert!(!can_cancel_run(&approved));
+
+        let mut self_approved = approved.clone();
+        self_approved.approved_by = Some("preparer-1".to_owned());
+        assert!(!can_post_run(&self_approved));
+
+        let final_pay = run_detail("draft", "final_pay", 1);
+        assert!(can_calculate_run(&final_pay));
+        assert!(!can_cancel_run(&final_pay));
+
+        let mut adjustment = run_detail("draft", "preview", 1);
+        adjustment.adjustment_of_run_id = Some("run-0".to_owned());
+        assert!(!can_calculate_run(&adjustment));
+
+        let mut submitted = run_detail("preview", "preview", 2);
+        submitted.submitted_by = Some("preparer-1".to_owned());
+        assert!(!can_cancel_run(&submitted));
+
+        let zero = run_detail("draft", "preview", 0);
+        assert!(!can_calculate_run(&zero));
+        assert!(!can_cancel_run(&zero));
+    }
+
+    #[test]
+    fn run_lifecycle_plans_validate_and_reuse_keys() {
+        let preview = run_detail("preview", "production", 2);
+        let calc = plan_run_calculate(&None, &preview, "run-1").expect("calc draft");
+        assert!(key_ok(&calc.key));
+        let calc_again =
+            plan_run_calculate(&Some(calc.clone()), &preview, "run-1").expect("reused calc");
+        assert_eq!(calc_again.key, calc.key);
+        assert_eq!(plan_run_calculate(&None, &preview, "run-2"), None);
+
+        let submit = plan_run_submit_review(&None, &preview, "run-1").expect("submit draft");
+        assert!(key_ok(&submit.key));
+        assert_eq!(submit.req.expected_version, 2);
+        assert_eq!(submit.req.input_digest, "a".repeat(64));
+        let submit_again =
+            plan_run_submit_review(&Some(submit.clone()), &preview, "run-1").expect("reused submit");
+        assert_eq!(submit_again.key, submit.key);
+
+        let cancel = plan_run_cancel(&None, &preview, "run-1", "  Duplicate run created in error  ")
+            .expect("cancel draft");
+        assert_eq!(cancel.req.reason, "Duplicate run created in error");
+        assert_eq!(plan_run_cancel(&None, &preview, "run-1", "short"), None);
+        let cancel_again = plan_run_cancel(
+            &Some(cancel.clone()),
+            &preview,
+            "run-1",
+            "Duplicate run created in error",
+        )
+        .expect("reused cancel");
+        assert_eq!(cancel_again.key, cancel.key);
+
+        let mut approved = run_detail("approved", "production", 4);
+        approved.submitted_by = Some("preparer-1".to_owned());
+        approved.approved_by = Some("reviewer-1".to_owned());
+        let post = plan_run_post(&None, &approved, "run-1", "").expect("post draft");
+        assert_eq!(post.req.entry_date, None);
+        assert_eq!(plan_run_post(&None, &approved, "run-1", "2026-02-30"), None);
+        let dated =
+            plan_run_post(&Some(post.clone()), &approved, "run-1", "2026-02-10").expect("dated post");
+        assert_eq!(dated.req.entry_date.as_deref(), Some("2026-02-10"));
+        assert_ne!(dated.key, post.key);
     }
 }
 
