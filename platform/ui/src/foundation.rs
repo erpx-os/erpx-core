@@ -10358,6 +10358,8 @@ enum SupplyScreen {
     TransitCancel,
     TransitReceive,
     TransitLoss,
+    Quality,
+    Lot,
 }
 
 fn supply_id(text: &str) -> Option<String> {
@@ -10642,6 +10644,8 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let mut screen = use_signal(|| SupplyScreen::Home);
     let mut rfq_text = use_signal(String::new);
     let mut rfq_id = use_signal(|| None::<String>);
+    let mut lot_text = use_signal(String::new);
+    let mut lot_id = use_signal(|| None::<String>);
     let mut rfq_act_text = use_signal(String::new);
     let mut rfq_act_id = use_signal(|| None::<String>);
     let mut bill_text = use_signal(String::new);
@@ -10670,6 +10674,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let mut transit_loss_id = use_signal(|| None::<String>);
     let now = *screen.read();
     let rfq_value = rfq_text.read().clone();
+    let lot_value = lot_text.read().clone();
     let rfq_act_value = rfq_act_text.read().clone();
     let bill_value = bill_text.read().clone();
     let bill_decision_value = bill_decision_text.read().clone();
@@ -10684,6 +10689,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let transit_receive_value = transit_receive_text.read().clone();
     let transit_loss_value = transit_loss_text.read().clone();
     let rfq = rfq_id.read().clone();
+    let lot = lot_id.read().clone();
     let rfq_act = rfq_act_id.read().clone();
     let bill = bill_id.read().clone();
     let bill_decision = bill_decision_id.read().clone();
@@ -10980,6 +10986,22 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open transit loss decision",
                     onclick: move |_| screen.set(SupplyScreen::TransitLoss),
                     span { class: "fx-tile-label", "Transit loss decision" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Quality { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Quality { "true" } else { "false" },
+                    aria_label: "Open quality holds",
+                    onclick: move |_| screen.set(SupplyScreen::Quality),
+                    span { class: "fx-tile-label", "Quality holds" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SupplyScreen::Lot { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Lot { "true" } else { "false" },
+                    aria_label: "Open inventory lot",
+                    onclick: move |_| screen.set(SupplyScreen::Lot),
+                    span { class: "fx-tile-label", "Inventory lot" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
             }
@@ -11391,6 +11413,35 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                         }
                     } else {
                         p { class: "fx-muted", "Enter a stock in transit number or ID to decide a transit loss." }
+                    }
+                },
+                SupplyScreen::Quality => rsx! {
+                    { erpx_supply_product_ui::QualityHoldList(port.0.clone(), slug.clone()) }
+                },
+                SupplyScreen::Lot => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{lot_value}",
+                            placeholder: "Inventory lot number or ID",
+                            aria_label: "Inventory lot number or ID",
+                            oninput: move |evt| lot_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: supply_id(&lot_value).is_none(),
+                            onclick: move |_| lot_id.set(supply_id(&lot_text.read())),
+                            "Open lot"
+                        }
+                    }
+                    if let Some(id) = &lot {
+                        div { key: "sup-lot-{id}",
+                            { erpx_supply_product_ui::InventoryLotRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an inventory lot number or ID to open the inventory lot record." }
                     }
                 },
             }
