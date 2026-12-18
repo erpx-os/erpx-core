@@ -924,6 +924,111 @@ pub struct PurchaseOrderTransitionReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptSourceOrder {
+    pub id: String,
+    pub number: String,
+    pub kind: String,
+    pub state: String,
+    pub version: i64,
+    pub warehouse_id: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub order_date: String,
+    pub currency: String,
+    pub party_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptSourceStock {
+    pub quantity_milli: i64,
+    pub value_minor: i64,
+    pub version: i64,
+    pub reserved_milli: i64,
+    pub quarantined_milli: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptSourceLot {
+    pub id: String,
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub status: String,
+    pub quantity_milli: i64,
+    pub value_minor: i64,
+    pub version: i64,
+    pub quality_hold_milli: i64,
+    pub quality_status: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptSourceLine {
+    pub id: String,
+    pub product_id: String,
+    pub sku: String,
+    pub description: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub quantity_milli: i64,
+    pub fulfilled_milli: i64,
+    pub remaining_milli: i64,
+    pub price_minor: i64,
+    pub tax_bps: i64,
+    pub ordinal: i64,
+    pub stock: Option<ReceiptSourceStock>,
+    pub lots: Vec<ReceiptSourceLot>,
+    pub lots_truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptSource {
+    pub order: ReceiptSourceOrder,
+    pub lines: Vec<ReceiptSourceLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptAllocationInput {
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub quantity: String,
+    pub disposition: String,
+    pub quarantine_reason: Option<String>,
+    pub quarantine_due_date: Option<String>,
+    pub manufactured_date: Option<String>,
+    pub expiry_date: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptLineInput {
+    pub line_id: String,
+    pub quantity: String,
+    pub allocations: Vec<ReceiptAllocationInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptInput {
+    pub expected_version: i64,
+    pub date: String,
+    pub lines: Vec<ReceiptLineInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptLineReceipt {
+    pub line_id: String,
+    pub quantity_milli: i64,
+    pub value_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptReceipt {
+    pub order_id: String,
+    pub fulfillment_id: String,
+    pub state: String,
+    pub version: i64,
+    pub total_value_minor: i64,
+    pub lines: Vec<ReceiptLineReceipt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Supplier {
     pub id: String,
     pub code: String,
@@ -1673,6 +1778,25 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "transitioning purchase orders is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_receipt_source<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<ReceiptSource>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "goods receipt sources are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn receive_purchase_order<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a ReceiptInput,
+        _key: &'a str,
+    ) -> Fut<'a, ReceiptReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "receiving purchase orders is not supported by this port".to_owned(),
             ))
         })
     }
@@ -5179,6 +5303,410 @@ fn purchase_order_detail_of(data: &Value, want: &str) -> Result<PurchaseOrderDet
     Ok(PurchaseOrderDetail { lines, ..detail })
 }
 
+fn receipt_source_stock_of(row: &Value) -> Option<Option<ReceiptSourceStock>> {
+    match row {
+        Value::Null => Some(None),
+        Value::Object(_) => {
+            let quantity_milli = req_minor(row, "quantityMilli")?;
+            let value_minor = req_minor(row, "valueMinor")?;
+            let version = req_minor(row, "version")?;
+            let reserved_milli = req_minor(row, "reservedMilli")?;
+            let quarantined_milli = req_minor(row, "quarantinedMilli")?;
+            if !bounded_at_least_zero(quantity_milli)
+                || !bounded_at_least_zero(value_minor)
+                || !(1..=MAX_SAFE).contains(&version)
+                || !bounded_at_least_zero(reserved_milli)
+                || !bounded_at_least_zero(quarantined_milli)
+            {
+                return None;
+            }
+            Some(Some(ReceiptSourceStock {
+                quantity_milli,
+                value_minor,
+                version,
+                reserved_milli,
+                quarantined_milli,
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn receipt_source_lot_of(row: &Value) -> Option<ReceiptSourceLot> {
+    let id = req_text(row, "id")?;
+    if !valid_stock_id(&id) {
+        return None;
+    }
+    let lot = ReceiptSourceLot {
+        id,
+        lot_code: opt_required_text(row, "lotCode", 100)?,
+        serial_number: opt_required_text(row, "serialNumber", 160)?,
+        status: req_text(row, "status")?,
+        quantity_milli: req_minor(row, "quantityMilli")?,
+        value_minor: req_minor(row, "valueMinor")?,
+        version: req_minor(row, "version")?,
+        quality_hold_milli: req_minor(row, "qualityHoldMilli")?,
+        quality_status: opt_required_text(row, "qualityStatus", 40)?,
+    };
+    if lot.status.is_empty()
+        || lot.status.chars().count() > 40
+        || !bounded_at_least_zero(lot.quantity_milli)
+        || !bounded_at_least_zero(lot.value_minor)
+        || !(1..=MAX_SAFE).contains(&lot.version)
+        || !bounded_at_least_zero(lot.quality_hold_milli)
+        || lot.quality_hold_milli > lot.quantity_milli
+    {
+        return None;
+    }
+    Some(lot)
+}
+
+fn receipt_source_line_of(row: &Value) -> Option<ReceiptSourceLine> {
+    let item = ReceiptSourceLine {
+        id: req_text(row, "id")?,
+        product_id: req_text(row, "productId")?,
+        sku: req_text(row, "sku").unwrap_or_default(),
+        description: req_text(row, "description").unwrap_or_default(),
+        unit: req_text(row, "unit").unwrap_or_default(),
+        tracking_mode: req_text(row, "trackingMode")?,
+        quantity_milli: req_minor(row, "quantityMilli")?,
+        fulfilled_milli: req_minor(row, "fulfilledMilli")?,
+        remaining_milli: req_minor(row, "remainingMilli")?,
+        price_minor: req_minor(row, "priceMinor")?,
+        tax_bps: req_minor(row, "taxBps")?,
+        ordinal: req_minor(row, "ordinal")?,
+        stock: receipt_source_stock_of(row.get("stock")?)?,
+        lots: Vec::new(),
+        lots_truncated: row.get("lotsTruncated")?.as_bool()?,
+    };
+    if !valid_stock_id(&item.id)
+        || !valid_stock_id(&item.product_id)
+        || item.sku.chars().count() > 64
+        || item.description.chars().count() > 2000
+        || item.unit.chars().count() > 30
+        || !matches!(item.tracking_mode.as_str(), "none" | "lot" | "serial")
+        || !(1..=MAX_SAFE).contains(&item.quantity_milli)
+        || !(0..=MAX_SAFE).contains(&item.fulfilled_milli)
+        || item.fulfilled_milli > item.quantity_milli
+        || item.remaining_milli != item.quantity_milli - item.fulfilled_milli
+        || !bounded_at_least_zero(item.price_minor)
+        || !(0..=10_000).contains(&item.tax_bps)
+        || !(0..=MAX_SAFE).contains(&item.ordinal)
+    {
+        return None;
+    }
+    let lot_rows = row.get("lots")?.as_array()?;
+    if lot_rows.len() > 200 || (item.lots_truncated && lot_rows.len() != 200) {
+        return None;
+    }
+    let mut lots = Vec::new();
+    for lot_row in lot_rows {
+        let lot = receipt_source_lot_of(lot_row)?;
+        if lots.iter().any(|seen: &ReceiptSourceLot| seen.id == lot.id) {
+            return None;
+        }
+        lots.push(lot);
+    }
+    Some(ReceiptSourceLine { lots, ..item })
+}
+
+fn receipt_source_of(data: &Value, want: &str) -> Result<ReceiptSource, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed goods receipt source".into());
+    let order = data.get("order").filter(|value| value.is_object()).ok_or_else(bad)?;
+    let id = req_text(order, "id").ok_or_else(bad)?;
+    let state = req_text(order, "state").ok_or_else(bad)?;
+    if id != want
+        || !valid_stock_id(&id)
+        || req_text(order, "kind").as_deref() != Some("purchase")
+        || !matches!(
+            state.as_str(),
+            "draft" | "submitted" | "confirmed" | "partially_fulfilled" | "fulfilled" | "converted" | "cancelled"
+        )
+    {
+        return Err(bad());
+    }
+    let warehouse_id = req_text(order, "warehouseId").ok_or_else(bad)?;
+    let branch_id = req_text(order, "branchId").ok_or_else(bad)?;
+    let department_id = match order.get("departmentId") {
+        Some(Value::Null) | None => None,
+        Some(Value::String(value)) if valid_stock_id(value) => Some(value.clone()),
+        _ => return Err(bad()),
+    };
+    let source = ReceiptSourceOrder {
+        id: id.clone(),
+        number: req_text(order, "number").ok_or_else(bad)?,
+        kind: "purchase".to_owned(),
+        state,
+        version: req_minor(order, "version").ok_or_else(bad)?,
+        warehouse_id,
+        branch_id,
+        department_id,
+        order_date: req_text(order, "orderDate").ok_or_else(bad)?,
+        currency: req_text(order, "currency").ok_or_else(bad)?,
+        party_name: req_text(order, "partyName").unwrap_or_default(),
+    };
+    if source.number.is_empty()
+        || source.number.chars().count() > 64
+        || !valid_stock_id(&source.warehouse_id)
+        || source.branch_id.is_empty()
+        || source.branch_id.chars().count() > 200
+        || !valid_date(&source.order_date)
+        || source.currency.chars().count() != 3
+        || !source.currency.bytes().all(|byte| byte.is_ascii_uppercase())
+        || source.party_name.chars().count() > 2000
+        || !(1..=MAX_SAFE).contains(&source.version)
+    {
+        return Err(bad());
+    }
+    let rows = data.get("lines").and_then(Value::as_array).ok_or_else(bad)?;
+    if rows.len() > 200 {
+        return Err(bad());
+    }
+    let mut lines = Vec::new();
+    let mut previous: Option<i64> = None;
+    for row in rows {
+        let line = receipt_source_line_of(row).ok_or_else(bad)?;
+        if lines.iter().any(|seen: &ReceiptSourceLine| seen.id == line.id) {
+            return Err(bad());
+        }
+        if previous.is_some_and(|value| line.ordinal <= value) {
+            return Err(bad());
+        }
+        previous = Some(line.ordinal);
+        lines.push(line);
+    }
+    Ok(ReceiptSource { order: source, lines })
+}
+
+fn receipt_milli(value: &str) -> Option<i64> {
+    let (head, tail) = match value.split_once('.') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (value, None),
+    };
+    if head.is_empty()
+        || head.len() > 15
+        || !head.bytes().all(|byte| byte.is_ascii_digit())
+        || tail.is_some_and(|fraction| {
+            fraction.is_empty()
+                || fraction.len() > 3
+                || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        return None;
+    }
+    let whole: i64 = head.parse().ok()?;
+    let fraction = tail.unwrap_or("");
+    let scaled: i64 = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse::<i64>().ok()? * 10_i64.pow((3 - fraction.len()) as u32)
+    };
+    let milli = whole.checked_mul(1000)?.checked_add(scaled)?;
+    (1..=MAX_SAFE).contains(&milli).then_some(milli)
+}
+
+fn receipt_optional_text(
+    value: &Option<String>,
+    max: usize,
+) -> Option<Option<String>> {
+    match value {
+        None => Some(None),
+        Some(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Some(None)
+            } else if trimmed.chars().count() <= max {
+                Some(Some(trimmed.to_owned()))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn receipt_optional_date(value: &Option<String>) -> Option<Option<String>> {
+    match value {
+        None => Some(None),
+        Some(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Some(None)
+            } else if valid_date(trimmed) {
+                Some(Some(trimmed.to_owned()))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn receipt_body(input: &ReceiptInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid("Refresh the purchase order before receiving goods."));
+    }
+    if !valid_date(&input.date) {
+        return Err(invalid("Choose a valid receipt date."));
+    }
+    if input.lines.is_empty() || input.lines.len() > 20 {
+        return Err(invalid("Receive between one and twenty purchase order lines."));
+    }
+    let mut seen_lines: Vec<&str> = Vec::new();
+    let mut line_values = Vec::new();
+    for line in &input.lines {
+        let line_id = line.line_id.trim();
+        if line_id.is_empty()
+            || line_id.chars().count() > 200
+            || seen_lines.iter().any(|seen| *seen == line_id)
+        {
+            return Err(invalid("Receive each purchase order line once."));
+        }
+        seen_lines.push(line_id);
+        if receipt_milli(line.quantity.trim()).is_none() {
+            return Err(invalid(
+                "Received quantity must be positive with up to 3 decimal places.",
+            ));
+        }
+        let mut seen_identities: Vec<String> = Vec::new();
+        let mut allocations = Vec::new();
+        for allocation in &line.allocations {
+            let lot_code = receipt_optional_text(&allocation.lot_code, 100)
+                .ok_or_else(|| invalid("Lot code needs at most 100 characters."))?;
+            let serial_number = receipt_optional_text(&allocation.serial_number, 160)
+                .ok_or_else(|| invalid("Serial number needs at most 160 characters."))?;
+            let identity = match (&lot_code, &serial_number) {
+                (Some(text), None) => text.clone(),
+                (None, Some(text)) => text.clone(),
+                _ => {
+                    return Err(invalid(
+                        "Enter exactly one lot code or serial number per allocation.",
+                    ));
+                }
+            };
+            if seen_identities.iter().any(|seen| seen == &identity) {
+                return Err(invalid("Use each lot or serial once per received line."));
+            }
+            seen_identities.push(identity);
+            let quantity_milli = receipt_milli(allocation.quantity.trim()).ok_or_else(|| {
+                invalid("Allocation quantity must be positive with up to 3 decimal places.")
+            })?;
+            if serial_number.is_some() && quantity_milli != 1000 {
+                return Err(invalid("Each serial allocation must be exactly one unit."));
+            }
+            if !matches!(allocation.disposition.as_str(), "available" | "quarantine") {
+                return Err(invalid("Choose a receipt disposition."));
+            }
+            let manufactured = receipt_optional_date(&allocation.manufactured_date)
+                .ok_or_else(|| invalid("Use a valid manufactured date."))?;
+            let expiry = receipt_optional_date(&allocation.expiry_date)
+                .ok_or_else(|| invalid("Use a valid expiry date."))?;
+            let mut row = serde_json::json!({
+                "quantity": allocation.quantity.trim(),
+                "disposition": allocation.disposition,
+            });
+            if let Some(text) = &lot_code {
+                row["lotCode"] = Value::String(text.clone());
+            }
+            if let Some(text) = &serial_number {
+                row["serialNumber"] = Value::String(text.clone());
+            }
+            if let Some(text) = manufactured {
+                row["manufacturedDate"] = Value::String(text);
+            }
+            if let Some(text) = expiry {
+                row["expiryDate"] = Value::String(text);
+            }
+            if allocation.disposition == "quarantine" {
+                let reason = receipt_optional_text(&allocation.quarantine_reason, 2000)
+                    .ok_or_else(|| invalid("Quarantine reason needs at most 2000 characters."))?
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| {
+                        invalid("Quarantined goods need a reason and a review due date.")
+                    })?;
+                let due = receipt_optional_date(&allocation.quarantine_due_date)
+                    .ok_or_else(|| invalid("Use a valid quarantine review due date."))?
+                    .ok_or_else(|| {
+                        invalid("Quarantined goods need a reason and a review due date.")
+                    })?;
+                row["quarantineReason"] = Value::String(reason);
+                row["quarantineDueDate"] = Value::String(due);
+            }
+            allocations.push(row);
+        }
+        line_values.push(serde_json::json!({
+            "lineId": line_id,
+            "quantity": line.quantity.trim(),
+            "allocations": allocations,
+        }));
+    }
+    Ok(serde_json::json!({
+        "expectedVersion": input.expected_version,
+        "date": input.date,
+        "lines": line_values,
+    })
+    .to_string())
+}
+
+fn receipt_receipt_of(
+    data: &Value,
+    id: &str,
+    input: &ReceiptInput,
+) -> Result<ReceiptReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed goods receipt".into());
+    let order_id = req_text(data, "orderId").ok_or_else(bad)?;
+    let fulfillment_id = req_text(data, "fulfillmentId").ok_or_else(bad)?;
+    let state = req_text(data, "state").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let total_value_minor = req_minor(data, "totalValueMinor").ok_or_else(bad)?;
+    if order_id != id
+        || fulfillment_id.trim().is_empty()
+        || fulfillment_id.chars().count() > 200
+        || !matches!(state.as_str(), "partially_fulfilled" | "fulfilled")
+        || input.expected_version.checked_add(1) != Some(version)
+        || !bounded_at_least_zero(total_value_minor)
+    {
+        return Err(bad());
+    }
+    let rows = data.get("lines").and_then(Value::as_array).ok_or_else(bad)?;
+    if rows.is_empty() || rows.len() != input.lines.len() {
+        return Err(bad());
+    }
+    let mut lines = Vec::new();
+    let mut total: i64 = 0;
+    for row in rows {
+        let line_id = req_text(row, "lineId").ok_or_else(bad)?;
+        let quantity_milli = req_minor(row, "quantityMilli").ok_or_else(bad)?;
+        let value_minor = req_minor(row, "valueMinor").ok_or_else(bad)?;
+        let want = input
+            .lines
+            .iter()
+            .find(|line| line.line_id.trim() == line_id)
+            .ok_or_else(bad)?;
+        if lines.iter().any(|seen: &ReceiptLineReceipt| seen.line_id == line_id)
+            || receipt_milli(want.quantity.trim()) != Some(quantity_milli)
+            || !bounded_at_least_zero(value_minor)
+        {
+            return Err(bad());
+        }
+        total = total.checked_add(value_minor).ok_or_else(bad)?;
+        lines.push(ReceiptLineReceipt { line_id, quantity_milli, value_minor });
+    }
+    if total != total_value_minor {
+        return Err(bad());
+    }
+    Ok(ReceiptReceipt {
+        order_id,
+        fulfillment_id,
+        state,
+        version,
+        total_value_minor,
+        lines,
+    })
+}
+
 fn supplier_payment_terms(row: &Value) -> Option<i64> {
     match row.get("payment_terms_days") {
         None | Some(Value::Null) => Some(30),
@@ -7291,6 +7819,41 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             po_transition_receipt_of(&data, &id, &input)
         })
     }
+    fn get_receipt_source<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ReceiptSource>> {
+        Box::pin(async move {
+            if !valid_stock_id(id) {
+                return Err(SupplyError::Invalid("Use a current purchase order.".to_owned()));
+            }
+            let suffix = format!("/inventory/receipts/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["ORDER_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(receipt_source_of(&data, id)?))
+        })
+    }
+    fn receive_purchase_order<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a ReceiptInput,
+        key: &'a str,
+    ) -> Fut<'a, ReceiptReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the purchase order before receiving goods.".to_owned(),
+                ));
+            }
+            let body = receipt_body(&input, &key)?;
+            let suffix = format!("/commerce/purchase-orders/{}/goods-receipts", escape(&id));
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            receipt_receipt_of(&data, &id, &input)
+        })
+    }
     fn list_suppliers<'a>(&'a self) -> Fut<'a, SupplierPage> {
         Box::pin(async move {
             let reply = self.get("/commerce")?;
@@ -8848,5 +9411,130 @@ mod tests {
             run(post_http(wrong_receipt).save_warehouse(None, &warehouse_save_input(), key)),
             Err(SupplyError::Unavailable(_))
         ));
+    }
+
+    fn receipt_input() -> ReceiptInput {
+        ReceiptInput {
+            expected_version: 3,
+            date: "2026-12-05".to_owned(),
+            lines: vec![ReceiptLineInput {
+                line_id: "line-1".to_owned(),
+                quantity: "2.5".to_owned(),
+                allocations: vec![ReceiptAllocationInput {
+                    lot_code: Some("LOT-1".to_owned()),
+                    serial_number: None,
+                    quantity: "2.5".to_owned(),
+                    disposition: "available".to_owned(),
+                    quarantine_reason: None,
+                    quarantine_due_date: None,
+                    manufactured_date: Some("2026-11-01".to_owned()),
+                    expiry_date: None,
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn receipt_milli_bounds() {
+        assert_eq!(receipt_milli("1"), Some(1000));
+        assert_eq!(receipt_milli("1.5"), Some(1500));
+        assert_eq!(receipt_milli("0.001"), Some(1));
+        assert_eq!(receipt_milli("0"), None);
+        assert_eq!(receipt_milli("1.0001"), None);
+        assert_eq!(receipt_milli(".5"), None);
+        assert_eq!(receipt_milli("-1"), None);
+        assert_eq!(receipt_milli("9007199254740991"), None);
+    }
+
+    #[test]
+    fn receipt_body_and_receipt_match() {
+        let key = "supply-receipt-0123456789abcdef0123456789abcdef-1";
+        let input = receipt_input();
+        let body = receipt_body(&input, key).expect("valid receipt");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["expectedVersion"], 3);
+        assert_eq!(value["date"], "2026-12-05");
+        assert_eq!(value["lines"][0]["lineId"], "line-1");
+        assert_eq!(value["lines"][0]["quantity"], "2.5");
+        assert_eq!(value["lines"][0]["allocations"][0]["lotCode"], "LOT-1");
+        assert_eq!(value["lines"][0]["allocations"][0]["disposition"], "available");
+        assert!(value.get("completionMode").is_none());
+        let good = serde_json::json!({
+            "orderId": "order-1",
+            "fulfillmentId": "delivery-1",
+            "state": "partially_fulfilled",
+            "version": 4,
+            "totalValueMinor": 3125,
+            "lines": [{"lineId": "line-1", "quantityMilli": 2500, "valueMinor": 3125}],
+        });
+        let receipt = receipt_receipt_of(&good, "order-1", &input).expect("receipt");
+        assert_eq!(receipt.version, 4);
+        assert_eq!(receipt.lines[0].quantity_milli, 2500);
+        let mut wrong_total = good.clone();
+        wrong_total["totalValueMinor"] = Value::from(1);
+        assert!(receipt_receipt_of(&wrong_total, "order-1", &input).is_err());
+        let mut wrong_version = good.clone();
+        wrong_version["version"] = Value::from(9);
+        assert!(receipt_receipt_of(&wrong_version, "order-1", &input).is_err());
+        let mut no_lines = receipt_input();
+        no_lines.lines.clear();
+        assert!(receipt_body(&no_lines, key).is_err());
+        let mut serial = receipt_input();
+        serial.lines[0].allocations[0].lot_code = None;
+        serial.lines[0].allocations[0].serial_number = Some("SN-1".to_owned());
+        assert!(receipt_body(&serial, key).is_err());
+        let mut quarantined = receipt_input();
+        quarantined.lines[0].allocations[0].disposition = "quarantine".to_owned();
+        assert!(receipt_body(&quarantined, key).is_err());
+        quarantined.lines[0].allocations[0].quarantine_reason =
+            Some("Damaged carton".to_owned());
+        quarantined.lines[0].allocations[0].quarantine_due_date =
+            Some("2026-12-20".to_owned());
+        let body = receipt_body(&quarantined, key).expect("quarantine receipt");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(
+            value["lines"][0]["allocations"][0]["quarantineReason"],
+            "Damaged carton"
+        );
+    }
+
+    #[test]
+    fn receipt_source_parse_and_mismatch() {
+        let good = serde_json::json!({
+            "companyId": "company-1",
+            "order": {
+                "id": "order-1", "number": "PO-1", "kind": "purchase",
+                "state": "confirmed", "version": 3, "warehouseId": "warehouse-1",
+                "branchId": "branch-1", "departmentId": null,
+                "orderDate": "2026-12-01", "currency": "THB",
+                "partyName": "Acme Supplies",
+            },
+            "lines": [{
+                "id": "line-1", "productId": "product-1", "sku": "SKU-1",
+                "description": "Widget", "unit": "each", "trackingMode": "lot",
+                "quantityMilli": 10000, "fulfilledMilli": 4000,
+                "remainingMilli": 6000, "priceMinor": 1250, "taxBps": 700,
+                "ordinal": 0, "stock": null,
+                "lots": [{
+                    "id": "lot-1", "lotCode": "LOT-1", "serialNumber": null,
+                    "status": "active", "quantityMilli": 2000,
+                    "valueMinor": 2500, "version": 2, "qualityHoldMilli": 0,
+                    "qualityStatus": null,
+                }],
+                "lotsTruncated": false,
+            }],
+        });
+        let source = receipt_source_of(&good, "order-1").expect("source");
+        assert_eq!(source.order.state, "confirmed");
+        assert_eq!(source.lines[0].remaining_milli, 6000);
+        assert_eq!(source.lines[0].lots[0].lot_code.as_deref(), Some("LOT-1"));
+        assert!(source.lines[0].stock.is_none());
+        assert!(receipt_source_of(&good, "order-9").is_err());
+        let mut bad_remaining = good.clone();
+        bad_remaining["lines"][0]["remainingMilli"] = Value::from(5999);
+        assert!(receipt_source_of(&bad_remaining, "order-1").is_err());
+        let mut sales = good.clone();
+        sales["order"]["kind"] = Value::String("sales".to_owned());
+        assert!(receipt_source_of(&sales, "order-1").is_err());
     }
 }

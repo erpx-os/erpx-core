@@ -9,7 +9,8 @@ use crate::port::{
     PostingAccount, PostingSetupInput, PostingSetupView, PromiseDetail, PromiseLine,
     PromiseReceipt, PromiseRecordInput, PromiseRecordLine, Product, ProductPage,
     ProductSaveInput, PurchaseOrder, PurchaseOrderDetail,
-    PurchaseOrderPage, PurchaseOrderTransitionInput, ReorderActionInput, ReorderPolicy,
+    PurchaseOrderPage, PurchaseOrderTransitionInput, ReceiptAllocationInput, ReceiptInput,
+    ReceiptLineInput, ReceiptSource, ReorderActionInput, ReorderPolicy,
     ReorderSaveInput,
     QualityCancelInput, QualityDetail, QualityHoldCreateInput, QualityHoldRow,
     QualityInspectInput, QualityMeasurementInput, QualityReleaseInput, QualityWorkspace, Rfq,
@@ -2974,6 +2975,275 @@ fn mint_po_key(attempt: u64) -> Option<String> {
         return None;
     }
     Some(format!("supply-po-{nonce}-{attempt}"))
+}
+
+pub fn receipt_ready(source: &ReceiptSource) -> bool {
+    source.order.kind == "purchase"
+        && matches!(source.order.state.as_str(), "confirmed" | "partially_fulfilled")
+        && source.order.version >= 1
+        && source.lines.iter().any(|line| line.remaining_milli > 0)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptAllocationDraft {
+    pub identity: String,
+    pub quantity: String,
+    pub disposition: String,
+    pub manufactured_date: String,
+    pub expiry_date: String,
+    pub quarantine_reason: String,
+    pub quarantine_due_date: String,
+}
+
+impl ReceiptAllocationDraft {
+    pub fn empty() -> Self {
+        Self {
+            identity: String::new(),
+            quantity: String::new(),
+            disposition: "available".to_owned(),
+            manufactured_date: String::new(),
+            expiry_date: String::new(),
+            quarantine_reason: String::new(),
+            quarantine_due_date: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptLineDraft {
+    pub line_id: String,
+    pub quantity: String,
+    pub allocations: Vec<ReceiptAllocationDraft>,
+}
+
+pub fn receipt_seed_drafts(source: &ReceiptSource) -> Vec<ReceiptLineDraft> {
+    source
+        .lines
+        .iter()
+        .map(|line| {
+            let allocations = match line.tracking_mode.as_str() {
+                "lot" if line.remaining_milli > 0 => vec![ReceiptAllocationDraft {
+                    quantity: plain_milli(line.remaining_milli),
+                    ..ReceiptAllocationDraft::empty()
+                }],
+                "serial" if line.remaining_milli > 0 => vec![ReceiptAllocationDraft {
+                    quantity: "1".to_owned(),
+                    ..ReceiptAllocationDraft::empty()
+                }],
+                _ => Vec::new(),
+            };
+            ReceiptLineDraft {
+                line_id: line.id.clone(),
+                quantity: plain_milli(line.remaining_milli),
+                allocations,
+            }
+        })
+        .collect()
+}
+
+fn receipt_selected(drafts: &[ReceiptLineDraft]) -> Vec<&ReceiptLineDraft> {
+    drafts
+        .iter()
+        .filter(|draft| {
+            parse_milli(draft.quantity.trim()).is_some_and(|value| value > 0)
+        })
+        .collect()
+}
+
+pub fn receipt_problems(
+    source: &ReceiptSource,
+    date: &str,
+    drafts: &[ReceiptLineDraft],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !receipt_ready(source) {
+        problems.push(
+            "This purchase order cannot receive goods from its current status.".to_owned(),
+        );
+    }
+    if source.order.version < 1 {
+        problems.push("Refresh the purchase order before receiving goods.".to_owned());
+    }
+    if !date_ok(date.trim()) {
+        problems.push("Choose a valid receipt date.".to_owned());
+    }
+    let selected = receipt_selected(drafts);
+    if selected.is_empty() || selected.len() > 20 {
+        problems.push("Receive between one and twenty purchase order lines.".to_owned());
+        return problems;
+    }
+    let mut seen_lines: Vec<&str> = Vec::new();
+    for draft in drafts {
+        let quantity_text = draft.quantity.trim();
+        if quantity_text.is_empty() {
+            continue;
+        }
+        let parsed = parse_milli(quantity_text);
+        match parsed {
+            Some(0) => continue,
+            Some(value) if value > 0 => {}
+            _ => {
+                problems.push(
+                    "Received quantity must be positive with up to 3 decimal places."
+                        .to_owned(),
+                );
+                continue;
+            }
+        }
+        let line_id = draft.line_id.trim();
+        if seen_lines.iter().any(|seen| *seen == line_id) {
+            problems.push("Receive each purchase order line once.".to_owned());
+        }
+        seen_lines.push(line_id);
+        let Some(line) = source.lines.iter().find(|item| item.id == line_id) else {
+            problems.push("Refresh the purchase order before receiving goods.".to_owned());
+            continue;
+        };
+        let received = parsed.unwrap_or_default();
+        if received > line.remaining_milli {
+            problems.push(
+                "Received quantity cannot exceed what is still owed on this line.".to_owned(),
+            );
+        }
+        if line.tracking_mode == "none" {
+            if !draft.allocations.is_empty() {
+                problems.push(
+                    "Remove lot allocations — this product is not lot or serial tracked."
+                        .to_owned(),
+                );
+            }
+            continue;
+        }
+        if draft.allocations.is_empty() || draft.allocations.len() > 200 {
+            problems.push("Allocate the full received quantity to lots or serial numbers.".to_owned());
+            continue;
+        }
+        let mut seen_identities: Vec<String> = Vec::new();
+        let mut total: i64 = 0;
+        let mut totals_ok = true;
+        for allocation in &draft.allocations {
+            let identity = allocation.identity.trim();
+            let max = if line.tracking_mode == "serial" { 160 } else { 100 };
+            if identity.is_empty() || identity.chars().count() > max {
+                problems.push("Enter the lot or serial identity for every allocation.".to_owned());
+            }
+            if seen_identities.iter().any(|seen| seen == identity) {
+                problems.push("Use each lot or serial once per received line.".to_owned());
+            }
+            seen_identities.push(identity.to_owned());
+            match parse_milli(allocation.quantity.trim()) {
+                Some(value) if value > 0 => {
+                    total = total.saturating_add(value);
+                    if line.tracking_mode == "serial" && value != 1000 {
+                        problems.push("Each serial allocation must be exactly one unit.".to_owned());
+                    }
+                }
+                _ => {
+                    totals_ok = false;
+                    problems.push(
+                        "Allocation quantity must be positive with up to 3 decimal places."
+                            .to_owned(),
+                    );
+                }
+            }
+            if !matches!(allocation.disposition.as_str(), "available" | "quarantine") {
+                problems.push("Choose a receipt disposition.".to_owned());
+            }
+            if allocation.disposition == "quarantine"
+                && (!matches!(
+                    allocation.quarantine_reason.trim().chars().count(),
+                    1..=2000
+                ) || !date_ok(allocation.quarantine_due_date.trim()))
+            {
+                problems.push(
+                    "Quarantined goods need a reason and a review due date.".to_owned(),
+                );
+            }
+            if !allocation.manufactured_date.trim().is_empty()
+                && !date_ok(allocation.manufactured_date.trim())
+            {
+                problems.push("Use a valid manufactured date.".to_owned());
+            }
+            if !allocation.expiry_date.trim().is_empty()
+                && !date_ok(allocation.expiry_date.trim())
+            {
+                problems.push("Use a valid expiry date.".to_owned());
+            }
+        }
+        if totals_ok && total != received {
+            problems.push("Lot quantities must equal the received quantity.".to_owned());
+        }
+    }
+    problems
+}
+
+pub fn receipt_input(
+    source: &ReceiptSource,
+    date: &str,
+    drafts: &[ReceiptLineDraft],
+) -> ReceiptInput {
+    let lines = receipt_selected(drafts)
+        .iter()
+        .map(|draft| {
+            let tracking = source
+                .lines
+                .iter()
+                .find(|item| item.id == draft.line_id.trim())
+                .map(|item| item.tracking_mode.as_str())
+                .unwrap_or("none");
+            ReceiptLineInput {
+                line_id: draft.line_id.trim().to_owned(),
+                quantity: draft.quantity.trim().to_owned(),
+                allocations: draft
+                    .allocations
+                    .iter()
+                    .map(|allocation| {
+                        let identity = allocation.identity.trim();
+                        let quarantine = allocation.disposition.trim() == "quarantine";
+                        ReceiptAllocationInput {
+                            lot_code: (tracking == "lot" && !identity.is_empty())
+                                .then(|| identity.to_owned()),
+                            serial_number: (tracking == "serial" && !identity.is_empty())
+                                .then(|| identity.to_owned()),
+                            quantity: allocation.quantity.trim().to_owned(),
+                            disposition: allocation.disposition.trim().to_owned(),
+                            quarantine_reason: quarantine.then(|| {
+                                allocation.quarantine_reason.trim().to_owned()
+                            }),
+                            quarantine_due_date: quarantine.then(|| {
+                                allocation.quarantine_due_date.trim().to_owned()
+                            }),
+                            manufactured_date: Some(
+                                allocation.manufactured_date.trim().to_owned(),
+                            ),
+                            expiry_date: Some(allocation.expiry_date.trim().to_owned()),
+                        }
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    ReceiptInput {
+        expected_version: source.order.version,
+        date: date.trim().to_owned(),
+        lines,
+    }
+}
+
+pub fn receipt_replay_held(
+    held_id: Option<&str>,
+    order_id: &str,
+    error: Option<&SupplyError>,
+) -> bool {
+    held_id == Some(order_id) && error.is_some_and(retryable)
+}
+
+fn mint_receipt_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-receipt-{nonce}-{attempt}"))
 }
 
 pub fn supplier_row(supplier: &Supplier) -> Row {
@@ -9831,6 +10101,409 @@ pub fn PurchaseOrderTransitionJourney(
     }
 }
 
+#[allow(non_snake_case)]
+pub fn GoodsReceiptJourney(
+    port: Arc<dyn SupplyPort>,
+    order_id: String,
+    on_received: Callback<String>,
+) -> Element {
+    let first = port.clone();
+    let want = order_id.clone();
+    let source_rs = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_receipt_source(&want).await }
+    });
+    let mut held = use_signal(|| None::<(String, ReceiptInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match held.read().clone() {
+                Some((id, input, key)) => {
+                    p.receive_purchase_order(&id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut seeded = use_signal(|| None::<String>);
+    let mut date = use_signal(String::new);
+    let mut form_lines = use_signal(Vec::<ReceiptLineDraft>::new);
+    use_effect(move || {
+        let got = source_rs.read();
+        if let View::Ready(Some(source)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", source.order.id, source.order.version);
+            if seeded.read().as_deref() != Some(tag.as_str()) {
+                seeded.set(Some(tag));
+                form_lines.set(receipt_seed_drafts(source));
+            }
+        }
+    });
+    let got_source = source_rs.read();
+    let source_now = match view((*got_source).as_ref()) {
+        View::Ready(Some(source)) => Some(source.clone()),
+        _ => None,
+    };
+    let retry_source = Callback::new(move |_: ()| {
+        let mut r = source_rs;
+        r.restart();
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let got_made = made.read();
+    let held_now = held.read().clone();
+    let held_for_order = held_now.as_ref().map(|(id, _, _)| id.clone()) == Some(order_id.clone());
+    let want_version = source_now.as_ref().map(|source| source.order.version);
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt))
+            if held_for_order
+                && receipt.order_id == order_id
+                && Some(receipt.version) == want_version.map(|version| version + 1) =>
+        {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let act_error = if held_for_order {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let act_error_plain = act_error.clone();
+    let saving = held_for_order && (*got_made).is_none() && decided.is_none();
+    let replay_held = receipt_replay_held(
+        held_now.as_ref().map(|(id, _, _)| id.as_str()),
+        &order_id,
+        act_error_plain.as_ref(),
+    );
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}:{}", receipt.order_id, receipt.version, receipt.fulfillment_id);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_received.call(receipt.order_id.clone());
+            }
+        }
+    });
+    let source_submit = source_now.clone();
+    let order_submit = order_id.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let Some(source) = &source_submit else {
+            problems.set(vec![
+                "Wait for the purchase order receipt lines to load.".to_owned(),
+            ]);
+            return;
+        };
+        let drafts = form_lines.read().clone();
+        let found = receipt_problems(source, &date.read().clone(), &drafts);
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        let input = receipt_input(source, &date.read().clone(), &drafts);
+        problems.set(Vec::new());
+        if let Some((held_id, held_input, _)) = &held.read().clone() {
+            if *held_id == order_submit && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_receipt_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        held.set(Some((order_submit.clone(), input, key)));
+    });
+    let date_now = date.read().clone();
+    let drafts_now = form_lines.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Receive goods" }
+            match view((*got_source).as_ref()) {
+                View::Wait => rsx! { p { class: "sup-muted", "Loading receipt lines…" } },
+                View::Fail(error) => fail_block(error, retry_source),
+                View::Ready(None) => not_found("Purchase order not found"),
+                View::Ready(Some(source)) => {
+                    let source = source.clone();
+                    if let Some(receipt) = &decided {
+                        rsx! {
+                            div { class: "sup-created", role: "status",
+                                p { "Goods received — {receipt.state} (version {receipt.version}). Fulfillment {receipt.fulfillment_id}, total {money(receipt.total_value_minor, &source.order.currency)}." }
+                            }
+                        }
+                    } else if !receipt_ready(&source) {
+                        rsx! {
+                            p { class: "sup-muted", "This purchase order cannot receive goods from its current status." }
+                        }
+                    } else {
+                        rsx! {
+                            div { class: "sup-form-field",
+                                label { class: "sup-search-label", r#for: "sup-receipt-date", "Receipt date" }
+                                input {
+                                    id: "sup-receipt-date",
+                                    class: "sup-search-input",
+                                    r#type: "text",
+                                    value: "{date_now}",
+                                    disabled: saving,
+                                    placeholder: "YYYY-MM-DD",
+                                    oninput: move |evt| date.set(evt.value()),
+                                }
+                            }
+                            for (li, draft) in drafts_now.iter().enumerate() {
+                                {
+                                    let line = source.lines.iter().find(|item| item.id == draft.line_id);
+                                    let title = line.map(|item| {
+                                        if item.description.trim().is_empty() {
+                                            if item.sku.trim().is_empty() { item.product_id.clone() } else { item.sku.clone() }
+                                        } else {
+                                            item.description.clone()
+                                        }
+                                    }).unwrap_or_else(|| draft.line_id.clone());
+                                    let owed = line.map(|item| format!(
+                                        "Ordered {} · Received {} · Still owed {}",
+                                        qty_text(item.quantity_milli, &item.unit),
+                                        qty_text(item.fulfilled_milli, &item.unit),
+                                        qty_text(item.remaining_milli, &item.unit),
+                                    )).unwrap_or_default();
+                                    let tracking = line.map(|item| item.tracking_mode.clone()).unwrap_or_default();
+                                    let existing = line.map(|item| {
+                                        item.lots.iter().take(5).filter_map(|lot| {
+                                            lot.lot_code.clone().filter(|value| !value.trim().is_empty())
+                                                .or_else(|| lot.serial_number.clone())
+                                        }).collect::<Vec<String>>().join(", ")
+                                    }).unwrap_or_default();
+                                    rsx! {
+                                        div { class: "sup-card",
+                                            p { class: "sup-row-title", "{title}" }
+                                            p { class: "sup-row-sub", "{owed}" }
+                                            if !existing.is_empty() {
+                                                p { class: "sup-row-sub", "Existing lots or serials: {existing}" }
+                                            }
+                                            div { class: "sup-form-field",
+                                                label { class: "sup-search-label", r#for: "sup-receipt-qty-{li}", "Quantity to receive" }
+                                                input {
+                                                    id: "sup-receipt-qty-{li}",
+                                                    class: "sup-search-input",
+                                                    r#type: "text",
+                                                    value: "{draft.quantity}",
+                                                    disabled: saving,
+                                                    placeholder: "0",
+                                                    oninput: move |evt| {
+                                                        let mut next = form_lines.read().clone();
+                                                        if let Some(slot) = next.get_mut(li) {
+                                                            slot.quantity = evt.value();
+                                                        }
+                                                        form_lines.set(next);
+                                                    },
+                                                }
+                                            }
+                                            if tracking == "lot" || tracking == "serial" {
+                                                for (ai, allocation) in draft.allocations.iter().enumerate() {
+                                                    div { class: "sup-form-field",
+                                                        label { class: "sup-search-label", r#for: "sup-receipt-id-{li}-{ai}",
+                                                            if tracking == "serial" { "Serial number" } else { "Lot code" }
+                                                        }
+                                                        input {
+                                                            id: "sup-receipt-id-{li}-{ai}",
+                                                            class: "sup-search-input",
+                                                            r#type: "text",
+                                                            value: "{allocation.identity}",
+                                                            disabled: saving,
+                                                            placeholder: if tracking == "serial" { "Serial number" } else { "Lot code" },
+                                                            oninput: move |evt| {
+                                                                let mut next = form_lines.read().clone();
+                                                                if let Some(slot) = next.get_mut(li).and_then(|line| line.allocations.get_mut(ai)) {
+                                                                    slot.identity = evt.value();
+                                                                }
+                                                                form_lines.set(next);
+                                                            },
+                                                        }
+                                                        label { class: "sup-search-label", r#for: "sup-receipt-aqty-{li}-{ai}", "Allocation quantity" }
+                                                        input {
+                                                            id: "sup-receipt-aqty-{li}-{ai}",
+                                                            class: "sup-search-input",
+                                                            r#type: "text",
+                                                            value: "{allocation.quantity}",
+                                                            disabled: saving,
+                                                            placeholder: "0",
+                                                            oninput: move |evt| {
+                                                                let mut next = form_lines.read().clone();
+                                                                if let Some(slot) = next.get_mut(li).and_then(|line| line.allocations.get_mut(ai)) {
+                                                                    slot.quantity = evt.value();
+                                                                }
+                                                                form_lines.set(next);
+                                                            },
+                                                        }
+                                                        label { class: "sup-search-label", r#for: "sup-receipt-disp-{li}-{ai}", "Disposition" }
+                                                        select {
+                                                            id: "sup-receipt-disp-{li}-{ai}",
+                                                            class: "sup-search-input",
+                                                            value: "{allocation.disposition}",
+                                                            disabled: saving,
+                                                            onchange: move |evt| {
+                                                                let mut next = form_lines.read().clone();
+                                                                if let Some(slot) = next.get_mut(li).and_then(|line| line.allocations.get_mut(ai)) {
+                                                                    slot.disposition = evt.value();
+                                                                }
+                                                                form_lines.set(next);
+                                                            },
+                                                            option { value: "available", "Available" }
+                                                            option { value: "quarantine", "Quarantine" }
+                                                        }
+                                                        label { class: "sup-search-label", r#for: "sup-receipt-mfg-{li}-{ai}", "Manufactured date" }
+                                                        input {
+                                                            id: "sup-receipt-mfg-{li}-{ai}",
+                                                            class: "sup-search-input",
+                                                            r#type: "text",
+                                                            value: "{allocation.manufactured_date}",
+                                                            disabled: saving,
+                                                            placeholder: "YYYY-MM-DD",
+                                                            oninput: move |evt| {
+                                                                let mut next = form_lines.read().clone();
+                                                                if let Some(slot) = next.get_mut(li).and_then(|line| line.allocations.get_mut(ai)) {
+                                                                    slot.manufactured_date = evt.value();
+                                                                }
+                                                                form_lines.set(next);
+                                                            },
+                                                        }
+                                                        label { class: "sup-search-label", r#for: "sup-receipt-exp-{li}-{ai}", "Expiry date" }
+                                                        input {
+                                                            id: "sup-receipt-exp-{li}-{ai}",
+                                                            class: "sup-search-input",
+                                                            r#type: "text",
+                                                            value: "{allocation.expiry_date}",
+                                                            disabled: saving,
+                                                            placeholder: "YYYY-MM-DD",
+                                                            oninput: move |evt| {
+                                                                let mut next = form_lines.read().clone();
+                                                                if let Some(slot) = next.get_mut(li).and_then(|line| line.allocations.get_mut(ai)) {
+                                                                    slot.expiry_date = evt.value();
+                                                                }
+                                                                form_lines.set(next);
+                                                            },
+                                                        }
+                                                        if allocation.disposition == "quarantine" {
+                                                            label { class: "sup-search-label", r#for: "sup-receipt-qreason-{li}-{ai}", "Quarantine reason" }
+                                                            input {
+                                                                id: "sup-receipt-qreason-{li}-{ai}",
+                                                                class: "sup-search-input",
+                                                                r#type: "text",
+                                                                value: "{allocation.quarantine_reason}",
+                                                                disabled: saving,
+                                                                placeholder: "Why is this stock quarantined?",
+                                                                oninput: move |evt| {
+                                                                    let mut next = form_lines.read().clone();
+                                                                    if let Some(slot) = next.get_mut(li).and_then(|line| line.allocations.get_mut(ai)) {
+                                                                        slot.quarantine_reason = evt.value();
+                                                                    }
+                                                                    form_lines.set(next);
+                                                                },
+                                                            }
+                                                            label { class: "sup-search-label", r#for: "sup-receipt-qdue-{li}-{ai}", "Review due date" }
+                                                            input {
+                                                                id: "sup-receipt-qdue-{li}-{ai}",
+                                                                class: "sup-search-input",
+                                                                r#type: "text",
+                                                                value: "{allocation.quarantine_due_date}",
+                                                                disabled: saving,
+                                                                placeholder: "YYYY-MM-DD",
+                                                                oninput: move |evt| {
+                                                                    let mut next = form_lines.read().clone();
+                                                                    if let Some(slot) = next.get_mut(li).and_then(|line| line.allocations.get_mut(ai)) {
+                                                                        slot.quarantine_due_date = evt.value();
+                                                                    }
+                                                                    form_lines.set(next);
+                                                                },
+                                                            }
+                                                        }
+                                                        button {
+                                                            class: "sup-btn sup-btn-ghost",
+                                                            disabled: saving,
+                                                            onclick: move |_| {
+                                                                let mut next = form_lines.read().clone();
+                                                                if let Some(line) = next.get_mut(li) {
+                                                                    if ai < line.allocations.len() {
+                                                                        line.allocations.remove(ai);
+                                                                    }
+                                                                }
+                                                                form_lines.set(next);
+                                                            },
+                                                            "Remove allocation"
+                                                        }
+                                                    }
+                                                }
+                                                button {
+                                                    class: "sup-btn sup-btn-ghost",
+                                                    disabled: saving,
+                                                    onclick: move |_| {
+                                                        let mut next = form_lines.read().clone();
+                                                        if let Some(line) = next.get_mut(li) {
+                                                            line.allocations.push(ReceiptAllocationDraft {
+                                                                quantity: if tracking == "serial" { "1".to_owned() } else { String::new() },
+                                                                ..ReceiptAllocationDraft::empty()
+                                                            });
+                                                        }
+                                                        form_lines.set(next);
+                                                    },
+                                                    "Add allocation"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "sup-actions",
+                                button {
+                                    class: "sup-btn",
+                                    disabled: saving,
+                                    onclick: move |_| submit.call(()),
+                                    if saving { "Receiving…" } else { "Receive goods" }
+                                }
+                            }
+                            if !problems_now.is_empty() {
+                                div { class: "sup-problems", role: "alert",
+                                    for problem in problems_now.clone() {
+                                        p { class: "sup-error", "{problem}" }
+                                    }
+                                }
+                            }
+                            if saving {
+                                p { class: "sup-muted", "Recording the goods receipt…" }
+                            }
+                            if let Some(error) = &act_error {
+                                {fail_block(error, retry_made)}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn po_record_sections(
     port: Arc<dyn SupplyPort>,
     detail: PurchaseOrderDetail,
@@ -9890,7 +10563,10 @@ fn po_record_sections(
                 }
             }
         }
-        {PurchaseOrderTransitionJourney(port.clone(), detail.clone(), on_transitioned)}
+        {PurchaseOrderTransitionJourney(port.clone(), detail.clone(), on_transitioned.clone())}
+        if matches!(detail.state.as_str(), "confirmed" | "partially_fulfilled") {
+            {GoodsReceiptJourney(port.clone(), detail.id.clone(), on_transitioned)}
+        }
     }
 }
 
@@ -15303,5 +15979,135 @@ mod tests {
             Some(&down)
         ));
         assert!(!warehouse_replay_held(None, "warehouse-1", Some(&down)));
+    }
+
+    fn receipt_source(state: &str) -> ReceiptSource {
+        ReceiptSource {
+            order: crate::port::ReceiptSourceOrder {
+                id: "order-1".to_owned(),
+                number: "PO-1".to_owned(),
+                kind: "purchase".to_owned(),
+                state: state.to_owned(),
+                version: 3,
+                warehouse_id: "warehouse-1".to_owned(),
+                branch_id: "branch-1".to_owned(),
+                department_id: None,
+                order_date: "2026-12-01".to_owned(),
+                currency: "THB".to_owned(),
+                party_name: "Acme Supplies".to_owned(),
+            },
+            lines: vec![
+                crate::port::ReceiptSourceLine {
+                    id: "line-1".to_owned(),
+                    product_id: "product-1".to_owned(),
+                    sku: "SKU-1".to_owned(),
+                    description: "Widget".to_owned(),
+                    unit: "each".to_owned(),
+                    tracking_mode: "none".to_owned(),
+                    quantity_milli: 10_000,
+                    fulfilled_milli: 4_000,
+                    remaining_milli: 6_000,
+                    price_minor: 1250,
+                    tax_bps: 700,
+                    ordinal: 0,
+                    stock: None,
+                    lots: Vec::new(),
+                    lots_truncated: false,
+                },
+                crate::port::ReceiptSourceLine {
+                    id: "line-2".to_owned(),
+                    product_id: "product-2".to_owned(),
+                    sku: "SKU-2".to_owned(),
+                    description: "Gasket".to_owned(),
+                    unit: "each".to_owned(),
+                    tracking_mode: "lot".to_owned(),
+                    quantity_milli: 5_000,
+                    fulfilled_milli: 5_000,
+                    remaining_milli: 0,
+                    price_minor: 500,
+                    tax_bps: 0,
+                    ordinal: 1,
+                    stock: None,
+                    lots: Vec::new(),
+                    lots_truncated: false,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn receipt_helpers_cover_server_rules() {
+        let source = receipt_source("confirmed");
+        assert!(receipt_ready(&source));
+        assert!(!receipt_ready(&receipt_source("draft")));
+        assert!(!receipt_ready(&receipt_source("fulfilled")));
+        let drafts = receipt_seed_drafts(&source);
+        assert_eq!(drafts.len(), 2);
+        assert_eq!(drafts[0].quantity, "6");
+        assert!(drafts[0].allocations.is_empty());
+        assert_eq!(drafts[1].quantity, "0");
+        assert!(receipt_problems(&source, "2026-12-05", &drafts).is_empty());
+        let input = receipt_input(&source, "2026-12-05", &drafts);
+        assert_eq!(input.expected_version, 3);
+        assert_eq!(input.lines.len(), 1);
+        assert_eq!(input.lines[0].line_id, "line-1");
+        assert_eq!(input.lines[0].quantity, "6");
+        assert!(!receipt_problems(&source, "not-a-date", &drafts).is_empty());
+        let mut over = drafts.clone();
+        over[0].quantity = "7".to_owned();
+        assert!(!receipt_problems(&source, "2026-12-05", &over).is_empty());
+        let mut lot = drafts.clone();
+        lot[1].quantity = "1".to_owned();
+        assert!(!receipt_problems(&source, "2026-12-05", &lot).is_empty());
+        let done = receipt_source("fulfilled");
+        assert!(!receipt_problems(&done, "2026-12-05", &drafts).is_empty());
+        let down = SupplyError::Unavailable("down".to_owned());
+        assert!(receipt_replay_held(Some("order-1"), "order-1", Some(&down)));
+        assert!(!receipt_replay_held(Some("order-2"), "order-1", Some(&down)));
+        assert!(!receipt_replay_held(None, "order-1", Some(&down)));
+    }
+
+    #[test]
+    fn receipt_serial_and_quarantine_rules() {
+        let mut source = receipt_source("partially_fulfilled");
+        source.lines[0].tracking_mode = "serial".to_owned();
+        source.lines[0].remaining_milli = 2_000;
+        source.lines[0].fulfilled_milli = 8_000;
+        let mut drafts = receipt_seed_drafts(&source);
+        drafts[0].quantity = "2".to_owned();
+        drafts[0].allocations = vec![ReceiptAllocationDraft {
+            identity: "SN-1".to_owned(),
+            quantity: "2".to_owned(),
+            ..ReceiptAllocationDraft::empty()
+        }];
+        assert!(receipt_problems(&source, "2026-12-05", &drafts)
+            .iter()
+            .any(|problem| problem.contains("exactly one unit")));
+        drafts[0].allocations = vec![
+            ReceiptAllocationDraft {
+                identity: "SN-1".to_owned(),
+                quantity: "1".to_owned(),
+                ..ReceiptAllocationDraft::empty()
+            },
+            ReceiptAllocationDraft {
+                identity: "SN-2".to_owned(),
+                quantity: "1".to_owned(),
+                disposition: "quarantine".to_owned(),
+                ..ReceiptAllocationDraft::empty()
+            },
+        ];
+        assert!(receipt_problems(&source, "2026-12-05", &drafts)
+            .iter()
+            .any(|problem| problem.contains("Quarantined goods")));
+        drafts[0].allocations[1].quarantine_reason = "Damaged carton".to_owned();
+        drafts[0].allocations[1].quarantine_due_date = "2026-12-20".to_owned();
+        assert!(receipt_problems(&source, "2026-12-05", &drafts).is_empty());
+        let input = receipt_input(&source, "2026-12-05", &drafts);
+        assert_eq!(input.lines[0].allocations[0].serial_number.as_deref(), Some("SN-1"));
+        assert!(input.lines[0].allocations[0].lot_code.is_none());
+        assert_eq!(
+            input.lines[0].allocations[1].quarantine_reason.as_deref(),
+            Some("Damaged carton")
+        );
     }
 }
