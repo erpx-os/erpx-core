@@ -7,28 +7,27 @@ use crate::port::{
     AccrualWorkspace, ApprovedRefund, BankPage, BankTransaction, BookAdjustment,
     BookAdjustmentLineInput, BookAdjustmentPage, BookAdjustmentPrepareInput, BookMapping, BookRule,
     BookRuleMappingInput, BookRulePrepareInput, BookWorkspace, ChartRef, CreatedAccrual,
-    CreatedJournal, DecidedAccrual, DecidedBookAdjustment, DecidedBookRule, DecidedDueDraft,
-    DecidedPayment, DecidedYearClosing, DueDraft, DueDraftPage, DueDraftScheduleInput,
-    EditedJournal, FinanceError, FinancePort, Invoice, InvoiceDetail, InvoicePage, Journal,
-    JournalDetail, JournalDraftInput, JournalLine, JournalLineDraft, JournalPage, Payment,
-    PaymentCandidate, PaymentDetail, PaymentPage, PeriodRef, PostedAccrualRun, PostedJournal,
-    PreparedAccrualRun, PreparedBookAdjustment, PreparedBookRule, PreparedRefundInstruction,
-    PreparedYearClosing, Reconciled, Refund, RefundAccountRef, RefundDetail, RefundInstructionInput,
-    RefundPage, RefundPayoutContext, ReversedBookAdjustment, ReversedJournal, ScheduledDueDraft,
-    Voided, YearClosing, YearClosingAccount, YearClosingPrepareInput, YearClosingWorkspace,
-    accrual_create_key, accrual_decision_key, accrual_post_key, accrual_prepare_key,
-    adjustment_decision_key, adjustment_prepare_key, adjustment_reverse_key, approve_key,
-    book_decision_key, book_prepare_key, command_key, create_key, draft_totals, due_decision_key,
+    CreatedDimension, CreatedJournal, DecidedAccrual, DecidedBookAdjustment, DecidedBookRule,
+    DecidedDueDraft, DecidedPayment, DecidedYearClosing, DimensionCreateInput, DimensionValueInput,
+    DueDraft, DueDraftPage, DueDraftScheduleInput, EditedJournal, FinanceError, FinancePort,
+    Invoice, InvoiceDetail, InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine,
+    JournalLineDraft, JournalPage, Payment, PaymentCandidate, PaymentDetail, PaymentPage,
+    PeriodRef, PostedAccrualRun, PostedJournal, PreparedAccrualRun, PreparedBookAdjustment,
+    PreparedBookRule, PreparedRefundInstruction, PreparedYearClosing, Reconciled, Refund,
+    RefundAccountRef, RefundDetail, RefundInstructionInput, RefundPage, RefundPayoutContext,
+    ReversedBookAdjustment, ReversedJournal, ScheduledDueDraft, Voided, YearClosing,
+    YearClosingAccount, YearClosingPrepareInput, YearClosingWorkspace, accrual_create_key,
+    accrual_decision_key, accrual_post_key, accrual_prepare_key, adjustment_decision_key,
+    adjustment_prepare_key, adjustment_reverse_key, approve_key, book_decision_key,
+    book_prepare_key, command_key, create_key, dimension_key, draft_totals, due_decision_key,
     due_schedule_key, edit_key, minor_text, parse_fx_micros, parse_minor, payment_decision_key,
     post_command_key, reconcile_key, refund_instruction_key, reverse_key, valid_date,
-    validate_accrual_create,
-    validate_accrual_decision, validate_adjustment_decision, validate_adjustment_reverse,
-    validate_approve, validate_book_adjustment_prepare, validate_book_decision,
-    validate_book_prepare, validate_decision, validate_due_decision, validate_due_schedule,
-    validate_journal, validate_journal_edit, validate_refund_instruction,
-    validate_year_closing_decision,
-    validate_year_closing_prepare, year_action, year_closing_decision_key,
-    year_closing_prepare_key,
+    validate_accrual_create, validate_accrual_decision, validate_adjustment_decision,
+    validate_adjustment_reverse, validate_approve, validate_book_adjustment_prepare,
+    validate_book_decision, validate_book_prepare, validate_decision, validate_dimension,
+    validate_due_decision, validate_due_schedule, validate_journal, validate_journal_edit,
+    validate_refund_instruction, validate_year_closing_decision, validate_year_closing_prepare,
+    year_action, year_closing_decision_key, year_closing_prepare_key,
 };
 
 const CSS: &str = include_str!("finance.css");
@@ -1970,6 +1969,140 @@ pub fn confirm_book_prepare(
     }
     if mapping_count(found, &prepared.id) != draft.input.mappings.len() {
         return Err("Confirmation mismatch: the book rule mapping count differs.".into());
+    }
+    Ok(())
+}
+
+pub fn dimension_write_note(access: &Access) -> Option<String> {
+    if access.can_write() {
+        None
+    } else {
+        Some(
+            "Your role can view books but cannot create a dimension. Creating needs the finance.write permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn can_create_dimension(access: &Access) -> bool {
+    access.can_write()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DimensionValueForm {
+    pub code: String,
+    pub name: String,
+}
+
+impl DimensionValueForm {
+    pub fn blank() -> Self {
+        Self::default()
+    }
+}
+
+pub fn build_dimension(
+    access: &Access,
+    code: &str,
+    name: &str,
+    required: bool,
+    values: &[DimensionValueForm],
+) -> Result<DimensionCreateInput, String> {
+    if let Some(note) = dimension_write_note(access) {
+        return Err(note);
+    }
+    let input = DimensionCreateInput {
+        code: code.to_owned(),
+        name: name.trim().to_owned(),
+        required,
+        values: values
+            .iter()
+            .map(|value| DimensionValueInput {
+                code: value.code.trim().to_owned(),
+                name: value.name.trim().to_owned(),
+            })
+            .collect(),
+    };
+    validate_dimension(&input)?;
+    Ok(input)
+}
+
+pub fn dimension_rows(workspace: &BookWorkspace) -> Vec<Row> {
+    workspace
+        .definitions
+        .iter()
+        .map(|definition| Row {
+            id: definition.id.clone(),
+            title: definition.name.clone(),
+            sub: join_bits(&[
+                &definition.code,
+                if definition.required {
+                    "required"
+                } else {
+                    "optional"
+                },
+                &definition.status,
+            ]),
+            amount: format!(
+                "{} values",
+                workspace
+                    .values
+                    .iter()
+                    .filter(|value| value.dimension_id == definition.id)
+                    .count()
+            ),
+        })
+        .collect()
+}
+
+pub fn dimension_create_notice(created: &CreatedDimension, input: &DimensionCreateInput) -> String {
+    format!(
+        "Dimension {} ({}) created — server confirms status {} (version {}), {} values.",
+        input.name,
+        input.code,
+        created.status,
+        created.version,
+        input.values.len()
+    )
+}
+
+pub fn confirm_dimension_create(
+    created: &CreatedDimension,
+    input: &DimensionCreateInput,
+    found: &BookWorkspace,
+) -> Result<(), String> {
+    let Some(definition) = found.definitions.iter().find(|item| item.id == created.id) else {
+        return Err("Confirmation mismatch: the dimension was not found on re-read.".into());
+    };
+    if definition.code != input.code {
+        return Err("Confirmation mismatch: the dimension code differs.".into());
+    }
+    if definition.name != input.name {
+        return Err("Confirmation mismatch: the dimension name differs.".into());
+    }
+    if definition.required != input.required {
+        return Err("Confirmation mismatch: the dimension requirement differs.".into());
+    }
+    if definition.status != created.status {
+        return Err("Confirmation mismatch: the dimension status differs.".into());
+    }
+    if definition.version != created.version {
+        return Err("Confirmation mismatch: the dimension version differs.".into());
+    }
+    let mut want: Vec<(&str, &str)> = input
+        .values
+        .iter()
+        .map(|value| (value.code.as_str(), value.name.as_str()))
+        .collect();
+    let mut got: Vec<(&str, &str)> = found
+        .values
+        .iter()
+        .filter(|value| value.dimension_id == created.id)
+        .map(|value| (value.code.as_str(), value.name.as_str()))
+        .collect();
+    want.sort_unstable();
+    got.sort_unstable();
+    if want != got {
+        return Err("Confirmation mismatch: the dimension values differ.".into());
     }
     Ok(())
 }
@@ -9707,6 +9840,425 @@ fn BookPrepareForm(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedDimensionCreate {
+    input: DimensionCreateInput,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DimensionCreateAttempt {
+    key: String,
+    input: DimensionCreateInput,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DimensionCreateReceipt {
+    created: CreatedDimension,
+    input: DimensionCreateInput,
+}
+
+fn held_dimension_create_uncertain(
+    held: Option<&PreparedDimensionCreate>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_dimension_create_line(held: &PreparedDimensionCreate) -> String {
+    format!(
+        "Result unknown: this dimension may already have been created ({}). Try again resends exactly this creation under the same reference, so it cannot create twice. Terms are locked until this resolves — check the dimensions list, or reload, to see whether it landed before changing anything.",
+        held.input.code
+    )
+}
+
+#[allow(non_snake_case)]
+fn DimensionCreateView(port: Arc<dyn FinancePort>, access: Access, done: Callback<()>) -> Element {
+    if can_create_dimension(&access) {
+        DimensionCreateForm(port, access, done)
+    } else {
+        match dimension_write_note(&access) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn DimensionCreateForm(port: Arc<dyn FinancePort>, access: Access, done: Callback<()>) -> Element {
+    let mut code_in = use_signal(String::new);
+    let mut name_in = use_signal(String::new);
+    let mut required_sel = use_signal(|| "false".to_owned());
+    let mut values_sig =
+        use_signal(|| vec![DimensionValueForm::blank(), DimensionValueForm::blank()]);
+    let mut prepared = use_signal(|| None::<PreparedDimensionCreate>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<DimensionCreateAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<DimensionCreateReceipt>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((a.key.clone(), p.create_dimension(&a.input, &a.key).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(created) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(DimensionCreateReceipt {
+                    created,
+                    input: current.input.clone(),
+                }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_book_workspace().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let access_prepare = access.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_dimension_create_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_dimension_create_line(held_item)));
+            }
+            return;
+        }
+        match build_dimension(
+            &access_prepare,
+            &code_in.read().clone(),
+            &name_in.read().clone(),
+            required_sel.read().as_str() == "true",
+            &values_sig.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| dimension_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedDimensionCreate { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(DimensionCreateAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let code_now = code_in.read().clone();
+    let name_now = name_in.read().clone();
+    let required_now = required_sel.read().clone();
+    let values_now = values_sig.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_dimension_create_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Create a dimension" }
+            p { class: "fin-muted", "A dimension is a tracking category (such as branch or cost center) with its own values, usable on book mappings and journal lines. Creating it requires finance.write — the server re-checks it and refuses duplicate value codes." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This dimension was created below. It appears in the dimensions list above." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-dimension-code", "Code" }
+                input {
+                    id: "fin-dimension-code",
+                    class: "fin-input",
+                    value: "{code_now}",
+                    placeholder: "branch",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        code_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-dimension-name", "Name" }
+                input {
+                    id: "fin-dimension-name",
+                    class: "fin-input",
+                    value: "{name_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        name_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-dimension-required", "Required on lines" }
+                select {
+                    id: "fin-dimension-required",
+                    class: "fin-select",
+                    value: "{required_now}",
+                    disabled: busy || locked,
+                    onchange: move |event| {
+                        required_sel.set(event.value());
+                        reset_prepared.call(());
+                    },
+                    option { value: "false", "Optional" }
+                    option { value: "true", "Required" }
+                }
+                p { class: "fin-label", "Values" }
+                for (index, row) in values_now.iter().enumerate() {
+                    div { class: "fin-fields",
+                        div { class: "fin-field",
+                            label { class: "fin-label", r#for: "fin-dimension-value-code-{index}", "Value code" }
+                            input {
+                                id: "fin-dimension-value-code-{index}",
+                                class: "fin-input",
+                                value: "{row.code}",
+                                disabled: busy || locked,
+                                oninput: move |event| {
+                                    let value = event.value();
+                                    values_sig.write()[index].code = value;
+                                    reset_prepared.call(());
+                                },
+                            }
+                        }
+                        div { class: "fin-field",
+                            label { class: "fin-label", r#for: "fin-dimension-value-name-{index}", "Value name" }
+                            input {
+                                id: "fin-dimension-value-name-{index}",
+                                class: "fin-input",
+                                value: "{row.name}",
+                                disabled: busy || locked,
+                                oninput: move |event| {
+                                    let value = event.value();
+                                    values_sig.write()[index].name = value;
+                                    reset_prepared.call(());
+                                },
+                            }
+                        }
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: busy || locked,
+                            onclick: move |_| {
+                                values_sig.write().remove(index);
+                                reset_prepared.call(());
+                            },
+                            "Remove value"
+                        }
+                    }
+                }
+                div { class: "fin-void-actions",
+                    button {
+                        class: "fin-btn fin-btn-ghost",
+                        disabled: busy || locked,
+                        onclick: move |_| {
+                            values_sig.write().push(DimensionValueForm::blank());
+                            reset_prepared.call(());
+                        },
+                        "Add value"
+                    }
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(()),
+                            "Prepare dimension"
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending dimension…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared dimension" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Code" } dd { "{current.input.code}" } }
+                            div { class: "fin-field", dt { "Name" } dd { "{current.input.name}" } }
+                            div { class: "fin-field", dt { "Required" } dd { if current.input.required { "Required" } else { "Optional" } } }
+                            div { class: "fin-field", dt { "Values" } dd { "{current.input.values.len()}" } }
+                        }
+                        for value in current.input.values.clone() {
+                            p { class: "fin-muted", "{value.code} · {value.name}" }
+                        }
+                        p { class: "fin-muted", "Creating uses the secure reference held for this draft. Editing any field discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Creating…" } else { "Create dimension" }
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh books"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_dimension_create_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this creation, so no dimension was created. Try again resends exactly this creation under the same reference; editing any field discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh books"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Dimension created" }
+                    p { class: "fin-balance-ok", role: "status", "{dimension_create_notice(&current_receipt.created, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Code" } dd { "{current_receipt.input.code}" } }
+                        div { class: "fin-field", dt { "Name" } dd { "{current_receipt.input.name}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.created.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.created.version}" } }
+                        div { class: "fin-field", dt { "Values" } dd { "{current_receipt.input.values.len()}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the books record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The dimension was confirmed, but the books could not be re-read ({error_line(error)}). Reopen the books list before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_dimension_create(&current_receipt.created, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the dimension appears in the dimensions list with these values." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen the books list before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct PreparedBookDecision {
     input: BookDecisionDraft,
     key: String,
@@ -10142,6 +10694,32 @@ pub fn BookMappings(port: Arc<dyn FinancePort>, holding_slug: String) -> Element
         let mut r = workspace;
         r.restart();
     });
+    let dim_lines: Vec<(String, String)> = match &data {
+        Some(book) => book
+            .definitions
+            .iter()
+            .map(|definition| {
+                let values = book
+                    .values
+                    .iter()
+                    .filter(|value| value.dimension_id == definition.id)
+                    .map(|value| format!("{} · {}", value.code, value.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sub = join_bits(&[
+                    &definition.code,
+                    if definition.required {
+                        "required"
+                    } else {
+                        "optional"
+                    },
+                    &definition.status,
+                ]);
+                (format!("{} — {}", definition.name, sub), values)
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -10207,6 +10785,30 @@ pub fn BookMappings(port: Arc<dyn FinancePort>, holding_slug: String) -> Element
                 section { class: "fin-card", aria_label: "New book rule",
                     h2 { class: "fin-h2", "New book rule" }
                     {BookPrepareView(port.clone(), book.clone(), done)}
+                }
+            }
+            if data.is_some() {
+                section { class: "fin-card", aria_label: "Dimensions",
+                    h2 { class: "fin-h2", "Dimensions" }
+                    if dim_lines.is_empty() {
+                        p { class: "fin-muted", "No dimensions yet. Create one below to start tracking lines by a category such as branch or cost center." }
+                    }
+                    for (title, values) in dim_lines.clone() {
+                        div { class: "fin-void",
+                            p { class: "fin-void-title", "{title}" }
+                            if values.is_empty() {
+                                p { class: "fin-muted", "No active values returned." }
+                            } else {
+                                p { class: "fin-muted", "{values}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(book) = &data {
+                section { class: "fin-card", aria_label: "New dimension",
+                    h2 { class: "fin-h2", "New dimension" }
+                    {DimensionCreateView(port.clone(), book.access.clone(), done)}
                 }
             }
         }
@@ -14739,6 +15341,7 @@ pub fn FinanceApp(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+    use crate::port::{DimensionDefinition, DimensionValue};
 
     fn line(code: &str, name: &str, debit: i64, credit: i64) -> JournalLine {
         JournalLine {
@@ -15032,6 +15635,125 @@ mod review_tests {
             void_notice(&voided),
             "Voided — server confirms voided (version 4)."
         );
+    }
+
+    fn dimension_form(code: &str, name: &str) -> DimensionValueForm {
+        DimensionValueForm {
+            code: code.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    fn dimension_workspace() -> BookWorkspace {
+        BookWorkspace {
+            rules: Vec::new(),
+            mappings: Vec::new(),
+            definitions: vec![DimensionDefinition {
+                id: "dim-1".to_owned(),
+                code: "branch".to_owned(),
+                name: "Branch".to_owned(),
+                required: false,
+                status: "active".to_owned(),
+                version: 1,
+            }],
+            values: vec![
+                DimensionValue {
+                    id: "val-1".to_owned(),
+                    dimension_id: "dim-1".to_owned(),
+                    code: "A".to_owned(),
+                    name: "Alpha".to_owned(),
+                    status: "active".to_owned(),
+                    version: 1,
+                },
+                DimensionValue {
+                    id: "val-2".to_owned(),
+                    dimension_id: "dim-1".to_owned(),
+                    code: "B".to_owned(),
+                    name: "Beta".to_owned(),
+                    status: "active".to_owned(),
+                    version: 1,
+                },
+            ],
+            charts: Vec::new(),
+            accounts: Vec::new(),
+            periods: Vec::new(),
+            access: full_access(),
+        }
+    }
+
+    #[test]
+    fn dimension_build_trims_and_gates_by_write() {
+        let values = vec![
+            dimension_form(" A ", " Alpha "),
+            dimension_form("B", "Beta"),
+        ];
+        let input =
+            build_dimension(&full_access(), "branch", " Branch ", false, &values).expect("build");
+        assert_eq!(input.name, "Branch");
+        assert_eq!(input.values[0].code, "A");
+        assert_eq!(input.values[0].name, "Alpha");
+        assert!(can_create_dimension(&full_access()));
+        assert_eq!(dimension_write_note(&full_access()), None);
+
+        assert!(!can_create_dimension(&viewer_access()));
+        assert!(
+            dimension_write_note(&viewer_access())
+                .expect("permission note")
+                .contains("finance.write")
+        );
+        let denied = build_dimension(&viewer_access(), "branch", "Branch", false, &values)
+            .expect_err("viewer cannot create");
+        assert!(denied.contains("finance.write"), "{denied}");
+
+        let duplicate = vec![dimension_form("A", "Alpha"), dimension_form(" A ", "Again")];
+        let err = build_dimension(&full_access(), "branch", "Branch", false, &duplicate)
+            .expect_err("duplicate codes");
+        assert!(err.contains("unique"), "{err}");
+        let err = build_dimension(&full_access(), "Branch", "Branch", false, &values)
+            .expect_err("bad code");
+        assert!(err.contains("dimension code"), "{err}");
+        let err =
+            build_dimension(&full_access(), "branch", "Branch", false, &[]).expect_err("no values");
+        assert!(err.contains("at least one"), "{err}");
+    }
+
+    #[test]
+    fn dimension_rows_join_values() {
+        let rows = dimension_rows(&dimension_workspace());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "dim-1");
+        assert_eq!(rows[0].title, "Branch");
+        assert_eq!(rows[0].sub, "branch · optional · active");
+        assert_eq!(rows[0].amount, "2 values");
+    }
+
+    #[test]
+    fn dimension_confirm_round_trips_and_rejects_mismatch() {
+        let values = vec![dimension_form("A", "Alpha"), dimension_form("B", "Beta")];
+        let input =
+            build_dimension(&full_access(), "branch", "Branch", false, &values).expect("build");
+        let created = CreatedDimension {
+            id: "dim-1".to_owned(),
+            status: "active".to_owned(),
+            version: 1,
+        };
+        assert_eq!(
+            dimension_create_notice(&created, &input),
+            "Dimension Branch (branch) created — server confirms status active (version 1), 2 values."
+        );
+        assert!(confirm_dimension_create(&created, &input, &dimension_workspace()).is_ok());
+        let mut changed = dimension_workspace();
+        changed.values[0].name = "Changed".to_owned();
+        assert!(confirm_dimension_create(&created, &input, &changed).is_err());
+        let missing = BookWorkspace {
+            definitions: Vec::new(),
+            values: Vec::new(),
+            ..dimension_workspace()
+        };
+        assert!(confirm_dimension_create(&created, &input, &missing).is_err());
+        let mut wrong_version = dimension_workspace();
+        wrong_version.definitions[0].version = 2;
+        assert!(confirm_dimension_create(&created, &input, &wrong_version).is_err());
     }
 
     fn form_line(account: &str, debit: &str, credit: &str) -> LineForm {

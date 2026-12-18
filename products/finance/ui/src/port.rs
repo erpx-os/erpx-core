@@ -434,6 +434,27 @@ pub struct DimensionValue {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DimensionValueInput {
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DimensionCreateInput {
+    pub code: String,
+    pub name: String,
+    pub required: bool,
+    pub values: Vec<DimensionValueInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedDimension {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BookChart {
     pub id: String,
     pub name: String,
@@ -1066,6 +1087,18 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "book rule create is not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_dimension<'a>(
+        &'a self,
+        input: &'a DimensionCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedDimension> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "dimension create is not available on this connection".into(),
             ))
         })
     }
@@ -1753,6 +1786,23 @@ impl<T: Transport> HttpFinancePort<T> {
         ];
         let reply = self.post("/book-mappings", &body, &extra)?;
         prepared_book_of(&data_of(&reply.body)?)
+    }
+
+    fn dimension_create(
+        &self,
+        input: &DimensionCreateInput,
+        key: &str,
+    ) -> Result<CreatedDimension, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = dimension_body(input).map_err(FinanceError::Invalid)?;
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post("/dimensions", &body, &extra)?;
+        created_dimension_of(&data_of(&reply.body)?)
     }
 
     fn book_decision(
@@ -3612,6 +3662,87 @@ pub fn book_decision_key(approve: bool, nonce: &str) -> Option<String> {
     ))
 }
 
+fn created_dimension_of(data: &Value) -> Result<CreatedDimension, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed created dimension".into());
+    let created = CreatedDimension {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    if created.status != "active" || created.version != 1 {
+        return Err(malformed());
+    }
+    Ok(created)
+}
+
+fn valid_dimension_code(code: &str) -> bool {
+    let mut chars = code.chars();
+    matches!(chars.next(), Some(first) if first.is_ascii_lowercase())
+        && code.chars().count() <= 40
+        && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+}
+
+pub fn validate_dimension(input: &DimensionCreateInput) -> Result<(), String> {
+    if !valid_dimension_code(&input.code) {
+        return Err(
+            "Use a dimension code starting with a lowercase letter, then lowercase letters, digits, or underscores (at most 40 characters)."
+                .into(),
+        );
+    }
+    if !(1..=160).contains(&input.name.trim().encode_utf16().count()) {
+        return Err("Give the dimension a name of at most 160 characters.".into());
+    }
+    if !(1..=1000).contains(&input.values.len()) {
+        return Err("Add at least one dimension value (at most 1,000).".into());
+    }
+    let mut seen: Vec<&str> = Vec::with_capacity(input.values.len());
+    for value in &input.values {
+        let code = value.code.trim();
+        if !(1..=160).contains(&code.encode_utf16().count()) {
+            return Err("Each dimension value needs a code of at most 160 characters.".into());
+        }
+        if !(1..=160).contains(&value.name.trim().encode_utf16().count()) {
+            return Err("Each dimension value needs a name of at most 160 characters.".into());
+        }
+        if seen.contains(&code) {
+            return Err("Dimension value codes must be unique.".into());
+        }
+        seen.push(code);
+    }
+    Ok(())
+}
+
+pub fn dimension_body(input: &DimensionCreateInput) -> Result<String, String> {
+    validate_dimension(input)?;
+    Ok(serde_json::json!({
+        "code": input.code,
+        "name": input.name.trim(),
+        "required": input.required,
+        "values": input
+            .values
+            .iter()
+            .map(|value| serde_json::json!({
+                "code": value.code.trim(),
+                "name": value.name.trim(),
+            }))
+            .collect::<Vec<_>>(),
+    })
+    .to_string())
+}
+
+pub fn dimension_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-dimension-create", &[nonce]))
+}
+
 fn due_draft_of(row: &Value) -> Option<DueDraft> {
     let kind = req_text(row, "kind")?;
     if !matches!(
@@ -5154,6 +5285,14 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         key: &'a str,
     ) -> Fut<'a, PreparedBookRule> {
         Box::pin(async move { self.create_book(input, key) })
+    }
+
+    fn create_dimension<'a>(
+        &'a self,
+        input: &'a DimensionCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedDimension> {
+        Box::pin(async move { self.dimension_create(input, key) })
     }
 
     fn approve_book_rule<'a>(
@@ -7865,6 +8004,147 @@ mod detail_tests {
         ))
         .expect_err("default create must fail");
         assert!(matches!(error, FinanceError::Unavailable(_)));
+    }
+
+    fn dimension_input() -> DimensionCreateInput {
+        DimensionCreateInput {
+            code: "branch".to_owned(),
+            name: "  Branch  ".to_owned(),
+            required: false,
+            values: vec![
+                DimensionValueInput {
+                    code: " A ".to_owned(),
+                    name: "Alpha".to_owned(),
+                },
+                DimensionValueInput {
+                    code: "B".to_owned(),
+                    name: "Beta".to_owned(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn dimension_body_and_validation_mirror_server() {
+        assert_eq!(
+            dimension_body(&dimension_input()).expect("body"),
+            r#"{"code":"branch","name":"Branch","required":false,"values":[{"code":"A","name":"Alpha"},{"code":"B","name":"Beta"}]}"#
+        );
+        let mut duplicate = dimension_input();
+        duplicate.values[1].code = " A ".to_owned();
+        assert!(validate_dimension(&duplicate).is_err());
+        let mut bad_code = dimension_input();
+        bad_code.code = "Branch".to_owned();
+        assert!(validate_dimension(&bad_code).is_err());
+        let mut spaced_code = dimension_input();
+        spaced_code.code = " branch".to_owned();
+        assert!(validate_dimension(&spaced_code).is_err());
+        let mut empty_values = dimension_input();
+        empty_values.values.clear();
+        assert!(validate_dimension(&empty_values).is_err());
+        let mut blank_name = dimension_input();
+        blank_name.values[0].name = "   ".to_owned();
+        assert!(validate_dimension(&blank_name).is_err());
+        let mut long_name = dimension_input();
+        long_name.name = "x".repeat(161);
+        assert!(validate_dimension(&long_name).is_err());
+    }
+
+    #[test]
+    fn dimension_key_uses_nonce_shape() {
+        let key = dimension_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(valid_command_key(&key), "{key}");
+        assert_eq!(dimension_key("short"), None);
+        assert_eq!(dimension_key("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), None);
+    }
+
+    #[test]
+    fn dimension_created_parses_and_rejects_mismatch() {
+        let created = created_dimension_of(&serde_json::json!({
+            "id": "dim-1",
+            "status": "active",
+            "version": 1
+        }))
+        .expect("created");
+        assert_eq!(created.id, "dim-1");
+        assert!(
+            created_dimension_of(&serde_json::json!({
+                "id": "dim-1",
+                "status": "inactive",
+                "version": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            created_dimension_of(&serde_json::json!({
+                "id": "dim-1",
+                "status": "active",
+                "version": 2
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn dimension_http_create_posts_body_and_key() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{"id":"dim-1","status":"active","version":1},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = dimension_key("0123456789abcdef0123456789abcdef").expect("key");
+        let created = run(port.create_dimension(&dimension_input(), &key)).expect("created");
+        assert_eq!(created.status, "active");
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].0.ends_with("/finance/dimensions"),
+            "{}",
+            calls[0].0
+        );
+        assert_eq!(calls[0].2, key);
+        assert_eq!(
+            calls[0].1,
+            r#"{"code":"branch","name":"Branch","required":false,"values":[{"code":"A","name":"Alpha"},{"code":"B","name":"Beta"}]}"#
+        );
+    }
+
+    #[test]
+    fn dimension_http_rejects_before_transport_and_denies() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 403,
+                body: r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = dimension_key("0123456789abcdef0123456789abcdef").expect("key");
+        let mut bad = dimension_input();
+        bad.code = "Branch".to_owned();
+        assert!(matches!(
+            run(port.create_dimension(&bad, &key)),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.create_dimension(&dimension_input(), "bad-key")),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert_eq!(seen.lock().expect("lock").len(), 0);
+        let denied = run(port.create_dimension(&dimension_input(), &key)).expect_err("denied");
+        assert!(matches!(denied, FinanceError::Forbidden(_)), "{denied:?}");
+        assert_eq!(seen.lock().expect("lock").len(), 1);
     }
 
     fn year_input() -> YearClosingPrepareInput {

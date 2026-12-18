@@ -235,7 +235,11 @@ impl Db {
                 .map(|(_, value)| value.clone())
                 .unwrap_or_default();
             if let Some((_, id)) = self.by_key.iter().find(|(seen, _)| *seen == key) {
-                let row = self.journals.iter().find(|row| &row.id == id).expect("stored");
+                let row = self
+                    .journals
+                    .iter()
+                    .find(|row| &row.id == id)
+                    .expect("stored");
                 return (201, Self::jcreated_json(row));
             }
             let parsed: serde_json::Value =
@@ -250,10 +254,7 @@ impl Db {
                                 .as_str()
                                 .unwrap_or_default()
                                 .to_owned(),
-                            debit_minor: line["debit"]
-                                .as_str()
-                                .and_then(parse_minor)
-                                .unwrap_or(0),
+                            debit_minor: line["debit"].as_str().and_then(parse_minor).unwrap_or(0),
                             credit_minor: line["credit"]
                                 .as_str()
                                 .and_then(parse_minor)
@@ -398,9 +399,8 @@ fn serve(db: Arc<Mutex<Db>>) -> std::net::SocketAddr {
                     Ok(count) => {
                         raw.extend_from_slice(&buf[..count]);
                         if head_end.is_none() {
-                            if let Some(pos) = raw
-                                .windows(4)
-                                .position(|window| window == b"\r\n\r\n")
+                            if let Some(pos) =
+                                raw.windows(4).position(|window| window == b"\r\n\r\n")
                             {
                                 head_end = Some(pos + 4);
                                 let head = String::from_utf8_lossy(&raw[..pos]).into_owned();
@@ -408,10 +408,7 @@ fn serve(db: Arc<Mutex<Db>>) -> std::net::SocketAddr {
                                     .lines()
                                     .find_map(|line| {
                                         let (name, value) = line.split_once(':')?;
-                                        if name
-                                            .trim()
-                                            .eq_ignore_ascii_case("content-length")
-                                        {
+                                        if name.trim().eq_ignore_ascii_case("content-length") {
                                             value.trim().parse::<usize>().ok()
                                         } else {
                                             None
@@ -603,22 +600,18 @@ fn live_denied_rejected_and_nothing_persisted() {
     let denied = port(addr, Some("Bearer denied-token"));
     let key = "finance-live-journal-000000000000000000000002";
     let receipt = run(allowed.create_journal(&input(), "THB", key)).expect("create");
-    let forbidden = FinanceError::Forbidden(
-        "Your selected role does not grant Finance access.".to_owned(),
-    );
-    let err = run(
-        denied.create_journal(
-            &input(),
-            "THB",
-            "finance-live-journal-000000000000000000000003",
-        ),
-    )
+    let forbidden =
+        FinanceError::Forbidden("Your selected role does not grant Finance access.".to_owned());
+    let err = run(denied.create_journal(
+        &input(),
+        "THB",
+        "finance-live-journal-000000000000000000000003",
+    ))
     .expect_err("denied create must fail");
     assert_eq!(err, forbidden);
     let err = run(denied.list_journals(None)).expect_err("denied list must fail");
     assert_eq!(err, forbidden);
-    let err = run(denied.get_journal_detail(&receipt.id))
-        .expect_err("denied get must fail");
+    let err = run(denied.get_journal_detail(&receipt.id)).expect_err("denied get must fail");
     assert_eq!(err, forbidden);
     let err = run(denied.list_invoices(None)).expect_err("denied invoices must fail");
     assert_eq!(err, forbidden);
@@ -637,7 +630,10 @@ fn live_missing_is_none_and_unauthenticated_is_distinct() {
     let (addr, _db) = start();
     let allowed = port(addr, Some("Bearer [REDACTED]"));
     let anon = port(addr, None);
-    assert_eq!(run(allowed.get_journal("jrn-gone")).expect("missing journal"), None);
+    assert_eq!(
+        run(allowed.get_journal("jrn-gone")).expect("missing journal"),
+        None
+    );
     assert_eq!(
         run(allowed.get_journal_detail("jrn-gone")).expect("missing detail"),
         None
@@ -652,13 +648,11 @@ fn live_missing_is_none_and_unauthenticated_is_distinct() {
     );
     let err = run(anon.list_journals(None)).expect_err("anon list must fail");
     assert_eq!(err, FinanceError::Unauthorized);
-    let err = run(
-        anon.create_journal(
-            &input(),
-            "THB",
-            "finance-live-journal-000000000000000000000004",
-        ),
-    )
+    let err = run(anon.create_journal(
+        &input(),
+        "THB",
+        "finance-live-journal-000000000000000000000004",
+    ))
     .expect_err("anon create must fail");
     assert_eq!(err, FinanceError::Unauthorized);
     let err = run(anon.list_invoices(None)).expect_err("anon invoices must fail");

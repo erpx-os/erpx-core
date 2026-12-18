@@ -837,8 +837,3 @@ fn payment_record_missing_shows_not_found() {
     assert_has(&rendered, "Payment not found");
     assert_lacks(&rendered, "PAY-901");
 }
-
-
-
-
-
