@@ -15,7 +15,7 @@ use crate::approvals::{
 };
 use crate::executive::{
     ExecutiveFut, ExecutiveLibrary, ExecutivePort, HttpExecutivePort, PreviewContextChoice,
-    Recipient, ReportData, ReportView, SharePreview, ShareRequest,
+    Recipient, ReportData, ReportView, SaveRequest, SharePreview, ShareRequest,
 };
 use crate::notifications::{
     HttpNotificationsPort, NotificationPort, PushFut, PushPreferenceInput, PushSettings,
@@ -659,6 +659,34 @@ pub trait ItPort: Send + Sync {
         key: &'a str,
     ) -> Fut<'a, String> {
         let _ = (report_id, share_id, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "executive reports are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn save_executive_report<'a>(
+        &'a self,
+        request: &'a SaveRequest,
+        key: &'a str,
+    ) -> Fut<'a, i64> {
+        let _ = (request, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "executive reports are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn restore_executive_report<'a>(
+        &'a self,
+        report_id: &'a str,
+        version: i64,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, i64> {
+        let _ = (report_id, version, expected_version, key);
         Box::pin(async {
             Err(ItError::Invalid(
                 "executive reports are not available on this access path".to_owned(),
@@ -2570,6 +2598,31 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
         })
     }
 
+    fn save_executive_report<'a>(
+        &'a self,
+        request: &'a SaveRequest,
+        key: &'a str,
+    ) -> Fut<'a, i64> {
+        Box::pin(async move {
+            let port = self.executive_adapter();
+            port.save(request, key).await
+        })
+    }
+
+    fn restore_executive_report<'a>(
+        &'a self,
+        report_id: &'a str,
+        version: i64,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, i64> {
+        Box::pin(async move {
+            let port = self.executive_adapter();
+            port.restore(report_id, version, expected_version, key)
+                .await
+        })
+    }
+
     fn executive_scope_stamp(&self) -> String {
         self.scope_stamp()
     }
@@ -2913,6 +2966,20 @@ impl<T: Transport + Send + Sync> ExecutivePort for HttpItPort<T> {
         key: &'a str,
     ) -> ExecutiveFut<'a, String> {
         self.revoke_executive_share(report_id, share_id, key)
+    }
+
+    fn save<'a>(&'a self, request: &'a SaveRequest, key: &'a str) -> ExecutiveFut<'a, i64> {
+        self.save_executive_report(request, key)
+    }
+
+    fn restore<'a>(
+        &'a self,
+        report_id: &'a str,
+        version: i64,
+        expected_version: i64,
+        key: &'a str,
+    ) -> ExecutiveFut<'a, i64> {
+        self.restore_executive_report(report_id, version, expected_version, key)
     }
 
     fn scope_stamp(&self) -> String {

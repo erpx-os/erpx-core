@@ -1621,6 +1621,25 @@ impl ExecutivePort for ExecutiveBridge {
         self.0.revoke_executive_share(report_id, share_id, key)
     }
 
+    fn save<'a>(
+        &'a self,
+        request: &'a crate::executive::SaveRequest,
+        key: &'a str,
+    ) -> ExecutiveFut<'a, i64> {
+        self.0.save_executive_report(request, key)
+    }
+
+    fn restore<'a>(
+        &'a self,
+        report_id: &'a str,
+        version: i64,
+        expected_version: i64,
+        key: &'a str,
+    ) -> ExecutiveFut<'a, i64> {
+        self.0
+            .restore_executive_report(report_id, version, expected_version, key)
+    }
+
     fn scope_stamp(&self) -> String {
         self.0.executive_scope_stamp()
     }

@@ -30,7 +30,12 @@ pub use directory::{
     parse_refresh, parse_submit_receipt, parse_write_enabled,
 };
 pub use executive::{
-    ExecutiveList, ExecutivePort, ExecutiveRecord, HttpExecutivePort, revoke_shares, share_revoke_key,
+    AppearanceRow, ExecutiveList, ExecutivePort, ExecutiveRecord, HttpExecutivePort, METRIC_IDS,
+    REPORT_ACCENTS, REPORT_COLOR_MODES, REPORT_CORNERS, REPORT_DENSITIES, REPORT_FONTS,
+    REPORT_NAVIGATIONS, REPORT_SURFACES, REPORT_THEMES, ReportDefinition, ReportFilters,
+    ReportView, SaveRequest, WIDGET_BREAKDOWNS, WIDGET_KINDS, WIDGET_WIDTHS, WidgetRow,
+    build_save_request, can_change_widgets, can_restore, can_save, parse_saved, restore_key,
+    revoke_shares, save_filters_ok, save_key, save_request_ok, save_signature, share_revoke_key,
 };
 pub use notifications::{HttpNotificationsPort, NotificationPort, Notifications};
 pub use port::{
