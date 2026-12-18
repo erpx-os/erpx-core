@@ -23,6 +23,8 @@ const CSS: &str = ".frm-root{font-family:var(--ui-font-sans,system-ui,sans-serif
 .frm-load-error{border:1px solid var(--ui-line-strong,#e5b4b6);background:var(--ui-red-soft,#fdf1f1);border-radius:var(--ui-radius-md,.375rem);padding:.75rem;margin:1rem 0}\
 .frm-media{width:100%;height:auto;object-fit:contain}\
 .frm-note{color:var(--ui-muted,#4b5b6b);font-size:.875rem}\
+.frm-leave{border:1px solid var(--ui-line-strong,#9db0c3);border-radius:var(--ui-radius-md,.375rem);padding:.75rem;margin:1rem 0}\
+.frm-btn-danger{background:var(--ui-red,#a11d21);color:var(--ui-on-brand,#fff);margin-left:.5rem}\
 @media (prefers-reduced-motion:reduce){.frm-root,.frm-root *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,19 +318,83 @@ pub fn leave_guard(edits: u64, view: &View) -> bool {
 }
 
 pub fn guard_install_script() -> &'static str {
-    "if(!window.__erpxFormsLeaveGuard){window.__erpxFormsDirty=false;window.__erpxFormsLeaveGuard=function(e){if(window.__erpxFormsDirty){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',window.__erpxFormsLeaveGuard);}"
+    "if(!window.__erpxFormsLeaveGuard){window.__erpxFormsDirty=false;window.__erpxFormsSource=location.href;window.__erpxFormsLeaveGuard=function(e){if(window.__erpxFormsDirty){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',window.__erpxFormsLeaveGuard);window.__erpxFormsPopGuard=function(e){if(window.__erpxFormsDirty&&location.href!==window.__erpxFormsSource){e.stopImmediatePropagation();window.__erpxFormsLeaveDestination=location.href;history.pushState(history.state,'',window.__erpxFormsSource);}};window.addEventListener('popstate',window.__erpxFormsPopGuard,true);window.__erpxFormsClickGuard=function(e){if(!window.__erpxFormsDirty||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!(e.target instanceof Element))return;const a=e.target.closest('a');if(!a||a.target==='_blank'||a.hasAttribute('download')||a.href.startsWith('#')||a.href===location.href)return;e.preventDefault();e.stopPropagation();window.__erpxFormsLeaveDestination=a.href;};document.addEventListener('click',window.__erpxFormsClickGuard,true);window.__erpxFormsNavGuard=function(e){if(window.__erpxFormsDirty&&e.cancelable&&e.navigationType==='traverse'&&e.destination&&e.destination.url!==window.__erpxFormsSource){e.preventDefault();window.__erpxFormsLeaveDestination=e.destination.url;}};window.navigation?.addEventListener('navigate',window.__erpxFormsNavGuard);}"
 }
 
 pub fn guard_script(active: bool) -> &'static str {
     if active {
-        "window.__erpxFormsDirty=true;"
+        "window.__erpxFormsDirty=true;window.__erpxFormsSource=location.href;"
     } else {
         "window.__erpxFormsDirty=false;"
     }
 }
 
 pub fn guard_remove_script() -> &'static str {
-    "if(window.__erpxFormsLeaveGuard){window.removeEventListener('beforeunload',window.__erpxFormsLeaveGuard);delete window.__erpxFormsLeaveGuard;delete window.__erpxFormsDirty;}"
+    "if(window.__erpxFormsLeaveGuard){window.removeEventListener('beforeunload',window.__erpxFormsLeaveGuard);window.removeEventListener('popstate',window.__erpxFormsPopGuard,true);document.removeEventListener('click',window.__erpxFormsClickGuard,true);window.navigation?.removeEventListener('navigate',window.__erpxFormsNavGuard);delete window.__erpxFormsLeaveGuard;delete window.__erpxFormsPopGuard;delete window.__erpxFormsClickGuard;delete window.__erpxFormsNavGuard;delete window.__erpxFormsDirty;delete window.__erpxFormsSource;delete window.__erpxFormsLeaveDestination;}"
+}
+
+pub fn guard_keep_script() -> &'static str {
+    "delete window.__erpxFormsLeaveDestination;"
+}
+
+pub fn guard_go_script(destination: &str) -> String {
+    format!(
+        "window.__erpxFormsDirty=false;delete window.__erpxFormsLeaveDestination;location.assign({destination:?});"
+    )
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Click {
+    pub prevented: bool,
+    pub button: i32,
+    pub modified: bool,
+    pub anchor: bool,
+    pub blank: bool,
+    pub download: bool,
+    pub hash: bool,
+    pub same: bool,
+}
+
+pub fn leave_click(dirty: bool, click: &Click) -> bool {
+    dirty
+        && !click.prevented
+        && click.button == 0
+        && !click.modified
+        && click.anchor
+        && !click.blank
+        && !click.download
+        && !click.hash
+        && !click.same
+}
+
+pub fn leave_pop(source: &str, now: &str) -> bool {
+    !source.is_empty() && now != source
+}
+
+pub fn leave_trav(cancelable: bool, traverse: bool, destination: &str, source: &str) -> bool {
+    cancelable && traverse && destination != source
+}
+
+pub fn leave_text() -> &'static str {
+    "Your newer details have not been submitted. A request with an uncertain result keeps its original body and key while this form stays open."
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn poll_leave(mut destination: Signal<Option<String>>) {
+    let mut seen: Option<String> = None;
+    loop {
+        if let Ok(next) = document::eval("window.__erpxFormsLeaveDestination ?? null")
+            .join::<Option<String>>()
+            .await
+            && next != seen
+        {
+            seen = next.clone();
+            destination.set(next);
+        }
+        let _ = document::eval("await new Promise(r => setTimeout(r, 200))")
+            .join::<serde_json::Value>()
+            .await;
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -362,6 +428,20 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     let mut held = use_signal(Vec::<Attempt>::new);
     let mut drafts = use_signal(Vec::<Draft>::new);
     let mut held_error = use_signal(|| None::<FormError>);
+    let mut leave_dest = use_signal(|| None::<String>);
+    let leave_poll = use_resource(move || {
+        let destination = leave_dest;
+        async move {
+            #[cfg(target_arch = "wasm32")]
+            poll_leave(destination).await;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = destination;
+                std::future::pending::<()>().await;
+            }
+        }
+    });
+    let _ = leave_poll;
     let submit_port = port.clone();
     let submit = use_resource(move || {
         let p = submit_port.clone();
@@ -381,6 +461,21 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
         let settled = matches!((*submit.read()).as_ref(), Some(Ok(Some(_))) | Some(Err(_)));
         if settled && *pending.read() {
             pending.set(false);
+        }
+        if settled
+            && matches!(
+                effective_view(
+                    attempt.read().as_ref(),
+                    (*submit.read()).as_ref(),
+                    *edits.read(),
+                    held_error.read().as_ref(),
+                ),
+                View::Recorded(_, true)
+            )
+            && leave_dest.read().is_some()
+        {
+            leave_dest.set(None);
+            guard_js(guard_keep_script());
         }
     });
     use_effect(move || {
@@ -439,6 +534,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
         edits.set(0);
         pending.set(false);
         held_error.set(None);
+        leave_dest.set(None);
         let back = {
             let mut list = held.read().clone();
             let found = unstash_held(&mut list, &config);
@@ -492,6 +588,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
         held_error.set(None);
         local_error.set(None);
         pending.set(false);
+        leave_dest.set(None);
         let back = {
             let mut list = held.read().clone();
             let found = unstash_held(&mut list, &live_config.read());
@@ -655,6 +752,15 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                     }
                 }
             });
+            let on_keep = Callback::new(move |_: ()| {
+                leave_dest.set(None);
+                guard_js(guard_keep_script());
+            });
+            let on_leave = Callback::new(move |_: ()| {
+                let destination = leave_dest.read().clone().unwrap_or_default();
+                leave_dest.set(None);
+                guard_js(&guard_go_script(&destination));
+            });
             form_element(
                 &presentation,
                 &config,
@@ -673,6 +779,9 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 consent,
                 edits,
                 local_error,
+                leave_dest.read().clone(),
+                on_keep,
+                on_leave,
             )
         }
     }
@@ -741,6 +850,9 @@ fn form_element(
     mut consent_sig: Signal<bool>,
     mut edits_sig: Signal<u64>,
     local_sig: Signal<Option<(Option<Field>, FormError)>>,
+    leave_dest: Option<String>,
+    on_keep: Callback<()>,
+    on_leave: Callback<()>,
 ) -> Element {
     if let View::Recorded(receipt, true) = view {
         return rsx! {
@@ -925,6 +1037,26 @@ fn form_element(
                         p { id: "frm-form-error", class: "frm-error", role: "alert", "{error.message()}" }
                     }
                 }
+                if leave_dest.is_some() {
+                    div { class: "frm-leave", role: "dialog", aria_label: "Leave this request?",
+                        h2 { "Leave this request?" }
+                        p { class: "frm-muted", "{leave_text()}" }
+                        div {
+                            button {
+                                class: "frm-btn",
+                                type: "button",
+                                onclick: move |_| on_keep.call(()),
+                                "Keep editing"
+                            }
+                            button {
+                                class: "frm-btn frm-btn-danger",
+                                type: "button",
+                                onclick: move |_| on_leave.call(()),
+                                "Leave this form"
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -933,9 +1065,10 @@ fn form_element(
 #[cfg(test)]
 mod tests {
     use super::{
-        AttemptPlan, Draft, View, attempt_plan, effective_view, fail_hint, fail_reload,
-        guard_install_script, guard_remove_script, guard_script, held_attempt, held_draft,
-        intro_text, leave_guard, route_config_from_query, same_form, show_approved, stash_draft,
+        AttemptPlan, Click, Draft, View, attempt_plan, effective_view, fail_hint, fail_reload,
+        guard_go_script, guard_install_script, guard_keep_script, guard_remove_script,
+        guard_script, held_attempt, held_draft, intro_text, leave_click, leave_guard, leave_pop,
+        leave_text, leave_trav, route_config_from_query, same_form, show_approved, stash_draft,
         stash_held, unstash_draft, unstash_held, view_for,
     };
     use crate::port::{Config, FormError, Presentation, Receipt, Submission};
@@ -1001,7 +1134,10 @@ mod tests {
         assert!(install.contains("beforeunload"));
         assert!(install.contains("__erpxFormsLeaveGuard"));
         assert!(install.contains("__erpxFormsDirty=false"));
-        assert_eq!(guard_script(true), "window.__erpxFormsDirty=true;");
+        assert_eq!(
+            guard_script(true),
+            "window.__erpxFormsDirty=true;window.__erpxFormsSource=location.href;"
+        );
         assert_eq!(guard_script(false), "window.__erpxFormsDirty=false;");
         let remove = guard_remove_script();
         assert!(remove.contains("removeEventListener('beforeunload'"));
@@ -1264,5 +1400,77 @@ mod tests {
         assert_eq!(unstash_draft(&mut list, &other.config), Some(other));
         assert!(list.is_empty());
         assert!(leave_guard(3, &View::Ready));
+    }
+
+    fn click() -> Click {
+        Click {
+            anchor: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn leave_click_intercepts_only_a_plain_dirty_anchor_navigation() {
+        assert!(leave_click(true, &click()));
+        assert!(!leave_click(false, &click()));
+        let mut changed = click();
+        changed.prevented = true;
+        assert!(!leave_click(true, &changed));
+        let mut changed = click();
+        changed.button = 1;
+        assert!(!leave_click(true, &changed));
+        let mut changed = click();
+        changed.modified = true;
+        assert!(!leave_click(true, &changed));
+        let mut changed = click();
+        changed.anchor = false;
+        assert!(!leave_click(true, &changed));
+        let mut changed = click();
+        changed.blank = true;
+        assert!(!leave_click(true, &changed));
+        let mut changed = click();
+        changed.download = true;
+        assert!(!leave_click(true, &changed));
+        let mut changed = click();
+        changed.hash = true;
+        assert!(!leave_click(true, &changed));
+        let mut changed = click();
+        changed.same = true;
+        assert!(!leave_click(true, &changed));
+    }
+
+    #[test]
+    fn leave_pop_and_traverse_follow_the_captured_source() {
+        assert!(leave_pop("https://acme.example.test/forms/a/f1", "https://acme.example.test/"));
+        assert!(!leave_pop("https://acme.example.test/forms/a/f1", "https://acme.example.test/forms/a/f1"));
+        assert!(!leave_pop("", "https://acme.example.test/"));
+        assert!(leave_trav(true, true, "https://acme.example.test/", "https://acme.example.test/forms/a/f1"));
+        assert!(!leave_trav(false, true, "https://acme.example.test/", "https://acme.example.test/forms/a/f1"));
+        assert!(!leave_trav(true, false, "https://acme.example.test/", "https://acme.example.test/forms/a/f1"));
+        assert!(!leave_trav(true, true, "https://acme.example.test/forms/a/f1", "https://acme.example.test/forms/a/f1"));
+    }
+
+    #[test]
+    fn leave_guard_scripts_cover_pop_click_and_traverse() {
+        let install = guard_install_script();
+        assert!(install.contains("addEventListener('popstate'"));
+        assert!(install.contains("addEventListener('click'"));
+        assert!(install.contains("addEventListener('navigate'"));
+        assert!(install.contains("__erpxFormsLeaveDestination"));
+        assert!(install.contains("__erpxFormsSource"));
+        assert!(install.contains("closest('a')"));
+        assert_eq!(guard_keep_script(), "delete window.__erpxFormsLeaveDestination;");
+        assert_eq!(
+            guard_go_script("https://acme.example.test/next"),
+            "window.__erpxFormsDirty=false;delete window.__erpxFormsLeaveDestination;location.assign(\"https://acme.example.test/next\");"
+        );
+        let remove = guard_remove_script();
+        assert!(remove.contains("removeEventListener('popstate'"));
+        assert!(remove.contains("removeEventListener('click'"));
+        assert!(remove.contains("__erpxFormsLeaveDestination"));
+        assert_eq!(
+            leave_text(),
+            "Your newer details have not been submitted. A request with an uncertain result keeps its original body and key while this form stays open."
+        );
     }
 }
