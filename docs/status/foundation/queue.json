@@ -786,7 +786,8 @@
    "evidence": "delivery/p05-recruit.md",
    "resources": [
     "platform/ui/src/foundation.rs"
-   ]
+   ],
+   "integrated": true
   },
   {
    "id": "P05-RECRUIT-04",
