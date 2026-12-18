@@ -895,3 +895,68 @@ required-features = ["existing-business"]
 name = "apps_live_round_trip_postgres"
 path = "../../tests/integration/apps/rust-apps-live-round-trip-postgres.test.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "booking_live_round_trip_postgres"
+path = "../../tests/integration/pms/rust-booking-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "projects_live_round_trip_postgres"
+path = "../../tests/integration/projects/rust-projects-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "manufacturing_live_round_trip_postgres"
+path = "../../tests/integration/manufacturing/rust-manufacturing-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "service_live_round_trip_postgres"
+path = "../../tests/integration/field_service/rust-service-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "recruit_live_round_trip_postgres"
+path = "../../tests/integration/talent/rust-recruit-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "sales_live_round_trip_postgres"
+path = "../../tests/integration/sales/rust-sales-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "account_live_round_trip_postgres"
+path = "../../tests/integration/identity_access/rust-account-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "people_live_round_trip_postgres"
+path = "../../tests/integration/people_payroll/rust-people-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "pms_live_round_trip_postgres"
+path = "../../tests/integration/pms/rust-pms-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "support_live_round_trip_postgres"
+path = "../../tests/integration/support/rust-support-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "finance_live_round_trip_postgres"
+path = "../../tests/integration/finance/rust-finance-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "supply_live_round_trip_postgres"
+path = "../../tests/integration/procurement/rust-supply-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "crm_live_http_postgres"
+path = "../../tests/integration/crm/rust-crm-live-http-postgres.test.rs"
+required-features = ["existing-business", "private-field-api"]
