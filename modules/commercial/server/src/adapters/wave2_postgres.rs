@@ -167,7 +167,7 @@ impl GrantSaveRepository for PgGrantSave<'_> {
             };
             Ok(Some(StoredGrantReceipt {
                 request_hash: row.try_get("request_hash")?,
-                result: Some(row.try_get("result_json")?),
+                result: row.try_get::<Option<serde_json::Value>, _>("result_json")?,
             }))
         })
     }

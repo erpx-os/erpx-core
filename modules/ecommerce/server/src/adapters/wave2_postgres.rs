@@ -711,7 +711,7 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
             let Some(row) = row else { return Ok(None) };
             Ok(Some(StoredReceipt {
                 request_hash: row.try_get("request_hash")?,
-                result: Some(row.try_get("result_json")?),
+                result: row.try_get::<Option<Value>, _>("result_json")?,
             }))
         })
     }

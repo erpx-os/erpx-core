@@ -156,7 +156,8 @@ pub fn replay(
     if receipt.request_hash != request_hash {
         return Err(idempotency_conflict());
     }
-    let parsed = parse_receipt_result(&receipt.result_json)?;
+    let result_json = receipt.result_json.as_deref().ok_or_else(source_invalid)?;
+    let parsed = parse_receipt_result(result_json)?;
     if parsed.id != id || parsed.status != "draft" || parsed.version != 1 {
         return Err(source_invalid());
     }

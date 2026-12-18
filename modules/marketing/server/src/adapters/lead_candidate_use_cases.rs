@@ -24,7 +24,7 @@ use sqlx::PgConnection;
 
 pub struct MarketingStoredReceipt {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: Option<String>,
     pub record_id: Option<String>,
 }
@@ -300,7 +300,10 @@ async fn replay<R: MarketingLeadRepository + ?Sized>(
     {
         return Err(idempotency_conflict().into());
     }
-    MarketingCommandReceipt::from_json(&prior.result_json)
+    let Some(result_json) = prior.result_json.as_deref() else {
+        return Err(source_invalid().into());
+    };
+    MarketingCommandReceipt::from_json(result_json)
         .map(Some)
         .map_err(Into::into)
 }

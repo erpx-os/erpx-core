@@ -14,7 +14,7 @@ pub const RECEIPT_LIMIT: usize = 4 * 1024;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommandReceipt {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: Option<String>,
     pub actor_id: Option<String>,
     pub record_id: Option<String>,

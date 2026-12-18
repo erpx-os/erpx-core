@@ -541,7 +541,10 @@ async fn read_receipt(
     if stored_hash != request_hash || stored_operation != operation || stored_record != record_id {
         return Err(PgTransactionError::Business(idempotency_conflict()));
     }
-    let result_json: String = row.try_get("result_json")?;
+    let result_json: Option<String> = row.try_get("result_json")?;
+    let Some(result_json) = result_json else {
+        return Err(PgTransactionError::Business(unavailable()));
+    };
     let parsed: Value = serde_json::from_str(&result_json)
         .map_err(|_| PgTransactionError::Business(unavailable()))?;
     let version = parsed

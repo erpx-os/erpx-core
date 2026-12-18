@@ -407,7 +407,15 @@ impl AgentGovernancePorts for PgAgentGovernance<'_> {
             )
             .into());
         }
-        let result: String = row.try_get("result_json")?;
+        let result: Option<String> = row.try_get("result_json")?;
+        let Some(result) = result else {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "AGENT_COMMAND_RESULT_UNAVAILABLE",
+                "The retained Agent command result is unavailable.",
+            )
+            .into());
+        };
         let value = serde_json::from_str::<Value>(&result).map_err(|_| {
             BusinessError::new(
                 FailureKind::Unavailable,

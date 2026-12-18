@@ -255,7 +255,8 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
             // command_receipts.result_json is TEXT: decode it as JSON explicitly.
             // A row that cannot be decoded is a corrupt receipt, not a replay.
             let request_hash: String = row.try_get("request_hash")?;
-            let raw_result: String = row.try_get("result_json")?;
+            let raw_result: Option<String> = row.try_get("result_json")?;
+            let raw_result = raw_result.ok_or_else(invalid)?;
             let result: Value = serde_json::from_str(&raw_result).map_err(|_| invalid())?;
             Ok(Some(StoredReceipt {
                 request_hash,
