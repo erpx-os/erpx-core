@@ -33,12 +33,12 @@ use crate::readiness::{
     pending_gate_count,
 };
 use crate::directory::{
-    DirCase, DirConnection, DirFut, DirJob, DirReceipt, DirRefresh, DirectoryData, DirectoryList,
-    DirectoryPort, directory_grant,
+    DirCase, DirChange, DirConnection, DirFut, DirJob, DirPreview, DirReceipt, DirRefresh,
+    DirSubmit, DirectoryData, DirectoryList, DirectoryPort, directory_grant,
 };
 use crate::resources::{
-    ResFut, ResOperation, ResPackage, ResReceipt, ResourcesData, ResourcesList, ResourcesPort,
-    resources_grant,
+    ResApply, ResFut, ResOperation, ResPackage, ResPreview, ResProvisioning, ResReceipt,
+    ResourcesData, ResourcesList, ResourcesPort, resources_grant,
 };
 use crate::settings::{
     MappingProposal, SetFut, SetGroup, SetMapping, SetReceipt, SetRole, SettingsData,
@@ -1718,6 +1718,38 @@ impl DirectoryPort for DirectoryBridge {
         self.0.refresh_connection(connection, key)
     }
 
+    fn configure_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        write_enabled: bool,
+        key: &'a str,
+    ) -> DirFut<'a, bool> {
+        self.0.configure_connection(connection, write_enabled, key)
+    }
+
+    fn preview_change<'a>(&'a self, change: &'a DirChange) -> DirFut<'a, DirPreview> {
+        self.0.preview_directory_change(change)
+    }
+
+    fn submit_change<'a>(
+        &'a self,
+        change: &'a DirChange,
+        token: &'a str,
+        direct: bool,
+        key: &'a str,
+    ) -> DirFut<'a, DirSubmit> {
+        self.0.submit_directory_change(change, token, direct, key)
+    }
+
+    fn apply_review<'a>(
+        &'a self,
+        job: &'a DirJob,
+        decision: &'a str,
+        key: &'a str,
+    ) -> DirFut<'a, DirReceipt> {
+        self.0.apply_directory_review(job, decision, key)
+    }
+
     fn scope_stamp(&self) -> String {
         self.0.directory_scope_stamp()
     }
@@ -1743,6 +1775,19 @@ impl ResourcesPort for ResourcesBridge {
 
     fn retry_operation<'a>(&'a self, operation: &'a ResOperation, key: &'a str) -> ResFut<'a, ResReceipt> {
         self.0.retry_operation(operation, key)
+    }
+
+    fn preview_provisioning<'a>(&'a self, input: &'a ResProvisioning) -> ResFut<'a, ResPreview> {
+        self.0.preview_provisioning(input)
+    }
+
+    fn apply_provisioning<'a>(
+        &'a self,
+        input: &'a ResProvisioning,
+        token: &'a str,
+        key: &'a str,
+    ) -> ResFut<'a, ResApply> {
+        self.0.apply_provisioning(input, token, key)
     }
 
     fn scope_stamp(&self) -> String {

@@ -999,7 +999,7 @@ fn error_text(error: &ItError) -> String {
 }
 
 fn write_locked(error: &ItError) -> bool {
-    crate::screens::write_uncertain(error)
+    crate::screens::write_locked(error)
 }
 
 fn ts_text(value: Option<i64>) -> String {

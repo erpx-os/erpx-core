@@ -646,14 +646,14 @@ fn readiness_of(data: &Value) -> Result<Readiness, ItError> {
     })
 }
 
-fn feature_of(row: &Value) -> Feature {
-    Feature {
+fn feature_of(row: &Value) -> Option<Feature> {
+    Some(Feature {
         id: text_of(row, &["id"]),
         name: text_of(row, &["name"]),
         state: text_of(row, &["state"]),
         delivery: text_of(row, &["delivery"]),
         rollout: text_of(row, &["rollout"]),
-        version: num_of(row, &["version"]),
+        version: opt_num_of(row, &["version"]).filter(|value| *value >= 0)?,
         setup_ready: bool_of(row, &["setupReady", "setup_ready"]),
         setup_checked: bool_of(row, &["setupChecked", "setup_checked"]),
         production_accepted: bool_of(row, &["productionAccepted", "production_accepted"]),
@@ -662,7 +662,7 @@ fn feature_of(row: &Value) -> Feature {
         environment: text_of(row, &["environment"]),
         reason: opt_text_of(row, &["reason"]),
         changed_at: opt_num_of(row, &["changedAt", "changed_at"]),
-    }
+    })
 }
 
 fn health_of(data: &Value) -> Result<PlatformHealth, ItError> {
@@ -735,7 +735,11 @@ impl<T: Transport + Send + Sync> ReadinessPort for HttpReadiness<T> {
             let rows = data
                 .as_array()
                 .ok_or_else(|| ItError::Unavailable("malformed response".into()))?;
-            Ok(rows.iter().map(feature_of).collect())
+            Ok(rows
+                .iter()
+                .map(feature_of)
+                .collect::<Option<Vec<Feature>>>()
+                .ok_or_else(|| ItError::Unavailable("malformed response".into()))?)
         })
     }
 
@@ -804,7 +808,10 @@ impl<T: Transport + Send + Sync> ReadinessPort for HttpReadiness<T> {
                 state: text_of(&data, &["state"]),
                 version: num_of(&data, &["version"]),
             };
-            if receipt.id != feature.id || receipt.state != state {
+            if receipt.id != feature.id
+                || receipt.state != state
+                || receipt.version != feature.version + 1
+            {
                 return Err(ItError::Uncertain(
                     "rollout receipt did not confirm the change; reload pilot features before trying again".into(),
                 ));

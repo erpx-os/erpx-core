@@ -9,6 +9,7 @@ use erpx_it_product_ui::port::{
 use erpx_it_product_ui::directory::{
     DirCase, DirConnection, DirJob, DirReceipt, DirRefresh, DirectoryData, dir_cancel_key,
     dir_can_cancel, dir_can_refresh, dir_can_retry, dir_refresh_key, dir_retry_key,
+    dir_review_key,
 };
 use erpx_it_product_ui::resources::{
     ResOperation, ResPackage, ResReceipt, ResourcesData, res_can_retry, res_retry_key,
@@ -3280,6 +3281,39 @@ fn http_directory_retry_success_receipt_and_shape() {
     let sent: serde_json::Value =
         serde_json::from_str(&calls[0].3).expect("retry body is json");
     assert_eq!(sent["id"], "job-9");
+    assert_eq!(sent["expectedVersion"], 3);
+}
+
+#[test]
+fn http_directory_review_apply_success_receipt_and_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"job-9","status":"queued"},"context":{}}"#,
+    );
+    let port = wport(rec.clone());
+    let job = sample_retry_job();
+    let key = dir_review_key(&job, "approve");
+    let receipt =
+        run(port.apply_directory_review(&job, "approve", &key)).expect("review receipt");
+    assert_eq!(receipt.id, "job-9");
+    assert_eq!(receipt.status, "queued");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/directory-operations/reviews/apply"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let sent: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("review body is json");
+    assert_eq!(sent["operationId"], "job-9");
+    assert_eq!(sent["decision"], "approve");
     assert_eq!(sent["expectedVersion"], 3);
 }
 

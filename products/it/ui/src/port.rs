@@ -24,11 +24,12 @@ use crate::readiness::{
     Feature, HttpReadiness, PlatformHealth, Readiness, ReadinessPort, RolloutReceipt,
 };
 use crate::directory::{
-    DirConnection, DirFut, DirJob, DirReceipt, DirRefresh, DirectoryData, DirectoryPort,
-    HttpDirectoryPort,
+    DirChange, DirConnection, DirFut, DirJob, DirPreview, DirReceipt, DirRefresh, DirSubmit,
+    DirectoryData, DirectoryPort, HttpDirectoryPort,
 };
 use crate::resources::{
-    HttpResourcesPort, ResFut, ResOperation, ResReceipt, ResourcesData, ResourcesPort,
+    HttpResourcesPort, ResApply, ResFut, ResOperation, ResPreview, ResProvisioning, ResReceipt,
+    ResourcesData, ResourcesPort,
 };
 use crate::settings::{
     HttpSettingsPort, MappingProposal, SetFut, SetReceipt, SettingsData, SettingsPort,
@@ -773,6 +774,58 @@ pub trait ItPort: Send + Sync {
         })
     }
 
+    fn configure_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        write_enabled: bool,
+        key: &'a str,
+    ) -> DirFut<'a, bool> {
+        let _ = (connection, write_enabled, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory work actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn preview_directory_change<'a>(&'a self, change: &'a DirChange) -> DirFut<'a, DirPreview> {
+        let _ = change;
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory work actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn submit_directory_change<'a>(
+        &'a self,
+        change: &'a DirChange,
+        token: &'a str,
+        direct: bool,
+        key: &'a str,
+    ) -> DirFut<'a, DirSubmit> {
+        let _ = (change, token, direct, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory work actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn apply_directory_review<'a>(
+        &'a self,
+        job: &'a DirJob,
+        decision: &'a str,
+        key: &'a str,
+    ) -> DirFut<'a, DirReceipt> {
+        let _ = (job, decision, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory work actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
     fn directory_scope_stamp(&self) -> String {
         String::new()
     }
@@ -791,6 +844,32 @@ pub trait ItPort: Send + Sync {
         key: &'a str,
     ) -> ResFut<'a, ResReceipt> {
         let _ = (operation, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "resource work actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn preview_provisioning<'a>(
+        &'a self,
+        input: &'a ResProvisioning,
+    ) -> ResFut<'a, ResPreview> {
+        let _ = input;
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "resource work actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn apply_provisioning<'a>(
+        &'a self,
+        input: &'a ResProvisioning,
+        token: &'a str,
+        key: &'a str,
+    ) -> ResFut<'a, ResApply> {
+        let _ = (input, token, key);
         Box::pin(async {
             Err(ItError::Invalid(
                 "resource work actions are not available on this access path".to_owned(),
@@ -1160,6 +1239,19 @@ fn num_of(row: &Value, keys: &[&str]) -> i64 {
         .unwrap_or(0)
 }
 
+fn req_text_of(row: &Value, keys: &[&str]) -> Option<String> {
+    let value = text_of(row, keys);
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn req_num_of(row: &Value, keys: &[&str], min: i64) -> Option<i64> {
+    opt_num_of(row, keys).filter(|value| (min..=1_000_000_000).contains(value))
+}
+
 fn bool_of(row: &Value, keys: &[&str]) -> bool {
     keys.iter()
         .find_map(|key| row.get(*key).and_then(Value::as_bool))
@@ -1201,17 +1293,13 @@ fn entry_of(row: &Value) -> Option<Entry> {
 
 fn assignment_of(row: &Value) -> Option<Assignment> {
     let id = id_of(row)?;
-    let role = {
-        let found = text_of(row, &["role"]);
-        if found.is_empty() { id.clone() } else { found }
-    };
     Some(Assignment {
         id,
         user_id: text_of(row, &["user_id", "userId"]),
-        role,
+        role: req_text_of(row, &["role"])?,
         scope_kind: text_of(row, &["scope_kind", "scopeKind"]),
         source: text_of(row, &["source"]),
-        version: num_of(row, &["version"]),
+        version: req_num_of(row, &["version"], 0)?,
         active: bool_of(row, &["active"]),
         company_id: text_of(row, &["company_id", "companyId"]),
         branch_id: opt_text_of(row, &["branch_id", "branchId"]),
@@ -1293,10 +1381,12 @@ pub fn permission_available(snapshot: &AccessSnapshot, id: &str) -> bool {
 }
 
 pub fn role_delegable(snapshot: &AccessSnapshot, role: &AccessRole) -> bool {
-    role.permissions
-        .iter()
-        .chain(role.grantable_permissions.iter())
-        .all(|permission| permission_available(snapshot, permission))
+    (!role.permissions.is_empty() || !role.grantable_permissions.is_empty())
+        && role
+            .permissions
+            .iter()
+            .chain(role.grantable_permissions.iter())
+            .all(|permission| permission_available(snapshot, permission))
 }
 
 pub fn access_apply_key() -> Option<String> {
@@ -1668,8 +1758,8 @@ fn catalog_of(row: &Value) -> Option<AgentCatalog> {
     let id = id_of(row)?;
     Some(AgentCatalog {
         name: agent_title(row, &id, &["name", "label"]),
-        status: text_of(row, &["status", "effective_status", "effectiveStatus"]),
-        version: num_of(row, &["version"]),
+        status: req_text_of(row, &["status", "effective_status", "effectiveStatus"])?,
+        version: req_num_of(row, &["version"], 0)?,
         created_at: num_of(row, &["created_at", "createdAt"]),
         updated_at: num_of(row, &["updated_at", "updatedAt"]),
         id,
@@ -1712,9 +1802,9 @@ fn agent_assign_of(row: &Value) -> Option<AgentAssign> {
         pool_id: text_of(row, &["pool_id", "poolId"]),
         user_id: text_of(row, &["user_id", "userId"]),
         scope_path: text_of(row, &["scope_path", "scopePath"]),
-        status: text_of(row, &["status"]),
+        status: req_text_of(row, &["status"])?,
         effective_status: text_of(row, &["effective_status", "effectiveStatus", "status"]),
-        version: num_of(row, &["version"]),
+        version: req_num_of(row, &["version"], 0)?,
         created_at: num_of(row, &["created_at", "createdAt"]),
         updated_at: num_of(row, &["updated_at", "updatedAt"]),
         id,
@@ -1876,7 +1966,7 @@ fn access_role_of(row: &Value) -> Option<AccessRole> {
     Some(AccessRole {
         id,
         name,
-        revision: num_of(row, &["revision", "version"]),
+        revision: req_num_of(row, &["revision", "version"], 1)?,
         built_in: bool_of(row, &["builtIn", "built_in"]),
         permissions: str_list_of(row, "permissions")?,
         grantable_permissions: str_list_of(row, "grantablePermissions")?,
@@ -2572,6 +2662,50 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
         })
     }
 
+    fn configure_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        write_enabled: bool,
+        key: &'a str,
+    ) -> DirFut<'a, bool> {
+        Box::pin(async move {
+            let port = self.directory_adapter();
+            port.configure_connection(connection, write_enabled, key).await
+        })
+    }
+
+    fn preview_directory_change<'a>(&'a self, change: &'a DirChange) -> DirFut<'a, DirPreview> {
+        Box::pin(async move {
+            let port = self.directory_adapter();
+            port.preview_change(change).await
+        })
+    }
+
+    fn submit_directory_change<'a>(
+        &'a self,
+        change: &'a DirChange,
+        token: &'a str,
+        direct: bool,
+        key: &'a str,
+    ) -> DirFut<'a, DirSubmit> {
+        Box::pin(async move {
+            let port = self.directory_adapter();
+            port.submit_change(change, token, direct, key).await
+        })
+    }
+
+    fn apply_directory_review<'a>(
+        &'a self,
+        job: &'a DirJob,
+        decision: &'a str,
+        key: &'a str,
+    ) -> DirFut<'a, DirReceipt> {
+        Box::pin(async move {
+            let port = self.directory_adapter();
+            port.apply_review(job, decision, key).await
+        })
+    }
+
     fn directory_scope_stamp(&self) -> String {
         self.scope_stamp()
     }
@@ -2591,6 +2725,28 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
         Box::pin(async move {
             let port = self.resources_adapter();
             port.retry_operation(operation, key).await
+        })
+    }
+
+    fn preview_provisioning<'a>(
+        &'a self,
+        input: &'a ResProvisioning,
+    ) -> ResFut<'a, ResPreview> {
+        Box::pin(async move {
+            let port = self.resources_adapter();
+            port.preview_provisioning(input).await
+        })
+    }
+
+    fn apply_provisioning<'a>(
+        &'a self,
+        input: &'a ResProvisioning,
+        token: &'a str,
+        key: &'a str,
+    ) -> ResFut<'a, ResApply> {
+        Box::pin(async move {
+            let port = self.resources_adapter();
+            port.apply_provisioning(input, token, key).await
         })
     }
 
