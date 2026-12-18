@@ -3,19 +3,25 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_account_product_ui::port::{
-    AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, FirstAdminInput,
-    HttpAccountPort, Invitation, Profile, ProfileSave, ProviderChoice, ProviderContext,
-    QuickAccess, QuickArea, QuickSave, RevokeInput, RevokeScope, Revoked, RoleSelected,
-    RoleSelection, RoleVersion, SwitcherContext, SwitcherRole, SwitcherUser,
-    SwitcherWorkspace, quick_from_ok,
+    AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, DeviceAccount,
+    DeviceAccounts, DeviceSelection, EmergencyAccessRow, EmergencyActivated, EmergencyInput,
+    EmergencyRevoked, EmergencyStatus, FirstAdminInput, HttpAccountPort, Invitation, ListedSession,
+    MfaEnrollment, MfaVerified, Profile, ProfileSave, ProviderChoice, ProviderContext, QuickAccess,
+    QuickArea, QuickSave, RevokeInput, RevokeScope, Revoked, RoleSelected, RoleSelection,
+    RoleVersion, SessionReceipt, SessionRevoke, SwitcherContext, SwitcherRole, SwitcherUser,
+    SwitcherWorkspace, TimePreference, TimePreferenceSave, quick_from_ok,
 };
 use erpx_account_product_ui::screens::{
-    QuickItem, assignment_row, assignment_rows, can_revoke, decision_line, error_line,
-    family_row, first_admin_created_line, first_admin_issue, mint_key, password_issue,
-    profile_issue, profile_saved_line, provider_row, provider_selection, quick_dirty,
-    quick_issue, quick_items, quick_pins, quick_row, quick_saved_line, reason_issue,
-    retryable, revoked_line, role_row, role_selected_line, security_rows, toggle_pin, view,
-    visible_decisions, workspace_row,
+    QuickItem, all_signed_out_line, assignment_row, assignment_rows, can_revoke, can_revoke_all,
+    can_revoke_others, can_select_device, code_issue, decision_line, device_row, device_rows,
+    device_selected_line, device_selection, emergency_activated_line, emergency_issue,
+    emergency_revoked_line, emergency_row, emergency_unavailable_line, enrolled_line, error_line,
+    family_row, first_admin_created_line, first_admin_issue, mint_key, others_signed_out_line,
+    password_issue, profile_issue, profile_saved_line, provider_row, provider_selection,
+    quick_dirty, quick_issue, quick_items, quick_pins, quick_row, quick_saved_line, reason_issue,
+    retryable, revoked_line, role_row, role_selected_line, security_rows, session_row,
+    session_rows, time_issue, time_saved_line, toggle_pin, verified_line, view, visible_decisions,
+    workspace_row,
 };
 use erpx_client::{Transport, TransportResponse};
 
@@ -354,12 +360,7 @@ fn invitation_rejects_unusable_tokens_without_a_transport_call() {
 }
 
 fn holding_port(rec: Rec) -> HttpAccountPort<Rec> {
-    HttpAccountPort::with_holding(
-        "https://account.example.test",
-        stale_headers(),
-        rec,
-        "acme",
-    )
+    HttpAccountPort::with_holding("https://account.example.test", stale_headers(), rec, "acme")
 }
 
 const ASSIGNMENTS_BODY: &str = r#"{"data":{"assignments":[{"id":"assignment-1","company":"Acme · Acme HQ","role":"Finance","scope":"Company","expiresAt":1800000000000,"active":true,"identity":"local","decisions":[{"result":"allowed","permission":"finance.read","role":"finance","revision":3,"assignmentId":"assignment-1","scope":"company","reasons":["Granted by the selected role."],"conditions":[]},{"result":"unavailable","permission":"people.read","role":"finance","revision":3,"assignmentId":"assignment-1","scope":"company","reasons":["This capability is unavailable."],"conditions":[]}]}],"context":{"userId":"user-1"}}}"#;
@@ -665,12 +666,16 @@ fn accept_posts_exact_route_body_and_headers() {
         "https://account.example.test/api/v1/account-invitations"
     );
     assert!(
-        calls[0].0
+        calls[0]
+            .0
             .starts_with("POST {\"password\":\"correct horse battery\",\"token\":\"tok&en\"}"),
         "{}",
         calls[0].0
     );
-    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
     assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
 }
@@ -766,9 +771,15 @@ fn revoke_posts_family_scope_with_key_and_trimmed_reason() {
         calls[0].1,
         "https://account.example.test/api/v1/account/security"
     );
-    assert!(calls[0].0.contains("\"scope\":\"family\""), "{}", calls[0].0);
     assert!(
-        calls[0].0.contains(&format!("\"family\":\"{}\"", "c".repeat(64))),
+        calls[0].0.contains("\"scope\":\"family\""),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0]
+            .0
+            .contains(&format!("\"family\":\"{}\"", "c".repeat(64))),
         "{}",
         calls[0].0
     );
@@ -795,7 +806,10 @@ fn revoke_posts_family_scope_with_key_and_trimmed_reason() {
         header(&calls[0].2, "idempotency-key"),
         Some("revoke-test-key-1")
     );
-    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
 }
 
@@ -1018,12 +1032,12 @@ fn switcher_context_reads_exact_route_and_parses_provider() {
 #[test]
 fn switcher_context_with_workspace_escapes_key_and_parses_roles() {
     let rec = Rec::new(200, &switcher_roles_body());
-    let got = run(
-        port(rec.clone())
-            .get_switcher_context(Some("https://x.test/launch?a=1&b=2")),
-    )
-    .expect("switcher roles");
-    assert_eq!(got.workspace.as_ref().map(|w| w.key.as_str()), Some("https://acme.example.test/launch"));
+    let got = run(port(rec.clone()).get_switcher_context(Some("https://x.test/launch?a=1&b=2")))
+        .expect("switcher roles");
+    assert_eq!(
+        got.workspace.as_ref().map(|w| w.key.as_str()),
+        Some("https://acme.example.test/launch")
+    );
     assert_eq!(
         got.roles,
         vec![
@@ -1062,7 +1076,10 @@ fn switcher_context_preserves_denied_not_found_and_transport() {
             Err(AccountError::Unauthorized)
         );
     }
-    let missing = Rec::new(404, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#);
+    let missing = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    );
     assert_eq!(
         run(port(missing).get_switcher_context(None)),
         Err(AccountError::NotFound)
@@ -1156,7 +1173,10 @@ fn select_role_posts_exact_route_body_and_key() {
         header(&calls[0].2, "idempotency-key"),
         Some("role-test-key-1")
     );
-    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
     let null_href = Rec::new(200, r#"{"data":{"href":null}}"#);
     assert_eq!(
         run(port(null_href).select_role(&role_selection())),
@@ -1184,8 +1204,8 @@ fn select_role_posts_text_version_for_provider_choices() {
 
 #[test]
 fn provider_choices_capture_seed_cas_and_post_selected_choice() {
-    let parsed = run(port(Rec::new(200, &switcher_body())).get_switcher_context(None))
-        .expect("switcher");
+    let parsed =
+        run(port(Rec::new(200, &switcher_body())).get_switcher_context(None)).expect("switcher");
     let seed = parsed.provider.expect("provider seed");
     assert_eq!(
         provider_selection(&seed, &seed.choices[0]).assignment_id,
@@ -1338,11 +1358,13 @@ fn select_role_rejects_invalid_inputs_without_a_transport_call() {
 #[test]
 fn first_admin_fails_closed_without_a_transport_call() {
     let rec = Rec::new(200, r#"{"data":{"activated":true}}"#);
-    let got = run(port(rec.clone()).create_first_administrator(&FirstAdminInput {
-        name: "Ada".to_owned(),
-        email: "ada@example.test".to_owned(),
-        password: "password123456".to_owned(),
-    }));
+    let got = run(
+        port(rec.clone()).create_first_administrator(&FirstAdminInput {
+            name: "Ada".to_owned(),
+            email: "ada@example.test".to_owned(),
+            password: "password123456".to_owned(),
+        }),
+    );
     assert_eq!(
         got,
         Err(AccountError::Unavailable(
@@ -1369,7 +1391,10 @@ fn switcher_and_first_admin_screen_helpers_follow_server_shapes() {
     };
     let row = workspace_row(&workspace);
     assert_eq!(row.title, "Acme · Operations");
-    assert_eq!(row.sub, "work · Acme · Operations Co · Operations · operations");
+    assert_eq!(
+        row.sub,
+        "work · Acme · Operations Co · Operations · operations"
+    );
     assert_eq!(row.amount, "/launch");
     let role = SwitcherRole {
         id: "as-1".to_owned(),
@@ -1426,15 +1451,36 @@ fn first_admin_issue_mirrors_server_name_email_and_password_rules() {
         None
     );
     assert_eq!(
-        first_admin_issue("  Ada  ", " ADA+tag@Sub.Example.Test ", ok_password, ok_password),
+        first_admin_issue(
+            "  Ada  ",
+            " ADA+tag@Sub.Example.Test ",
+            ok_password,
+            ok_password
+        ),
         None
     );
     assert_eq!(
         first_admin_issue("", "ada@example.test", ok_password, ok_password),
         Some("Enter a name of at most 100 characters.".to_owned())
     );
-    assert!(first_admin_issue(&"n".repeat(101), "ada@example.test", ok_password, ok_password).is_some());
-    assert!(first_admin_issue("Ada\nLovelace", "ada@example.test", ok_password, ok_password).is_some());
+    assert!(
+        first_admin_issue(
+            &"n".repeat(101),
+            "ada@example.test",
+            ok_password,
+            ok_password
+        )
+        .is_some()
+    );
+    assert!(
+        first_admin_issue(
+            "Ada\nLovelace",
+            "ada@example.test",
+            ok_password,
+            ok_password
+        )
+        .is_some()
+    );
     for email in [
         "",
         "ada",
@@ -1464,7 +1510,10 @@ fn first_admin_issue_mirrors_server_name_email_and_password_rules() {
         Some("Use at least 12 characters.".to_owned())
     );
     let emoji = "😀".repeat(6);
-    assert_eq!(first_admin_issue("Ada", "ada@example.test", &emoji, &emoji), None);
+    assert_eq!(
+        first_admin_issue("Ada", "ada@example.test", &emoji, &emoji),
+        None
+    );
     let long = "p".repeat(129);
     assert_eq!(
         first_admin_issue("Ada", "ada@example.test", &long, &long),
@@ -1519,7 +1568,10 @@ fn save_profile_patches_exact_route_body_and_headers() {
         assert!(calls[0].0.contains(fragment), "{}: {fragment}", calls[0].0);
     }
     assert!(calls[0].0.starts_with("PATCH {"), "{}", calls[0].0);
-    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
     assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
     assert_eq!(header(&calls[0].2, "cookie"), Some("session=abc"));
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
@@ -1811,11 +1863,7 @@ fn quick_save_posts_exact_body_key_and_route() {
     );
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
-    assert!(
-        calls[0].0.starts_with("POST "),
-        "method: {}",
-        calls[0].0
-    );
+    assert!(calls[0].0.starts_with("POST "), "method: {}", calls[0].0);
     assert_eq!(
         calls[0].1,
         "https://account.example.test/api/v1/account/quick-access/my-access"
@@ -1830,7 +1878,10 @@ fn quick_save_posts_exact_body_key_and_route() {
         header(&calls[0].2, "idempotency-key"),
         Some("quick-test-key-0001")
     );
-    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
 }
 
@@ -1845,7 +1896,11 @@ fn quick_save_null_pins_round_trip_and_reply_mismatch_fails_closed() {
             version: 2,
         })
     );
-    assert!(rec.calls()[0].0.contains("\"pinnedIds\":null"), "{}", rec.calls()[0].0);
+    assert!(
+        rec.calls()[0].0.contains("\"pinnedIds\":null"),
+        "{}",
+        rec.calls()[0].0
+    );
     let rec = Rec::new(200, r#"{"data":{"pinnedIds":["security"],"version":2}}"#);
     let input = quick_save(Some(vec!["roles".to_owned()]));
     assert!(matches!(
@@ -1873,7 +1928,14 @@ fn quick_save_work_role_sends_from_and_gates_without_transport() {
         rec.calls()[0].1,
         "https://account.example.test/api/v1/account/quick-access/work-role?from=%2Fholdings%2Facme"
     );
-    for from in [None, Some(""), Some("/my-access"), Some("/holdings/"), Some("/holdings//x"), Some("/holdings/ac me")] {
+    for from in [
+        None,
+        Some(""),
+        Some("/my-access"),
+        Some("/holdings/"),
+        Some("/holdings//x"),
+        Some("/holdings/ac me"),
+    ] {
         let rec = Rec::new(200, r#"{"data":{"pinnedIds":[],"version":0}}"#);
         let mut input = quick_save(Some(Vec::new()));
         input.area = QuickArea::WorkRole;
@@ -1957,10 +2019,7 @@ fn quick_from_gate_matches_work_role_scope_only() {
         "/holdings/acme%5cevil",
         "/holdings/acme%01",
     ] {
-        assert!(
-            !quick_from_ok(QuickArea::WorkRole, Some(from)),
-            "{from:?}"
-        );
+        assert!(!quick_from_ok(QuickArea::WorkRole, Some(from)), "{from:?}");
     }
     assert!(!quick_from_ok(QuickArea::WorkRole, None));
     assert!(quick_from_ok(QuickArea::MyAccess, None));
@@ -2048,7 +2107,9 @@ fn quick_screen_helpers_toggle_validate_and_report() {
     );
     assert_eq!(
         quick_issue(
-            &(0..7).map(|index| format!("pin-{index}")).collect::<Vec<_>>(),
+            &(0..7)
+                .map(|index| format!("pin-{index}"))
+                .collect::<Vec<_>>(),
             &items
         ),
         Some("Choose at most 6 shortcuts.".to_owned())
@@ -2082,4 +2143,1752 @@ fn quick_screen_helpers_toggle_validate_and_report() {
     let workspace_row = quick_row(&items[2]);
     assert_eq!(workspace_row.sub, "/");
     assert_eq!(workspace_row.amount, "/");
+}
+
+const MFA_SECRET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+fn enrollment_uri(secret: &str) -> String {
+    format!("otpauth://totp/ERPX:Ada?secret={secret}&issuer=ERPX&algorithm=SHA1&digits=6&period=30")
+}
+
+fn enrollment_body(secret: &str, uri: &str) -> String {
+    format!(r#"{{"data":{{"secret":"{secret}","uri":"{uri}"}}}}"#)
+}
+
+#[test]
+fn enroll_posts_empty_body_and_parses_strict_receipt() {
+    let uri = enrollment_uri(MFA_SECRET);
+    let rec = Rec::new(200, &enrollment_body(MFA_SECRET, &uri));
+    let got = run(port(rec.clone()).enroll_mfa());
+    assert_eq!(
+        got,
+        Ok(MfaEnrollment {
+            secret: MFA_SECRET.to_owned(),
+            uri: uri.clone(),
+        })
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST {}");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/iam/mfa/enroll"
+    );
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+}
+
+#[test]
+fn enroll_rejects_malformed_receipts_without_fabricating_setup() {
+    let uri = enrollment_uri(MFA_SECRET);
+    let cases = [
+        enrollment_body("short", &uri),
+        enrollment_body(&MFA_SECRET.to_lowercase(), &uri),
+        enrollment_body(MFA_SECRET, "https://example.test/setup"),
+        enrollment_body(
+            MFA_SECRET,
+            &enrollment_uri("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+        ),
+        enrollment_body(MFA_SECRET, &uri.replace("issuer=ERPX", "issuer=Other")),
+        enrollment_body(MFA_SECRET, &uri.replace("digits=6", "digits=8")),
+        enrollment_body(MFA_SECRET, &format!("{uri}&extra=1")),
+        enrollment_body(MFA_SECRET, &uri.replace("&period=30", "")),
+        enrollment_body(MFA_SECRET, &format!("{uri}#frag")),
+        r#"{"data":{"secret":"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"}}"#.to_owned(),
+    ];
+    for body in cases {
+        let rec = Rec::new(200, &body);
+        assert!(
+            matches!(
+                run(port(rec).enroll_mfa()),
+                Err(AccountError::Unavailable(_))
+            ),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn enroll_preserves_denied_not_found_conflict_and_transport() {
+    for status in [401, 403] {
+        let denied = Rec::new(
+            status,
+            r#"{"error":{"code":"REAUTHENTICATION_REQUIRED","message":"Sign in again."}}"#,
+        );
+        assert_eq!(
+            run(port(denied).enroll_mfa()),
+            Err(AccountError::Unauthorized)
+        );
+    }
+    let missing = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    );
+    assert_eq!(run(port(missing).enroll_mfa()), Err(AccountError::NotFound));
+    let conflict = Rec::new(
+        409,
+        r#"{"error":{"code":"MFA_ALREADY_ENABLED","message":"Authenticator is already enabled."}}"#,
+    );
+    assert_eq!(
+        run(port(conflict).enroll_mfa()),
+        Err(AccountError::Conflict(
+            "Authenticator is already enabled.".to_owned()
+        ))
+    );
+    let down = Rec::down("connection refused");
+    assert_eq!(
+        run(port(down).enroll_mfa()),
+        Err(AccountError::Unavailable("connection refused".to_owned()))
+    );
+}
+
+#[test]
+fn verify_posts_exact_code_and_parses_receipt() {
+    let rec = Rec::new(200, r#"{"data":{"verifiedUntil":1800000300000}}"#);
+    let got = run(port(rec.clone()).verify_mfa("123456"));
+    assert_eq!(
+        got,
+        Ok(MfaVerified {
+            verified_until: 1_800_000_300_000,
+        })
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST {\"code\":\"123456\"}");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/iam/mfa/verify"
+    );
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+}
+
+#[test]
+fn verify_rejects_unusable_codes_without_a_transport_call() {
+    for code in ["", "12345", "1234567", "12345a", " 12345", "123 56"] {
+        let rec = Rec::new(200, r#"{"data":{"verifiedUntil":1}}"#);
+        let got = run(port(rec.clone()).verify_mfa(code));
+        assert!(
+            matches!(got, Err(AccountError::Invalid(_))),
+            "{code:?}: {got:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "{code:?}");
+    }
+}
+
+#[test]
+fn verify_preserves_forbidden_conflict_and_malformed() {
+    let forbidden = Rec::new(
+        403,
+        r#"{"error":{"code":"FRESH_MFA_REQUIRED","message":"Verify your authenticator."}}"#,
+    );
+    assert_eq!(
+        run(port(forbidden).verify_mfa("123456")),
+        Err(AccountError::Unauthorized)
+    );
+    let conflict = Rec::new(
+        409,
+        r#"{"error":{"code":"MFA_CODE_REJECTED","message":"That code did not match."}}"#,
+    );
+    assert_eq!(
+        run(port(conflict).verify_mfa("123456")),
+        Err(AccountError::Conflict(
+            "That code did not match.".to_owned()
+        ))
+    );
+    for body in [
+        r#"{"data":{}}"#,
+        r#"{"data":{"verifiedUntil":-1}}"#,
+        r#"{"data":{"verifiedUntil":"1800000300000"}}"#,
+        r#"{"data":{"verifiedUntil":1.5}}"#,
+    ] {
+        let rec = Rec::new(200, body);
+        assert!(
+            matches!(
+                run(port(rec).verify_mfa("123456")),
+                Err(AccountError::Unavailable(_))
+            ),
+            "{body}"
+        );
+    }
+}
+
+const EMERGENCY_ACTIVE_BODY: &str = r#"{"data":{"access":[{"companyId":"co-1","holdingSlug":"acme","scopeLabel":"Acme · co-1","reason":"Reviewed outage response drill","expiresAt":1800003600000},{"companyId":"platform","holdingSlug":null,"scopeLabel":"Platform administration","reason":"Reviewed platform recovery","expiresAt":1800003600000}],"unavailableScopes":["Missing · co-9"]}}"#;
+
+fn sample_emergency_status() -> EmergencyStatus {
+    EmergencyStatus {
+        access: vec![
+            EmergencyAccessRow {
+                company_id: "co-1".to_owned(),
+                holding_slug: Some("acme".to_owned()),
+                scope_label: "Acme · co-1".to_owned(),
+                reason: "Reviewed outage response drill".to_owned(),
+                expires_at: 1_800_003_600_000,
+            },
+            EmergencyAccessRow {
+                company_id: "platform".to_owned(),
+                holding_slug: None,
+                scope_label: "Platform administration".to_owned(),
+                reason: "Reviewed platform recovery".to_owned(),
+                expires_at: 1_800_003_600_000,
+            },
+        ],
+        unavailable_scopes: vec!["Missing · co-9".to_owned()],
+    }
+}
+
+#[test]
+fn emergency_reads_exact_route_and_parses_rows_and_unavailable() {
+    let rec = Rec::new(200, EMERGENCY_ACTIVE_BODY);
+    let got = run(port(rec.clone()).get_emergency());
+    assert_eq!(got, Ok(sample_emergency_status()));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/iam/emergency/active"
+    );
+    assert_eq!(header(&calls[0].2, "cookie"), Some("session=abc"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+}
+
+#[test]
+fn emergency_rejects_malformed_bodies_without_fabricating_access() {
+    for body in [
+        r#"{"data":{"access":[{"companyId":"co-1","holdingSlug":"acme","scopeLabel":"Acme","reason":"Reviewed outage","expiresAt":1},{"companyId":"co-1","holdingSlug":"acme","scopeLabel":"Acme","reason":"Reviewed outage","expiresAt":2}],"unavailableScopes":[]}}"#,
+        r#"{"data":{"access":[],"unavailableScopes":"Missing"}}"#,
+        r#"{"data":{"access":[{"companyId":"co-1","holdingSlug":"","scopeLabel":"Acme","reason":"Reviewed outage","expiresAt":1}],"unavailableScopes":[]}}"#,
+        r#"{"data":{"access":[{"companyId":"co-1","holdingSlug":null,"scopeLabel":"Acme","reason":"Reviewed outage","expiresAt":"soon"}],"unavailableScopes":[]}}"#,
+        r#"{"data":{"access":[{"companyId":"co-1","holdingSlug":null,"reason":"Reviewed outage","expiresAt":1}],"unavailableScopes":[]}}"#,
+        r#"{"data":{"unavailableScopes":[]}}"#,
+    ] {
+        let rec = Rec::new(200, body);
+        assert!(
+            matches!(
+                run(port(rec).get_emergency()),
+                Err(AccountError::Unavailable(_))
+            ),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn emergency_read_preserves_denied_not_found_and_transport() {
+    for status in [401, 403] {
+        let denied = Rec::new(
+            status,
+            r#"{"error":{"code":"SIGN_IN_REQUIRED","message":"Sign in required."}}"#,
+        );
+        assert_eq!(
+            run(port(denied).get_emergency()),
+            Err(AccountError::Unauthorized)
+        );
+    }
+    let missing = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    );
+    assert_eq!(
+        run(port(missing).get_emergency()),
+        Err(AccountError::NotFound)
+    );
+    let down = Rec::down("dns failure");
+    assert_eq!(
+        run(port(down).get_emergency()),
+        Err(AccountError::Unavailable("dns failure".to_owned()))
+    );
+}
+
+fn emergency_input() -> EmergencyInput {
+    EmergencyInput {
+        holding_slug: Some("acme".to_owned()),
+        company_id: "co-1".to_owned(),
+        reason: "  Reviewed outage response drill  ".to_owned(),
+        key: "emergency-test-key-1".to_owned(),
+    }
+}
+
+#[test]
+fn activate_posts_exact_route_body_key_and_trimmed_reason() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"expiresAt":1800003600000,"message":"Emergency access activated for up to one hour."}}"#,
+    );
+    let input = emergency_input();
+    let got = run(port(rec.clone()).activate_emergency(&input));
+    assert_eq!(
+        got,
+        Ok(EmergencyActivated {
+            expires_at: 1_800_003_600_000,
+            message: "Emergency access activated for up to one hour.".to_owned(),
+        })
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/iam/emergency/activate"
+    );
+    assert!(
+        calls[0].0.contains("\"companyId\":\"co-1\""),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains("\"holdingSlug\":\"acme\""),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0]
+            .0
+            .contains("\"reason\":\"Reviewed outage response drill\""),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("emergency-test-key-1")
+    );
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+}
+
+#[test]
+fn activate_platform_omits_holding_slug() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"expiresAt":1800003600000,"message":"Emergency access activated for up to one hour."}}"#,
+    );
+    let mut input = emergency_input();
+    input.holding_slug = None;
+    input.company_id = "platform".to_owned();
+    let got = run(port(rec.clone()).activate_emergency(&input)).expect("activate platform");
+    assert_eq!(got.expires_at, 1_800_003_600_000);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].0.contains("holdingSlug"), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains("\"companyId\":\"platform\""),
+        "{}",
+        calls[0].0
+    );
+}
+
+#[test]
+fn emergency_replay_sends_same_key_and_body_twice() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"expiresAt":1800003600000,"message":"Emergency access activated for up to one hour."}}"#,
+    );
+    let input = emergency_input();
+    let http = port(rec.clone());
+    let first = run(http.activate_emergency(&input)).expect("first activate");
+    let second = run(http.activate_emergency(&input)).expect("replay activate");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some("emergency-test-key-1")
+    );
+}
+
+#[test]
+fn activate_preserves_recovery_gate_conflict_and_malformed() {
+    let denied = Rec::new(
+        403,
+        r#"{"error":{"code":"RECOVERY_UNAVAILABLE","message":"This account is not a designated recovery administrator in this workspace."}}"#,
+    );
+    assert_eq!(
+        run(port(denied).activate_emergency(&emergency_input())),
+        Err(AccountError::Unauthorized)
+    );
+    let conflict = Rec::new(
+        409,
+        r#"{"error":{"code":"IDEMPOTENCY_CONFLICT","message":"This request key was already used for a different emergency access action."}}"#,
+    );
+    assert_eq!(
+        run(port(conflict).activate_emergency(&emergency_input())),
+        Err(AccountError::Conflict(
+            "This request key was already used for a different emergency access action.".to_owned()
+        ))
+    );
+    for body in [
+        r#"{"data":{"expiresAt":1800003600000}}"#,
+        r#"{"data":{"expiresAt":-1,"message":"Emergency access activated for up to one hour."}}"#,
+        r#"{"data":{"expiresAt":"1800003600000","message":"Emergency access activated for up to one hour."}}"#,
+        r#"{"data":{"expiresAt":1800003600000,"message":""}}"#,
+    ] {
+        let rec = Rec::new(200, body);
+        assert!(
+            matches!(
+                run(port(rec).activate_emergency(&emergency_input())),
+                Err(AccountError::Unavailable(_))
+            ),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn revoke_emergency_posts_exact_route_and_parses_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"revoked":true,"message":"Temporary emergency access was revoked for this session."}}"#,
+    );
+    let got = run(port(rec.clone()).revoke_emergency(&emergency_input()));
+    assert_eq!(
+        got,
+        Ok(EmergencyRevoked {
+            revoked: true,
+            message: "Temporary emergency access was revoked for this session.".to_owned(),
+        })
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/iam/emergency/revoke"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("emergency-test-key-1")
+    );
+}
+
+#[test]
+fn revoke_emergency_preserves_not_active_and_malformed() {
+    let inactive = Rec::new(
+        404,
+        r#"{"error":{"code":"EMERGENCY_ACCESS_NOT_ACTIVE","message":"No active temporary access exists for this session and workspace."}}"#,
+    );
+    assert_eq!(
+        run(port(inactive).revoke_emergency(&emergency_input())),
+        Err(AccountError::NotFound)
+    );
+    for body in [
+        r#"{"data":{"revoked":false,"message":"Temporary emergency access was revoked for this session."}}"#,
+        r#"{"data":{"revoked":true}}"#,
+        r#"{"data":{"revoked":true,"message":""}}"#,
+    ] {
+        let rec = Rec::new(200, body);
+        assert!(
+            matches!(
+                run(port(rec).revoke_emergency(&emergency_input())),
+                Err(AccountError::Unavailable(_))
+            ),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn emergency_rejects_invalid_inputs_without_a_transport_call() {
+    let mut cases = Vec::new();
+    let mut short_reason = emergency_input();
+    short_reason.reason = "too short".to_owned();
+    cases.push(short_reason);
+    let mut nine_reason = emergency_input();
+    nine_reason.reason = "  abcdefghi  ".to_owned();
+    cases.push(nine_reason);
+    let mut long_reason = emergency_input();
+    long_reason.reason = "x".repeat(1001);
+    cases.push(long_reason);
+    let mut empty_company = emergency_input();
+    empty_company.company_id = String::new();
+    cases.push(empty_company);
+    let mut long_company = emergency_input();
+    long_company.company_id = "c".repeat(161);
+    cases.push(long_company);
+    let mut empty_holding = emergency_input();
+    empty_holding.holding_slug = Some(String::new());
+    cases.push(empty_holding);
+    let mut long_holding = emergency_input();
+    long_holding.holding_slug = Some("h".repeat(121));
+    cases.push(long_holding);
+    let mut short_key = emergency_input();
+    short_key.key = "short".to_owned();
+    cases.push(short_key);
+    let mut spaced_key = emergency_input();
+    spaced_key.key = "has space key".to_owned();
+    cases.push(spaced_key);
+    let mut slashed_key = emergency_input();
+    slashed_key.key = "bad/key-123456".to_owned();
+    cases.push(slashed_key);
+    let mut long_key = emergency_input();
+    long_key.key = "k".repeat(181);
+    cases.push(long_key);
+    for input in cases {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"expiresAt":1800003600000,"message":"Emergency access activated for up to one hour."}}"#,
+        );
+        let got = run(port(rec.clone()).activate_emergency(&input));
+        assert!(
+            matches!(got, Err(AccountError::Invalid(_))),
+            "activate {input:?}: {got:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "activate {input:?}");
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"revoked":true,"message":"Temporary emergency access was revoked for this session."}}"#,
+        );
+        let got = run(port(rec.clone()).revoke_emergency(&input));
+        assert!(
+            matches!(got, Err(AccountError::Invalid(_))),
+            "revoke {input:?}: {got:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "revoke {input:?}");
+    }
+}
+
+#[test]
+fn mfa_and_emergency_screen_helpers_follow_server_rules() {
+    assert_eq!(code_issue("123456"), None);
+    assert_eq!(
+        code_issue("12345"),
+        Some("Enter a six-digit authenticator code.".to_owned())
+    );
+    assert!(code_issue("12345a").is_some());
+    let enrollment = MfaEnrollment {
+        secret: MFA_SECRET.to_owned(),
+        uri: enrollment_uri(MFA_SECRET),
+    };
+    assert_eq!(
+        enrolled_line(&enrollment),
+        "Add the setup key to your authenticator, then verify a code."
+    );
+    assert_eq!(
+        verified_line(&MfaVerified {
+            verified_until: 1_800_000_300_000,
+        }),
+        "Authenticator verified until 1800000300000. Sensitive actions are available for five minutes."
+    );
+    assert_eq!(
+        emergency_issue("co-1", "Reviewed outage response drill"),
+        None
+    );
+    assert_eq!(
+        emergency_issue("co-1", "  abcdefghi  "),
+        Some("Describe the reviewed emergency reason.".to_owned())
+    );
+    assert_eq!(
+        emergency_issue("", "Reviewed outage response drill"),
+        Some("Choose the Company and Holding for emergency access.".to_owned())
+    );
+    assert_eq!(
+        emergency_issue(&"c".repeat(161), "Reviewed outage response drill"),
+        Some("Choose the Company and Holding for emergency access.".to_owned())
+    );
+    let status = sample_emergency_status();
+    let row = emergency_row(&status.access[0]);
+    assert_eq!(row.id, "acme:co-1");
+    assert_eq!(row.title, "Acme · co-1");
+    assert_eq!(row.sub, "Reviewed outage response drill");
+    assert_eq!(row.amount, "1800003600000");
+    let platform_row = emergency_row(&status.access[1]);
+    assert_eq!(platform_row.id, "platform:platform");
+    assert_eq!(
+        emergency_activated_line(&EmergencyActivated {
+            expires_at: 1_800_003_600_000,
+            message: "Emergency access activated for up to one hour.".to_owned(),
+        }),
+        "Emergency access activated for up to one hour."
+    );
+    assert_eq!(
+        emergency_revoked_line(&EmergencyRevoked {
+            revoked: true,
+            message: "Temporary emergency access was revoked for this session.".to_owned(),
+        }),
+        "Temporary emergency access was revoked for this session."
+    );
+    assert_eq!(
+        emergency_unavailable_line(&status),
+        Some("Status could not be checked for: Missing · co-9".to_owned())
+    );
+    assert_eq!(
+        emergency_unavailable_line(&EmergencyStatus {
+            access: Vec::new(),
+            unavailable_scopes: Vec::new(),
+        }),
+        None
+    );
+}
+
+const DEVICE_HANDLE_A: &str = "11111111-1111-4111-8111-111111111111";
+const DEVICE_HANDLE_B: &str = "22222222-2222-4222-a222-222222222222";
+
+fn device_account_json(
+    handle: &str,
+    name: &str,
+    email: &str,
+    image: &str,
+    current: bool,
+) -> String {
+    format!(
+        r#"{{"handle":"{handle}","name":"{name}","email":"{email}","image":{image},"current":{current}}}"#
+    )
+}
+
+fn devices_body(initialized: bool, revision: i64, maximum: i64, accounts: &[String]) -> String {
+    format!(
+        r#"{{"data":{{"initialized":{initialized},"revision":{revision},"maximum":{maximum},"accounts":[{}]}}}}"#,
+        accounts.join(",")
+    )
+}
+
+fn sample_device_accounts() -> DeviceAccounts {
+    DeviceAccounts {
+        initialized: true,
+        revision: 7,
+        maximum: 5,
+        accounts: vec![
+            DeviceAccount {
+                handle: DEVICE_HANDLE_A.to_owned(),
+                name: "Ada Lovelace".to_owned(),
+                email: "ada@example.test".to_owned(),
+                image: None,
+                current: true,
+            },
+            DeviceAccount {
+                handle: DEVICE_HANDLE_B.to_owned(),
+                name: "Grace Hopper".to_owned(),
+                email: "grace@example.test".to_owned(),
+                image: Some("https://example.test/grace.png".to_owned()),
+                current: false,
+            },
+        ],
+    }
+}
+
+fn devices_populated_body() -> String {
+    devices_body(
+        true,
+        7,
+        5,
+        &[
+            device_account_json(
+                DEVICE_HANDLE_A,
+                "Ada Lovelace",
+                "ada@example.test",
+                "null",
+                true,
+            ),
+            device_account_json(
+                DEVICE_HANDLE_B,
+                "Grace Hopper",
+                "grace@example.test",
+                "\"https://example.test/grace.png\"",
+                false,
+            ),
+        ],
+    )
+}
+
+#[test]
+fn devices_read_exact_route_and_parse_populated_rows() {
+    let rec = Rec::new(200, &devices_populated_body());
+    let got = run(port(rec.clone()).list_device_accounts());
+    assert_eq!(got, Ok(sample_device_accounts()));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/device-accounts"
+    );
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+}
+
+#[test]
+fn devices_parse_empty_initialized_and_uninitialized_snapshots() {
+    let ready = Rec::new(200, &devices_body(true, 3, 5, &[]));
+    assert_eq!(
+        run(port(ready).list_device_accounts()),
+        Ok(DeviceAccounts {
+            initialized: true,
+            revision: 3,
+            maximum: 5,
+            accounts: Vec::new(),
+        })
+    );
+    let fresh = Rec::new(200, &devices_body(false, 0, 5, &[]));
+    assert_eq!(
+        run(port(fresh).list_device_accounts()),
+        Ok(DeviceAccounts {
+            initialized: false,
+            revision: 0,
+            maximum: 5,
+            accounts: Vec::new(),
+        })
+    );
+}
+
+#[test]
+fn devices_preserve_denied_not_found_and_transport() {
+    for status in [401, 403] {
+        let denied = Rec::new(
+            status,
+            r#"{"error":{"code":"REAUTHENTICATION_REQUIRED","message":"Sign in again."}}"#,
+        );
+        assert_eq!(
+            run(port(denied).list_device_accounts()),
+            Err(AccountError::Unauthorized)
+        );
+    }
+    let missing = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    );
+    assert_eq!(
+        run(port(missing).list_device_accounts()),
+        Err(AccountError::NotFound)
+    );
+    let down = Rec::down("connection refused");
+    assert_eq!(
+        run(port(down).list_device_accounts()),
+        Err(AccountError::Unavailable("connection refused".to_owned()))
+    );
+}
+
+#[test]
+fn devices_reject_malformed_bodies_without_fabricating_accounts() {
+    let ada = device_account_json(
+        DEVICE_HANDLE_A,
+        "Ada Lovelace",
+        "ada@example.test",
+        "null",
+        true,
+    );
+    let six: Vec<String> = (1..=6)
+        .map(|number| {
+            device_account_json(
+                &format!("{number}1111111-1111-4111-8111-11111111111{number}"),
+                "Ada Lovelace",
+                "ada@example.test",
+                "null",
+                false,
+            )
+        })
+        .collect();
+    let cases = vec![
+        devices_body(true, 7, 4, &[ada.clone()]),
+        devices_body(true, 7, 6, &[ada.clone()]),
+        devices_body(true, 7, 5, &six),
+        devices_body(
+            true,
+            7,
+            5,
+            &[
+                ada.clone(),
+                device_account_json(
+                    DEVICE_HANDLE_A,
+                    "Ada Lovelace",
+                    "ada@example.test",
+                    "null",
+                    false,
+                ),
+            ],
+        ),
+        devices_body(
+            true,
+            7,
+            5,
+            &[
+                ada.clone(),
+                device_account_json(
+                    DEVICE_HANDLE_B,
+                    "Grace Hopper",
+                    "grace@example.test",
+                    "null",
+                    true,
+                ),
+            ],
+        ),
+        devices_body(
+            true,
+            7,
+            5,
+            &[device_account_json(
+                "11111111-1111-1111-8111-111111111111",
+                "Ada Lovelace",
+                "ada@example.test",
+                "null",
+                true,
+            )],
+        ),
+        devices_body(
+            true,
+            7,
+            5,
+            &[device_account_json(
+                "11111111-1111-4111-7111-111111111111",
+                "Ada Lovelace",
+                "ada@example.test",
+                "null",
+                true,
+            )],
+        ),
+        devices_body(
+            true,
+            7,
+            5,
+            &[device_account_json(
+                "11111111-1111-4111-8111-11111111111A",
+                "Ada Lovelace",
+                "ada@example.test",
+                "null",
+                true,
+            )],
+        ),
+        devices_body(
+            true,
+            7,
+            5,
+            &[device_account_json(
+                DEVICE_HANDLE_A,
+                "",
+                "ada@example.test",
+                "null",
+                true,
+            )],
+        ),
+        devices_body(
+            true,
+            7,
+            5,
+            &[device_account_json(
+                DEVICE_HANDLE_A,
+                "Ada Lovelace",
+                "",
+                "null",
+                true,
+            )],
+        ),
+        devices_body(
+            true,
+            7,
+            5,
+            &[device_account_json(
+                DEVICE_HANDLE_A,
+                "Ada Lovelace",
+                "ada@example.test",
+                "\"\"",
+                true,
+            )],
+        ),
+        devices_body(
+            true,
+            7,
+            5,
+            &[device_account_json(
+                DEVICE_HANDLE_A,
+                "Ada Lovelace",
+                "ada@example.test",
+                "5",
+                true,
+            )],
+        ),
+        devices_body(true, -1, 5, &[]),
+        r#"{"data":{"initialized":true,"revision":1.5,"maximum":5,"accounts":[]}}"#.to_owned(),
+        r#"{"data":{"initialized":true,"revision":"7","maximum":5,"accounts":[]}}"#.to_owned(),
+        r#"{"data":{"initialized":"yes","revision":7,"maximum":5,"accounts":[]}}"#.to_owned(),
+        r#"{"data":{"initialized":true,"revision":7,"maximum":"5","accounts":[]}}"#.to_owned(),
+        r#"{"data":{"initialized":true,"revision":7,"maximum":5}}"#.to_owned(),
+        r#"{"data":{"initialized":true,"revision":7,"maximum":5,"extra":1,"accounts":[]}}"#
+            .to_owned(),
+        r#"{"data":{"initialized":true,"revision":7,"maximum":5,"accounts":{}}}"#.to_owned(),
+        format!(
+            r#"{{"data":{{"initialized":true,"revision":7,"maximum":5,"accounts":[{{"handle":"{DEVICE_HANDLE_A}","name":5,"email":"ada@example.test","image":null,"current":true}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"initialized":true,"revision":7,"maximum":5,"accounts":[{{"handle":"{DEVICE_HANDLE_A}","name":"Ada Lovelace","email":"ada@example.test","image":null,"current":"true"}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"initialized":true,"revision":7,"maximum":5,"accounts":[{{"handle":"{DEVICE_HANDLE_A}","name":"Ada Lovelace","email":"ada@example.test","image":null}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"initialized":true,"revision":7,"maximum":5,"accounts":[{{"handle":"{DEVICE_HANDLE_A}","name":"Ada Lovelace","email":"ada@example.test","image":null,"current":true,"extra":1}}]}}}}"#
+        ),
+        r#"{"data":{}}"#.to_owned(),
+    ];
+    for body in cases {
+        let rec = Rec::new(200, &body);
+        assert!(
+            matches!(
+                run(port(rec).list_device_accounts()),
+                Err(AccountError::Unavailable(_))
+            ),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn initialize_posts_observed_revision_and_parses_snapshot() {
+    let rec = Rec::new(200, &devices_populated_body());
+    let got = run(port(rec.clone()).initialize_device_accounts(Some(7)));
+    assert_eq!(got, Ok(sample_device_accounts()));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST {\"revision\":7}");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/device-accounts/initialize"
+    );
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+}
+
+#[test]
+fn initialize_without_revision_posts_empty_body() {
+    let rec = Rec::new(200, &devices_populated_body());
+    let got = run(port(rec.clone()).initialize_device_accounts(None));
+    assert_eq!(got, Ok(sample_device_accounts()));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST {}");
+}
+
+#[test]
+fn initialize_and_select_reject_unusable_inputs_without_transport() {
+    for revision in [-1, 9_007_199_254_740_992] {
+        let rec = Rec::new(200, &devices_populated_body());
+        let got = run(port(rec.clone()).initialize_device_accounts(Some(revision)));
+        assert!(
+            matches!(got, Err(AccountError::Invalid(_))),
+            "initialize {revision}: {got:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "initialize {revision}");
+        let rec = Rec::new(200, &devices_populated_body());
+        let got = run(port(rec.clone()).set_active_device(&DeviceSelection {
+            handle: DEVICE_HANDLE_B.to_owned(),
+            revision,
+        }));
+        assert!(
+            matches!(got, Err(AccountError::Invalid(_))),
+            "select {revision}: {got:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "select {revision}");
+    }
+    for handle in [
+        "",
+        "not-a-handle",
+        "11111111-1111-1111-8111-111111111111",
+        "11111111-1111-4111-7111-111111111111",
+        "11111111-1111-4111-8111-11111111111A",
+        "11111111-1111-4111-8111-11111111111",
+    ] {
+        let rec = Rec::new(200, &devices_populated_body());
+        let got = run(port(rec.clone()).set_active_device(&DeviceSelection {
+            handle: handle.to_owned(),
+            revision: 7,
+        }));
+        assert!(
+            matches!(got, Err(AccountError::Invalid(_))),
+            "handle {handle:?}: {got:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "handle {handle:?}");
+    }
+}
+
+#[test]
+fn select_posts_handle_and_revision_and_parses_reply() {
+    let body = devices_body(
+        true,
+        8,
+        5,
+        &[
+            device_account_json(
+                DEVICE_HANDLE_A,
+                "Ada Lovelace",
+                "ada@example.test",
+                "null",
+                false,
+            ),
+            device_account_json(
+                DEVICE_HANDLE_B,
+                "Grace Hopper",
+                "grace@example.test",
+                "\"https://example.test/grace.png\"",
+                true,
+            ),
+        ],
+    );
+    let rec = Rec::new(200, &body);
+    let input = DeviceSelection {
+        handle: DEVICE_HANDLE_B.to_owned(),
+        revision: 7,
+    };
+    let got = run(port(rec.clone()).set_active_device(&input));
+    let mut expected = sample_device_accounts();
+    expected.revision = 8;
+    expected.accounts[0].current = false;
+    expected.accounts[1].current = true;
+    assert_eq!(got, Ok(expected));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].0,
+        format!("POST {{\"handle\":\"{DEVICE_HANDLE_B}\",\"revision\":7}}")
+    );
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/device-accounts/active"
+    );
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+}
+
+#[test]
+fn select_preserves_conflict_denied_and_malformed() {
+    let input = DeviceSelection {
+        handle: DEVICE_HANDLE_B.to_owned(),
+        revision: 7,
+    };
+    let conflict = Rec::new(
+        409,
+        r#"{"error":{"code":"DEVICE_REVISION_STALE","message":"Review your current saved accounts."}}"#,
+    );
+    assert_eq!(
+        run(port(conflict).set_active_device(&input)),
+        Err(AccountError::Conflict(
+            "Review your current saved accounts.".to_owned()
+        ))
+    );
+    let denied = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"Sign in again."}}"#,
+    );
+    assert_eq!(
+        run(port(denied).set_active_device(&input)),
+        Err(AccountError::Unauthorized)
+    );
+    let malformed = Rec::new(200, r#"{"data":{}}"#);
+    assert!(matches!(
+        run(port(malformed).set_active_device(&input)),
+        Err(AccountError::Unavailable(_))
+    ));
+    let down = Rec::down("connection refused");
+    assert_eq!(
+        run(port(down).set_active_device(&input)),
+        Err(AccountError::Unavailable("connection refused".to_owned()))
+    );
+}
+
+#[test]
+fn device_screen_helpers_follow_server_rules() {
+    let devices = sample_device_accounts();
+    let rows = device_rows(&devices);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, DEVICE_HANDLE_A);
+    assert_eq!(rows[0].title, "Ada Lovelace");
+    assert_eq!(rows[0].sub, "ada@example.test");
+    assert_eq!(rows[0].amount, "Current account");
+    assert_eq!(device_row(&devices.accounts[1]).amount, "Saved account");
+    assert!(!can_select_device(&devices.accounts[0]));
+    assert!(can_select_device(&devices.accounts[1]));
+    assert_eq!(
+        device_selection(&devices.accounts[1], devices.revision),
+        DeviceSelection {
+            handle: DEVICE_HANDLE_B.to_owned(),
+            revision: 7,
+        }
+    );
+    assert_eq!(
+        device_selected_line(&devices),
+        "This device now uses the selected saved account."
+    );
+    assert!(
+        device_rows(&DeviceAccounts {
+            initialized: true,
+            revision: 0,
+            maximum: 5,
+            accounts: Vec::new(),
+        })
+        .is_empty()
+    );
+    assert_eq!(
+        error_line(&AccountError::Unauthorized),
+        "Sign-in required — your session has expired. Sign in again, then try again."
+    );
+}
+
+const TIME_MANUAL_BODY: &str =
+    r#"{"preference":{"mode":"manual","timeZone":"Asia/Bangkok","hourCycle":"h12","version":4}}"#;
+
+fn sample_time_preference() -> TimePreference {
+    TimePreference {
+        mode: "manual".to_owned(),
+        time_zone: Some("Asia/Bangkok".to_owned()),
+        hour_cycle: "h12".to_owned(),
+        version: 4,
+    }
+}
+
+fn time_save() -> TimePreferenceSave {
+    TimePreferenceSave {
+        user_id: "user-1".to_owned(),
+        mode: "manual".to_owned(),
+        time_zone: Some("Asia/Bangkok".to_owned()),
+        hour_cycle: "h12".to_owned(),
+        expected_version: 4,
+        key: "time-preference-test-1".to_owned(),
+    }
+}
+
+#[test]
+fn time_reads_exact_route_user_header_and_parses_populated() {
+    let rec = Rec::new(200, TIME_MANUAL_BODY);
+    let got = run(holding_port(rec.clone()).get_time_preference("user-1"));
+    assert_eq!(got, Ok(sample_time_preference()));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/holdings/acme/account/time-preference"
+    );
+    assert_eq!(header(&calls[0].2, "cookie"), Some("session=abc"));
+    assert_eq!(header(&calls[0].2, "x-custom"), Some("keep"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("user-1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), None);
+}
+
+#[test]
+fn time_read_parses_system_default_and_preserves_denied_semantics() {
+    let system = Rec::new(
+        200,
+        r#"{"preference":{"mode":"system","timeZone":null,"hourCycle":"h23","version":0}}"#,
+    );
+    assert_eq!(
+        run(holding_port(system).get_time_preference("user-1")),
+        Ok(TimePreference {
+            mode: "system".to_owned(),
+            time_zone: None,
+            hour_cycle: "h23".to_owned(),
+            version: 0,
+        })
+    );
+    for status in [401, 403] {
+        let denied = Rec::new(
+            status,
+            r#"{"error":{"code":"SIGN_IN_REQUIRED","message":"Sign in to read your time settings."}}"#,
+        );
+        assert_eq!(
+            run(holding_port(denied).get_time_preference("user-1")),
+            Err(AccountError::Unauthorized)
+        );
+    }
+    let missing = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    );
+    assert_eq!(
+        run(holding_port(missing).get_time_preference("user-1")),
+        Err(AccountError::NotFound)
+    );
+    let down = Rec::new(
+        503,
+        r#"{"error":{"code":"TIME_PREFERENCE_UNAVAILABLE","message":"The native time preference service is unavailable."}}"#,
+    );
+    assert_eq!(
+        run(holding_port(down).get_time_preference("user-1")),
+        Err(AccountError::Unavailable(
+            "The native time preference service is unavailable.".to_owned()
+        ))
+    );
+    let broken = Rec::down("connection refused");
+    assert_eq!(
+        run(holding_port(broken).get_time_preference("user-1")),
+        Err(AccountError::Unavailable("connection refused".to_owned()))
+    );
+}
+
+#[test]
+fn time_read_requires_holding_and_user_without_transport() {
+    let rec = Rec::new(200, TIME_MANUAL_BODY);
+    let http = port(rec.clone());
+    assert_eq!(
+        run(http.get_time_preference("user-1")),
+        Err(AccountError::Invalid(
+            "Open a workspace to read your time settings.".to_owned()
+        ))
+    );
+    assert_eq!(rec.calls().len(), 0);
+    let long_user = "u".repeat(201);
+    for user in ["", "user 1", "user\n1", long_user.as_str()] {
+        let rec = Rec::new(200, TIME_MANUAL_BODY);
+        assert_eq!(
+            run(holding_port(rec.clone()).get_time_preference(user)),
+            Err(AccountError::Invalid(
+                "Sign in to read your time settings.".to_owned()
+            )),
+            "{user:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "{user:?}");
+    }
+}
+
+#[test]
+fn time_read_rejects_malformed_bodies_without_fabricating_settings() {
+    for body in [
+        "not json",
+        r#"{"data":{"mode":"manual","timeZone":"Asia/Bangkok","hourCycle":"h12","version":4}}"#,
+        r#"{"preference":{"mode":"manual","timeZone":"Asia/Bangkok","hourCycle":"h12"}}"#,
+        r#"{"preference":{"mode":"manual","timeZone":"Asia/Bangkok","hourCycle":"h12","version":4,"extra":1}}"#,
+        r#"{"preference":{"mode":"system","timeZone":"Asia/Bangkok","hourCycle":"h23","version":1}}"#,
+        r#"{"preference":{"mode":"manual","timeZone":null,"hourCycle":"h12","version":1}}"#,
+        r#"{"preference":{"mode":"manual","timeZone":"junk zone","hourCycle":"h12","version":1}}"#,
+        r#"{"preference":{"mode":"manual","timeZone":"Asia/Bangkok","hourCycle":"h24","version":1}}"#,
+        r#"{"preference":{"mode":"manual","timeZone":"Asia/Bangkok","hourCycle":"h12","version":-1}}"#,
+        r#"{"preference":{"mode":"manual","timeZone":"Asia/Bangkok","hourCycle":"h12","version":"4"}}"#,
+        r#"{"preference":{"mode":"auto","timeZone":null,"hourCycle":"h23","version":0}}"#,
+    ] {
+        let rec = Rec::new(200, body);
+        let got = run(holding_port(rec).get_time_preference("user-1"));
+        assert!(
+            matches!(got, Err(AccountError::Unavailable(_))),
+            "{body}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn time_save_posts_exact_body_key_origin_and_parses_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"preference":{"mode":"manual","timeZone":"Asia/Bangkok","hourCycle":"h12","version":5}}"#,
+    );
+    let got = run(holding_port(rec.clone()).save_time_preference(&time_save()));
+    assert_eq!(
+        got,
+        Ok(TimePreference {
+            mode: "manual".to_owned(),
+            time_zone: Some("Asia/Bangkok".to_owned()),
+            hour_cycle: "h12".to_owned(),
+            version: 5,
+        })
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "), "method: {}", calls[0].0);
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/holdings/acme/account/time-preference"
+    );
+    for fragment in [
+        "\"userId\":\"user-1\"",
+        "\"mode\":\"manual\"",
+        "\"timeZone\":\"Asia/Bangkok\"",
+        "\"hourCycle\":\"h12\"",
+        "\"version\":4",
+    ] {
+        assert!(calls[0].0.contains(fragment), "{}: {fragment}", calls[0].0);
+    }
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("time-preference-test-1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("user-1"));
+    assert_eq!(
+        header(&calls[0].2, "origin"),
+        Some("https://account.example.test")
+    );
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+}
+
+#[test]
+fn time_save_replay_sends_same_key_and_body_twice() {
+    let rec = Rec::new(
+        200,
+        r#"{"preference":{"mode":"manual","timeZone":"Asia/Bangkok","hourCycle":"h12","version":5}}"#,
+    );
+    let input = time_save();
+    let http = holding_port(rec.clone());
+    let first = run(http.save_time_preference(&input)).expect("first save");
+    let second = run(http.save_time_preference(&input)).expect("replay save");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some("time-preference-test-1")
+    );
+}
+
+#[test]
+fn time_save_preserves_conflict_denied_and_malformed_reply() {
+    let changed = Rec::new(
+        409,
+        r#"{"error":{"code":"TIME_PREFERENCE_CHANGED","message":"Reload your time settings and try again."}}"#,
+    );
+    assert_eq!(
+        run(holding_port(changed).save_time_preference(&time_save())),
+        Err(AccountError::Conflict(
+            "Reload your time settings and try again.".to_owned()
+        ))
+    );
+    let idem = Rec::new(
+        409,
+        r#"{"error":{"code":"IDEMPOTENCY_CONFLICT","message":"This command was already used for a different preference."}}"#,
+    );
+    assert_eq!(
+        run(holding_port(idem).save_time_preference(&time_save())),
+        Err(AccountError::Conflict(
+            "This command was already used for a different preference.".to_owned()
+        ))
+    );
+    for status in [401, 403] {
+        let denied = Rec::new(
+            status,
+            r#"{"error":{"code":"SIGN_IN_REQUIRED","message":"Sign in to save your time settings."}}"#,
+        );
+        assert_eq!(
+            run(holding_port(denied).save_time_preference(&time_save())),
+            Err(AccountError::Unauthorized)
+        );
+    }
+    for body in [
+        r#"{"preference":{"mode":"manual","timeZone":"Asia/Bangkok","hourCycle":"h12","version":9}}"#,
+        r#"{"preference":{"mode":"system","timeZone":null,"hourCycle":"h12","version":5}}"#,
+        r#"{"preference":{"mode":"manual","timeZone":"Asia/Bangkok","hourCycle":"h23","version":5}}"#,
+        r#"{"data":{"mode":"manual","timeZone":"Asia/Bangkok","hourCycle":"h12","version":5}}"#,
+    ] {
+        let rec = Rec::new(200, body);
+        assert!(
+            matches!(
+                run(holding_port(rec).save_time_preference(&time_save())),
+                Err(AccountError::Unavailable(_))
+            ),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn time_save_rejects_invalid_inputs_without_transport() {
+    let mut cases: Vec<TimePreferenceSave> = Vec::new();
+    let mut case = time_save();
+    case.time_zone = None;
+    cases.push(case);
+    let mut case = time_save();
+    case.mode = "system".to_owned();
+    cases.push(case);
+    let mut case = time_save();
+    case.hour_cycle = "h24".to_owned();
+    cases.push(case);
+    let mut case = time_save();
+    case.mode = "auto".to_owned();
+    cases.push(case);
+    let mut case = time_save();
+    case.expected_version = -1;
+    cases.push(case);
+    let mut case = time_save();
+    case.key = "x".to_owned();
+    cases.push(case);
+    let mut case = time_save();
+    case.user_id = "user 1".to_owned();
+    cases.push(case);
+    let mut case = time_save();
+    case.time_zone = Some("junk zone".to_owned());
+    cases.push(case);
+    for input in &cases {
+        let rec = Rec::new(200, TIME_MANUAL_BODY);
+        assert_eq!(
+            run(holding_port(rec.clone()).save_time_preference(input)),
+            Err(AccountError::Invalid(
+                "Review your time settings.".to_owned()
+            )),
+            "{input:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "{input:?}");
+    }
+    let rec = Rec::new(200, TIME_MANUAL_BODY);
+    assert_eq!(
+        run(port(rec.clone()).save_time_preference(&time_save())),
+        Err(AccountError::Invalid(
+            "Open a workspace to read your time settings.".to_owned()
+        ))
+    );
+    assert_eq!(rec.calls().len(), 0);
+}
+
+#[test]
+fn time_screen_helpers_mirror_domain_rules() {
+    assert_eq!(time_issue("system", None, "h23"), None);
+    assert_eq!(time_issue("manual", Some("Asia/Bangkok"), "h12"), None);
+    assert_eq!(time_issue("manual", Some("UTC"), "h23"), None);
+    assert_eq!(
+        time_issue("manual", None, "h12"),
+        Some("Choose a valid IANA timezone for Manual mode.".to_owned())
+    );
+    assert_eq!(
+        time_issue("system", Some("Asia/Bangkok"), "h23"),
+        Some("Choose a valid IANA timezone for Manual mode.".to_owned())
+    );
+    assert_eq!(
+        time_issue("manual", Some("junk zone"), "h12"),
+        Some("Choose a valid IANA timezone for Manual mode.".to_owned())
+    );
+    assert_eq!(
+        time_issue("auto", None, "h23"),
+        Some("Review your time settings.".to_owned())
+    );
+    assert_eq!(
+        time_issue("system", None, "h24"),
+        Some("Review your time settings.".to_owned())
+    );
+    assert_eq!(
+        time_saved_line(&TimePreference {
+            mode: "manual".to_owned(),
+            time_zone: Some("Asia/Bangkok".to_owned()),
+            hour_cycle: "h12".to_owned(),
+            version: 5,
+        }),
+        "Time settings saved. Version 5."
+    );
+}
+
+fn session_row_json(id: &str, user_id: &str, ip: &str, ua: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","userId":"{user_id}","expiresAt":"2027-01-15T20:30:00.000Z","createdAt":"2027-01-15T08:30:00.000Z","updatedAt":"2027-01-15T08:30:00.000Z","ipAddress":{ip},"userAgent":{ua}}}"#
+    )
+}
+
+fn sessions_body() -> String {
+    format!(
+        "[{},{}]",
+        session_row_json("session-1", "user-1", r#""203.0.113.7""#, r#""ERPX/1.0""#),
+        session_row_json("session-2", "user-1", "null", "null")
+    )
+}
+
+fn sample_listed_sessions() -> Vec<ListedSession> {
+    vec![
+        ListedSession {
+            id: "session-1".to_owned(),
+            user_id: "user-1".to_owned(),
+            expires_at: "2027-01-15T20:30:00.000Z".to_owned(),
+            created_at: "2027-01-15T08:30:00.000Z".to_owned(),
+            updated_at: "2027-01-15T08:30:00.000Z".to_owned(),
+            ip_address: Some("203.0.113.7".to_owned()),
+            user_agent: Some("ERPX/1.0".to_owned()),
+        },
+        ListedSession {
+            id: "session-2".to_owned(),
+            user_id: "user-1".to_owned(),
+            expires_at: "2027-01-15T20:30:00.000Z".to_owned(),
+            created_at: "2027-01-15T08:30:00.000Z".to_owned(),
+            updated_at: "2027-01-15T08:30:00.000Z".to_owned(),
+            ip_address: None,
+            user_agent: None,
+        },
+    ]
+}
+
+fn session_revoke() -> SessionRevoke {
+    SessionRevoke {
+        key: "sessions-test-1".to_owned(),
+    }
+}
+
+#[test]
+fn sessions_read_exact_route_and_parses_populated() {
+    let rec = Rec::new(200, &sessions_body());
+    let got = run(port(rec.clone()).list_sessions());
+    assert_eq!(got, Ok(sample_listed_sessions()));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/auth/list-sessions"
+    );
+    assert_eq!(header(&calls[0].2, "cookie"), Some("session=abc"));
+    assert_eq!(header(&calls[0].2, "x-custom"), Some("keep"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), None);
+}
+
+#[test]
+fn sessions_read_empty_and_preserves_denied_and_transport() {
+    let empty = Rec::new(200, "[]");
+    assert_eq!(run(port(empty).list_sessions()), Ok(Vec::new()));
+    for status in [401, 403] {
+        let denied = Rec::new(
+            status,
+            r#"{"error":{"code":"UNAUTHORIZED","message":"Sign in required."}}"#,
+        );
+        assert_eq!(
+            run(port(denied).list_sessions()),
+            Err(AccountError::Unauthorized)
+        );
+    }
+    let missing = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    );
+    assert_eq!(
+        run(port(missing).list_sessions()),
+        Err(AccountError::NotFound)
+    );
+    let down = Rec::new(
+        503,
+        r#"{"error":{"code":"SESSION_LIST_UNAVAILABLE","message":"Sign-ins are unavailable."}}"#,
+    );
+    assert_eq!(
+        run(port(down).list_sessions()),
+        Err(AccountError::Unavailable(
+            "Sign-ins are unavailable.".to_owned()
+        ))
+    );
+    let broken = Rec::down("connection refused");
+    assert_eq!(
+        run(port(broken).list_sessions()),
+        Err(AccountError::Unavailable("connection refused".to_owned()))
+    );
+}
+
+#[test]
+fn sessions_read_rejects_malformed_without_fabricating_sign_ins() {
+    let row = session_row_json("session-1", "user-1", "null", "null");
+    let long_ua = "u".repeat(1025);
+    let bodies = vec![
+        "not json".to_owned(),
+        format!(r#"{{"data":[{row}]}}"#),
+        format!(
+            r#"[{}]"#,
+            row.replace(
+                r#""userAgent":null"#,
+                r#""userAgent":null,"token":"secret""#
+            )
+        ),
+        format!(r#"[{}]"#, row.replace(r#","userAgent":null"#, "")),
+        format!("[{row},{row}]"),
+        format!(
+            "[{},{}]",
+            session_row_json("session-1", "user-1", "null", "null"),
+            session_row_json("session-2", "user-2", "null", "null")
+        ),
+        format!(
+            r#"[{}]"#,
+            row.replace("2027-01-15T20:30:00.000Z", "2027-01-15")
+        ),
+        format!(
+            r#"[{}]"#,
+            row.replace(r#""ipAddress":null"#, r#""ipAddress":42"#)
+        ),
+        format!(r#"[{}]"#, row.replace(r#""id":"session-1""#, r#""id":"""#)),
+        format!(
+            r#"[{}]"#,
+            row.replace(
+                r#""userAgent":null"#,
+                &format!(r#""userAgent":"{long_ua}""#)
+            )
+        ),
+        format!(
+            r#"[{}]"#,
+            row.replace(
+                r#""expiresAt":"2027-01-15T20:30:00.000Z""#,
+                r#""expiresAt":null"#
+            )
+        ),
+    ];
+    for body in &bodies {
+        let rec = Rec::new(200, body);
+        let got = run(port(rec).list_sessions());
+        assert!(
+            matches!(got, Err(AccountError::Unavailable(_))),
+            "{body}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn revoke_other_posts_key_origin_and_parses_receipt() {
+    let rec = Rec::new(200, r#"{"status":true}"#);
+    let got = run(port(rec.clone()).revoke_other_sessions(&session_revoke()));
+    assert_eq!(got, Ok(SessionReceipt { status: true }));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST {}");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/auth/revoke-other-sessions"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("sessions-test-1")
+    );
+    assert_eq!(
+        header(&calls[0].2, "origin"),
+        Some("https://account.example.test")
+    );
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+}
+
+#[test]
+fn revoke_all_posts_exact_route_and_parses_receipt() {
+    let rec = Rec::new(200, r#"{"status":true}"#);
+    let got = run(port(rec.clone()).revoke_all_sessions(&session_revoke()));
+    assert_eq!(got, Ok(SessionReceipt { status: true }));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST {}");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/auth/revoke-sessions"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("sessions-test-1")
+    );
+    assert_eq!(
+        header(&calls[0].2, "origin"),
+        Some("https://account.example.test")
+    );
+}
+
+#[test]
+fn sessions_revoke_replay_sends_same_key_and_body_twice() {
+    let rec = Rec::new(200, r#"{"status":true}"#);
+    let input = session_revoke();
+    let http = port(rec.clone());
+    let first = run(http.revoke_other_sessions(&input)).expect("first revoke");
+    let second = run(http.revoke_other_sessions(&input)).expect("replay revoke");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some("sessions-test-1")
+    );
+}
+
+#[test]
+fn sessions_revoke_preserves_conflict_denied_and_malformed() {
+    let changed = Rec::new(
+        409,
+        r#"{"error":{"code":"SESSION_CHANGED","message":"The session changed. Reload before retrying."}}"#,
+    );
+    assert_eq!(
+        run(port(changed).revoke_other_sessions(&session_revoke())),
+        Err(AccountError::Conflict(
+            "The session changed. Reload before retrying.".to_owned()
+        ))
+    );
+    for status in [401, 403] {
+        let denied = Rec::new(
+            status,
+            r#"{"error":{"code":"UNAUTHORIZED","message":"Sign in required."}}"#,
+        );
+        assert_eq!(
+            run(port(denied).revoke_all_sessions(&session_revoke())),
+            Err(AccountError::Unauthorized)
+        );
+    }
+    for body in [
+        r#"{"status":false}"#,
+        r#"{"status":true,"extra":1}"#,
+        "{}",
+        r#"{"data":{"status":true}}"#,
+        r#"{"status":"true"}"#,
+    ] {
+        let rec = Rec::new(200, body);
+        assert!(
+            matches!(
+                run(port(rec).revoke_other_sessions(&session_revoke())),
+                Err(AccountError::Unavailable(_))
+            ),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn sessions_revoke_rejects_invalid_keys_without_transport() {
+    let long = "k".repeat(181);
+    for key in [
+        "",
+        "short",
+        "has space1",
+        "slash/key1",
+        "plus+key1",
+        long.as_str(),
+    ] {
+        let rec = Rec::new(200, r#"{"status":true}"#);
+        let input = SessionRevoke {
+            key: key.to_owned(),
+        };
+        assert_eq!(
+            run(port(rec.clone()).revoke_other_sessions(&input)),
+            Err(AccountError::Invalid(
+                "Review your sign-in request.".to_owned()
+            )),
+            "{key:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "{key:?}");
+    }
+}
+
+#[test]
+fn session_screen_helpers_follow_server_rules() {
+    let sessions = sample_listed_sessions();
+    let row = session_row(&sessions[0]);
+    assert_eq!(row.id, "session-1");
+    assert_eq!(row.title, "ERPX/1.0");
+    assert_eq!(row.sub, "203.0.113.7");
+    assert_eq!(row.amount, "2027-01-15T20:30:00.000Z");
+    let row = session_row(&sessions[1]);
+    assert_eq!(row.title, "Unknown device");
+    assert_eq!(row.sub, "Unknown network");
+    assert_eq!(session_rows(&sessions).len(), 2);
+    assert!(!can_revoke_others(&[]));
+    assert!(!can_revoke_others(&sessions[..1]));
+    assert!(can_revoke_others(&sessions));
+    assert!(!can_revoke_all(&[]));
+    assert!(can_revoke_all(&sessions[..1]));
+    assert_eq!(
+        others_signed_out_line(&SessionReceipt { status: true }),
+        "Other sign-ins signed out. This sign-in stays signed in."
+    );
+    assert_eq!(
+        all_signed_out_line(&SessionReceipt { status: true }),
+        "All sign-ins signed out. Sign in again to continue."
+    );
 }

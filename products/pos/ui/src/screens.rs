@@ -2,9 +2,12 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
+use serde_json::Value as JsonValue;
+
 use crate::port::{
-    CashMovement, KitchenItem, KitchenPage, Line, PosError, PosPort, Refund, Sale, SalePage, Shift,
-    ShiftPage, Ticket,
+    CashMovement, CatalogEdit, CatalogItem, DayClose, DayClosePage, DayReport, KitchenItem,
+    KitchenPage, Line, OpsPage, PosError, PosPort, Refund, Sale, SalePage, ServicePolicy,
+    SettingsPage, SettingsRegister, Shift, ShiftPage, Ticket,
 };
 
 const CSS: &str = include_str!("pos.css");
@@ -719,6 +722,470 @@ pub fn open_shifts(page: &ShiftPage) -> Vec<Shift> {
         .collect()
 }
 
+pub fn day_branch_ok(branch: &str) -> bool {
+    let branch = branch.trim();
+    (1..=200).contains(&branch.chars().count())
+        && branch.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+        })
+}
+
+pub fn day_date_ok(date: &str) -> bool {
+    let date = date.trim();
+    let bytes = date.as_bytes();
+    if date.chars().count() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let number = |slice: &[u8]| {
+        slice
+            .iter()
+            .fold(0_u32, |total, byte| total * 10 + u32::from(byte - b'0'))
+    };
+    let year = number(&bytes[0..4]);
+    let month = number(&bytes[5..7]);
+    let day = number(&bytes[8..10]);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day > 0 && day <= max
+}
+
+pub fn day_load_ready(branch: &str, date: &str) -> bool {
+    day_branch_ok(branch) && day_date_ok(date)
+}
+
+pub fn day_close_for<'a>(
+    page: &'a DayClosePage,
+    branch: &str,
+    date: &str,
+) -> Option<&'a DayClose> {
+    let branch = branch.trim();
+    let date = date.trim();
+    page.items
+        .iter()
+        .find(|close| close.branch_id == branch && close.business_date == date)
+}
+
+pub fn day_recent_closes(page: &DayClosePage) -> Vec<DayClose> {
+    page.items.iter().take(10).cloned().collect()
+}
+
+pub fn day_can_prepare(report: &DayReport, close: Option<&DayClose>) -> bool {
+    report.can_prepare && report.blockers.is_empty() && close.is_none()
+}
+
+pub fn day_can_confirm(report: &DayReport, close: &DayClose) -> bool {
+    report.can_confirm && close.state == "prepared" && close.version >= 1
+}
+
+pub fn day_state_label(state: &str) -> String {
+    match state {
+        "prepared" => "Prepared · awaiting finance confirmation".to_owned(),
+        "confirmed" => "Confirmed".to_owned(),
+        "" => "Unknown status".to_owned(),
+        other => other.chars().take(40).collect(),
+    }
+}
+
+pub type DayPrepAct = (String, String);
+
+pub type DayConfAct = (String, i64);
+
+pub fn day_prep_landed(page: &DayClosePage, held: &DayPrepAct) -> bool {
+    day_close_for(page, &held.0, &held.1).is_some()
+}
+
+pub fn day_conf_landed(page: &DayClosePage, held: &DayConfAct) -> bool {
+    match page.items.iter().find(|close| close.id == held.0) {
+        None => false,
+        Some(close) => close.state == "confirmed" && close.version > held.1,
+    }
+}
+
+pub fn day_done_text(prepare: bool) -> &'static str {
+    if prepare {
+        "Day close prepared."
+    } else {
+        "Day close confirmed."
+    }
+}
+
+pub fn settings_register_pick<'a>(
+    page: &'a SettingsPage,
+    id: &str,
+) -> Option<&'a SettingsRegister> {
+    page.registers.iter().find(|register| register.id == id)
+}
+
+pub fn settings_item_pick<'a>(page: &'a SettingsPage, id: &str) -> Option<&'a CatalogItem> {
+    page.items.iter().find(|item| item.id == id)
+}
+
+pub fn settings_mode_ok(mode: &str) -> bool {
+    matches!(mode, "retail" | "restaurant")
+}
+
+pub fn settings_register_ready(page: &SettingsPage, warehouse: &str, name: &str, mode: &str) -> bool {
+    page.can_configure
+        && !warehouse.is_empty()
+        && warehouse.chars().count() <= 200
+        && (1..=100).contains(&name.trim().chars().count())
+        && settings_mode_ok(mode)
+}
+
+pub fn catalog_kind_ok(kind: &str) -> bool {
+    matches!(kind, "stock" | "recipe" | "service")
+}
+
+pub fn seats_from_text(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let seats: i64 = text.parse().ok()?;
+    (1..=100).contains(&seats).then_some(seats)
+}
+
+pub fn catalog_recipe_ok(kind: &str, recipe_json: &str) -> bool {
+    let Ok(recipe) = serde_json::from_str::<JsonValue>(recipe_json) else {
+        return false;
+    };
+    let Some(parts) = recipe.as_array() else {
+        return false;
+    };
+    if parts.len() > 50 || (parts.is_empty() && kind == "recipe") {
+        return false;
+    }
+    parts.iter().all(|part| {
+        part.is_object()
+            && part
+                .get("productId")
+                .and_then(JsonValue::as_str)
+                .is_some_and(|id| !id.is_empty() && id.chars().count() <= 200)
+            && part
+                .get("quantityMilli")
+                .and_then(JsonValue::as_i64)
+                .is_some_and(|qty| (1..=999_999_999).contains(&qty))
+    })
+}
+
+pub fn catalog_modifiers_ok(modifiers_json: &str) -> bool {
+    let Ok(modifiers) = serde_json::from_str::<JsonValue>(modifiers_json) else {
+        return false;
+    };
+    match &modifiers {
+        JsonValue::Array(choices) => choices.len() <= 30,
+        JsonValue::Object(_) => {
+            modifiers.get("version").and_then(JsonValue::as_i64) == Some(2)
+                && modifiers
+                    .get("groups")
+                    .and_then(JsonValue::as_array)
+                    .is_some_and(|groups| groups.len() <= 30)
+        }
+        _ => false,
+    }
+}
+
+pub fn catalog_ready(
+    page: &SettingsPage,
+    kind: &str,
+    station: &str,
+    category: &str,
+    barcode: &str,
+    recipe_json: &str,
+    modifiers_json: &str,
+) -> bool {
+    page.can_configure
+        && catalog_kind_ok(kind)
+        && (1..=100).contains(&station.chars().count())
+        && category.chars().count() <= 100
+        && barcode.trim().chars().count() <= 100
+        && catalog_recipe_ok(kind, recipe_json)
+        && catalog_modifiers_ok(modifiers_json)
+}
+
+pub fn table_ready(page: &SettingsPage, register_id: &str, name: &str, seats_text: &str) -> bool {
+    page.can_configure
+        && page
+            .registers
+            .iter()
+            .any(|register| register.id == register_id)
+        && (1..=40).contains(&name.trim().chars().count())
+        && seats_from_text(seats_text).is_some()
+}
+
+pub fn bps_from_text(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let value: i64 = text.parse().ok()?;
+    (0..=10000).contains(&value).then_some(value)
+}
+
+pub fn ops_ready(page: &OpsPage, discount_text: &str) -> bool {
+    page.can_configure && page.version >= 1 && bps_from_text(discount_text).is_some()
+}
+
+pub fn schedules_ok(text: &str) -> bool {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > 32768 {
+        return false;
+    }
+    let Ok(parsed) = serde_json::from_str::<JsonValue>(text) else {
+        return false;
+    };
+    let Some(profiles) = parsed.as_object() else {
+        return false;
+    };
+    if profiles.len() > 20 {
+        return false;
+    }
+    profiles.iter().all(|(id, rule)| {
+        let id_ok = !id.is_empty()
+            && id.chars().count() <= 80
+            && id.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+        let Some(fields) = rule.as_object() else {
+            return false;
+        };
+        let keys_ok = fields.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "availableFromLocal"
+                    | "availableUntilLocal"
+                    | "daysOfWeek"
+                    | "demoDefault"
+                    | "provenance"
+                    | "disabled"
+            )
+        });
+        let time_ok = |key: &str| {
+            fields.get(key).is_none_or(|value| {
+                value.as_str().is_some_and(|time| {
+                    let bytes = time.as_bytes();
+                    time.chars().count() == 5
+                        && bytes[2] == b':'
+                        && [bytes[0], bytes[1], bytes[3], bytes[4]]
+                            .iter()
+                            .all(u8::is_ascii_digit)
+                        && (bytes[0] - b'0') * 10 + (bytes[1] - b'0') <= 23
+                        && (bytes[3] - b'0') * 10 + (bytes[4] - b'0') <= 59
+                })
+            })
+        };
+        let days_ok = fields.get("daysOfWeek").is_none_or(|value| {
+            value.as_array().is_some_and(|days| {
+                let mut seen: Vec<&str> = Vec::new();
+                !days.is_empty()
+                    && days.len() <= 7
+                    && days.iter().all(|day| {
+                        let day = day.as_str().unwrap_or_default();
+                        let valid =
+                            matches!(day, "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun")
+                                && !seen.contains(&day);
+                        if valid {
+                            seen.push(day);
+                        }
+                        valid
+                    })
+            })
+        });
+        let flags_ok = ["demoDefault", "disabled"]
+            .iter()
+            .all(|key| fields.get(*key).is_none_or(|value| value.as_bool().is_some()));
+        let note_ok = fields.get("provenance").is_none_or(|value| {
+            value.as_str().is_some_and(|note| {
+                (1..=500).contains(&note.trim().chars().count())
+                    && !note.chars().any(char::is_control)
+            })
+        });
+        let demo_ok = fields.get("demoDefault").and_then(JsonValue::as_bool) != Some(true)
+            || fields.contains_key("provenance");
+        id_ok && keys_ok && time_ok("availableFromLocal") && time_ok("availableUntilLocal")
+            && days_ok && flags_ok && note_ok && demo_ok
+    })
+}
+
+pub fn schedules_ready(page: &OpsPage, text: &str) -> bool {
+    page.can_configure && page.version >= 1 && schedules_ok(text)
+}
+
+pub fn policy_ready(
+    page: &OpsPage,
+    enabled: bool,
+    rate_text: &str,
+    guests_text: &str,
+    tax_text: &str,
+    sub_price_text: &str,
+    revenue: &str,
+    provenance: &str,
+) -> bool {
+    let revenue = revenue.trim();
+    page.can_accounting
+        && page.version >= 1
+        && bps_from_text(rate_text).is_some()
+        && guests_from_text(guests_text).is_some()
+        && bps_from_text(tax_text).is_some()
+        && minor_from_text(sub_price_text)
+            .is_some_and(|amount| (0..=9007199254740991).contains(&amount))
+        && (1..=500).contains(&provenance.trim().chars().count())
+        && !provenance.chars().any(char::is_control)
+        && (!enabled
+            || ((1..=200).contains(&revenue.chars().count())
+                && !revenue.chars().any(char::is_control)))
+}
+
+fn normalize_json(value: &JsonValue) -> String {
+    match value {
+        JsonValue::Object(fields) => {
+            let mut keys: Vec<&String> = fields.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys
+                .iter()
+                .map(|key| {
+                    format!(
+                        "{}:{}",
+                        JsonValue::String((*key).clone()),
+                        normalize_json(&fields[*key])
+                    )
+                })
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        JsonValue::Array(items) => {
+            let parts: Vec<String> = items.iter().map(normalize_json).collect();
+            format!("[{}]", parts.join(","))
+        }
+        other => other.to_string(),
+    }
+}
+
+pub fn same_profiles(left: &str, right: &str) -> bool {
+    let (Ok(left), Ok(right)) = (
+        serde_json::from_str::<JsonValue>(left),
+        serde_json::from_str::<JsonValue>(right),
+    ) else {
+        return false;
+    };
+    normalize_json(&left) == normalize_json(&right)
+}
+
+pub type OpsAct = (bool, i64, i64);
+
+pub type SchedAct = (String, i64);
+
+pub type PolAct = (ServicePolicy, i64);
+
+pub fn ops_landed(page: &OpsPage, held: &OpsAct) -> bool {
+    page.version > held.2 && page.enabled == held.0 && page.cashier_discount_bps == held.1
+}
+
+pub fn schedules_landed(page: &OpsPage, held: &SchedAct) -> bool {
+    page.version > held.1 && same_profiles(&page.schedules_json, &held.0)
+}
+
+pub fn policy_landed(page: &OpsPage, held: &PolAct) -> bool {
+    if page.version <= held.1 {
+        return false;
+    }
+    let Ok(mut current) = serde_json::from_str::<JsonValue>(&page.policy_json) else {
+        return false;
+    };
+    let Some(fields) = current.as_object_mut() else {
+        return false;
+    };
+    fields.remove("demoDefault");
+    if !fields.contains_key("revenueAccountId") {
+        let policy = &held.0;
+        let mut want = serde_json::json!({
+            "version": 1,
+            "enabled": policy.enabled,
+            "rateBps": policy.rate_bps,
+            "minimumGuests": policy.minimum_guests,
+            "base": policy.base,
+            "rounding": policy.rounding,
+            "dineInOnly": policy.dine_in_only,
+            "taxBps": policy.tax_bps,
+            "taxInclusive": policy.tax_inclusive,
+            "substitutionsEnabled": policy.substitutions_enabled,
+            "substitutionPriceMinor": policy.substitution_price_minor,
+            "provenance": policy.provenance.trim()
+        });
+        want.as_object_mut()
+            .expect("policy object")
+            .remove("demoDefault");
+        return normalize_json(&current) == normalize_json(&want);
+    }
+    fields.remove("demoDefault");
+    let policy = &held.0;
+    let want = serde_json::json!({
+        "version": 1,
+        "enabled": policy.enabled,
+        "rateBps": policy.rate_bps,
+        "minimumGuests": policy.minimum_guests,
+        "base": policy.base,
+        "rounding": policy.rounding,
+        "dineInOnly": policy.dine_in_only,
+        "taxBps": policy.tax_bps,
+        "taxInclusive": policy.tax_inclusive,
+        "revenueAccountId": policy.revenue_account_id,
+        "substitutionsEnabled": policy.substitutions_enabled,
+        "substitutionPriceMinor": policy.substitution_price_minor,
+        "provenance": policy.provenance.trim()
+    });
+    normalize_json(&current) == normalize_json(&want)
+}
+
+pub type RegAct = (Option<String>, String, String, String, bool, i64);
+
+pub type CatAct = CatalogEdit;
+
+pub type TableAct = (String, String, i64);
+
+pub fn register_landed(page: &SettingsPage, held: &RegAct) -> bool {
+    match &held.0 {
+        Some(id) => page
+            .registers
+            .iter()
+            .any(|register| register.id == *id && register.version > held.5),
+        None => page
+            .registers
+            .iter()
+            .any(|register| register.name == held.2 && register.mode == held.3),
+    }
+}
+
+pub fn catalog_landed(page: &SettingsPage, held: &CatAct) -> bool {
+    page.items.iter().any(|item| {
+        item.id == held.product_id && item.catalog_version > held.expected_version
+    })
+}
+
+pub fn settings_done_text(kind: &str) -> &'static str {
+    match kind {
+        "register" => "Sales point saved.",
+        "catalog" => "Menu item saved.",
+        "table" => "Table added.",
+        "ops" => "Operations settings saved.",
+        "schedules" => "Menu schedules saved.",
+        "policy" => "Service policy saved.",
+        _ => "Settings updated.",
+    }
+}
+
 pub fn guests_from_text(text: &str) -> Option<i64> {
     let text = text.trim();
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -978,6 +1445,55 @@ fn shift_detail(shift: &Shift) -> Element {
             div { class: "pos-field", dt { "Counted" } dd { "{counted}" } }
             div { class: "pos-field", dt { "Expected" } dd { "{expected}" } }
             div { class: "pos-field", dt { "Variance" } dd { "{variance}" } }
+        }
+    }
+}
+
+fn day_report_detail(report: &DayReport) -> Element {
+    let currency = &report.currency;
+    let totals = &report.totals;
+    rsx! {
+        dl { class: "pos-fields",
+            div { class: "pos-field", dt { "Branch" } dd { "{report.branch_id}" } }
+            div { class: "pos-field", dt { "Business date" } dd { "{report.business_date}" } }
+            div { class: "pos-field", dt { "Currency" } dd { "{report.currency}" } }
+            div { class: "pos-field", dt { "Bills" } dd { "{totals.bills}" } }
+            div { class: "pos-field", dt { "Gross" } dd { "{money(totals.gross_minor, currency)}" } }
+            div { class: "pos-field", dt { "Discount" } dd { "{money(totals.discount_minor, currency)}" } }
+            div { class: "pos-field", dt { "Sales" } dd { "{money(totals.sales_minor, currency)}" } }
+            div { class: "pos-field", dt { "Tax" } dd { "{money(totals.tax_minor, currency)}" } }
+            div { class: "pos-field", dt { "Refunds" } dd { "{money(totals.refund_minor, currency)}" } }
+            div { class: "pos-field", dt { "Net" } dd { "{money(totals.net_minor, currency)}" } }
+            div { class: "pos-field", dt { "Net tax" } dd { "{money(totals.net_tax_minor, currency)}" } }
+            div { class: "pos-field", dt { "Cost" } dd { "{money(totals.cost_minor, currency)}" } }
+            div { class: "pos-field", dt { "Waste" } dd { "{money(totals.waste_minor, currency)}" } }
+            div { class: "pos-field", dt { "Cash variance" } dd { "{money(totals.cash_variance_minor, currency)}" } }
+            div { class: "pos-field", dt { "Room charges" } dd { "{money(totals.room_charge_minor, currency)}" } }
+            for (method, minor) in totals.received.clone() {
+                div { class: "pos-field", key: "received-{method}", dt { "Received · {method}" } dd { "{money(minor, currency)}" } }
+            }
+            for (method, minor) in totals.returned.clone() {
+                div { class: "pos-field", key: "returned-{method}", dt { "Returned · {method}" } dd { "{money(minor, currency)}" } }
+            }
+            div { class: "pos-field", dt { "Report digest" } dd { "{report.digest}" } }
+        }
+    }
+}
+
+fn day_close_detail(close: &DayClose) -> Element {
+    let confirmed = close
+        .confirmed_by
+        .clone()
+        .filter(|who| !who.trim().is_empty())
+        .unwrap_or_else(|| "—".to_owned());
+    rsx! {
+        dl { class: "pos-fields",
+            div { class: "pos-field", dt { "Branch" } dd { "{close.branch_id}" } }
+            div { class: "pos-field", dt { "Business date" } dd { "{close.business_date}" } }
+            div { class: "pos-field", dt { "State" } dd { "{day_state_label(&close.state)}" } }
+            div { class: "pos-field", dt { "Version" } dd { "{close.version}" } }
+            div { class: "pos-field", dt { "Prepared by" } dd { "{close.prepared_by}" } }
+            div { class: "pos-field", dt { "Confirmed by" } dd { "{confirmed}" } }
         }
     }
 }
@@ -3942,6 +4458,1620 @@ pub fn HistoryList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 div { key: "{id}",
                     CashTicketView { port: TicketPort(port.clone()), id: id.clone() }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn DayCloseList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let closes = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_day_closes().await }
+    });
+    let mut load_act = use_signal(|| None::<(String, String)>);
+    let second = port.clone();
+    let report = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match load_act.read().clone() {
+                Some((branch, date)) => p.get_day_report(&branch, &date).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let mut prep_act = use_signal(|| None::<DayPrepAct>);
+    let third = port.clone();
+    let prep = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match prep_act.read().clone() {
+                Some((branch, date)) => p.prepare_day(&branch, &date).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut conf_act = use_signal(|| None::<DayConfAct>);
+    let fourth = port.clone();
+    let conf = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match conf_act.read().clone() {
+                Some((id, version)) => p.confirm_day(&id, version).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut branch_text = use_signal(String::new);
+    let mut date_text = use_signal(String::new);
+    let mut recovered = use_signal(|| None::<String>);
+    let got_closes = closes.read();
+    let (closes_ready, closes_error, closes_waiting) = match view((*got_closes).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None, false),
+        View::Fail(error) => (None, Some(error.clone()), false),
+        View::Wait => (None, None, true),
+    };
+    let got_report = report.read();
+    let (report_ready, report_error) = match view((*got_report).as_ref()) {
+        View::Ready(found) => ((*found).clone(), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
+    };
+    let report_waiting = load_act.read().is_some() && (*got_report).is_none();
+    let got_prep = prep.read();
+    let prep_error = match view((*got_prep).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let prep_done = matches!(view((*got_prep).as_ref()), View::Ready(Some(_)));
+    let got_conf = conf.read();
+    let conf_error = match view((*got_conf).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let conf_done = matches!(view((*got_conf).as_ref()), View::Ready(Some(())));
+    let prep_uncertain_now =
+        prep_act.read().is_some() && prep_error.as_ref().is_some_and(uncertain);
+    let conf_uncertain_now =
+        conf_act.read().is_some() && conf_error.as_ref().is_some_and(uncertain);
+    let busy = (prep_act.read().is_some() && (*got_prep).is_none())
+        || (conf_act.read().is_some() && (*got_conf).is_none());
+    let branch_value = branch_text.read().clone();
+    let date_value = date_text.read().clone();
+    let load_ok = day_load_ready(&branch_value, &date_value);
+    let branch_bad = !branch_value.trim().is_empty() && !day_branch_ok(&branch_value);
+    let date_bad = !date_value.trim().is_empty() && !day_date_ok(&date_value);
+    let picked_close = match (&report_ready, &closes_ready) {
+        (Some(report), Some(page)) => {
+            day_close_for(page, &report.branch_id, &report.business_date).cloned()
+        }
+        _ => None,
+    };
+    let closes_known = closes_ready.is_some();
+    let has_report = report_ready.is_some();
+    let can_prepare = report_ready.as_ref().is_some_and(|report| {
+        closes_known && day_can_prepare(report, picked_close.as_ref())
+    });
+    let can_confirm = match (&report_ready, &picked_close) {
+        (Some(report), Some(close)) => day_can_confirm(report, close),
+        _ => false,
+    };
+    let close_none = has_report && closes_known && picked_close.is_none();
+    let close_prepared = picked_close
+        .as_ref()
+        .is_some_and(|close| close.state == "prepared");
+    let close_confirmed = picked_close
+        .as_ref()
+        .is_some_and(|close| close.state == "confirmed");
+    let prep_hint = match &report_ready {
+        Some(report) if !report.blockers.is_empty() => {
+            "Resolve the report blockers, then prepare the day close."
+        }
+        Some(report) if !report.can_prepare => "Your role cannot prepare the day close.",
+        _ => "Preparing captures this report. A finance reviewer other than the preparer then confirms it.",
+    };
+    let blocker_rows = report_ready
+        .as_ref()
+        .map(|report| {
+            report
+                .blockers
+                .iter()
+                .enumerate()
+                .map(|(index, blocker)| (format!("{index}-{}", blocker.code), blocker.clone()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let recent = closes_ready
+        .as_ref()
+        .map(day_recent_closes)
+        .unwrap_or_default();
+    let closes_empty = closes_ready
+        .as_ref()
+        .map(|page| page.items.is_empty())
+        .unwrap_or(false);
+    let show_recent = !has_report && closes_ready.is_some();
+    let show_refresh = has_report && closes_known;
+    let view_only = report_ready
+        .as_ref()
+        .map(|report| !report.can_prepare && !report.can_confirm)
+        .unwrap_or(false);
+    let recovered_text = recovered.read().clone();
+    let done_text = if conf_done {
+        day_done_text(false).to_owned()
+    } else if prep_done {
+        day_done_text(true).to_owned()
+    } else {
+        recovered_text.clone().unwrap_or_default()
+    };
+    let show_done = prep_done || conf_done || recovered_text.is_some();
+    let confirm_id = picked_close
+        .as_ref()
+        .map(|close| close.id.clone())
+        .unwrap_or_default();
+    let confirm_version = picked_close
+        .as_ref()
+        .map(|close| close.version)
+        .unwrap_or(0);
+    let prep_branch = report_ready
+        .as_ref()
+        .map(|report| report.branch_id.clone())
+        .unwrap_or_default();
+    let prep_date = report_ready
+        .as_ref()
+        .map(|report| report.business_date.clone())
+        .unwrap_or_default();
+    let retry_closes = Callback::new(move |_: ()| {
+        let mut r = closes;
+        r.restart();
+    });
+    let retry_report = Callback::new(move |_: ()| {
+        let mut r = report;
+        r.restart();
+    });
+    let retry_prep = Callback::new(move |_: ()| {
+        let mut r = prep;
+        r.restart();
+    });
+    let retry_conf = Callback::new(move |_: ()| {
+        let mut r = conf;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        if !prep_uncertain_now {
+            prep_act.set(None);
+        }
+        if !conf_uncertain_now {
+            conf_act.set(None);
+        }
+        recovered.set(None);
+        let mut r = closes;
+        r.restart();
+        let mut r = report;
+        r.restart();
+    });
+    use_effect(move || {
+        let fresh = match (*closes.read()).as_ref() {
+            Some(Ok(page)) => page.clone(),
+            _ => return,
+        };
+        let held = (*prep_act.read()).clone();
+        if let Some(held) = held {
+            if day_prep_landed(&fresh, &held) {
+                prep_act.set(None);
+                recovered.set(Some(day_done_text(true).to_owned()));
+            }
+        }
+        let held = (*conf_act.read()).clone();
+        if let Some(held) = held {
+            if day_conf_landed(&fresh, &held) {
+                conf_act.set(None);
+                recovered.set(Some(day_done_text(false).to_owned()));
+            }
+        }
+    });
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Day close", &holding_slug)}
+            section { class: "pos-card", aria_label: "Day report",
+                h2 { class: "pos-h2", "Day report" }
+                div { class: "pos-lookup",
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{branch_value}",
+                        placeholder: "Branch reference",
+                        aria_label: "Branch reference",
+                        disabled: busy || report_waiting,
+                        oninput: move |evt| branch_text.set(evt.value()),
+                    }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{date_value}",
+                        placeholder: "Business date (YYYY-MM-DD)",
+                        aria_label: "Business date",
+                        disabled: busy || report_waiting,
+                        oninput: move |evt| date_text.set(evt.value()),
+                    }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: !load_ok || busy || report_waiting,
+                        onclick: move |_| {
+                            recovered.set(None);
+                            prep_act.set(None);
+                            conf_act.set(None);
+                            load_act.set(Some((
+                                branch_text.read().trim().to_owned(),
+                                date_text.read().trim().to_owned(),
+                            )));
+                        },
+                        "Load day report"
+                    }
+                }
+                if branch_bad {
+                    p { class: "pos-muted", "Enter a branch reference using letters, digits, -, _, . or :." }
+                }
+                if date_bad {
+                    p { class: "pos-muted", "Enter the business date as YYYY-MM-DD." }
+                }
+                if report_waiting {
+                    p { class: "pos-muted", "Loading…" }
+                }
+                if let Some(error) = &report_error {
+                    {fail_block(error, retry_report)}
+                }
+                if load_act.read().is_some() && !report_waiting && report_error.is_none() && report_ready.is_none() {
+                    div { class: "pos-empty",
+                        p { class: "pos-empty-title", "No day report for this branch and date" }
+                        p { class: "pos-muted", "Check the branch reference, or the branch is outside this workspace." }
+                    }
+                }
+                if let Some(report) = &report_ready {
+                    {day_report_detail(report)}
+                    if !report.blockers.is_empty() {
+                        h3 { class: "pos-h3", "Blockers" }
+                        div { class: "pos-lines",
+                            for (blocker_key, blocker) in blocker_rows.clone() {
+                                article { class: "pos-line", key: "{blocker_key}",
+                                    div { class: "pos-line-main",
+                                        span { class: "pos-row-title", "{blocker.message}" }
+                                        span { class: "pos-row-sub", "{blocker.code}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if view_only {
+                    p { class: "pos-muted", "Your role can view the day report but cannot prepare or confirm the day close." }
+                }
+            }
+            section { class: "pos-card", aria_label: "Day close",
+                h2 { class: "pos-h2", "Day close" }
+                if closes_waiting {
+                    p { class: "pos-muted", "Loading…" }
+                }
+                if let Some(error) = &closes_error {
+                    {fail_block(error, retry_closes)}
+                }
+                if close_none {
+                    div { class: "pos-empty",
+                        p { class: "pos-empty-title", "No day close prepared yet" }
+                        p { class: "pos-muted", "{prep_hint}" }
+                    }
+                    if can_prepare {
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            disabled: busy || prep_uncertain_now || conf_uncertain_now,
+                            aria_label: "Prepare day close for {prep_date}",
+                            onclick: move |_| {
+                                recovered.set(None);
+                                prep_act.set(Some((prep_branch.clone(), prep_date.clone())));
+                            },
+                            "Prepare day close"
+                        }
+                    }
+                }
+                if let Some(close) = &picked_close {
+                    {day_close_detail(close)}
+                    if close_prepared {
+                        if can_confirm {
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                disabled: busy || conf_uncertain_now || prep_uncertain_now,
+                                aria_label: "Confirm day close for {close.business_date}",
+                                onclick: move |_| {
+                                    recovered.set(None);
+                                    conf_act.set(Some((confirm_id.clone(), confirm_version)));
+                                },
+                                "Confirm day close"
+                            }
+                        } else {
+                            p { class: "pos-muted", "A finance reviewer other than the preparer must confirm this day close." }
+                        }
+                    }
+                    if close_confirmed {
+                        p { class: "pos-muted", "This day is closed and confirmed." }
+                    }
+                }
+                if show_recent {
+                    if closes_empty {
+                        div { class: "pos-empty",
+                            p { class: "pos-empty-title", "No day closes yet" }
+                            p { class: "pos-muted", "Load a day report, then prepare the day close." }
+                        }
+                    }
+                    div { class: "pos-lines",
+                        for close in recent.clone() {
+                            article { class: "pos-line", key: "{close.id}",
+                                div { class: "pos-line-main",
+                                    span { class: "pos-row-title", "{close.business_date} · {close.branch_id}" }
+                                    span { class: "pos-row-sub", "{day_state_label(&close.state)} · by {close.prepared_by}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(error) = &prep_error {
+                    {fail_block(error, retry_prep)}
+                }
+                if prep_uncertain_now {
+                    p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same preparation once — it will not prepare the day twice. Refresh the day closes to check whether it landed; preparation stays locked until the outcome is known." }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        onclick: move |_| refresh.call(()),
+                        "Refresh day closes"
+                    }
+                }
+                if let Some(error) = &conf_error {
+                    {fail_block(error, retry_conf)}
+                }
+                if conf_uncertain_now {
+                    p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same confirmation once — it will not confirm the day twice. Refresh the day closes to check whether it landed; confirmation stays locked until the outcome is known." }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        onclick: move |_| refresh.call(()),
+                        "Refresh day closes"
+                    }
+                }
+                if show_done {
+                    div { class: "pos-done", role: "status",
+                        p { class: "pos-muted", "{done_text}" }
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            onclick: move |_| refresh.call(()),
+                            "Refresh day"
+                        }
+                    }
+                }
+                if show_refresh {
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: busy,
+                        onclick: move |_| refresh.call(()),
+                        "Refresh day"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let settings = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_settings().await }
+    });
+    let mut reg_act = use_signal(|| None::<RegAct>);
+    let second = port.clone();
+    let reg_save = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match reg_act.read().clone() {
+                Some((id, warehouse, name, mode, active, version)) => p
+                    .save_register(id.as_deref(), &warehouse, &name, &mode, active, version)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut cat_act = use_signal(|| None::<CatAct>);
+    let third = port.clone();
+    let cat_save = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match cat_act.read().clone() {
+                Some(edit) => p.save_catalog(&edit).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut table_act = use_signal(|| None::<TableAct>);
+    let fourth = port.clone();
+    let table_save = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match table_act.read().clone() {
+                Some((register, name, seats)) => {
+                    p.create_table(&register, &name, seats).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let fifth = port.clone();
+    let ops = use_resource(move || {
+        let p = fifth.clone();
+        async move { p.get_ops().await }
+    });
+    let mut ops_act = use_signal(|| None::<OpsAct>);
+    let sixth = port.clone();
+    let ops_save = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            match ops_act.read().clone() {
+                Some((enabled, bps, version)) => {
+                    p.save_ops(enabled, bps, version).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut sched_act = use_signal(|| None::<SchedAct>);
+    let seventh = port.clone();
+    let sched_save = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            match sched_act.read().clone() {
+                Some((text, version)) => p.save_schedules(&text, version).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut pol_act = use_signal(|| None::<PolAct>);
+    let eighth = port.clone();
+    let pol_save = use_resource(move || {
+        let p = eighth.clone();
+        async move {
+            match pol_act.read().clone() {
+                Some((policy, version)) => p.save_policy(&policy, version).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut ops_enabled = use_signal(|| false);
+    let mut ops_discount = use_signal(String::new);
+    let mut sched_text = use_signal(String::new);
+    let mut pol_enabled = use_signal(|| false);
+    let mut pol_rate = use_signal(String::new);
+    let mut pol_guests = use_signal(String::new);
+    let mut pol_base = use_signal(|| "net_items_excluding_tax".to_owned());
+    let mut pol_rounding = use_signal(|| "half_up".to_owned());
+    let mut pol_dine = use_signal(|| true);
+    let mut pol_tax = use_signal(String::new);
+    let mut pol_tax_inc = use_signal(|| false);
+    let mut pol_revenue = use_signal(String::new);
+    let mut pol_subs = use_signal(|| false);
+    let mut pol_sub_price = use_signal(String::new);
+    let mut pol_provenance = use_signal(String::new);
+    let mut reg_pick = use_signal(|| None::<String>);
+    let mut reg_warehouse = use_signal(String::new);
+    let mut reg_name = use_signal(String::new);
+    let mut reg_mode = use_signal(|| "retail".to_owned());
+    let mut reg_active = use_signal(|| true);
+    let mut cat_pick = use_signal(|| None::<String>);
+    let mut cat_kind = use_signal(|| "stock".to_owned());
+    let mut cat_station = use_signal(String::new);
+    let mut cat_category = use_signal(String::new);
+    let mut cat_barcode = use_signal(String::new);
+    let mut cat_tax = use_signal(|| false);
+    let mut cat_enabled = use_signal(|| true);
+    let mut cat_recipe = use_signal(|| "[]".to_owned());
+    let mut cat_modifiers = use_signal(|| "[]".to_owned());
+    let mut cat_registers = use_signal(Vec::<String>::new);
+    let mut table_pick = use_signal(|| None::<String>);
+    let mut table_name = use_signal(String::new);
+    let mut table_seats = use_signal(String::new);
+    let mut recovered = use_signal(|| None::<String>);
+    let got_settings = settings.read();
+    let (page_ready, page_error, page_waiting) = match view((*got_settings).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None, false),
+        View::Fail(error) => (None, Some(error.clone()), false),
+        View::Wait => (None, None, true),
+    };
+    let got_reg = reg_save.read();
+    let reg_error = match view((*got_reg).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let reg_done = matches!(view((*got_reg).as_ref()), View::Ready(Some(_)));
+    let got_cat = cat_save.read();
+    let cat_error = match view((*got_cat).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let cat_done = matches!(view((*got_cat).as_ref()), View::Ready(Some(_)));
+    let got_table = table_save.read();
+    let table_error = match view((*got_table).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let table_done = matches!(view((*got_table).as_ref()), View::Ready(Some(_)));
+    let got_ops = ops.read();
+    let (ops_ready_page, ops_page_error, ops_page_waiting) = match view((*got_ops).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None, false),
+        View::Fail(error) => (None, Some(error.clone()), false),
+        View::Wait => (None, None, true),
+    };
+    let got_ops_save = ops_save.read();
+    let ops_error = match view((*got_ops_save).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let ops_done = matches!(view((*got_ops_save).as_ref()), View::Ready(Some(_)));
+    let got_sched = sched_save.read();
+    let sched_error = match view((*got_sched).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let sched_done = matches!(view((*got_sched).as_ref()), View::Ready(Some(_)));
+    let got_pol = pol_save.read();
+    let pol_error = match view((*got_pol).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let pol_done = matches!(view((*got_pol).as_ref()), View::Ready(Some(_)));
+    let reg_uncertain_now =
+        reg_act.read().is_some() && reg_error.as_ref().is_some_and(uncertain);
+    let cat_uncertain_now =
+        cat_act.read().is_some() && cat_error.as_ref().is_some_and(uncertain);
+    let table_uncertain_now =
+        table_act.read().is_some() && table_error.as_ref().is_some_and(uncertain);
+    let ops_uncertain_now =
+        ops_act.read().is_some() && ops_error.as_ref().is_some_and(uncertain);
+    let sched_uncertain_now =
+        sched_act.read().is_some() && sched_error.as_ref().is_some_and(uncertain);
+    let pol_uncertain_now =
+        pol_act.read().is_some() && pol_error.as_ref().is_some_and(uncertain);
+    let busy = (reg_act.read().is_some() && (*got_reg).is_none())
+        || (cat_act.read().is_some() && (*got_cat).is_none())
+        || (table_act.read().is_some() && (*got_table).is_none())
+        || (ops_act.read().is_some() && (*got_ops_save).is_none())
+        || (sched_act.read().is_some() && (*got_sched).is_none())
+        || (pol_act.read().is_some() && (*got_pol).is_none());
+    let reg_warehouse_value = reg_warehouse.read().clone();
+    let reg_name_value = reg_name.read().clone();
+    let reg_mode_value = reg_mode.read().clone();
+    let reg_active_value = *reg_active.read();
+    let reg_pick_value = reg_pick.read().clone();
+    let cat_kind_value = cat_kind.read().clone();
+    let cat_station_value = cat_station.read().clone();
+    let cat_category_value = cat_category.read().clone();
+    let cat_barcode_value = cat_barcode.read().clone();
+    let cat_tax_value = *cat_tax.read();
+    let cat_enabled_value = *cat_enabled.read();
+    let cat_recipe_value = cat_recipe.read().clone();
+    let cat_modifiers_value = cat_modifiers.read().clone();
+    let cat_registers_value = cat_registers.read().clone();
+    let cat_pick_value = cat_pick.read().clone();
+    let table_pick_value = table_pick.read().clone();
+    let table_name_value = table_name.read().clone();
+    let table_seats_value = table_seats.read().clone();
+    let reg_ready_now = page_ready.as_ref().is_some_and(|page| {
+        settings_register_ready(page, &reg_warehouse_value, &reg_name_value, &reg_mode_value)
+    });
+    let picked_register = match (&page_ready, &reg_pick_value) {
+        (Some(page), Some(id)) => settings_register_pick(page, id).cloned(),
+        _ => None,
+    };
+    let reg_version_now = picked_register.as_ref().map(|register| register.version).unwrap_or(0);
+    let picked_item = match (&page_ready, &cat_pick_value) {
+        (Some(page), Some(id)) => settings_item_pick(page, id).cloned(),
+        _ => None,
+    };
+    let cat_version_now = picked_item.as_ref().map(|item| item.catalog_version).unwrap_or(0);
+    let cat_ready_now = picked_item.is_some()
+        && page_ready.as_ref().is_some_and(|page| {
+            catalog_ready(
+                page,
+                &cat_kind_value,
+                &cat_station_value,
+                &cat_category_value,
+                &cat_barcode_value,
+                &cat_recipe_value,
+                &cat_modifiers_value,
+            )
+        });
+    let table_ready_now = page_ready.as_ref().is_some_and(|page| {
+        table_ready(
+            page,
+            table_pick_value.as_deref().unwrap_or_default(),
+            &table_name_value,
+            &table_seats_value,
+        )
+    });
+    let ops_enabled_value = *ops_enabled.read();
+    let ops_discount_value = ops_discount.read().clone();
+    let sched_text_value = sched_text.read().clone();
+    let ops_ready_now =
+        ops_ready_page.as_ref().is_some_and(|page| ops_ready(page, &ops_discount_value));
+    let sched_ready_now = ops_ready_page
+        .as_ref()
+        .is_some_and(|page| schedules_ready(page, &sched_text_value));
+    let pol_enabled_value = *pol_enabled.read();
+    let pol_rate_value = pol_rate.read().clone();
+    let pol_guests_value = pol_guests.read().clone();
+    let pol_base_value = pol_base.read().clone();
+    let pol_rounding_value = pol_rounding.read().clone();
+    let pol_dine_value = *pol_dine.read();
+    let pol_tax_value = pol_tax.read().clone();
+    let pol_tax_inc_value = *pol_tax_inc.read();
+    let pol_revenue_value = pol_revenue.read().clone();
+    let pol_subs_value = *pol_subs.read();
+    let pol_sub_price_value = pol_sub_price.read().clone();
+    let pol_provenance_value = pol_provenance.read().clone();
+    let pol_ready_now = ops_ready_page.as_ref().is_some_and(|page| {
+        policy_ready(
+            page,
+            pol_enabled_value,
+            &pol_rate_value,
+            &pol_guests_value,
+            &pol_tax_value,
+            &pol_sub_price_value,
+            &pol_revenue_value,
+            &pol_provenance_value,
+        )
+    });
+    let ops_version_now = ops_ready_page.as_ref().map(|page| page.version).unwrap_or(0);
+    let can_configure = page_ready.as_ref().map(|page| page.can_configure).unwrap_or(false);
+    let registers_empty = page_ready.as_ref().map(|page| page.registers.is_empty()).unwrap_or(false);
+    let items_empty = page_ready.as_ref().map(|page| page.items.is_empty()).unwrap_or(false);
+    let recovered_text = recovered.read().clone();
+    let done_text = if reg_done {
+        settings_done_text("register").to_owned()
+    } else if cat_done {
+        settings_done_text("catalog").to_owned()
+    } else if table_done {
+        settings_done_text("table").to_owned()
+    } else if ops_done {
+        settings_done_text("ops").to_owned()
+    } else if sched_done {
+        settings_done_text("schedules").to_owned()
+    } else if pol_done {
+        settings_done_text("policy").to_owned()
+    } else {
+        recovered_text.clone().unwrap_or_default()
+    };
+    let show_done =
+        reg_done || cat_done || table_done || ops_done || sched_done || pol_done || recovered_text.is_some();
+    let register_rows: Vec<(String, String, String, String, String, String, bool, i64)> =
+        page_ready
+            .as_ref()
+            .map(|page| {
+                page.registers
+                    .iter()
+                    .map(|register| {
+                        (
+                            register.id.clone(),
+                            register.name.clone(),
+                            format!(
+                                "{} · {} · {}",
+                                register.mode,
+                                register.warehouse_name,
+                                if register.active { "Active" } else { "Inactive" }
+                            ),
+                            register.warehouse_id.clone(),
+                            register.name.clone(),
+                            register.mode.clone(),
+                            register.active,
+                            register.version,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    let item_rows: Vec<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        String,
+        String,
+        Vec<String>,
+    )> = page_ready
+        .as_ref()
+        .map(|page| {
+            page.items
+                .iter()
+                .map(|item| {
+                    (
+                        item.id.clone(),
+                        item.name.clone(),
+                        format!(
+                            "{} · {} · {} · menu version {}",
+                            item.kind,
+                            item.station,
+                            if item.enabled { "Enabled" } else { "Disabled" },
+                            item.catalog_version
+                        ),
+                        item.kind.clone(),
+                        item.station.clone(),
+                        item.category.clone(),
+                        item.barcode.clone().unwrap_or_default(),
+                        item.tax_inclusive,
+                        item.enabled,
+                        item.recipe_json.clone(),
+                        item.modifiers_json.clone(),
+                        item.register_ids.clone(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let register_checks: Vec<(String, String, bool)> = page_ready
+        .as_ref()
+        .map(|page| {
+            page.registers
+                .iter()
+                .map(|register| {
+                    (
+                        register.id.clone(),
+                        register.name.clone(),
+                        cat_registers_value.contains(&register.id),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let retry_settings = Callback::new(move |_: ()| {
+        let mut r = settings;
+        r.restart();
+    });
+    let retry_reg = Callback::new(move |_: ()| {
+        let mut r = reg_save;
+        r.restart();
+    });
+    let retry_cat = Callback::new(move |_: ()| {
+        let mut r = cat_save;
+        r.restart();
+    });
+    let retry_table = Callback::new(move |_: ()| {
+        let mut r = table_save;
+        r.restart();
+    });
+    let retry_ops_page = Callback::new(move |_: ()| {
+        let mut r = ops;
+        r.restart();
+    });
+    let retry_ops = Callback::new(move |_: ()| {
+        let mut r = ops_save;
+        r.restart();
+    });
+    let retry_sched = Callback::new(move |_: ()| {
+        let mut r = sched_save;
+        r.restart();
+    });
+    let retry_pol = Callback::new(move |_: ()| {
+        let mut r = pol_save;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        if !reg_uncertain_now {
+            reg_act.set(None);
+        }
+        if !cat_uncertain_now {
+            cat_act.set(None);
+        }
+        if !table_uncertain_now {
+            table_act.set(None);
+        }
+        if !ops_uncertain_now {
+            ops_act.set(None);
+        }
+        if !sched_uncertain_now {
+            sched_act.set(None);
+        }
+        if !pol_uncertain_now {
+            pol_act.set(None);
+        }
+        recovered.set(None);
+        let mut r = settings;
+        r.restart();
+        let mut o = ops;
+        o.restart();
+    });
+    use_effect(move || {
+        let fresh = match (*settings.read()).as_ref() {
+            Some(Ok(page)) => page.clone(),
+            _ => return,
+        };
+        let held = (*reg_act.read()).clone();
+        if let Some(held) = held {
+            if register_landed(&fresh, &held) {
+                reg_act.set(None);
+                recovered.set(Some(settings_done_text("register").to_owned()));
+            }
+        }
+        let held = (*cat_act.read()).clone();
+        if let Some(held) = held {
+            if catalog_landed(&fresh, &held) {
+                cat_act.set(None);
+                recovered.set(Some(settings_done_text("catalog").to_owned()));
+            }
+        }
+    });
+    use_effect(move || {
+        let fresh = match (*ops.read()).as_ref() {
+            Some(Ok(page)) => page.clone(),
+            _ => return,
+        };
+        let held = (*ops_act.read()).clone();
+        if let Some(held) = held {
+            if ops_landed(&fresh, &held) {
+                ops_act.set(None);
+                recovered.set(Some(settings_done_text("ops").to_owned()));
+            }
+        }
+        let held = (*sched_act.read()).clone();
+        if let Some(held) = held {
+            if schedules_landed(&fresh, &held) {
+                sched_act.set(None);
+                recovered.set(Some(settings_done_text("schedules").to_owned()));
+            }
+        }
+        let held = (*pol_act.read()).clone();
+        if let Some(held) = held {
+            if policy_landed(&fresh, &held) {
+                pol_act.set(None);
+                recovered.set(Some(settings_done_text("policy").to_owned()));
+            }
+        }
+    });
+    let ops_current = ops_ready_page.as_ref().map(|page| {
+        format!(
+            "Currently {} · cashier discount limit {} bps · settings version {}",
+            if page.enabled { "enabled" } else { "disabled" },
+            page.cashier_discount_bps,
+            page.version
+        )
+    });
+    let reg_save_label = if reg_pick_value.is_some() {
+        "Save sales point"
+    } else {
+        "Add sales point"
+    };
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("POS settings", &holding_slug)}
+            if show_done {
+                div { class: "pos-done", role: "status",
+                    p { class: "pos-muted", "{done_text}" }
+                }
+            }
+            section { class: "pos-card", aria_label: "POS settings",
+                h2 { class: "pos-h2", "POS settings" }
+                if page_waiting {
+                    p { class: "pos-muted", "Loading…" }
+                }
+                if let Some(error) = &page_error {
+                    {fail_block(error, retry_settings)}
+                }
+                if let Some(page) = &page_ready {
+                    p { class: "pos-muted", "{page.currency} · {page.timezone} · settings version {page.settings_version}" }
+                    if !page.can_configure {
+                        p { class: "pos-muted", "Your role can view these settings but cannot change them." }
+                    }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: busy,
+                        onclick: move |_| refresh.call(()),
+                        "Refresh settings"
+                    }
+                }
+            }
+            section { class: "pos-card", aria_label: "Sales points",
+                h2 { class: "pos-h2", "Sales points" }
+                if page_ready.is_some() && registers_empty {
+                    div { class: "pos-empty",
+                        p { class: "pos-empty-title", "No sales points yet" }
+                        p { class: "pos-muted", "Add the first sales point below." }
+                    }
+                }
+                div { class: "pos-lines",
+                    for (row_id, row_title, row_sub, row_warehouse, row_name, row_mode, row_active, _row_version) in register_rows.clone() {
+                        article { class: "pos-line", key: "register-{row_id}",
+                            div { class: "pos-line-main",
+                                span { class: "pos-row-title", "{row_title}" }
+                                span { class: "pos-row-sub", "{row_sub}" }
+                            }
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                disabled: busy,
+                                aria_label: "Edit sales point {row_title}",
+                                onclick: move |_| {
+                                    recovered.set(None);
+                                    reg_pick.set(Some(row_id.clone()));
+                                    reg_warehouse.set(row_warehouse.clone());
+                                    reg_name.set(row_name.clone());
+                                    reg_mode.set(row_mode.clone());
+                                    reg_active.set(row_active);
+                                },
+                                "Edit"
+                            }
+                        }
+                    }
+                }
+                h3 { class: "pos-h3", "{reg_save_label}" }
+                div { class: "pos-lookup",
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{reg_warehouse_value}",
+                        placeholder: "Warehouse reference",
+                        aria_label: "Warehouse reference",
+                        disabled: busy,
+                        oninput: move |evt| reg_warehouse.set(evt.value()),
+                    }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{reg_name_value}",
+                        placeholder: "Sales point name",
+                        aria_label: "Sales point name",
+                        disabled: busy,
+                        oninput: move |evt| reg_name.set(evt.value()),
+                    }
+                }
+                div { class: "pos-lookup",
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: busy,
+                        onclick: move |_| reg_mode.set("retail".to_owned()),
+                        "Retail"
+                    }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: busy,
+                        onclick: move |_| reg_mode.set("restaurant".to_owned()),
+                        "Restaurant"
+                    }
+                    span { class: "pos-muted", "Mode: {reg_mode_value}" }
+                }
+                label { class: "pos-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: reg_active_value,
+                        disabled: busy,
+                        onclick: move |_| {
+                            let now = *reg_active.read();
+                            reg_active.set(!now);
+                        },
+                    }
+                    span { class: "pos-muted", "Active" }
+                }
+                div { class: "pos-lookup",
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: busy || reg_uncertain_now,
+                        onclick: move |_| {
+                            recovered.set(None);
+                            reg_pick.set(None);
+                            reg_warehouse.set(String::new());
+                            reg_name.set(String::new());
+                            reg_mode.set("retail".to_owned());
+                            reg_active.set(true);
+                        },
+                        "New sales point"
+                    }
+                    button {
+                        class: "pos-btn",
+                        type: "button",
+                        disabled: !reg_ready_now || busy || reg_uncertain_now,
+                        onclick: move |_| {
+                            recovered.set(None);
+                            reg_act.set(Some((
+                                reg_pick.read().clone(),
+                                reg_warehouse.read().clone(),
+                                reg_name.read().trim().to_owned(),
+                                reg_mode.read().clone(),
+                                *reg_active.read(),
+                                reg_version_now,
+                            )));
+                        },
+                        "{reg_save_label}"
+                    }
+                }
+                if !can_configure && page_ready.is_some() {
+                    p { class: "pos-muted", "Your role cannot change sales points." }
+                }
+                if let Some(error) = &reg_error {
+                    {fail_block(error, retry_reg)}
+                }
+                if reg_uncertain_now {
+                    p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same sales point save once — it will not save the sales point twice. Refresh the settings to check whether it landed; saving stays locked until the outcome is known." }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        onclick: move |_| refresh.call(()),
+                        "Refresh settings"
+                    }
+                }
+            }
+            section { class: "pos-card", aria_label: "Menu catalogue",
+                h2 { class: "pos-h2", "Menu catalogue" }
+                if page_ready.is_some() && items_empty {
+                    div { class: "pos-empty",
+                        p { class: "pos-empty-title", "No menu items yet" }
+                        p { class: "pos-muted", "Products come from the Company catalogue; pick one here to set its menu kind, station and registers." }
+                    }
+                }
+                div { class: "pos-lines",
+                    for (row_id, row_title, row_sub, row_kind, row_station, row_category, row_barcode, row_tax, row_enabled, row_recipe, row_modifiers, row_registers) in item_rows.clone() {
+                        article { class: "pos-line", key: "item-{row_id}",
+                            div { class: "pos-line-main",
+                                span { class: "pos-row-title", "{row_title}" }
+                                span { class: "pos-row-sub", "{row_sub}" }
+                            }
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                disabled: busy,
+                                aria_label: "Edit menu item {row_title}",
+                                onclick: move |_| {
+                                    recovered.set(None);
+                                    cat_pick.set(Some(row_id.clone()));
+                                    cat_kind.set(row_kind.clone());
+                                    cat_station.set(row_station.clone());
+                                    cat_category.set(row_category.clone());
+                                    cat_barcode.set(row_barcode.clone());
+                                    cat_tax.set(row_tax);
+                                    cat_enabled.set(row_enabled);
+                                    cat_recipe.set(row_recipe.clone());
+                                    cat_modifiers.set(row_modifiers.clone());
+                                    cat_registers.set(row_registers.clone());
+                                },
+                                "Edit"
+                            }
+                        }
+                    }
+                }
+                if let Some(item) = &picked_item {
+                    p { class: "pos-muted", "Editing {item.name} · menu version {item.catalog_version}" }
+                } else {
+                    p { class: "pos-muted", "Pick a menu item to edit its kind, station and registers." }
+                }
+                div { class: "pos-lookup",
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{cat_kind_value}",
+                        placeholder: "Kind (stock, recipe or service)",
+                        aria_label: "Menu kind",
+                        disabled: busy,
+                        oninput: move |evt| cat_kind.set(evt.value()),
+                    }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{cat_station_value}",
+                        placeholder: "Station",
+                        aria_label: "Station",
+                        disabled: busy,
+                        oninput: move |evt| cat_station.set(evt.value()),
+                    }
+                }
+                div { class: "pos-lookup",
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{cat_category_value}",
+                        placeholder: "Category",
+                        aria_label: "Category",
+                        disabled: busy,
+                        oninput: move |evt| cat_category.set(evt.value()),
+                    }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{cat_barcode_value}",
+                        placeholder: "Barcode",
+                        aria_label: "Barcode",
+                        disabled: busy,
+                        oninput: move |evt| cat_barcode.set(evt.value()),
+                    }
+                }
+                label { class: "pos-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: cat_tax_value,
+                        disabled: busy,
+                        onclick: move |_| {
+                            let now = *cat_tax.read();
+                            cat_tax.set(!now);
+                        },
+                    }
+                    span { class: "pos-muted", "Tax included in price" }
+                }
+                label { class: "pos-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: cat_enabled_value,
+                        disabled: busy,
+                        onclick: move |_| {
+                            let now = *cat_enabled.read();
+                            cat_enabled.set(!now);
+                        },
+                    }
+                    span { class: "pos-muted", "Enabled for sale" }
+                }
+                textarea {
+                    class: "pos-input",
+                    value: "{cat_recipe_value}",
+                    placeholder: "Recipe ingredients as JSON",
+                    aria_label: "Recipe ingredients as JSON",
+                    disabled: busy,
+                    oninput: move |evt| cat_recipe.set(evt.value()),
+                }
+                textarea {
+                    class: "pos-input",
+                    value: "{cat_modifiers_value}",
+                    placeholder: "Modifiers as JSON",
+                    aria_label: "Modifiers as JSON",
+                    disabled: busy,
+                    oninput: move |evt| cat_modifiers.set(evt.value()),
+                }
+                div { class: "pos-lines",
+                    for (check_id, check_name, check_on) in register_checks.clone() {
+                        label { class: "pos-line", key: "check-{check_id}",
+                            input {
+                                r#type: "checkbox",
+                                checked: check_on,
+                                disabled: busy,
+                                aria_label: "Available at {check_name}",
+                                onclick: move |_| {
+                                    let mut now = cat_registers.read().clone();
+                                    if now.contains(&check_id) {
+                                        now.retain(|id| id != &check_id);
+                                    } else {
+                                        now.push(check_id.clone());
+                                    }
+                                    cat_registers.set(now);
+                                },
+                            }
+                            span { class: "pos-row-title", "{check_name}" }
+                        }
+                    }
+                }
+                button {
+                    class: "pos-btn",
+                    type: "button",
+                    disabled: !cat_ready_now || busy || cat_uncertain_now,
+                    onclick: move |_| {
+                        recovered.set(None);
+                        cat_act.set(Some(CatalogEdit {
+                            product_id: cat_pick.read().clone().unwrap_or_default(),
+                            expected_version: cat_version_now,
+                            kind: cat_kind.read().clone(),
+                            station: cat_station.read().clone(),
+                            category: cat_category.read().clone(),
+                            barcode: cat_barcode.read().clone(),
+                            tax_inclusive: *cat_tax.read(),
+                            enabled: *cat_enabled.read(),
+                            register_ids: Some(cat_registers.read().clone()),
+                            recipe_json: cat_recipe.read().clone(),
+                            modifiers_json: cat_modifiers.read().clone(),
+                        }));
+                    },
+                    "Save menu item"
+                }
+                if !can_configure && page_ready.is_some() {
+                    p { class: "pos-muted", "Your role cannot change the menu catalogue." }
+                }
+                if let Some(error) = &cat_error {
+                    {fail_block(error, retry_cat)}
+                }
+                if cat_uncertain_now {
+                    p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same menu item save once — it will not save the menu item twice. Refresh the settings to check whether it landed; saving stays locked until the outcome is known." }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        onclick: move |_| refresh.call(()),
+                        "Refresh settings"
+                    }
+                }
+            }
+            section { class: "pos-card", aria_label: "Tables",
+                h2 { class: "pos-h2", "Tables" }
+                if registers_empty {
+                    p { class: "pos-muted", "Add a sales point first, then add its tables here." }
+                } else {
+                    div { class: "pos-rows", role: "group", aria_label: "Tables sales point",
+                        for (row_id, row_title, _row_sub, _row_warehouse, _row_name, _row_mode, _row_active, _row_version) in register_rows.clone() {
+                            button {
+                                key: "table-register-{row_id}",
+                                class: if table_pick_value.as_ref() == Some(&row_id) { "pos-row pos-row-active" } else { "pos-row" },
+                                aria_pressed: if table_pick_value.as_ref() == Some(&row_id) { "true" } else { "false" },
+                                disabled: busy,
+                                aria_label: "Tables for {row_title}",
+                                onclick: move |_| table_pick.set(Some(row_id.clone())),
+                                span {
+                                    span { class: "pos-row-title", "{row_title}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "pos-lookup",
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{table_name_value}",
+                        placeholder: "Table name",
+                        aria_label: "Table name",
+                        disabled: busy,
+                        oninput: move |evt| table_name.set(evt.value()),
+                    }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{table_seats_value}",
+                        placeholder: "Seats",
+                        aria_label: "Seats",
+                        disabled: busy,
+                        oninput: move |evt| table_seats.set(evt.value()),
+                    }
+                    button {
+                        class: "pos-btn",
+                        type: "button",
+                        disabled: !table_ready_now || busy || table_uncertain_now,
+                        onclick: move |_| {
+                            recovered.set(None);
+                            table_act.set(Some((
+                                table_pick.read().clone().unwrap_or_default(),
+                                table_name.read().trim().to_owned(),
+                                seats_from_text(&table_seats.read()).unwrap_or(0),
+                            )));
+                        },
+                        "Add table"
+                    }
+                }
+                if !can_configure && page_ready.is_some() {
+                    p { class: "pos-muted", "Your role cannot add tables." }
+                }
+                if let Some(error) = &table_error {
+                    {fail_block(error, retry_table)}
+                }
+                if table_uncertain_now {
+                    p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same table once — it will not add the table twice." }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        onclick: move |_| refresh.call(()),
+                        "Refresh settings"
+                    }
+                }
+            }
+            section { class: "pos-card", aria_label: "Operations settings",
+                h2 { class: "pos-h2", "Operations settings" }
+                if ops_page_waiting {
+                    p { class: "pos-muted", "Loading…" }
+                }
+                if let Some(error) = &ops_page_error {
+                    {fail_block(error, retry_ops_page)}
+                }
+                if let Some(current) = &ops_current {
+                    p { class: "pos-muted", "{current}" }
+                }
+                label { class: "pos-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: ops_enabled_value,
+                        disabled: busy || ops_ready_page.is_none(),
+                        onclick: move |_| {
+                            let now = *ops_enabled.read();
+                            ops_enabled.set(!now);
+                        },
+                    }
+                    span { class: "pos-muted", "POS enabled" }
+                }
+                div { class: "pos-lookup",
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{ops_discount_value}",
+                        placeholder: "Cashier discount limit (bps)",
+                        aria_label: "Cashier discount limit in basis points",
+                        disabled: busy || ops_ready_page.is_none(),
+                        oninput: move |evt| ops_discount.set(evt.value()),
+                    }
+                    button {
+                        class: "pos-btn",
+                        type: "button",
+                        disabled: !ops_ready_now || busy || ops_uncertain_now,
+                        onclick: move |_| {
+                            recovered.set(None);
+                            ops_act.set(Some((
+                                *ops_enabled.read(),
+                                bps_from_text(&ops_discount.read()).unwrap_or(0),
+                                ops_version_now,
+                            )));
+                        },
+                        "Save operations settings"
+                    }
+                }
+                if let Some(page) = &ops_ready_page {
+                    if !page.can_configure {
+                        p { class: "pos-muted", "Your role cannot change operations settings." }
+                    }
+                }
+                if let Some(error) = &ops_error {
+                    {fail_block(error, retry_ops)}
+                }
+                if ops_uncertain_now {
+                    p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same operations save once — it will not save it twice. Refresh the settings to check whether it landed; saving stays locked until the outcome is known." }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        onclick: move |_| refresh.call(()),
+                        "Refresh settings"
+                    }
+                }
+            }
+            section { class: "pos-card", aria_label: "Menu schedules",
+                h2 { class: "pos-h2", "Menu schedules" }
+                if let Some(page) = &ops_ready_page {
+                    p { class: "pos-muted", "Current schedules: {page.schedules_json}" }
+                }
+                textarea {
+                    class: "pos-input",
+                    value: "{sched_text_value}",
+                    placeholder: "Schedule profiles as JSON",
+                    aria_label: "Schedule profiles as JSON",
+                    disabled: busy || ops_ready_page.is_none(),
+                    oninput: move |evt| sched_text.set(evt.value()),
+                }
+                button {
+                    class: "pos-btn",
+                    type: "button",
+                    disabled: !sched_ready_now || busy || sched_uncertain_now,
+                    onclick: move |_| {
+                        recovered.set(None);
+                        sched_act.set(Some((sched_text.read().trim().to_owned(), ops_version_now)));
+                    },
+                    "Save menu schedules"
+                }
+                if let Some(page) = &ops_ready_page {
+                    if !page.can_configure {
+                        p { class: "pos-muted", "Your role cannot change menu schedules." }
+                    }
+                }
+                if let Some(error) = &sched_error {
+                    {fail_block(error, retry_sched)}
+                }
+                if sched_uncertain_now {
+                    p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same schedules save once — it will not save it twice. Refresh the settings to check whether it landed; saving stays locked until the outcome is known." }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        onclick: move |_| refresh.call(()),
+                        "Refresh settings"
+                    }
+                }
+            }
+            section { class: "pos-card", aria_label: "Service policy",
+                h2 { class: "pos-h2", "Service policy" }
+                if let Some(page) = &ops_ready_page {
+                    p { class: "pos-muted", "Current policy: {page.policy_json}" }
+                }
+                label { class: "pos-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: pol_enabled_value,
+                        disabled: busy || ops_ready_page.is_none(),
+                        onclick: move |_| {
+                            let now = *pol_enabled.read();
+                            pol_enabled.set(!now);
+                        },
+                    }
+                    span { class: "pos-muted", "Service charge enabled" }
+                }
+                div { class: "pos-lookup",
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{pol_rate_value}",
+                        placeholder: "Rate (bps)",
+                        aria_label: "Service charge rate in basis points",
+                        disabled: busy || ops_ready_page.is_none(),
+                        oninput: move |evt| pol_rate.set(evt.value()),
+                    }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{pol_guests_value}",
+                        placeholder: "Minimum guests",
+                        aria_label: "Minimum guests",
+                        disabled: busy || ops_ready_page.is_none(),
+                        oninput: move |evt| pol_guests.set(evt.value()),
+                    }
+                }
+                div { class: "pos-lookup",
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: busy || ops_ready_page.is_none(),
+                        onclick: move |_| pol_base.set("net_items_excluding_tax".to_owned()),
+                        "Excluding tax"
+                    }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: busy || ops_ready_page.is_none(),
+                        onclick: move |_| pol_base.set("net_items_including_tax".to_owned()),
+                        "Including tax"
+                    }
+                    span { class: "pos-muted", "Base: {pol_base_value}" }
+                }
+                div { class: "pos-lookup",
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: busy || ops_ready_page.is_none(),
+                        onclick: move |_| pol_rounding.set("half_up".to_owned()),
+                        "Round half up"
+                    }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: busy || ops_ready_page.is_none(),
+                        onclick: move |_| pol_rounding.set("down".to_owned()),
+                        "Round down"
+                    }
+                    span { class: "pos-muted", "Rounding: {pol_rounding_value}" }
+                }
+                label { class: "pos-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: pol_dine_value,
+                        disabled: busy || ops_ready_page.is_none(),
+                        onclick: move |_| {
+                            let now = *pol_dine.read();
+                            pol_dine.set(!now);
+                        },
+                    }
+                    span { class: "pos-muted", "Dine-in only" }
+                }
+                div { class: "pos-lookup",
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{pol_tax_value}",
+                        placeholder: "Tax (bps)",
+                        aria_label: "Service charge tax in basis points",
+                        disabled: busy || ops_ready_page.is_none(),
+                        oninput: move |evt| pol_tax.set(evt.value()),
+                    }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{pol_revenue_value}",
+                        placeholder: "Revenue account reference",
+                        aria_label: "Revenue account reference",
+                        disabled: busy || ops_ready_page.is_none(),
+                        oninput: move |evt| pol_revenue.set(evt.value()),
+                    }
+                }
+                label { class: "pos-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: pol_tax_inc_value,
+                        disabled: busy || ops_ready_page.is_none(),
+                        onclick: move |_| {
+                            let now = *pol_tax_inc.read();
+                            pol_tax_inc.set(!now);
+                        },
+                    }
+                    span { class: "pos-muted", "Tax included" }
+                }
+                label { class: "pos-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: pol_subs_value,
+                        disabled: busy || ops_ready_page.is_none(),
+                        onclick: move |_| {
+                            let now = *pol_subs.read();
+                            pol_subs.set(!now);
+                        },
+                    }
+                    span { class: "pos-muted", "Substitutions enabled" }
+                }
+                div { class: "pos-lookup",
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{pol_sub_price_value}",
+                        placeholder: "Substitution price",
+                        aria_label: "Substitution price",
+                        disabled: busy || ops_ready_page.is_none(),
+                        oninput: move |evt| pol_sub_price.set(evt.value()),
+                    }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{pol_provenance_value}",
+                        placeholder: "Policy source note",
+                        aria_label: "Policy source note",
+                        disabled: busy || ops_ready_page.is_none(),
+                        oninput: move |evt| pol_provenance.set(evt.value()),
+                    }
+                }
+                button {
+                    class: "pos-btn",
+                    type: "button",
+                    disabled: !pol_ready_now || busy || pol_uncertain_now,
+                    onclick: move |_| {
+                        recovered.set(None);
+                        let revenue = pol_revenue.read().trim().to_owned();
+                        pol_act.set(Some((
+                            ServicePolicy {
+                                enabled: *pol_enabled.read(),
+                                rate_bps: bps_from_text(&pol_rate.read()).unwrap_or(0),
+                                minimum_guests: guests_from_text(&pol_guests.read()).unwrap_or(0),
+                                base: pol_base.read().clone(),
+                                rounding: pol_rounding.read().clone(),
+                                dine_in_only: *pol_dine.read(),
+                                tax_bps: bps_from_text(&pol_tax.read()).unwrap_or(0),
+                                tax_inclusive: *pol_tax_inc.read(),
+                                revenue_account_id: if revenue.is_empty() { None } else { Some(revenue) },
+                                substitutions_enabled: *pol_subs.read(),
+                                substitution_price_minor: minor_from_text(&pol_sub_price.read()).unwrap_or(0),
+                                provenance: pol_provenance.read().trim().to_owned(),
+                            },
+                            ops_version_now,
+                        )));
+                    },
+                    "Save service policy"
+                }
+                if let Some(page) = &ops_ready_page {
+                    if !page.can_accounting {
+                        p { class: "pos-muted", "Your role cannot change the service policy." }
+                    }
+                }
+                if let Some(error) = &pol_error {
+                    {fail_block(error, retry_pol)}
+                }
+                if pol_uncertain_now {
+                    p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same service policy save once — it will not save it twice. Refresh the settings to check whether it landed; saving stays locked until the outcome is known." }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        onclick: move |_| refresh.call(()),
+                        "Refresh settings"
+                    }
                 }
             }
         }

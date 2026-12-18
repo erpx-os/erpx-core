@@ -5,11 +5,12 @@ use dioxus::prelude::*;
 use erpx_crm_product_ui::port::{
     Activity, ActivityChangeContext, ActivityContext, ActivityPage, ActivityRecipient,
     CaptureBranch, CaptureCampaign, CaptureContext, CrmError, CrmPort, Fut, Lead, LeadPage,
-    Opportunity, QualifyCustomer,
+    Opportunity, QualifyCustomer, ReportAccess, ReportBreak, ReportDefinition, ReportFilters,
+    ReportMetric, ReportOption, ReportOutcome, ReportValue, ReportView,
 };
 use erpx_crm_product_ui::screens::{
     ActivityChangePanel, ActivityList, ActivityRecord, CrmHome, LeadCapture, LeadList, LeadRecord,
-    OpportunityPanel,
+    OpportunityPanel, ReportsPanel,
 };
 
 #[derive(Clone)]
@@ -58,6 +59,10 @@ fn activity_change_root(props: RootProps) -> Element {
 
 fn capture_root(props: RootProps) -> Element {
     LeadCapture(props.port.0, props.holding_slug, Callback::new(|_| {}))
+}
+
+fn reports_root(props: RootProps) -> Element {
+    ReportsPanel(props.port.0, props.holding_slug)
 }
 
 #[derive(Default)]
@@ -147,6 +152,7 @@ struct Fake {
     capture: Option<CaptureContext>,
     act_context: Option<ActivityContext>,
     act_change: Option<ActivityChangeContext>,
+    report: Option<ReportView>,
 }
 
 impl Fake {
@@ -221,6 +227,7 @@ impl Fake {
                 can_change: Some(true),
                 can_manage: Some(false),
             }),
+            report: Some(sample_report()),
         }
     }
 
@@ -228,6 +235,79 @@ impl Fake {
         let mut fake = Self::sample();
         fake.fail = Some(error);
         fake
+    }
+}
+
+fn sample_report() -> ReportView {
+    ReportView {
+        from: "2026-01-01".to_owned(),
+        to: "2026-01-31".to_owned(),
+        branch_id: Some("br1".to_owned()),
+        property_id: None,
+        campaign_id: None,
+        owner_id: Some("u1".to_owned()),
+        access: ReportAccess {
+            crm: true,
+            marketing: false,
+            hotel: false,
+            sales_revenue: true,
+            hotel_revenue: false,
+            costs: false,
+            revision: "rev-1".to_owned(),
+        },
+        metrics: vec![
+            ReportMetric {
+                id: "received".to_owned(),
+                label: "Leads received".to_owned(),
+                value: ReportValue::Int(3),
+                unit: "count".to_owned(),
+                formula: "Distinct leads created in the selected dates".to_owned(),
+                source: "crm_leads".to_owned(),
+                drilldown: vec!["l1".to_owned(), "l2".to_owned(), "l3".to_owned()],
+            },
+            ReportMetric {
+                id: "booked".to_owned(),
+                label: "Confirmed booked value".to_owned(),
+                value: ReportValue::Int(125000),
+                unit: "minor THB".to_owned(),
+                formula: "Sum confirmed THB values".to_owned(),
+                source: "commerce_orders".to_owned(),
+                drilldown: vec!["l1".to_owned()],
+            },
+        ],
+        definitions: vec![ReportDefinition {
+            id: "transitions".to_owned(),
+            unit: "count".to_owned(),
+            formula: "One opportunity event per stage change".to_owned(),
+            source: "crm_case_events".to_owned(),
+        }],
+        transitions: vec![ReportBreak {
+            name: "qualify".to_owned(),
+            count: 2,
+            lead_ids: vec!["l1".to_owned(), "l2".to_owned()],
+        }],
+        loss_reasons: vec![ReportBreak {
+            name: "price".to_owned(),
+            count: 1,
+            lead_ids: vec!["l3".to_owned()],
+        }],
+        outcomes: vec![ReportOutcome {
+            lead_id: "l1".to_owned(),
+            source: "sales".to_owned(),
+            source_id: "o1".to_owned(),
+            state: "confirmed".to_owned(),
+            available: true,
+        }],
+        branches: vec![ReportOption {
+            id: "br1".to_owned(),
+            name: "Bangkok".to_owned(),
+        }],
+        properties: Vec::new(),
+        campaigns: Vec::new(),
+        owners: vec![ReportOption {
+            id: "u1".to_owned(),
+            name: "Ada".to_owned(),
+        }],
     }
 }
 
@@ -336,6 +416,22 @@ impl CrmPort for Fake {
         })
     }
 
+    fn get_report<'a>(&'a self, _filters: &'a ReportFilters) -> Fut<'a, ReportView> {
+        let found = self.report.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match found {
+                Some(view) => Ok(view),
+                None => Err(CrmError::Unavailable(
+                    "CRM reports are unavailable in this port".to_owned(),
+                )),
+            }
+        })
+    }
+
     fn get_capture_context<'a>(&'a self) -> Fut<'a, CaptureContext> {
         let found = self.capture.clone();
         let fail = self.fail.clone();
@@ -386,6 +482,16 @@ fn lead_list_renders_rows() {
     assert_has(&rendered, "Niran · discovery");
     assert_has(&rendered, "2,500.00 THB");
     assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn lead_list_renders_search_and_stage_filter() {
+    let rendered = render(lead_list_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Search leads");
+    assert_has(&rendered, "All stages");
+    assert_has(&rendered, "Discovery");
+    assert_has(&rendered, "Qualified");
+    assert_lacks(&rendered, "Load more leads");
 }
 
 #[test]
@@ -502,6 +608,59 @@ fn lead_list_unauthorized_shows_sign_in_message() {
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
     assert_lacks(&rendered, "Acme expansion");
+}
+
+#[test]
+fn reports_panel_renders_metrics_transitions_and_outcomes() {
+    let rendered = render(reports_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "CRM reports");
+    assert_has(&rendered, "Leads received");
+    assert_has(&rendered, "3 records");
+    assert_has(&rendered, "Confirmed booked value");
+    assert_has(&rendered, "1,250.00 THB");
+    assert_has(&rendered, "Transitions");
+    assert_has(&rendered, "qualify");
+    assert_has(&rendered, "Loss reasons");
+    assert_has(&rendered, "price");
+    assert_has(&rendered, "Outcomes");
+    assert_has(&rendered, "Available");
+    assert_has(&rendered, "Available sources: CRM · Sales revenue");
+}
+
+#[test]
+fn reports_panel_denied_access_is_blocked_without_metrics() {
+    let mut fake = Fake::sample();
+    if let Some(view) = fake.report.as_mut() {
+        view.access.crm = false;
+    }
+    let rendered = render(reports_root, props(fake, ""));
+    assert_has(&rendered, "Report unavailable");
+    assert_has(
+        &rendered,
+        "The original current report authority and purchased history are required.",
+    );
+    assert_lacks(&rendered, "Leads received");
+}
+
+#[test]
+fn reports_panel_forbidden_shows_error_without_metrics() {
+    let fake = Fake::failing(CrmError::Denied(
+        "CRM access is denied for your role".to_owned(),
+    ));
+    let rendered = render(reports_root, props(fake, ""));
+    assert_has(&rendered, "CRM access is denied for your role");
+    assert_lacks(&rendered, "Leads received");
+}
+
+#[test]
+fn reports_panel_empty_metrics_shows_empty_state() {
+    let mut fake = Fake::sample();
+    if let Some(view) = fake.report.as_mut() {
+        view.metrics.clear();
+    }
+    let rendered = render(reports_root, props(fake, ""));
+    assert_has(&rendered, "No report metrics for these filters.");
+    assert_lacks(&rendered, "Leads received");
 }
 
 #[test]

@@ -229,6 +229,24 @@ pub struct QuickSave {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimePreference {
+    pub mode: String,
+    pub time_zone: Option<String>,
+    pub hour_cycle: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimePreferenceSave {
+    pub user_id: String,
+    pub mode: String,
+    pub time_zone: Option<String>,
+    pub hour_cycle: String,
+    pub expected_version: i64,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FirstAdminInput {
     pub name: String,
     pub email: String,
@@ -240,6 +258,96 @@ pub struct CreatedFirstAdmin {
     pub user_id: String,
     pub assignment_id: String,
     pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MfaEnrollment {
+    pub secret: String,
+    pub uri: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MfaVerified {
+    pub verified_until: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmergencyAccessRow {
+    pub company_id: String,
+    pub holding_slug: Option<String>,
+    pub scope_label: String,
+    pub reason: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmergencyStatus {
+    pub access: Vec<EmergencyAccessRow>,
+    pub unavailable_scopes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmergencyInput {
+    pub holding_slug: Option<String>,
+    pub company_id: String,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmergencyActivated {
+    pub expires_at: i64,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmergencyRevoked {
+    pub revoked: bool,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceAccount {
+    pub handle: String,
+    pub name: String,
+    pub email: String,
+    pub image: Option<String>,
+    pub current: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceAccounts {
+    pub initialized: bool,
+    pub revision: i64,
+    pub maximum: i64,
+    pub accounts: Vec<DeviceAccount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceSelection {
+    pub handle: String,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedSession {
+    pub id: String,
+    pub user_id: String,
+    pub expires_at: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub ip_address: Option<String>,
+    pub user_agent: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionRevoke {
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionReceipt {
+    pub status: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -292,6 +400,105 @@ pub trait AccountPort: Send + Sync {
         })
     }
 
+    fn enroll_mfa<'a>(&'a self) -> Fut<'a, MfaEnrollment> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account authenticator enrollment is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn verify_mfa<'a>(&'a self, _code: &'a str) -> Fut<'a, MfaVerified> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account authenticator verification is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_emergency<'a>(&'a self) -> Fut<'a, EmergencyStatus> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account temporary access read is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn activate_emergency<'a>(&'a self, _input: &'a EmergencyInput) -> Fut<'a, EmergencyActivated> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account temporary access activation is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn revoke_emergency<'a>(&'a self, _input: &'a EmergencyInput) -> Fut<'a, EmergencyRevoked> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account temporary access revocation is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn list_device_accounts<'a>(&'a self) -> Fut<'a, DeviceAccounts> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account saved accounts read is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn initialize_device_accounts<'a>(&'a self, _revision: Option<i64>) -> Fut<'a, DeviceAccounts> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account saved accounts setup is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn set_active_device<'a>(&'a self, _input: &'a DeviceSelection) -> Fut<'a, DeviceAccounts> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account saved account selection is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn list_sessions<'a>(&'a self) -> Fut<'a, Vec<ListedSession>> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account sign-in list is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn revoke_other_sessions<'a>(&'a self, _input: &'a SessionRevoke) -> Fut<'a, SessionReceipt> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account sign-in revocation is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn revoke_all_sessions<'a>(&'a self, _input: &'a SessionRevoke) -> Fut<'a, SessionReceipt> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account sign-in revocation is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
     fn list_assignments<'a>(&'a self) -> Fut<'a, Vec<Assignment>> {
         let _ = self;
         Box::pin(async move {
@@ -310,10 +517,7 @@ pub trait AccountPort: Send + Sync {
         })
     }
 
-    fn get_switcher_context<'a>(
-        &'a self,
-        _workspace: Option<&'a str>,
-    ) -> Fut<'a, SwitcherContext> {
+    fn get_switcher_context<'a>(&'a self, _workspace: Option<&'a str>) -> Fut<'a, SwitcherContext> {
         let _ = self;
         Box::pin(async move {
             Err(AccountError::Unavailable(
@@ -351,6 +555,25 @@ pub trait AccountPort: Send + Sync {
         })
     }
 
+    fn get_time_preference<'a>(&'a self, _user_id: &'a str) -> Fut<'a, TimePreference> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account time settings read is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn save_time_preference<'a>(
+        &'a self,
+        _input: &'a TimePreferenceSave,
+    ) -> Fut<'a, TimePreference> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account time settings save is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
     fn create_first_administrator<'a>(
         &'a self,
         _input: &'a FirstAdminInput,
@@ -365,13 +588,14 @@ pub trait AccountPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 6] = [
+const CTX_HEADERS: [&str; 7] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
     "x-erpx-context-assignment-version",
     "x-erpx-workspace-branch",
     "x-erpx-workspace-department",
+    "x-erpx-context-user",
 ];
 
 pub struct HttpAccountPort<T: Transport> {
@@ -428,9 +652,19 @@ impl<T: Transport> HttpAccountPort<T> {
     }
 
     fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
+        self.get_with(suffix, &[])
+    }
+
+    fn get_with(
+        &self,
+        suffix: &str,
+        extra: &[(String, String)],
+    ) -> Result<TransportResponse, FetchError> {
+        let mut headers = self.send_headers();
+        headers.extend(extra.iter().cloned());
         let reply = self
             .transport
-            .get(&self.url(suffix), &self.send_headers())
+            .get(&self.url(suffix), &headers)
             .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -555,8 +789,167 @@ impl<T: Transport> HttpAccountPort<T> {
         let extra = vec![("idempotency-key".to_owned(), input.key.clone())];
         let reply = self.post("/api/v1/account/security", &extra, &body.to_string())?;
         let data = data_of(&reply.body)?;
-        revoked_of(&data).ok_or_else(|| {
-            AccountError::Unavailable("malformed revoke in Account response".into())
+        revoked_of(&data)
+            .ok_or_else(|| AccountError::Unavailable("malformed revoke in Account response".into()))
+    }
+
+    fn fetch_enroll_mfa(&self) -> Result<MfaEnrollment, AccountError> {
+        let reply = self.post("/api/v1/account/iam/mfa/enroll", &[], "{}")?;
+        let data = data_of(&reply.body)?;
+        enrollment_of(&data).ok_or_else(|| {
+            AccountError::Unavailable(
+                "malformed authenticator enrollment in Account response".into(),
+            )
+        })
+    }
+
+    fn fetch_verify_mfa(&self, code: &str) -> Result<MfaVerified, AccountError> {
+        if !valid_code(code) {
+            return Err(AccountError::Invalid(
+                "Enter a six-digit authenticator code.".into(),
+            ));
+        }
+        let body = serde_json::json!({ "code": code }).to_string();
+        let reply = self.post("/api/v1/account/iam/mfa/verify", &[], &body)?;
+        let data = data_of(&reply.body)?;
+        verified_of(&data).ok_or_else(|| {
+            AccountError::Unavailable(
+                "malformed authenticator verification in Account response".into(),
+            )
+        })
+    }
+
+    fn fetch_emergency(&self) -> Result<EmergencyStatus, AccountError> {
+        let reply = self.get("/api/v1/account/iam/emergency/active")?;
+        let data = data_of(&reply.body)?;
+        emergency_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed temporary access in Account response".into())
+        })
+    }
+
+    fn fetch_activate_emergency(
+        &self,
+        input: &EmergencyInput,
+    ) -> Result<EmergencyActivated, AccountError> {
+        let reason = checked_emergency(input)?;
+        let reply = self.post(
+            "/api/v1/account/iam/emergency/activate",
+            &emergency_extra(input),
+            &emergency_body(input, &reason),
+        )?;
+        let data = data_of(&reply.body)?;
+        activated_of(&data).ok_or_else(|| {
+            AccountError::Unavailable(
+                "malformed temporary access activation in Account response".into(),
+            )
+        })
+    }
+
+    fn fetch_revoke_emergency(
+        &self,
+        input: &EmergencyInput,
+    ) -> Result<EmergencyRevoked, AccountError> {
+        let reason = checked_emergency(input)?;
+        let reply = self.post(
+            "/api/v1/account/iam/emergency/revoke",
+            &emergency_extra(input),
+            &emergency_body(input, &reason),
+        )?;
+        let data = data_of(&reply.body)?;
+        emergency_revoked_of(&data).ok_or_else(|| {
+            AccountError::Unavailable(
+                "malformed temporary access revocation in Account response".into(),
+            )
+        })
+    }
+
+    fn fetch_list_devices(&self) -> Result<DeviceAccounts, AccountError> {
+        let reply = self.get("/api/v1/account/device-accounts")?;
+        let data = data_of(&reply.body)?;
+        devices_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed saved accounts in Account response".into())
+        })
+    }
+
+    fn fetch_initialize_devices(
+        &self,
+        revision: Option<i64>,
+    ) -> Result<DeviceAccounts, AccountError> {
+        if revision.is_some_and(|value| !valid_device_revision(value)) {
+            return Err(AccountError::Invalid(
+                "Review your current saved accounts.".into(),
+            ));
+        }
+        let body = match revision {
+            Some(value) => serde_json::json!({ "revision": value }).to_string(),
+            None => "{}".to_owned(),
+        };
+        let reply = self.post("/api/v1/account/device-accounts/initialize", &[], &body)?;
+        let data = data_of(&reply.body)?;
+        devices_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed saved accounts in Account response".into())
+        })
+    }
+
+    fn fetch_set_active_device(
+        &self,
+        input: &DeviceSelection,
+    ) -> Result<DeviceAccounts, AccountError> {
+        if !valid_device_handle(&input.handle) || !valid_device_revision(input.revision) {
+            return Err(AccountError::Invalid(
+                "Review your current saved accounts.".into(),
+            ));
+        }
+        let body = serde_json::json!({
+            "handle": input.handle,
+            "revision": input.revision,
+        });
+        let reply = self.post(
+            "/api/v1/account/device-accounts/active",
+            &[],
+            &body.to_string(),
+        )?;
+        let data = data_of(&reply.body)?;
+        devices_of(&data).ok_or_else(|| {
+            AccountError::Unavailable(
+                "malformed saved account selection in Account response".into(),
+            )
+        })
+    }
+
+    fn fetch_list_sessions(&self) -> Result<Vec<ListedSession>, AccountError> {
+        let reply = self.get("/api/auth/list-sessions")?;
+        let root = root_of(&reply.body)?;
+        sessions_of(&root).ok_or_else(|| {
+            AccountError::Unavailable("malformed sign-ins in Account response".into())
+        })
+    }
+
+    fn fetch_revoke_sessions(
+        &self,
+        input: &SessionRevoke,
+        all: bool,
+    ) -> Result<SessionReceipt, AccountError> {
+        checked_session_revoke(input)?;
+        let mut extra = vec![("idempotency-key".to_owned(), input.key.clone())];
+        if !self
+            .send_headers()
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("origin"))
+        {
+            if let Some(origin) = origin_of(&self.base) {
+                extra.push(("origin".to_owned(), origin));
+            }
+        }
+        let suffix = if all {
+            "/api/auth/revoke-sessions"
+        } else {
+            "/api/auth/revoke-other-sessions"
+        };
+        let reply = self.post(suffix, &extra, "{}")?;
+        let root = root_of(&reply.body)?;
+        session_receipt_of(&root).ok_or_else(|| {
+            AccountError::Unavailable("malformed sign-in revocation in Account response".into())
         })
     }
 
@@ -578,14 +971,9 @@ impl<T: Transport> HttpAccountPort<T> {
                     || key.encode_utf16().count() > 4096
                     || key.chars().any(char::is_control)
                 {
-                    return Err(AccountError::Invalid(
-                        "Select a current workspace.".into(),
-                    ));
+                    return Err(AccountError::Invalid("Select a current workspace.".into()));
                 }
-                format!(
-                    "/api/v1/account/switcher-context?workspace={}",
-                    escape(key)
-                )
+                format!("/api/v1/account/switcher-context?workspace={}", escape(key))
             }
         };
         let reply = self.get(&suffix)?;
@@ -613,9 +1001,11 @@ impl<T: Transport> HttpAccountPort<T> {
     }
 
     fn fetch_assignments(&self) -> Result<Vec<Assignment>, AccountError> {
-        let slug = self.holding.as_deref().filter(|slug| valid_slug(slug)).ok_or_else(|| {
-            AccountError::Invalid("Open a workspace to view your access.".into())
-        })?;
+        let slug = self
+            .holding
+            .as_deref()
+            .filter(|slug| valid_slug(slug))
+            .ok_or_else(|| AccountError::Invalid("Open a workspace to view your access.".into()))?;
         let suffix = format!("/api/v1/holdings/{}/iam/my-access", escape(slug));
         let reply = self.get(&suffix)?;
         let data = data_of(&reply.body)?;
@@ -626,9 +1016,7 @@ impl<T: Transport> HttpAccountPort<T> {
 
     fn fetch_assignment(&self, id: &str) -> Result<Option<Assignment>, AccountError> {
         if !valid_assignment_id(id) {
-            return Err(AccountError::Invalid(
-                "Select a current assignment.".into(),
-            ));
+            return Err(AccountError::Invalid("Select a current assignment.".into()));
         }
         let rows = self.fetch_assignments()?;
         Ok(rows.into_iter().find(|row| row.id == id))
@@ -663,6 +1051,84 @@ impl<T: Transport> HttpAccountPort<T> {
         if saved.pinned_ids != input.pinned_ids {
             return Err(AccountError::Unavailable(
                 "malformed quick access in Account response".into(),
+            ));
+        }
+        Ok(saved)
+    }
+
+    fn time_slug(&self) -> Result<String, AccountError> {
+        self.holding
+            .as_deref()
+            .filter(|slug| valid_slug(slug))
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                AccountError::Invalid("Open a workspace to read your time settings.".into())
+            })
+    }
+
+    fn time_suffix(&self) -> Result<String, AccountError> {
+        let slug = self.time_slug()?;
+        Ok(format!(
+            "/api/v1/holdings/{}/account/time-preference",
+            escape(&slug)
+        ))
+    }
+
+    fn fetch_time_preference(&self, user_id: &str) -> Result<TimePreference, AccountError> {
+        if !valid_time_user(user_id) {
+            return Err(AccountError::Invalid(
+                "Sign in to read your time settings.".into(),
+            ));
+        }
+        let suffix = self.time_suffix()?;
+        let extra = vec![("x-erpx-context-user".to_owned(), user_id.to_owned())];
+        let reply = self
+            .get_with(&suffix, &extra)
+            .map_err(FetchError::into_error)?;
+        let root = root_of(&reply.body)?;
+        time_preference_of(&root).ok_or_else(|| {
+            AccountError::Unavailable("malformed time preference in Account response".into())
+        })
+    }
+
+    fn fetch_save_time_preference(
+        &self,
+        input: &TimePreferenceSave,
+    ) -> Result<TimePreference, AccountError> {
+        checked_time_save(input)?;
+        let suffix = self.time_suffix()?;
+        let body = serde_json::json!({
+            "userId": input.user_id,
+            "mode": input.mode,
+            "timeZone": input.time_zone,
+            "hourCycle": input.hour_cycle,
+            "version": input.expected_version,
+        });
+        let mut extra = vec![
+            ("idempotency-key".to_owned(), input.key.clone()),
+            ("x-erpx-context-user".to_owned(), input.user_id.clone()),
+        ];
+        if !self
+            .send_headers()
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("origin"))
+        {
+            if let Some(origin) = origin_of(&self.base) {
+                extra.push(("origin".to_owned(), origin));
+            }
+        }
+        let reply = self.post(&suffix, &extra, &body.to_string())?;
+        let root = root_of(&reply.body)?;
+        let saved = time_preference_of(&root).ok_or_else(|| {
+            AccountError::Unavailable("malformed time preference in Account response".into())
+        })?;
+        if saved.mode != input.mode
+            || saved.time_zone != input.time_zone
+            || saved.hour_cycle != input.hour_cycle
+            || saved.version != input.expected_version + 1
+        {
+            return Err(AccountError::Unavailable(
+                "malformed time preference in Account response".into(),
             ));
         }
         Ok(saved)
@@ -782,6 +1248,332 @@ fn checked_revoke(input: &RevokeInput) -> Result<String, AccountError> {
     Ok(reason.to_owned())
 }
 
+fn valid_code(code: &str) -> bool {
+    code.chars().count() == 6 && code.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn valid_device_revision(value: i64) -> bool {
+    (0..=9_007_199_254_740_991).contains(&value)
+}
+
+fn valid_device_handle(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(index, byte)| match index {
+        8 | 13 | 18 | 23 => *byte == b'-',
+        14 => *byte == b'4',
+        19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
+        _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+    })
+}
+
+fn checked_emergency(input: &EmergencyInput) -> Result<String, AccountError> {
+    let invalid = || AccountError::Invalid("Review your temporary access request.".into());
+    let company_ok = !input.company_id.is_empty() && input.company_id.chars().count() <= 160;
+    let holding_ok = match &input.holding_slug {
+        None => true,
+        Some(slug) => !slug.is_empty() && slug.chars().count() <= 120,
+    };
+    let reason = trim_reason(&input.reason);
+    if !company_ok
+        || !holding_ok
+        || !(10..=1000).contains(&reason.encode_utf16().count())
+        || !erpx_client::wire::valid_command_key(&input.key)
+    {
+        return Err(invalid());
+    }
+    Ok(reason.to_owned())
+}
+
+fn emergency_extra(input: &EmergencyInput) -> Vec<(String, String)> {
+    vec![("idempotency-key".to_owned(), input.key.clone())]
+}
+
+fn emergency_body(input: &EmergencyInput, reason: &str) -> String {
+    let mut body = serde_json::json!({
+        "companyId": input.company_id,
+        "reason": reason,
+    });
+    if let Some(slug) = &input.holding_slug {
+        body["holdingSlug"] = Value::String(slug.clone());
+    }
+    body.to_string()
+}
+
+fn enrollment_of(data: &Value) -> Option<MfaEnrollment> {
+    let secret = text_of(data, "secret")?;
+    if secret.len() != 32
+        || !secret
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || matches!(byte, b'2'..=b'7'))
+    {
+        return None;
+    }
+    let uri = text_of(data, "uri")?;
+    let rest = uri.strip_prefix("otpauth://totp/ERPX:")?;
+    if uri.len() > 2048 || uri.contains('#') {
+        return None;
+    }
+    let (label, query) = rest.split_once('?')?;
+    if label.is_empty() || label.contains('/') {
+        return None;
+    }
+    let mut params: Vec<(&str, &str)> = Vec::new();
+    for pair in query.split('&') {
+        params.push(pair.split_once('=')?);
+    }
+    if params.len() != 5 {
+        return None;
+    }
+    let get = |name: &str| {
+        params
+            .iter()
+            .find(|(seen, _)| *seen == name)
+            .map(|(_, value)| *value)
+    };
+    if get("secret") != Some(secret.as_str())
+        || get("issuer") != Some("ERPX")
+        || get("algorithm") != Some("SHA1")
+        || get("digits") != Some("6")
+        || get("period") != Some("30")
+    {
+        return None;
+    }
+    Some(MfaEnrollment { secret, uri })
+}
+
+fn verified_of(data: &Value) -> Option<MfaVerified> {
+    Some(MfaVerified {
+        verified_until: count_of(data, "verifiedUntil")?,
+    })
+}
+
+fn emergency_row_of(row: &Value) -> Option<EmergencyAccessRow> {
+    let holding_slug = match row.get("holdingSlug")? {
+        Value::Null => None,
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        _ => return None,
+    };
+    Some(EmergencyAccessRow {
+        company_id: non_empty_of(row, "companyId")?,
+        holding_slug,
+        scope_label: non_empty_of(row, "scopeLabel")?,
+        reason: text_of(row, "reason")?,
+        expires_at: count_of(row, "expiresAt")?,
+    })
+}
+
+fn emergency_of(data: &Value) -> Option<EmergencyStatus> {
+    let rows = data.get("access")?.as_array()?;
+    let mut access = Vec::with_capacity(rows.len());
+    for row in rows {
+        access.push(emergency_row_of(row)?);
+    }
+    for (index, row) in access.iter().enumerate() {
+        if access[..index]
+            .iter()
+            .any(|seen| seen.company_id == row.company_id && seen.holding_slug == row.holding_slug)
+        {
+            return None;
+        }
+    }
+    Some(EmergencyStatus {
+        access,
+        unavailable_scopes: strings_of(data, "unavailableScopes")?,
+    })
+}
+
+fn activated_of(data: &Value) -> Option<EmergencyActivated> {
+    Some(EmergencyActivated {
+        expires_at: count_of(data, "expiresAt")?,
+        message: non_empty_of(data, "message")?,
+    })
+}
+
+fn emergency_revoked_of(data: &Value) -> Option<EmergencyRevoked> {
+    let revoked = data.get("revoked")?.as_bool()?;
+    if !revoked {
+        return None;
+    }
+    Some(EmergencyRevoked {
+        revoked,
+        message: non_empty_of(data, "message")?,
+    })
+}
+
+fn exact_keys(row: &Value, keys: &[&str]) -> bool {
+    let Some(map) = row.as_object() else {
+        return false;
+    };
+    map.len() == keys.len() && keys.iter().all(|key| map.contains_key(*key))
+}
+
+fn bounded_text_of(row: &Value, key: &str) -> Option<String> {
+    let value = text_of(row, key)?;
+    (1..=4096)
+        .contains(&value.encode_utf16().count())
+        .then_some(value)
+}
+
+fn device_account_of(row: &Value) -> Option<DeviceAccount> {
+    if !exact_keys(row, &["handle", "name", "email", "image", "current"]) {
+        return None;
+    }
+    let handle = text_of(row, "handle")?;
+    if !valid_device_handle(&handle) {
+        return None;
+    }
+    let image = match row.get("image")? {
+        Value::Null => None,
+        Value::String(_) => Some(bounded_text_of(row, "image")?),
+        _ => return None,
+    };
+    Some(DeviceAccount {
+        handle,
+        name: bounded_text_of(row, "name")?,
+        email: bounded_text_of(row, "email")?,
+        image,
+        current: row.get("current")?.as_bool()?,
+    })
+}
+
+fn devices_of(data: &Value) -> Option<DeviceAccounts> {
+    if !exact_keys(data, &["initialized", "revision", "maximum", "accounts"]) {
+        return None;
+    }
+    if count_of(data, "maximum")? != 5 {
+        return None;
+    }
+    let rows = data.get("accounts")?.as_array()?;
+    if rows.len() > 5 {
+        return None;
+    }
+    let mut accounts = Vec::with_capacity(rows.len());
+    for row in rows {
+        accounts.push(device_account_of(row)?);
+    }
+    for (index, account) in accounts.iter().enumerate() {
+        if accounts[..index]
+            .iter()
+            .any(|seen| seen.handle == account.handle)
+        {
+            return None;
+        }
+    }
+    if accounts.iter().filter(|account| account.current).count() > 1 {
+        return None;
+    }
+    Some(DeviceAccounts {
+        initialized: data.get("initialized")?.as_bool()?,
+        revision: count_of(data, "revision")?,
+        maximum: 5,
+        accounts,
+    })
+}
+
+fn checked_session_revoke(input: &SessionRevoke) -> Result<(), AccountError> {
+    if erpx_client::wire::valid_command_key(&input.key) {
+        Ok(())
+    } else {
+        Err(AccountError::Invalid("Review your sign-in request.".into()))
+    }
+}
+
+fn valid_session_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (20..=64).contains(&bytes.len())
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'T'
+        && value.contains('T')
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            matches!(index, 4 | 7 | 10)
+                || byte.is_ascii_digit()
+                || matches!(byte, b'.' | b':' | b'+' | b'-' | b'Z')
+        })
+}
+
+fn session_id_of(row: &Value, key: &str) -> Option<String> {
+    let value = text_of(row, key)?;
+    (!value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control))
+        .then_some(value)
+}
+
+fn session_text_of(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key)? {
+        Value::Null => Some(None),
+        Value::String(text) => {
+            (text.len() <= 1024 && !text.chars().any(char::is_control)).then(|| Some(text.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn listed_session_of(row: &Value) -> Option<ListedSession> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "userId",
+            "expiresAt",
+            "createdAt",
+            "updatedAt",
+            "ipAddress",
+            "userAgent",
+        ],
+    ) {
+        return None;
+    }
+    let expires_at = text_of(row, "expiresAt")?;
+    let created_at = text_of(row, "createdAt")?;
+    let updated_at = text_of(row, "updatedAt")?;
+    if !valid_session_date(&expires_at)
+        || !valid_session_date(&created_at)
+        || !valid_session_date(&updated_at)
+    {
+        return None;
+    }
+    Some(ListedSession {
+        id: session_id_of(row, "id")?,
+        user_id: session_id_of(row, "userId")?,
+        expires_at,
+        created_at,
+        updated_at,
+        ip_address: session_text_of(row, "ipAddress")?,
+        user_agent: session_text_of(row, "userAgent")?,
+    })
+}
+
+fn sessions_of(root: &Value) -> Option<Vec<ListedSession>> {
+    let rows = root.as_array()?;
+    if rows.len() > 2000 {
+        return None;
+    }
+    let mut sessions = Vec::with_capacity(rows.len());
+    for row in rows {
+        sessions.push(listed_session_of(row)?);
+    }
+    for (index, session) in sessions.iter().enumerate() {
+        if sessions[..index]
+            .iter()
+            .any(|seen| seen.id == session.id || seen.user_id != session.user_id)
+        {
+            return None;
+        }
+    }
+    Some(sessions)
+}
+
+fn session_receipt_of(root: &Value) -> Option<SessionReceipt> {
+    if !exact_keys(root, &["status"]) {
+        return None;
+    }
+    let status = root.get("status")?.as_bool()?;
+    status.then_some(SessionReceipt { status })
+}
+
 fn revoked_of(data: &Value) -> Option<Revoked> {
     let revoked = data.get("revoked")?.as_bool()?;
     if !revoked {
@@ -885,9 +1677,7 @@ fn invitation_of(data: &Value) -> Option<Invitation> {
 
 fn checked_role_selection(input: &RoleSelection) -> Result<(), AccountError> {
     let invalid = || AccountError::Invalid("Select a current assigned role.".into());
-    let text_ok = |value: &str, max: usize| {
-        (1..=max).contains(&value.encode_utf16().count())
-    };
+    let text_ok = |value: &str, max: usize| (1..=max).contains(&value.encode_utf16().count());
     let version_ok = match &input.version {
         RoleVersion::Number(number) => (1..=9_007_199_254_740_991).contains(number),
         RoleVersion::Text(text) => opaque_handle(text),
@@ -987,13 +1777,104 @@ fn checked_quick_save(input: &QuickSave) -> Result<(), AccountError> {
             }
         }
     };
-    if !version_ok
-        || !pins_ok
+    if !version_ok || !pins_ok || !erpx_client::wire::valid_command_key(&input.key) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn valid_time_user(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+}
+
+fn valid_zone(value: &str) -> bool {
+    if value.is_empty() || value.chars().count() > 80 {
+        return false;
+    }
+    let chars_ok = value.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'_' | b'-' | b'+' | b'.')
+    });
+    (value == "UTC" || value.contains('/')) && chars_ok
+}
+
+fn time_pair_ok(mode: &str, time_zone: Option<&str>) -> bool {
+    match mode {
+        "system" => time_zone.is_none(),
+        "manual" => time_zone.is_some_and(valid_zone),
+        _ => false,
+    }
+}
+
+fn checked_time_save(input: &TimePreferenceSave) -> Result<(), AccountError> {
+    let invalid = || AccountError::Invalid("Review your time settings.".into());
+    let version_ok = (0..=9_007_199_254_740_991).contains(&input.expected_version);
+    let mode_ok = matches!(input.mode.as_str(), "system" | "manual");
+    let hour_ok = matches!(input.hour_cycle.as_str(), "h12" | "h23");
+    if !valid_time_user(&input.user_id)
+        || !mode_ok
+        || !hour_ok
+        || !time_pair_ok(&input.mode, input.time_zone.as_deref())
+        || !version_ok
         || !erpx_client::wire::valid_command_key(&input.key)
     {
         return Err(invalid());
     }
     Ok(())
+}
+
+fn time_preference_of(root: &Value) -> Option<TimePreference> {
+    if !exact_keys(root, &["preference"]) {
+        return None;
+    }
+    let preference = root.get("preference")?;
+    if !exact_keys(preference, &["mode", "timeZone", "hourCycle", "version"]) {
+        return None;
+    }
+    let mode = text_of(preference, "mode")?;
+    if !matches!(mode.as_str(), "system" | "manual") {
+        return None;
+    }
+    let hour_cycle = text_of(preference, "hourCycle")?;
+    if !matches!(hour_cycle.as_str(), "h12" | "h23") {
+        return None;
+    }
+    let version = count_of(preference, "version")?;
+    let time_zone = match preference.get("timeZone")? {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        _ => return None,
+    };
+    if !time_pair_ok(&mode, time_zone.as_deref()) {
+        return None;
+    }
+    Some(TimePreference {
+        mode,
+        time_zone,
+        hour_cycle,
+        version,
+    })
+}
+
+fn origin_of(base: &str) -> Option<String> {
+    let (scheme, rest) = base.split_once("://")?;
+    if !matches!(scheme, "http" | "https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}"))
 }
 
 fn quick_of(data: &Value) -> Option<QuickAccess> {
@@ -1195,6 +2076,10 @@ fn selected_of(data: &Value) -> Option<RoleSelected> {
     Some(RoleSelected { href })
 }
 
+fn root_of(body: &str) -> Result<Value, AccountError> {
+    serde_json::from_str(body).map_err(|error| AccountError::Unavailable(error.to_string()))
+}
+
 fn data_of(body: &str) -> Result<Value, AccountError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| AccountError::Unavailable(error.to_string()))?;
@@ -1228,10 +2113,39 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
         Box::pin(async move { self.fetch_revoke(input) })
     }
 
-    fn get_switcher_context<'a>(
-        &'a self,
-        workspace: Option<&'a str>,
-    ) -> Fut<'a, SwitcherContext> {
+    fn enroll_mfa<'a>(&'a self) -> Fut<'a, MfaEnrollment> {
+        Box::pin(async move { self.fetch_enroll_mfa() })
+    }
+
+    fn verify_mfa<'a>(&'a self, code: &'a str) -> Fut<'a, MfaVerified> {
+        Box::pin(async move { self.fetch_verify_mfa(code) })
+    }
+
+    fn get_emergency<'a>(&'a self) -> Fut<'a, EmergencyStatus> {
+        Box::pin(async move { self.fetch_emergency() })
+    }
+
+    fn activate_emergency<'a>(&'a self, input: &'a EmergencyInput) -> Fut<'a, EmergencyActivated> {
+        Box::pin(async move { self.fetch_activate_emergency(input) })
+    }
+
+    fn revoke_emergency<'a>(&'a self, input: &'a EmergencyInput) -> Fut<'a, EmergencyRevoked> {
+        Box::pin(async move { self.fetch_revoke_emergency(input) })
+    }
+
+    fn list_device_accounts<'a>(&'a self) -> Fut<'a, DeviceAccounts> {
+        Box::pin(async move { self.fetch_list_devices() })
+    }
+
+    fn initialize_device_accounts<'a>(&'a self, revision: Option<i64>) -> Fut<'a, DeviceAccounts> {
+        Box::pin(async move { self.fetch_initialize_devices(revision) })
+    }
+
+    fn set_active_device<'a>(&'a self, input: &'a DeviceSelection) -> Fut<'a, DeviceAccounts> {
+        Box::pin(async move { self.fetch_set_active_device(input) })
+    }
+
+    fn get_switcher_context<'a>(&'a self, workspace: Option<&'a str>) -> Fut<'a, SwitcherContext> {
         Box::pin(async move { self.fetch_switcher(workspace) })
     }
 
@@ -1257,5 +2171,28 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
 
     fn save_quick_access<'a>(&'a self, input: &'a QuickSave) -> Fut<'a, QuickAccess> {
         Box::pin(async move { self.fetch_save_quick(input) })
+    }
+
+    fn get_time_preference<'a>(&'a self, user_id: &'a str) -> Fut<'a, TimePreference> {
+        Box::pin(async move { self.fetch_time_preference(user_id) })
+    }
+
+    fn save_time_preference<'a>(
+        &'a self,
+        input: &'a TimePreferenceSave,
+    ) -> Fut<'a, TimePreference> {
+        Box::pin(async move { self.fetch_save_time_preference(input) })
+    }
+
+    fn list_sessions<'a>(&'a self) -> Fut<'a, Vec<ListedSession>> {
+        Box::pin(async move { self.fetch_list_sessions() })
+    }
+
+    fn revoke_other_sessions<'a>(&'a self, input: &'a SessionRevoke) -> Fut<'a, SessionReceipt> {
+        Box::pin(async move { self.fetch_revoke_sessions(input, false) })
+    }
+
+    fn revoke_all_sessions<'a>(&'a self, input: &'a SessionRevoke) -> Fut<'a, SessionReceipt> {
+        Box::pin(async move { self.fetch_revoke_sessions(input, true) })
     }
 }

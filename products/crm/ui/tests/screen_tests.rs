@@ -5,13 +5,21 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_crm_product_ui::port::{
     Activity, ActivityChange, ActivityCreate, ActivityPage, CaptureBranch, CaptureCampaign,
-    CaptureContext, CrmError, CrmPort, Fut, HttpCrmPort, Lead, LeadCreate, LeadPage, LeadQualify,
-    LeadReassign, OpportunityChange, activity_change_key, activity_key, command_key,
-    lead_create_key, qualify_key, reassign_key,
+    CaptureContext, CrmError, CrmPort, Fut, HttpCrmPort, Identities, IdentityAccount,
+    IdentityAccountCreate, IdentityContact, IdentityContactCreate, IdentityGuestLink,
+    IdentityGuestSharing, IdentityLinkFinance, IdentityLinkGuest, Lead, LeadCreate, LeadPage,
+    LeadQualify, LeadReassign, LeadStateChange, OpportunityChange, QualifyCustomer, ReportFilters,
+    ReportValue, activity_change_key, activity_key, command_key, guest_sharing_key,
+    identity_account_key, identity_contact_key, identity_link_finance_key, identity_link_guest_key,
+    lead_create_key, lead_state_key, qualify_key, reassign_key,
 };
 use erpx_crm_product_ui::screens::{
-    activities_lead, activity_rows, build_lead_create, campaign_label, capture_block, error_line,
-    lead_rows, money, qualified_count, retryable, valid_close_reference,
+    account_row, activities_lead, activity_rows, build_identity_account, build_identity_contact,
+    build_identity_guest_link, build_identity_guest_sharing, build_identity_link_finance,
+    build_lead_create, build_report_filters, campaign_label, capture_block, contact_row,
+    error_line, guest_link_label, lead_rows, money, qualified_count, report_access_text,
+    report_block, report_rows, report_value_text, retryable, unlinked_accounts,
+    valid_close_reference,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -495,6 +503,99 @@ fn http_list_leads_parse_page() {
     assert_eq!(lead.currency, "THB");
     assert_eq!(lead.due_date, "2026-12-18");
     assert_eq!(lead.close_date, "2027-01-15");
+}
+
+#[test]
+fn http_filtered_leads_request_shape_and_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"lead1","title":"Acme expansion","contact_name":"Niran","status":"qualified","stage":"discovery","opportunity_id":"opp1","expected_minor":250000,"currency":"THB","close_date":"2027-01-15","due_date":"2026-12-18","owner_id":"u1","owner_name":"Somsri","customer_id":"c1","customer_name":"Acme Co","version":3,"updated_at":100}],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":"cur2","hasMore":true},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_leads_filtered(Some("cur/1"), "Acme expansion", Some("discovery")))
+        .expect("filtered page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "lead1");
+    assert_eq!(page.items[0].state, "discovery");
+    assert_eq!(page.next_cursor.as_deref(), Some("cur2"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/leads?q=Acme%20expansion&stage=discovery&cursor=cur%2F1"
+    );
+}
+
+#[test]
+fn http_filtered_leads_unfiltered_omits_query() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":null,"hasMore":false},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_leads_filtered(None, "  ", Some(""))).expect("unfiltered page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/leads"
+    );
+}
+
+#[test]
+fn http_filtered_leads_validation_never_calls_transport() {
+    let cases: Vec<(Option<String>, String, Option<String>)> = vec![
+        (None, "acme".to_owned(), Some("bogus".to_owned())),
+        (None, "x".repeat(201), None),
+        (None, "a\u{1}b".to_owned(), None),
+        (Some(String::new()), "acme".to_owned(), None),
+        (Some("x".repeat(4_097)), String::new(), None),
+    ];
+    for (cursor, search, stage) in cases {
+        let rec = Rec::new(200, r#"{"data":{"items":[]}}"#);
+        let port = http(rec.clone());
+        let err = run(port.list_leads_filtered(
+            cursor.as_deref(),
+            &search,
+            stage.as_deref(),
+        ))
+        .expect_err("invalid filter must fail locally");
+        assert!(matches!(err, CrmError::Invalid(_)), "{err:?}");
+        assert!(rec.calls().is_empty(), "validation must not call transport");
+    }
+}
+
+#[test]
+fn http_filtered_leads_forbidden_maps_to_unauthorized() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"CRM_MODULE_FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.list_leads_filtered(None, "acme", Some("discovery")))
+        .expect_err("denied must fail");
+    assert_eq!(err, CrmError::Unauthorized);
+}
+
+#[test]
+fn http_filtered_leads_transport_error_is_unavailable() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_leads_filtered(None, "acme", None)).expect_err("must be unavailable");
+    assert!(matches!(err, CrmError::Unavailable(_)), "{err:?}");
+    assert!(retryable(&err));
+}
+
+#[test]
+fn mock_filtered_leads_delegates_unfiltered_and_fails_closed() {
+    let mock = Mock::sample();
+    let page = run(mock.list_leads_filtered(None, "", None)).expect("delegated page");
+    assert_eq!(page.items.len(), 2);
+    let searched = run(mock.list_leads_filtered(None, "acme", None))
+        .expect_err("search must fail closed in the mock port");
+    assert!(matches!(searched, CrmError::Unavailable(_)), "{searched:?}");
+    let staged = run(mock.list_leads_filtered(None, "", Some("won")))
+        .expect_err("stage filter must fail closed in the mock port");
+    assert!(matches!(staged, CrmError::Unavailable(_)), "{staged:?}");
 }
 
 #[test]
@@ -2581,4 +2682,1049 @@ fn http_reassign_lead_transport_error_is_unavailable_and_retryable() {
     assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
     assert!(retryable(&err));
     assert_eq!(rec.calls().len(), 1);
+}
+
+fn lead_state(action: &str, intent: &str) -> LeadStateChange {
+    LeadStateChange {
+        action: action.to_owned(),
+        expected_version: 2,
+        reason: "Customer confirmed no need".to_owned(),
+        intent: intent.to_owned(),
+    }
+}
+
+#[test]
+fn http_disqualify_lead_request_shape_and_receipt() {
+    let change = lead_state("disqualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":3,"opportunityId":null},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.change_lead_state("lead1", &change)).expect("disqualify receipt");
+    assert_eq!(receipt.id, "lead1");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/leads/lead1/changes"
+    );
+    for want in [
+        "\"action\":\"disqualify\"",
+        "\"expectedVersion\":2",
+        "\"reason\":\"Customer confirmed no need\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(lead_state_key("lead1", &change).as_str())
+    );
+}
+
+#[test]
+fn http_reopen_lead_request_shape_and_receipt() {
+    let mut change = lead_state("reopen", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    change.reason = "Customer asked to resume".to_owned();
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":3,"opportunityId":null},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.change_lead_state("lead1", &change)).expect("reopen receipt");
+    assert_eq!(receipt.id, "lead1");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/leads/lead1/changes"
+    );
+    for want in [
+        "\"action\":\"reopen\"",
+        "\"expectedVersion\":2",
+        "\"reason\":\"Customer asked to resume\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(lead_state_key("lead1", &change).as_str())
+    );
+    assert_ne!(
+        lead_state_key("lead1", &change),
+        lead_state_key("lead1", &lead_state("disqualify", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+    );
+}
+
+#[test]
+fn http_lead_state_validation_never_calls_transport() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":3,"opportunityId":null},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let err = run(port.change_lead_state(
+        "lead1",
+        &lead_state("qualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    ))
+    .expect_err("unsupported action must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Choose a supported lead action.".to_owned())
+    );
+    let mut short_reason = lead_state("disqualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    short_reason.reason = "no".to_owned();
+    let err = run(port.change_lead_state("lead1", &short_reason)).expect_err("short reason must fail");
+    assert_eq!(err, CrmError::Invalid("Use a bounded reason.".to_owned()));
+    let mut unversioned = lead_state("reopen", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    unversioned.expected_version = 0;
+    let err = run(port.change_lead_state("lead1", &unversioned)).expect_err("bad version must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a positive expected version.".to_owned())
+    );
+    let err = run(port.change_lead_state("lead1", &lead_state("disqualify", "")))
+        .expect_err("bad intent must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a valid lead state intent.".to_owned())
+    );
+    let err = run(port.change_lead_state("", &lead_state("disqualify", "cccccccccccccccccccccccccccccccc")))
+        .expect_err("blank lead must fail");
+    assert_eq!(err, CrmError::Invalid("lead id is required".to_owned()));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_disqualify_lead_forbidden_maps_to_denied() {
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"CRM_OWNER_REQUIRED","message":"The assigned salesperson must qualify this lead."}}"#,
+    ));
+    let err = run(port.change_lead_state(
+        "lead1",
+        &lead_state("disqualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    ))
+    .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        CrmError::Denied("The assigned salesperson must qualify this lead.".to_owned())
+    );
+    assert!(!retryable(&err));
+}
+
+#[test]
+fn http_reopen_lead_forbidden_and_stale_version_map() {
+    let forbidden = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"CRM_MANAGER_REQUIRED","message":"A sales manager must change ownership or reopen a closed lead."}}"#,
+    ));
+    let err = run(forbidden.change_lead_state(
+        "lead1",
+        &lead_state("reopen", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    ))
+    .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        CrmError::Denied(
+            "A sales manager must change ownership or reopen a closed lead.".to_owned()
+        )
+    );
+    assert!(!retryable(&err));
+    let stale = http_post(PostRec::new(
+        409,
+        r#"{"error":{"code":"CRM_STATE_CHANGED","message":"Review the current lead or opportunity state."}}"#,
+    ));
+    let err = run(stale.change_lead_state(
+        "lead1",
+        &lead_state("reopen", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+    ))
+    .expect_err("stale version must fail");
+    assert_eq!(
+        err,
+        CrmError::Conflict("Review the current lead or opportunity state.".to_owned())
+    );
+    assert!(retryable(&err));
+}
+
+#[test]
+fn http_lead_state_receipt_mismatch_is_unavailable() {
+    let change = lead_state("disqualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let with_opportunity = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":3,"opportunityId":"opportunity-9"},"context":{}}"#,
+    ));
+    let err = run(with_opportunity.change_lead_state("lead1", &change))
+        .expect_err("state receipt with opportunity must fail closed");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("mismatched lead state receipt in CRM response".to_owned())
+    );
+    let wrong_version = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":2,"opportunityId":null},"context":{}}"#,
+    ));
+    let err = run(wrong_version.change_lead_state("lead1", &change))
+        .expect_err("stale receipt version must fail closed");
+    assert!(matches!(err, CrmError::Unavailable(_)));
+    let wrong_lead = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"lead9","version":3,"opportunityId":null},"context":{}}"#,
+    ));
+    let err = run(wrong_lead.change_lead_state("lead1", &change))
+        .expect_err("receipt for another lead must fail closed");
+    assert!(matches!(err, CrmError::Unavailable(_)));
+}
+
+#[test]
+fn http_lead_state_replay_reuses_key_body_and_receipt() {
+    let change = lead_state("disqualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":3,"opportunityId":null},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let first = run(port.change_lead_state("lead1", &change)).expect("first receipt");
+    let replay = run(port.change_lead_state("lead1", &change)).expect("replay receipt");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(lead_state_key("lead1", &change).as_str())
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+}
+
+#[test]
+fn http_lead_state_transport_error_is_unavailable_and_retryable() {
+    let rec = PostRec::down("connection refused");
+    let port = http_post(rec.clone());
+    let err = run(port.change_lead_state(
+        "lead1",
+        &lead_state("reopen", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    ))
+    .expect_err("transport failure must fail");
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn default_port_lead_state_path_is_unavailable() {
+    let mock = Mock::sample();
+    let err = run(mock.change_lead_state(
+        "lead1",
+        &lead_state("disqualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    ))
+    .expect_err("lead state must fail closed");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("Lead state changes are unavailable in this port".to_owned())
+    );
+}
+
+const IDENTITIES_BODY: &str = r#"{"data":{"accounts":[{"id":"account-1","kind":"business","name":"Acme Pty Ltd","finance_party_id":null,"review_evidence":null,"version":2,"finance_customer_name":null},{"id":"account-2","kind":"individual","name":"Linked Person","finance_party_id":"customer-1","review_evidence":"Reviewed customer","version":3,"finance_customer_name":"Acme Customer"}],"contacts":[{"id":"contact-1","account_id":"account-1","name":"Ada Lovelace","detail":"ada@example.com","version":1}],"customers":[{"id":"customer-1","name":"Acme Customer"}],"guestLinks":[{"id":"guest-link-1","contact_id":"contact-1","guest_id":"guest-1","property_id":"property-1","sharing_state":"granted","sharing_evidence":"Guest consented","version":3,"property_name":"Hotel One"}],"canReview":true,"canCreate":true,"canGuestReview":false},"context":{}}"#;
+
+#[test]
+fn http_get_identities_parse_and_request_shape() {
+    let rec = Rec::new(200, IDENTITIES_BODY);
+    let port = http(rec.clone());
+    let found = run(port.get_identities()).expect("identities");
+    assert_eq!(found.accounts.len(), 2);
+    assert_eq!(found.accounts[0].name, "Acme Pty Ltd");
+    assert_eq!(found.accounts[0].finance_party_id, None);
+    assert_eq!(found.accounts[0].version, Some(2));
+    assert_eq!(
+        found.accounts[1].finance_customer_name.as_deref(),
+        Some("Acme Customer")
+    );
+    assert_eq!(found.contacts[0].name, "Ada Lovelace");
+    assert_eq!(found.contacts[0].account_id, "account-1");
+    assert_eq!(found.customers.len(), 1);
+    assert_eq!(found.customers[0].id, "customer-1");
+    assert_eq!(found.guest_links.len(), 1);
+    assert_eq!(found.guest_links[0].sharing_state, "granted");
+    assert_eq!(found.guest_links[0].property_name.as_deref(), Some("Hotel One"));
+    assert_eq!(found.can_review, Some(true));
+    assert_eq!(found.can_create, Some(true));
+    assert_eq!(found.can_guest_review, Some(false));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/identities"
+    );
+}
+
+#[test]
+fn http_get_identities_fail_closed_shapes() {
+    let missing_accounts = http(Rec::new(
+        200,
+        r#"{"data":{"contacts":[],"customers":[],"guestLinks":[]},"context":{}}"#,
+    ));
+    let err = run(missing_accounts.get_identities()).expect_err("missing accounts must fail");
+    assert!(matches!(err, CrmError::Unavailable(_)));
+    let missing_links = http(Rec::new(
+        200,
+        r#"{"data":{"accounts":[],"contacts":[],"customers":[]},"context":{}}"#,
+    ));
+    let err = run(missing_links.get_identities()).expect_err("missing guest links must fail");
+    assert!(matches!(err, CrmError::Unavailable(_)));
+    let denied = http(Rec::new(
+        403,
+        r#"{"error":{"code":"CRM_MODULE_FORBIDDEN","message":"Your current role cannot access the CRM pipeline."}}"#,
+    ));
+    let err = run(denied.get_identities()).expect_err("denied read must fail");
+    assert_eq!(err, CrmError::Unauthorized);
+    let down = http(Rec::down("connection refused"));
+    let err = run(down.get_identities()).expect_err("transport failure must fail");
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+}
+
+fn id_account(intent: &str) -> IdentityAccountCreate {
+    IdentityAccountCreate {
+        kind: "business".to_owned(),
+        name: "Acme Pty Ltd".to_owned(),
+        intent: intent.to_owned(),
+    }
+}
+
+fn id_contact(intent: &str) -> IdentityContactCreate {
+    IdentityContactCreate {
+        account_id: "account-1".to_owned(),
+        name: "Ada Lovelace".to_owned(),
+        detail: "ada@example.com".to_owned(),
+        intent: intent.to_owned(),
+    }
+}
+
+fn id_link(intent: &str) -> IdentityLinkFinance {
+    IdentityLinkFinance {
+        account_id: "account-1".to_owned(),
+        customer_id: "customer-1".to_owned(),
+        expected_version: 2,
+        evidence: "Reviewed customer".to_owned(),
+        intent: intent.to_owned(),
+    }
+}
+
+fn id_guest(intent: &str) -> IdentityLinkGuest {
+    IdentityLinkGuest {
+        contact_id: "contact-1".to_owned(),
+        guest_id: "guest-1".to_owned(),
+        property_id: "property-1".to_owned(),
+        evidence: "Confirmed stay".to_owned(),
+        sharing_evidence: None,
+        intent: intent.to_owned(),
+    }
+}
+
+fn id_sharing(intent: &str) -> IdentityGuestSharing {
+    IdentityGuestSharing {
+        link_id: "guest-link-1".to_owned(),
+        expected_version: 3,
+        state: "revoked".to_owned(),
+        evidence: "Review completed".to_owned(),
+        intent: intent.to_owned(),
+    }
+}
+
+#[test]
+fn http_create_identity_account_request_shape_and_receipt() {
+    let create = id_account("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let key = identity_account_key(&create);
+    let rec = PostRec::new(
+        200,
+        &format!(r#"{{"data":{{"id":"account-{key}","version":1}},"context":{{}}}}"#),
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.create_identity_account(&create)).expect("account receipt");
+    assert_eq!(receipt.id, format!("account-{key}"));
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/identity/changes"
+    );
+    for want in [
+        "\"action\":\"create-account\"",
+        "\"kind\":\"business\"",
+        "\"name\":\"Acme Pty Ltd\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+}
+
+#[test]
+fn http_create_identity_contact_request_shape_and_receipt() {
+    let create = id_contact("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let key = identity_contact_key(&create);
+    let rec = PostRec::new(
+        200,
+        &format!(r#"{{"data":{{"id":"contact-{key}","version":1}},"context":{{}}}}"#),
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.create_identity_contact(&create)).expect("contact receipt");
+    assert_eq!(receipt.id, format!("contact-{key}"));
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/identity/changes"
+    );
+    for want in [
+        "\"action\":\"create-contact\"",
+        "\"accountId\":\"account-1\"",
+        "\"name\":\"Ada Lovelace\"",
+        "\"detail\":\"ada@example.com\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+}
+
+#[test]
+fn http_link_identity_finance_request_shape_and_receipt() {
+    let link = id_link("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"account-1","version":3},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.link_identity_finance(&link)).expect("link receipt");
+    assert_eq!(receipt.id, "account-1");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/identity/changes"
+    );
+    for want in [
+        "\"action\":\"link-finance\"",
+        "\"accountId\":\"account-1\"",
+        "\"customerId\":\"customer-1\"",
+        "\"expectedVersion\":2",
+        "\"evidence\":\"Reviewed customer\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(identity_link_finance_key(&link).as_str())
+    );
+}
+
+#[test]
+fn http_link_identity_guest_request_shape_and_receipt() {
+    let link = id_guest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"contact-1","version":1},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.link_identity_guest(&link)).expect("guest receipt");
+    assert_eq!(receipt.id, "contact-1");
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    for want in [
+        "\"action\":\"link-guest\"",
+        "\"contactId\":\"contact-1\"",
+        "\"guestId\":\"guest-1\"",
+        "\"propertyId\":\"property-1\"",
+        "\"evidence\":\"Confirmed stay\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert!(!calls[0].0.contains("sharingEvidence"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(identity_link_guest_key(&link).as_str())
+    );
+    let mut granted = id_guest("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    granted.sharing_evidence = Some("Guest consented".to_owned());
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"contact-1","version":1},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    run(port.link_identity_guest(&granted)).expect("granted guest receipt");
+    let calls = rec.calls();
+    assert!(calls[0].0.contains("\"sharingEvidence\":\"Guest consented\""));
+}
+
+#[test]
+fn http_guest_sharing_request_shape_and_receipt() {
+    let change = id_sharing("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"guest-link-1","version":4},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.change_guest_sharing(&change)).expect("sharing receipt");
+    assert_eq!(receipt.id, "guest-link-1");
+    assert_eq!(receipt.version, 4);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    for want in [
+        "\"action\":\"guest-sharing\"",
+        "\"linkId\":\"guest-link-1\"",
+        "\"expectedVersion\":3",
+        "\"state\":\"revoked\"",
+        "\"evidence\":\"Review completed\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(guest_sharing_key(&change).as_str())
+    );
+}
+
+#[test]
+fn http_identity_receipt_mismatch_is_unavailable() {
+    let wrong_account = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"account-other","version":1},"context":{}}"#,
+    ));
+    let err = run(
+        wrong_account.create_identity_account(&id_account("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+    )
+    .expect_err("wrong account receipt must fail closed");
+    assert!(matches!(err, CrmError::Unavailable(_)));
+    let stale_link = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"account-1","version":2},"context":{}}"#,
+    ));
+    let err = run(stale_link.link_identity_finance(&id_link("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("stale link receipt must fail closed");
+    assert!(matches!(err, CrmError::Unavailable(_)));
+    let wrong_guest = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"guest-link-1","version":1},"context":{}}"#,
+    ));
+    let err = run(wrong_guest.link_identity_guest(&id_guest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("guest-link id receipt must fail closed");
+    assert!(matches!(err, CrmError::Unavailable(_)));
+    let wrong_sharing = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"guest-link-1","version":3},"context":{}}"#,
+    ));
+    let err = run(wrong_sharing.change_guest_sharing(&id_sharing("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("stale sharing receipt must fail closed");
+    assert!(matches!(err, CrmError::Unavailable(_)));
+}
+
+#[test]
+fn http_link_identity_finance_forbidden_maps_to_denied() {
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"CRM_ACCOUNT_REVIEW_REQUIRED","message":"An independent reviewer must link the Finance customer."}}"#,
+    ));
+    let err = run(port.link_identity_finance(&id_link("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        CrmError::Denied(
+            "An independent reviewer must link the Finance customer.".to_owned()
+        )
+    );
+    assert!(!retryable(&err));
+}
+
+#[test]
+fn http_guest_sharing_forbidden_and_stale_version_map() {
+    let denied = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"CRM_PERMISSION_REQUIRED","message":"Your selected role does not grant guest review."}}"#,
+    ));
+    let err = run(denied.change_guest_sharing(&id_sharing("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("forbidden sharing must fail");
+    assert_eq!(
+        err,
+        CrmError::Denied("Your selected role does not grant guest review.".to_owned())
+    );
+    assert!(!retryable(&err));
+    let stale = http_post(PostRec::new(
+        409,
+        r#"{"error":{"code":"CRM_IDENTITY_VERSION_CONFLICT","message":"The identity record changed."}}"#,
+    ));
+    let err = run(stale.change_guest_sharing(&id_sharing("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("stale sharing must fail");
+    assert_eq!(
+        err,
+        CrmError::Conflict("The identity record changed.".to_owned())
+    );
+    assert!(retryable(&err));
+}
+
+#[test]
+fn http_identity_validation_never_calls_transport() {
+    let rec = PostRec::new(200, r#"{"data":{"id":"x","version":1},"context":{}}"#);
+    let port = http_post(rec.clone());
+    let mut bad_kind = id_account("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    bad_kind.kind = "organization".to_owned();
+    let err = run(port.create_identity_account(&bad_kind)).expect_err("bad kind must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Choose a business or individual account kind.".to_owned())
+    );
+    let mut short_name = id_account("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    short_name.name = "A".to_owned();
+    let err = run(port.create_identity_account(&short_name)).expect_err("short name must fail");
+    assert_eq!(err, CrmError::Invalid("Use a bounded account name.".to_owned()));
+    let mut blank_account = id_contact("cccccccccccccccccccccccccccccccc");
+    blank_account.account_id = "  ".to_owned();
+    let err = run(port.create_identity_contact(&blank_account)).expect_err("blank account must fail");
+    assert_eq!(err, CrmError::Invalid("Use a valid account.".to_owned()));
+    let mut unversioned = id_link("dddddddddddddddddddddddddddddddd");
+    unversioned.expected_version = 0;
+    let err = run(port.link_identity_finance(&unversioned)).expect_err("bad version must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a positive expected version.".to_owned())
+    );
+    let mut blank_guest = id_guest("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
+    blank_guest.guest_id = String::new();
+    let err = run(port.link_identity_guest(&blank_guest)).expect_err("blank guest must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use valid guest link references.".to_owned())
+    );
+    let mut bad_state = id_sharing("ffffffffffffffffffffffffffffffff");
+    bad_state.state = "pending".to_owned();
+    let err = run(port.change_guest_sharing(&bad_state)).expect_err("bad state must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Choose granted or revoked sharing.".to_owned())
+    );
+    let err = run(port.create_identity_account(&id_account(""))).expect_err("bad intent must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a valid identity intent.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_create_identity_account_replay_reuses_key_body_and_receipt() {
+    let create = id_account("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let key = identity_account_key(&create);
+    let rec = PostRec::new(
+        200,
+        &format!(r#"{{"data":{{"id":"account-{key}","version":1}},"context":{{}}}}"#),
+    );
+    let port = http_post(rec.clone());
+    let first = run(port.create_identity_account(&create)).expect("first receipt");
+    let replay = run(port.create_identity_account(&create)).expect("replay receipt");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+}
+
+#[test]
+fn http_link_identity_finance_replay_reuses_key_body_and_receipt() {
+    let link = id_link("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"account-1","version":3},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let first = run(port.link_identity_finance(&link)).expect("first receipt");
+    let replay = run(port.link_identity_finance(&link)).expect("replay receipt");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(identity_link_finance_key(&link).as_str())
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+}
+
+#[test]
+fn http_guest_sharing_replay_reuses_key_body_and_receipt() {
+    let change = id_sharing("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"guest-link-1","version":4},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let first = run(port.change_guest_sharing(&change)).expect("first receipt");
+    let replay = run(port.change_guest_sharing(&change)).expect("replay receipt");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(guest_sharing_key(&change).as_str())
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+}
+
+#[test]
+fn http_identity_transport_error_is_unavailable_and_retryable() {
+    let rec = PostRec::down("connection refused");
+    let port = http_post(rec.clone());
+    let err = run(port.link_identity_guest(&id_guest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("transport failure must fail");
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn default_port_identity_paths_are_unavailable() {
+    let mock = Mock::sample();
+    let err = run(mock.get_identities()).expect_err("identities must fail closed");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("CRM identities are unavailable in this port".to_owned())
+    );
+    let err = run(mock.create_identity_account(&id_account("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("identity create must fail closed");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("Identity changes are unavailable in this port".to_owned())
+    );
+    let err = run(mock.change_guest_sharing(&id_sharing("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("guest sharing must fail closed");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("Identity changes are unavailable in this port".to_owned())
+    );
+}
+
+fn identities_fixture() -> Identities {
+    Identities {
+        accounts: vec![
+            IdentityAccount {
+                id: "account-1".to_owned(),
+                kind: "business".to_owned(),
+                name: "Acme Pty Ltd".to_owned(),
+                finance_party_id: None,
+                review_evidence: None,
+                version: Some(2),
+                finance_customer_name: None,
+            },
+            IdentityAccount {
+                id: "account-2".to_owned(),
+                kind: "individual".to_owned(),
+                name: "Linked Person".to_owned(),
+                finance_party_id: Some("customer-1".to_owned()),
+                review_evidence: Some("Reviewed customer".to_owned()),
+                version: Some(3),
+                finance_customer_name: Some("Acme Customer".to_owned()),
+            },
+        ],
+        contacts: vec![IdentityContact {
+            id: "contact-1".to_owned(),
+            account_id: "account-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            detail: Some("ada@example.com".to_owned()),
+            version: Some(1),
+        }],
+        customers: vec![QualifyCustomer {
+            id: "customer-1".to_owned(),
+            name: "Acme Customer".to_owned(),
+        }],
+        guest_links: vec![IdentityGuestLink {
+            id: "guest-link-1".to_owned(),
+            contact_id: "contact-1".to_owned(),
+            guest_id: "guest-1".to_owned(),
+            property_id: "property-1".to_owned(),
+            sharing_state: "granted".to_owned(),
+            sharing_evidence: Some("Guest consented".to_owned()),
+            version: Some(3),
+            property_name: Some("Hotel One".to_owned()),
+        }],
+        can_review: Some(true),
+        can_create: Some(true),
+        can_guest_review: Some(true),
+    }
+}
+
+#[test]
+fn identity_builders_gate_roles_versions_and_fields() {
+    let found = identities_fixture();
+    let denied = Identities {
+        can_create: Some(false),
+        ..found.clone()
+    };
+    assert!(build_identity_account(&denied, "business", "Acme Pty Ltd").is_err());
+    assert!(build_identity_contact(&denied, "account-1", "Ada Lovelace", "ada@example.com").is_err());
+    let unknown = Identities {
+        can_review: None,
+        can_guest_review: None,
+        ..found.clone()
+    };
+    assert!(build_identity_link_finance(&unknown, "account-1", "customer-1", "Reviewed customer").is_err());
+    assert!(build_identity_guest_sharing(&unknown, "guest-link-1", "revoked", "Review completed").is_err());
+    let link = build_identity_link_finance(&found, "account-1", "customer-1", "Reviewed customer")
+        .expect("link");
+    assert_eq!(link.expected_version, 2);
+    assert!(build_identity_link_finance(&found, "account-2", "customer-1", "Reviewed customer").is_err());
+    let mut versionless = found.clone();
+    versionless.accounts[0].version = None;
+    assert!(build_identity_link_finance(&versionless, "account-1", "customer-1", "Reviewed customer").is_err());
+    let guest = build_identity_guest_link(
+        &found,
+        "contact-1",
+        "guest-1",
+        "property-1",
+        "Confirmed stay",
+        "",
+    )
+    .expect("guest link");
+    assert_eq!(guest.sharing_evidence, None);
+    assert!(build_identity_guest_link(&found, "contact-9", "guest-1", "property-1", "Confirmed stay", "").is_err());
+    let sharing = build_identity_guest_sharing(&found, "guest-link-1", "revoked", "Review completed")
+        .expect("sharing");
+    assert_eq!(sharing.expected_version, 3);
+    assert!(build_identity_guest_sharing(&found, "guest-link-1", "pending", "Review completed").is_err());
+    assert_eq!(unlinked_accounts(&found).len(), 1);
+}
+
+#[test]
+fn identity_rows_show_names_not_ids() {
+    let found = identities_fixture();
+    let account = account_row(&found.accounts[1]);
+    assert_eq!(account.title, "Linked Person");
+    assert_eq!(account.sub, "Individual · Acme Customer");
+    let prospect = account_row(&found.accounts[0]);
+    assert_eq!(prospect.sub, "Business · Prospect");
+    let contact = contact_row(&found, &found.contacts[0]);
+    assert_eq!(contact.title, "Ada Lovelace");
+    assert_eq!(contact.sub, "Acme Pty Ltd · ada@example.com");
+    assert_eq!(
+        guest_link_label(&found, &found.guest_links[0]),
+        "Ada Lovelace · Hotel One · granted"
+    );
+}
+
+const REPORT_BODY: &str = r##"{"data":{"filters":{"from":"2026-01-01","to":"2026-01-31","branchId":"br1","ownerId":"u1"},"access":{"crm":true,"marketing":false,"hotel":false,"salesRevenue":true,"hotelRevenue":false,"costs":false,"revision":"rev-1"},"metrics":[{"id":"received","unit":"count","formula":"Distinct leads created in the selected dates","source":"crm_leads","from":"2026-01-01","to":"2026-01-31","timezone":"Asia/Bangkok","label":"Leads received","value":3,"drilldown":["l1","l2","l3"]},{"id":"conversion","unit":"ratio","formula":"Won cohort leads / received cohort leads","source":"crm_leads","from":"2026-01-01","to":"2026-01-31","timezone":"Asia/Bangkok","label":"Lead to won conversion","value":0.5,"drilldown":[]},{"id":"booked","unit":"minor THB","formula":"Sum confirmed THB values","source":"commerce_orders","from":"2026-01-01","to":"2026-01-31","timezone":"Asia/Bangkok","label":"Confirmed booked value","value":125000,"drilldown":["l1"]},{"id":"repeat","unit":"count","formula":"Restricted","source":"crm_accounts","from":"2026-01-01","to":"2026-01-31","timezone":"Asia/Bangkok","label":"Repeat customers","value":null,"drilldown":[]}],"definitions":[{"id":"transitions","unit":"count","formula":"One opportunity event per stage change","source":"crm_case_events","from":"2026-01-01","to":"2026-01-31","timezone":"Asia/Bangkok"}],"transitions":[{"action":"qualify","count":2,"leadIds":["l1","l2"]}],"lossReasons":[{"reason":"price","count":1,"leadIds":["l3"]}],"outcomes":[{"leadId":"l1","source":"sales","sourceId":"o1","currentSourceState":"confirmed","sourceAvailable":true}]},"options":{"branches":[{"id":"br1","name":"Bangkok"}],"properties":[],"campaigns":[],"owners":[{"id":"u1","name":"Ada"}],"access":{"crm":true,"marketing":false,"hotel":false,"salesRevenue":true,"hotelRevenue":false,"costs":false,"revision":"rev-1"}},"context":{}}"##;
+
+fn report_filters() -> ReportFilters {
+    ReportFilters {
+        from: Some("2026-01-01".to_owned()),
+        to: Some("2026-01-31".to_owned()),
+        branch_id: Some("br1".to_owned()),
+        property_id: None,
+        campaign_id: None,
+        owner_id: Some("u1".to_owned()),
+    }
+}
+
+#[test]
+fn http_get_report_parse_and_populated_rows() {
+    let rec = Rec::new(200, REPORT_BODY);
+    let port = http(rec.clone());
+    let view = run(port.get_report(&report_filters())).expect("crm report");
+    assert_eq!(view.from, "2026-01-01");
+    assert_eq!(view.to, "2026-01-31");
+    assert_eq!(view.branch_id.as_deref(), Some("br1"));
+    assert_eq!(view.property_id, None);
+    assert_eq!(view.owner_id.as_deref(), Some("u1"));
+    assert!(view.access.crm);
+    assert!(!view.access.marketing);
+    assert_eq!(view.access.revision, "rev-1");
+    assert_eq!(view.metrics.len(), 4);
+    assert_eq!(view.metrics[0].value, ReportValue::Int(3));
+    assert_eq!(view.metrics[0].drilldown.len(), 3);
+    assert_eq!(view.metrics[1].value, ReportValue::Float(0.5));
+    assert_eq!(view.metrics[2].value, ReportValue::Int(125000));
+    assert_eq!(view.metrics[3].value, ReportValue::None);
+    assert_eq!(view.definitions.len(), 1);
+    assert_eq!(view.transitions[0].name, "qualify");
+    assert_eq!(view.transitions[0].count, 2);
+    assert_eq!(view.loss_reasons[0].name, "price");
+    assert_eq!(view.loss_reasons[0].count, 1);
+    assert_eq!(view.outcomes[0].lead_id, "l1");
+    assert_eq!(view.outcomes[0].source_id, "o1");
+    assert!(view.outcomes[0].available);
+    assert_eq!(view.branches[0].name, "Bangkok");
+    assert_eq!(view.owners[0].id, "u1");
+    assert!(view.properties.is_empty());
+    assert_eq!(report_block(&view), None);
+    let rows = report_rows(&view);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].title, "Leads received");
+    assert_eq!(rows[0].amount, "3");
+    assert_eq!(report_value_text(&view.metrics[1]), "50.0%");
+    assert_eq!(report_value_text(&view.metrics[2]), "1,250.00 THB");
+    assert_eq!(report_value_text(&view.metrics[3]), "—");
+    assert_eq!(
+        report_access_text(&view.access),
+        "Available sources: CRM · Sales revenue"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/reports/sales-crm?from=2026-01-01&to=2026-01-31&branchId=br1&ownerId=u1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+}
+
+#[test]
+fn http_get_report_malformed_is_unavailable() {
+    let cases = [
+        REPORT_BODY.replace("\"timezone\":\"Asia/Bangkok\"", "\"timezone\":\"UTC\""),
+        REPORT_BODY.replace(
+            "\"from\":\"2026-01-01\",\"to\":\"2026-01-31\",\"timezone\":\"Asia/Bangkok\",\"label\":\"Leads received\"",
+            "\"from\":\"2026-01-02\",\"to\":\"2026-01-31\",\"timezone\":\"Asia/Bangkok\",\"label\":\"Leads received\"",
+        ),
+        REPORT_BODY.replace("\"value\":3", "\"value\":\"3\""),
+        REPORT_BODY.replace("\"leadId\":\"l1\"", "\"leadId\":\"\""),
+        REPORT_BODY.replace("\"branchId\":\"br1\"", "\"branchId\":\"br9\""),
+        REPORT_BODY.replace("\"id\":\"conversion\"", "\"id\":\"received\""),
+    ];
+    for body in cases.iter() {
+        let port = http(Rec::new(200, body));
+        assert!(matches!(
+            run(port.get_report(&report_filters())).expect_err("malformed report"),
+            CrmError::Unavailable(_)
+        ));
+    }
+    let mismatched_access = REPORT_BODY.replace(
+        "\"options\":{\"branches\":[{\"id\":\"br1\",\"name\":\"Bangkok\"}],\"properties\":[],\"campaigns\":[],\"owners\":[{\"id\":\"u1\",\"name\":\"Ada\"}],\"access\":{\"crm\":true",
+        "\"options\":{\"branches\":[{\"id\":\"br1\",\"name\":\"Bangkok\"}],\"properties\":[],\"campaigns\":[],\"owners\":[{\"id\":\"u1\",\"name\":\"Ada\"}],\"access\":{\"crm\":false",
+    );
+    let port = http(Rec::new(200, &mismatched_access));
+    assert!(matches!(
+        run(port.get_report(&report_filters())).expect_err("options access mismatch"),
+        CrmError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_get_report_forbidden_and_unauthorized_map() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"REPORT_ACCESS_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_report(&report_filters())).expect_err("denied report"),
+        CrmError::Unauthorized
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_report(&report_filters())).expect_err("signed out report"),
+        CrmError::Unauthorized
+    );
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"CRM_SALES_REPORT_REQUEST_INVALID","message":"Review the report filters and use valid ISO dates."}}"#,
+    ));
+    assert!(matches!(
+        run(port.get_report(&report_filters())).expect_err("invalid report filters"),
+        CrmError::Invalid(_)
+    ));
+}
+
+#[test]
+fn http_get_report_validation_never_calls_transport() {
+    let rec = Rec::new(200, REPORT_BODY);
+    let port = http(rec.clone());
+    let mut bad_date = report_filters();
+    bad_date.from = Some("2026-13-01".to_owned());
+    assert!(matches!(
+        run(port.get_report(&bad_date)).expect_err("bad month"),
+        CrmError::Invalid(_)
+    ));
+    let mut reversed = report_filters();
+    reversed.from = Some("2026-02-01".to_owned());
+    assert!(matches!(
+        run(port.get_report(&reversed)).expect_err("reversed range"),
+        CrmError::Invalid(_)
+    ));
+    let mut long_id = report_filters();
+    long_id.branch_id = Some("x".repeat(201));
+    assert!(matches!(
+        run(port.get_report(&long_id)).expect_err("long branch id"),
+        CrmError::Invalid(_)
+    ));
+    let mut control_id = report_filters();
+    control_id.owner_id = Some("u\u{0001}".to_owned());
+    assert!(matches!(
+        run(port.get_report(&control_id)).expect_err("control owner id"),
+        CrmError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+    assert!(build_report_filters("2026-02-30", "", "", "", "", "").is_err());
+    assert!(build_report_filters("2026-02-01", "2026-01-01", "", "", "", "").is_err());
+}
+
+#[test]
+fn http_get_report_blank_filters_omit_query_and_transport_error_is_unavailable() {
+    let blank = ReportFilters {
+        from: Some("  ".to_owned()),
+        to: None,
+        branch_id: Some(String::new()),
+        property_id: None,
+        campaign_id: None,
+        owner_id: None,
+    };
+    let blank_body = REPORT_BODY.replace(",\"branchId\":\"br1\",\"ownerId\":\"u1\"", "");
+    let rec = Rec::new(200, &blank_body);
+    let port = http(rec.clone());
+    let view = run(port.get_report(&blank)).expect("blank report filters omitted");
+    assert_eq!(view.from, "2026-01-01");
+    assert_eq!(view.branch_id, None);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/reports/sales-crm"
+    );
+    let port = http(Rec::down("report transport down"));
+    assert!(matches!(
+        run(port.get_report(&report_filters())).expect_err("report transport"),
+        CrmError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_get_report_denied_access_view_is_blocked() {
+    let denied_body = REPORT_BODY.replace("\"crm\":true", "\"crm\":false");
+    let port = http(Rec::new(200, &denied_body));
+    let view = run(port.get_report(&report_filters())).expect("report without crm access");
+    assert!(!view.access.crm);
+    assert_eq!(
+        report_block(&view).as_deref(),
+        Some("The original current report authority and purchased history are required.")
+    );
+    assert_eq!(
+        report_access_text(&view.access),
+        "Available sources: Sales revenue"
+    );
+}
+
+#[test]
+fn default_port_report_path_is_unavailable() {
+    let mock = Mock::sample();
+    assert!(matches!(
+        run(mock.get_report(&report_filters())).expect_err("mock has no report"),
+        CrmError::Unavailable(_)
+    ));
 }

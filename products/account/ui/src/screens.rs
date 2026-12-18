@@ -3,10 +3,13 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, Family,
-    Invitation, Profile, ProfileSave, ProviderChoice, ProviderContext, QuickAccess,
-    QuickArea, QuickSave, RevokeInput, RevokeScope, Revoked, RoleSelected, RoleSelection,
-    RoleVersion, Security, SwitcherRole, SwitcherWorkspace, quick_from_ok, reason_chars,
+    AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, DeviceAccount,
+    DeviceAccounts, DeviceSelection, EmergencyAccessRow, EmergencyActivated, EmergencyInput,
+    EmergencyRevoked, EmergencyStatus, Family, Invitation, ListedSession, MfaEnrollment,
+    MfaVerified, Profile, ProfileSave, ProviderChoice, ProviderContext, QuickAccess, QuickArea,
+    QuickSave, RevokeInput, RevokeScope, Revoked, RoleSelected, RoleSelection, RoleVersion,
+    Security, SessionReceipt, SessionRevoke, SwitcherRole, SwitcherWorkspace, TimePreference,
+    TimePreferenceSave, quick_from_ok, reason_chars,
 };
 
 const CSS: &str = include_str!("account.css");
@@ -103,6 +106,66 @@ pub fn can_revoke(security: &Security) -> bool {
     security.mfa_enabled
 }
 
+pub fn code_issue(code: &str) -> Option<String> {
+    if code.chars().count() == 6 && code.bytes().all(|byte| byte.is_ascii_digit()) {
+        None
+    } else {
+        Some("Enter a six-digit authenticator code.".to_owned())
+    }
+}
+
+pub fn enrolled_line(_enrollment: &MfaEnrollment) -> String {
+    "Add the setup key to your authenticator, then verify a code.".to_owned()
+}
+
+pub fn verified_line(verified: &MfaVerified) -> String {
+    format!(
+        "Authenticator verified until {}. Sensitive actions are available for five minutes.",
+        verified.verified_until
+    )
+}
+
+pub fn emergency_issue(company_id: &str, reason: &str) -> Option<String> {
+    if company_id.trim().is_empty() || company_id.chars().count() > 160 {
+        return Some("Choose the Company and Holding for emergency access.".to_owned());
+    }
+    if !(10..=1000).contains(&reason_chars(reason)) {
+        return Some("Describe the reviewed emergency reason.".to_owned());
+    }
+    None
+}
+
+pub fn emergency_row(row: &EmergencyAccessRow) -> Row {
+    Row {
+        id: match &row.holding_slug {
+            Some(slug) => format!("{}:{}", slug, row.company_id),
+            None => format!("platform:{}", row.company_id),
+        },
+        title: row.scope_label.clone(),
+        sub: row.reason.clone(),
+        amount: row.expires_at.to_string(),
+    }
+}
+
+pub fn emergency_activated_line(activated: &EmergencyActivated) -> String {
+    activated.message.clone()
+}
+
+pub fn emergency_revoked_line(revoked: &EmergencyRevoked) -> String {
+    revoked.message.clone()
+}
+
+pub fn emergency_unavailable_line(status: &EmergencyStatus) -> Option<String> {
+    if status.unavailable_scopes.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "Status could not be checked for: {}",
+            status.unavailable_scopes.join(", ")
+        ))
+    }
+}
+
 pub fn revoked_line(revoked: &Revoked) -> String {
     let mut line = format!(
         "{} session{} signed out.",
@@ -153,6 +216,73 @@ pub fn family_row(family: &Family) -> Row {
 
 pub fn security_rows(security: &Security) -> Vec<Row> {
     security.families.iter().map(family_row).collect()
+}
+
+pub fn device_row(account: &DeviceAccount) -> Row {
+    Row {
+        id: account.handle.clone(),
+        title: account.name.clone(),
+        sub: account.email.clone(),
+        amount: if account.current {
+            "Current account".to_owned()
+        } else {
+            "Saved account".to_owned()
+        },
+    }
+}
+
+pub fn device_rows(devices: &DeviceAccounts) -> Vec<Row> {
+    devices.accounts.iter().map(device_row).collect()
+}
+
+pub fn can_select_device(account: &DeviceAccount) -> bool {
+    !account.current
+}
+
+pub fn device_selection(account: &DeviceAccount, revision: i64) -> DeviceSelection {
+    DeviceSelection {
+        handle: account.handle.clone(),
+        revision,
+    }
+}
+
+pub fn device_selected_line(_devices: &DeviceAccounts) -> String {
+    "This device now uses the selected saved account.".to_owned()
+}
+
+pub fn session_row(session: &ListedSession) -> Row {
+    Row {
+        id: session.id.clone(),
+        title: session
+            .user_agent
+            .clone()
+            .unwrap_or_else(|| "Unknown device".to_owned()),
+        sub: session
+            .ip_address
+            .clone()
+            .unwrap_or_else(|| "Unknown network".to_owned()),
+        amount: session.expires_at.clone(),
+    }
+}
+
+pub fn session_rows(sessions: &[ListedSession]) -> Vec<Row> {
+    sessions.iter().map(session_row).collect()
+}
+
+pub fn can_revoke_others(sessions: &[ListedSession]) -> bool {
+    sessions.len() > 1
+}
+
+pub fn can_revoke_all(sessions: &[ListedSession]) -> bool {
+    !sessions.is_empty()
+}
+
+pub fn others_signed_out_line(_receipt: &SessionReceipt) -> String {
+    "Other sign-ins signed out. This sign-in stays signed in.".to_owned()
+}
+
+pub fn all_signed_out_line(_receipt: &SessionReceipt) -> String {
+    "All sign-ins signed out. Sign in again to continue.".to_owned()
 }
 
 pub fn assignment_row(assignment: &Assignment) -> Row {
@@ -403,6 +533,34 @@ pub fn quick_saved_line(pref: &QuickAccess) -> String {
     format!("Shortcuts saved. Version {}.", pref.version)
 }
 
+fn time_zone_ok(value: &str) -> bool {
+    if value.is_empty() || value.chars().count() > 80 {
+        return false;
+    }
+    let chars_ok = value.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'_' | b'-' | b'+' | b'.')
+    });
+    (value == "UTC" || value.contains('/')) && chars_ok
+}
+
+pub fn time_issue(mode: &str, time_zone: Option<&str>, hour_cycle: &str) -> Option<String> {
+    if !matches!(mode, "system" | "manual") || !matches!(hour_cycle, "h12" | "h23") {
+        return Some("Review your time settings.".to_owned());
+    }
+    let zone_msg = "Choose a valid IANA timezone for Manual mode.".to_owned();
+    match mode {
+        "system" => time_zone.is_some().then_some(zone_msg),
+        _ => match time_zone {
+            Some(zone) if time_zone_ok(zone) => None,
+            _ => Some(zone_msg),
+        },
+    }
+}
+
+pub fn time_saved_line(preference: &TimePreference) -> String {
+    format!("Time settings saved. Version {}.", preference.version)
+}
+
 pub fn first_admin_created_line(created: &CreatedFirstAdmin) -> String {
     format!(
         "First administrator created for assignment {}.",
@@ -453,14 +611,10 @@ fn email_ok(email: &str) -> bool {
         })
 }
 
-pub fn first_admin_issue(
-    name: &str,
-    email: &str,
-    password: &str,
-    confirm: &str,
-) -> Option<String> {
+pub fn first_admin_issue(name: &str, email: &str, password: &str, confirm: &str) -> Option<String> {
     let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > 100 || trimmed.chars().any(char::is_control) {
+    if trimmed.is_empty() || trimmed.chars().count() > 100 || trimmed.chars().any(char::is_control)
+    {
         return Some("Enter a name of at most 100 characters.".to_owned());
     }
     if !email_ok(email) {
@@ -551,7 +705,9 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>, account_key: String) -> Element
         async move {
             let current = attempt.read().clone();
             match current {
-                Some(current) => Some((current.input.clone(), p.save_profile(&current.input).await)),
+                Some(current) => {
+                    Some((current.input.clone(), p.save_profile(&current.input).await))
+                }
                 None => None,
             }
         }
@@ -801,6 +957,309 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>, account_key: String) -> Element
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct TimeSaveAttempt {
+    input: TimePreferenceSave,
+}
+
+#[allow(non_snake_case)]
+pub fn TimePreferenceRecord(port: Arc<dyn AccountPort>, user_id: String) -> Element {
+    let first = port.clone();
+    let first_user = user_id.clone();
+    let preference = use_resource(move || {
+        let p = first.clone();
+        let u = first_user.clone();
+        async move { p.get_time_preference(&u).await }
+    });
+    let attempt = use_signal(|| None::<TimeSaveAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let notice = use_signal(|| None::<String>);
+    let draft_mode = use_signal(String::new);
+    let draft_zone = use_signal(String::new);
+    let draft_hour = use_signal(String::new);
+    let dirty = use_signal(|| false);
+    let write_port = port.clone();
+    let save_write = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let current = attempt.read().clone();
+            match current {
+                Some(current) => Some((
+                    current.input.clone(),
+                    p.save_time_preference(&current.input).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        if attempt.read().is_some() || dirty.read().clone() {
+            return;
+        }
+        let got = preference.read();
+        if let View::Ready(current) = view((*got).as_ref()) {
+            if draft_mode.read().clone() != current.mode {
+                let mut m = draft_mode;
+                m.set(current.mode.clone());
+            }
+            let zone = current.time_zone.clone().unwrap_or_default();
+            if draft_zone.read().clone() != zone {
+                let mut z = draft_zone;
+                z.set(zone);
+            }
+            if draft_hour.read().clone() != current.hour_cycle {
+                let mut h = draft_hour;
+                h.set(current.hour_cycle.clone());
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*save_write.read()).clone();
+        let Some(Some((came, result))) = outcome else {
+            return;
+        };
+        if came != current.input {
+            return;
+        }
+        match result {
+            Ok(saved) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut n = notice;
+                n.set(Some(time_saved_line(&saved)));
+                let mut f = failed;
+                f.set(None);
+                let mut d = dirty;
+                d.set(false);
+                let mut r = preference;
+                r.restart();
+            }
+            Err(error) => {
+                let conflict = matches!(error, AccountError::Conflict(_));
+                if !retryable(&error) || conflict {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                if conflict {
+                    let mut r = preference;
+                    r.restart();
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let got = preference.read();
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let notice_now = notice.read().clone();
+    let dirty_now = dirty.read().clone();
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = save_write;
+        w.restart();
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = preference;
+        r.restart();
+    });
+    let locked = busy || held;
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Time settings")}
+            section { class: "acc-card", aria_label: "Time settings",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(current) => {
+                        let version = current.version.to_string();
+                        let baseline_mode = current.mode.clone();
+                        let baseline_zone = current.time_zone.clone().unwrap_or_default();
+                        let baseline_hour = current.hour_cycle.clone();
+                        let baseline_version = current.version;
+                        let eff_mode = if dirty_now {
+                            draft_mode.read().clone()
+                        } else {
+                            baseline_mode.clone()
+                        };
+                        let eff_zone = if dirty_now {
+                            draft_zone.read().clone()
+                        } else {
+                            baseline_zone.clone()
+                        };
+                        let eff_hour = if dirty_now {
+                            draft_hour.read().clone()
+                        } else {
+                            baseline_hour.clone()
+                        };
+                        let submit = {
+                            let submit_user = user_id.clone();
+                            let submit_mode = eff_mode.clone();
+                            let submit_zone = eff_zone.clone();
+                            let submit_hour = eff_hour.clone();
+                            Callback::new(move |_: ()| {
+                                if attempt.read().is_some() {
+                                    return;
+                                }
+                                let mode = if dirty.read().clone() {
+                                    draft_mode.read().clone()
+                                } else {
+                                    submit_mode.clone()
+                                };
+                                let zone_text = if dirty.read().clone() {
+                                    draft_zone.read().clone()
+                                } else {
+                                    submit_zone.clone()
+                                };
+                                let hour = if dirty.read().clone() {
+                                    draft_hour.read().clone()
+                                } else {
+                                    submit_hour.clone()
+                                };
+                                let zone_opt = if mode == "manual" {
+                                    Some(zone_text)
+                                } else {
+                                    None
+                                };
+                                if let Some(message) =
+                                    time_issue(&mode, zone_opt.as_deref(), &hour)
+                                {
+                                    let mut f = failed;
+                                    f.set(Some(AccountError::Invalid(message)));
+                                    return;
+                                }
+                                let Some(key) = mint_key(
+                                    "account-time-preference",
+                                    &[
+                                        &submit_user,
+                                        &mode,
+                                        zone_opt.as_deref().unwrap_or(""),
+                                        &hour,
+                                        &baseline_version.to_string(),
+                                    ],
+                                ) else {
+                                    let mut f = failed;
+                                    f.set(Some(AccountError::Unavailable(
+                                        SECURE_KEY_TEXT.to_owned(),
+                                    )));
+                                    return;
+                                };
+                                let mut a = attempt;
+                                a.set(Some(TimeSaveAttempt {
+                                    input: TimePreferenceSave {
+                                        user_id: submit_user.clone(),
+                                        mode,
+                                        time_zone: zone_opt,
+                                        hour_cycle: hour,
+                                        expected_version: baseline_version,
+                                        key,
+                                    },
+                                }));
+                                let mut f = failed;
+                                f.set(None);
+                                let mut n = notice;
+                                n.set(None);
+                            })
+                        };
+                        rsx! {
+                            dl { class: "acc-fields",
+                                {field("Time settings version", &version)}
+                            }
+                            label { class: "acc-label", r#for: "acc-time-mode", "Mode" }
+                            select {
+                                id: "acc-time-mode",
+                                class: "acc-input",
+                                disabled: locked,
+                                aria_label: "Mode",
+                                onchange: move |e| {
+                                    let mut m = draft_mode;
+                                    m.set(e.value());
+                                    let mut d = dirty;
+                                    d.set(true);
+                                    let mut f = failed;
+                                    f.set(None);
+                                    let mut s = notice;
+                                    s.set(None);
+                                },
+                                option { value: "system", selected: eff_mode == "system", "System" }
+                                option { value: "manual", selected: eff_mode == "manual", "Manual" }
+                            }
+                            label { class: "acc-label", r#for: "acc-time-zone", "Time zone" }
+                            input {
+                                id: "acc-time-zone",
+                                class: "acc-input",
+                                r#type: "text",
+                                placeholder: "Asia/Bangkok",
+                                maxlength: "80",
+                                disabled: locked || eff_mode == "system",
+                                value: "{eff_zone}",
+                                aria_label: "Time zone",
+                                oninput: move |e| {
+                                    let mut z = draft_zone;
+                                    z.set(e.value());
+                                    let mut d = dirty;
+                                    d.set(true);
+                                    let mut f = failed;
+                                    f.set(None);
+                                    let mut s = notice;
+                                    s.set(None);
+                                },
+                            }
+                            label { class: "acc-label", r#for: "acc-time-hour", "Hour cycle" }
+                            select {
+                                id: "acc-time-hour",
+                                class: "acc-input",
+                                disabled: locked,
+                                aria_label: "Hour cycle",
+                                onchange: move |e| {
+                                    let mut h = draft_hour;
+                                    h.set(e.value());
+                                    let mut d = dirty;
+                                    d.set(true);
+                                    let mut f = failed;
+                                    f.set(None);
+                                    let mut s = notice;
+                                    s.set(None);
+                                },
+                                option { value: "h23", selected: eff_hour == "h23", "24 hour" }
+                                option { value: "h12", selected: eff_hour == "h12", "12 hour" }
+                            }
+                            div { class: "acc-tools",
+                                button {
+                                    class: "acc-btn",
+                                    disabled: locked || !dirty_now,
+                                    onclick: move |_| submit.call(()),
+                                    "Save time settings"
+                                }
+                                if held {
+                                    button {
+                                        class: "acc-btn acc-btn-ghost",
+                                        onclick: move |_| retry_write.call(()),
+                                        "Retry original time settings save"
+                                    }
+                                }
+                            }
+                            if busy {
+                                p { class: "acc-muted", role: "status", "Working…" }
+                            }
+                            if let Some(error) = &failed_now {
+                                p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                            }
+                            if let Some(message) = &notice_now {
+                                p { class: "acc-muted", role: "status", "{message}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct RevokeAttempt {
     input: RevokeInput,
 }
@@ -853,6 +1312,74 @@ fn revoke_cb(
                 reason: text,
                 key,
             },
+        }));
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MfaEnrollAttempt {
+    seq: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MfaVerifyAttempt {
+    code: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EmergencyAttempt {
+    input: EmergencyInput,
+    activate: bool,
+}
+
+fn emergency_cb(
+    attempt: Signal<Option<EmergencyAttempt>>,
+    failed: Signal<Option<AccountError>>,
+    notice: Signal<Option<String>>,
+    holding_slug: Option<String>,
+    company_id: String,
+    reason: String,
+    activate: bool,
+) -> Callback<()> {
+    Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        if let Some(message) = emergency_issue(&company_id, &reason) {
+            let mut f = failed;
+            f.set(Some(AccountError::Invalid(message)));
+            return;
+        }
+        let namespace = if activate {
+            "account-emergency-activate"
+        } else {
+            "account-emergency-revoke"
+        };
+        let Some(key) = mint_key(
+            namespace,
+            &[
+                holding_slug.as_deref().unwrap_or(""),
+                &company_id,
+                reason.trim(),
+            ],
+        ) else {
+            let mut f = failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = attempt;
+        a.set(Some(EmergencyAttempt {
+            input: EmergencyInput {
+                holding_slug: holding_slug.clone(),
+                company_id: company_id.clone(),
+                reason: reason.clone(),
+                key,
+            },
+            activate,
         }));
         let mut f = failed;
         f.set(None);
@@ -920,6 +1447,177 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
             }
         }
     });
+    let emergency_port = port.clone();
+    let emergency = use_resource(move || {
+        let p = emergency_port.clone();
+        async move { p.get_emergency().await }
+    });
+    let enroll_attempt = use_signal(|| None::<MfaEnrollAttempt>);
+    let enroll_seq = use_signal(|| 0u32);
+    let enroll_failed = use_signal(|| None::<AccountError>);
+    let enroll_notice = use_signal(|| None::<String>);
+    let secret = use_signal(|| None::<MfaEnrollment>);
+    let mfa_port = port.clone();
+    let enroll_write = use_resource(move || {
+        let p = mfa_port.clone();
+        async move {
+            let current = enroll_attempt.read().clone();
+            match current {
+                Some(current) => Some((current.seq, p.enroll_mfa().await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = enroll_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*enroll_write.read()).clone();
+        let Some(Some((came_seq, result))) = outcome else {
+            return;
+        };
+        if came_seq != current.seq {
+            return;
+        }
+        match result {
+            Ok(enrolled) => {
+                let mut a = enroll_attempt;
+                a.set(None);
+                let mut s = secret;
+                s.set(Some(enrolled.clone()));
+                let mut n = enroll_notice;
+                n.set(Some(enrolled_line(&enrolled)));
+                let mut f = enroll_failed;
+                f.set(None);
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = enroll_attempt;
+                    a.set(None);
+                }
+                let mut f = enroll_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let code = use_signal(String::new);
+    let verify_attempt = use_signal(|| None::<MfaVerifyAttempt>);
+    let verify_failed = use_signal(|| None::<AccountError>);
+    let verify_notice = use_signal(|| None::<String>);
+    let verify_port = port.clone();
+    let verify_write = use_resource(move || {
+        let p = verify_port.clone();
+        async move {
+            let current = verify_attempt.read().clone();
+            match current {
+                Some(current) => Some((current.code.clone(), p.verify_mfa(&current.code).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = verify_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*verify_write.read()).clone();
+        let Some(Some((came_code, result))) = outcome else {
+            return;
+        };
+        if came_code != current.code {
+            return;
+        }
+        match result {
+            Ok(verified) => {
+                let mut a = verify_attempt;
+                a.set(None);
+                let mut s = secret;
+                s.set(None);
+                let mut n = verify_notice;
+                n.set(Some(verified_line(&verified)));
+                let mut f = verify_failed;
+                f.set(None);
+                let mut sec = security;
+                sec.restart();
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = verify_attempt;
+                    a.set(None);
+                }
+                let mut f = verify_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let em_attempt = use_signal(|| None::<EmergencyAttempt>);
+    let em_failed = use_signal(|| None::<AccountError>);
+    let em_notice = use_signal(|| None::<String>);
+    let em_company = use_signal(String::new);
+    let em_holding = use_signal(String::new);
+    let em_reason = use_signal(String::new);
+    let em_port = port.clone();
+    let em_write = use_resource(move || {
+        let p = em_port.clone();
+        async move {
+            let current = em_attempt.read().clone();
+            match current {
+                Some(current) => {
+                    let result = if current.activate {
+                        p.activate_emergency(&current.input)
+                            .await
+                            .map(|done| emergency_activated_line(&done))
+                    } else {
+                        p.revoke_emergency(&current.input)
+                            .await
+                            .map(|done| emergency_revoked_line(&done))
+                    };
+                    Some(((current.activate, current.input.key.clone()), result))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = em_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*em_write.read()).clone();
+        let Some(Some((came, result))) = outcome else {
+            return;
+        };
+        if came != (current.activate, current.input.key.clone()) {
+            return;
+        }
+        match result {
+            Ok(line) => {
+                let was_activate = current.activate;
+                let mut a = em_attempt;
+                a.set(None);
+                if was_activate {
+                    let mut c = em_company;
+                    c.set(String::new());
+                    let mut h = em_holding;
+                    h.set(String::new());
+                    let mut r = em_reason;
+                    r.set(String::new());
+                }
+                let mut n = em_notice;
+                n.set(Some(line));
+                let mut f = em_failed;
+                f.set(None);
+                let mut e = emergency;
+                e.restart();
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = em_attempt;
+                    a.set(None);
+                }
+                let mut f = em_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let got = security.read();
     let ready = match view((*got).as_ref()) {
         View::Ready(data) => Some(data.clone()),
@@ -928,8 +1626,7 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
     let can = ready.as_ref().is_some_and(can_revoke);
     let failed_now = failed.read().clone();
     let busy = attempt.read().is_some() && failed_now.is_none();
-    let held = attempt.read().is_some()
-        && failed_now.as_ref().is_some_and(retryable);
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
     let reason_now = reason.read().clone();
     let reason_ok = reason_issue(&reason_now).is_none();
     let notice_now = notice.read().clone();
@@ -940,6 +1637,76 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
     let retry = Callback::new(move |_: ()| {
         let mut r = security;
         r.restart();
+    });
+    let enroll_failed_now = enroll_failed.read().clone();
+    let enroll_busy = enroll_attempt.read().is_some() && enroll_failed_now.is_none();
+    let enroll_held =
+        enroll_attempt.read().is_some() && enroll_failed_now.as_ref().is_some_and(retryable);
+    let enroll_notice_now = enroll_notice.read().clone();
+    let secret_now = secret.read().clone();
+    let code_now = code.read().clone();
+    let verify_failed_now = verify_failed.read().clone();
+    let verify_busy = verify_attempt.read().is_some() && verify_failed_now.is_none();
+    let verify_held =
+        verify_attempt.read().is_some() && verify_failed_now.as_ref().is_some_and(retryable);
+    let verify_notice_now = verify_notice.read().clone();
+    let em_failed_now = em_failed.read().clone();
+    let em_busy = em_attempt.read().is_some() && em_failed_now.is_none();
+    let em_held = em_attempt.read().is_some() && em_failed_now.as_ref().is_some_and(retryable);
+    let em_notice_now = em_notice.read().clone();
+    let em_company_now = em_company.read().clone();
+    let em_holding_now = em_holding.read().clone();
+    let em_reason_now = em_reason.read().clone();
+    let em_issue = emergency_issue(&em_company_now, &em_reason_now);
+    let em_locked = em_busy || em_held;
+    let mfa_locked = enroll_busy || enroll_held || verify_busy || verify_held;
+    let em_got = emergency.read();
+    let enroll_retry = Callback::new(move |_: ()| {
+        let mut w = enroll_write;
+        w.restart();
+    });
+    let verify_retry = Callback::new(move |_: ()| {
+        let mut w = verify_write;
+        w.restart();
+    });
+    let em_retry_write = Callback::new(move |_: ()| {
+        let mut w = em_write;
+        w.restart();
+    });
+    let em_retry = Callback::new(move |_: ()| {
+        let mut e = emergency;
+        e.restart();
+    });
+    let enroll_cb = Callback::new(move |_: ()| {
+        if enroll_attempt.read().is_some() {
+            return;
+        }
+        let seq = enroll_seq.read().clone() + 1;
+        let mut s = enroll_seq;
+        s.set(seq);
+        let mut a = enroll_attempt;
+        a.set(Some(MfaEnrollAttempt { seq }));
+        let mut f = enroll_failed;
+        f.set(None);
+        let mut n = enroll_notice;
+        n.set(None);
+    });
+    let verify_cb = Callback::new(move |_: ()| {
+        if verify_attempt.read().is_some() {
+            return;
+        }
+        let text = code.read().clone();
+        if let Some(message) = code_issue(&text) {
+            let mut f = verify_failed;
+            f.set(Some(AccountError::Invalid(message)));
+            return;
+        }
+        let mut a = verify_attempt;
+        a.set(Some(MfaVerifyAttempt { code: text }));
+        let mut f = verify_failed;
+        f.set(None);
+        let mut n = verify_notice;
+        n.set(None);
     });
     let locked = !can || busy || held || !reason_ok;
     rsx! {
@@ -973,6 +1740,41 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                             .collect();
                         let revoke_all =
                             revoke_cb(attempt, failed, notice, reason, security, None);
+                        let em_view = view((*em_got).as_ref());
+                        let em_rows: Vec<(Row, Callback<()>)> = match &em_view {
+                            View::Ready(status) => status
+                                .access
+                                .iter()
+                                .map(|row| {
+                                    (
+                                        emergency_row(row),
+                                        emergency_cb(
+                                            em_attempt,
+                                            em_failed,
+                                            em_notice,
+                                            row.holding_slug.clone(),
+                                            row.company_id.clone(),
+                                            "Temporary access is no longer required.".to_owned(),
+                                            false,
+                                        ),
+                                    )
+                                })
+                                .collect(),
+                            View::Wait | View::Fail(_) => Vec::new(),
+                        };
+                        let activate_cb = emergency_cb(
+                            em_attempt,
+                            em_failed,
+                            em_notice,
+                            if em_holding_now.is_empty() {
+                                None
+                            } else {
+                                Some(em_holding_now.clone())
+                            },
+                            em_company_now.clone(),
+                            em_reason_now.clone(),
+                            true,
+                        );
                         rsx! {
                             dl { class: "acc-fields",
                                 {field("Authenticator", mfa)}
@@ -980,6 +1782,76 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                             }
                             if !can {
                                 p { class: "acc-muted", "Verify an authenticator code before revoking sessions." }
+                            }
+                            h2 { class: "acc-h", "Authenticator" }
+                            if let Some(enrolled) = &secret_now {
+                                p { class: "acc-muted", "Setup key: "
+                                    code { "{enrolled.secret}" }
+                                }
+                            }
+                            label { class: "acc-label", r#for: "acc-mfa-code", "Six-digit code" }
+                            input {
+                                id: "acc-mfa-code",
+                                class: "acc-input",
+                                r#type: "text",
+                                autocomplete: "one-time-code",
+                                inputmode: "numeric",
+                                maxlength: "6",
+                                required: true,
+                                disabled: mfa_locked,
+                                value: "{code_now}",
+                                aria_label: "Six-digit code",
+                                oninput: move |e| {
+                                    let mut c = code;
+                                    c.set(e.value());
+                                    let mut f = verify_failed;
+                                    f.set(None);
+                                    let mut n = verify_notice;
+                                    n.set(None);
+                                },
+                            }
+                            div { class: "acc-tools",
+                                button {
+                                    class: "acc-btn acc-btn-ghost",
+                                    disabled: mfa_locked,
+                                    onclick: move |_| enroll_cb.call(()),
+                                    "Set up authenticator"
+                                }
+                                button {
+                                    class: "acc-btn",
+                                    disabled: mfa_locked || code_issue(&code_now).is_some(),
+                                    onclick: move |_| verify_cb.call(()),
+                                    "Verify code"
+                                }
+                                if enroll_held {
+                                    button {
+                                        class: "acc-btn acc-btn-ghost",
+                                        onclick: move |_| enroll_retry.call(()),
+                                        "Retry original authenticator setup"
+                                    }
+                                }
+                                if verify_held {
+                                    button {
+                                        class: "acc-btn acc-btn-ghost",
+                                        onclick: move |_| verify_retry.call(()),
+                                        "Retry original verification"
+                                    }
+                                }
+                            }
+                            if enroll_busy || verify_busy {
+                                p { class: "acc-muted", role: "status", "Working…" }
+                            }
+                            if let Some(error) = &enroll_failed_now {
+                                p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                            }
+                            if let Some(error) = &verify_failed_now {
+                                p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                            }
+                            if let Some(message) = &enroll_notice_now {
+                                p { class: "acc-muted", role: "status", "{message}" }
+                            }
+                            if let Some(message) = &verify_notice_now {
+                                p { class: "acc-muted", role: "status", "{message}" }
                             }
                             div { class: "acc-rows",
                                 for (row, on_sign_out) in actions {
@@ -1041,6 +1913,132 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                                 p { class: "acc-error", role: "alert", "{error_line(error)}" }
                             }
                             if let Some(message) = &notice_now {
+                                p { class: "acc-muted", role: "status", "{message}" }
+                            }
+                            h2 { class: "acc-h", "Temporary emergency access" }
+                            p { class: "acc-muted", "Only independently designated local recovery administrators can activate access. Every activation and revocation is audited and expires within one hour." }
+                            match em_view {
+                                View::Wait => rsx! { p { class: "acc-muted", role: "status", "Checking temporary access…" } },
+                                View::Fail(error) => rsx! {
+                                    p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                                    if retryable(error) {
+                                        div { class: "acc-tools",
+                                            button {
+                                                class: "acc-btn acc-btn-ghost",
+                                                onclick: move |_| em_retry.call(()),
+                                                "Retry temporary access"
+                                            }
+                                        }
+                                    }
+                                },
+                                View::Ready(status) => rsx! {
+                                    if status.access.is_empty() {
+                                        p { class: "acc-muted", "No temporary emergency access is active in this session." }
+                                    }
+                                    div { class: "acc-rows",
+                                        for (row, on_deactivate) in em_rows {
+                                            div { class: "acc-row", key: "{row.id}",
+                                                span { class: "acc-row-title", "{row.title}" }
+                                                span { class: "acc-row-sub", "{row.sub}" }
+                                                span { class: "acc-row-amount", "{row.amount}" }
+                                                div { class: "acc-tools",
+                                                    button {
+                                                        class: "acc-btn acc-btn-ghost",
+                                                        disabled: em_locked,
+                                                        aria_label: "Deactivate for this session",
+                                                        onclick: move |_| on_deactivate.call(()),
+                                                        "Deactivate for this session"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let Some(message) = emergency_unavailable_line(status) {
+                                        p { class: "acc-muted", role: "status", "{message}" }
+                                    }
+                                },
+                            }
+                            label { class: "acc-label", r#for: "acc-emergency-holding", "Holding slug (blank for platform)" }
+                            input {
+                                id: "acc-emergency-holding",
+                                class: "acc-input",
+                                r#type: "text",
+                                autocomplete: "off",
+                                maxlength: "120",
+                                disabled: em_locked,
+                                value: "{em_holding_now}",
+                                aria_label: "Holding slug (blank for platform)",
+                                oninput: move |e| {
+                                    let mut h = em_holding;
+                                    h.set(e.value());
+                                    let mut f = em_failed;
+                                    f.set(None);
+                                    let mut n = em_notice;
+                                    n.set(None);
+                                },
+                            }
+                            label { class: "acc-label", r#for: "acc-emergency-company", "Company ID (or platform)" }
+                            input {
+                                id: "acc-emergency-company",
+                                class: "acc-input",
+                                r#type: "text",
+                                autocomplete: "off",
+                                maxlength: "160",
+                                required: true,
+                                disabled: em_locked,
+                                value: "{em_company_now}",
+                                aria_label: "Company ID (or platform)",
+                                oninput: move |e| {
+                                    let mut c = em_company;
+                                    c.set(e.value());
+                                    let mut f = em_failed;
+                                    f.set(None);
+                                    let mut n = em_notice;
+                                    n.set(None);
+                                },
+                            }
+                            label { class: "acc-label", r#for: "acc-emergency-reason", "Recovery reason" }
+                            textarea {
+                                id: "acc-emergency-reason",
+                                class: "acc-input",
+                                value: "{em_reason_now}",
+                                rows: "2",
+                                minlength: "10",
+                                maxlength: "1000",
+                                required: true,
+                                disabled: em_locked,
+                                aria_label: "Recovery reason",
+                                oninput: move |e| {
+                                    let mut r = em_reason;
+                                    r.set(e.value());
+                                    let mut f = em_failed;
+                                    f.set(None);
+                                    let mut n = em_notice;
+                                    n.set(None);
+                                },
+                            }
+                            div { class: "acc-tools",
+                                button {
+                                    class: "acc-btn",
+                                    disabled: em_locked || em_issue.is_some(),
+                                    onclick: move |_| activate_cb.call(()),
+                                    "Activate temporary access"
+                                }
+                                if em_held {
+                                    button {
+                                        class: "acc-btn acc-btn-ghost",
+                                        onclick: move |_| em_retry_write.call(()),
+                                        "Retry original temporary access request"
+                                    }
+                                }
+                            }
+                            if em_busy {
+                                p { class: "acc-muted", role: "status", "Working…" }
+                            }
+                            if let Some(error) = &em_failed_now {
+                                p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                            }
+                            if let Some(message) = &em_notice_now {
                                 p { class: "acc-muted", role: "status", "{message}" }
                             }
                         }
@@ -1195,18 +2193,14 @@ pub fn ActivateRecord(port: Arc<dyn AccountPort>, token: String) -> Element {
             };
             let current_password = password.read().clone();
             let current_confirm = confirm.read().clone();
-            if let Some(message) =
-                password_issue(existing, &current_password, &current_confirm)
-            {
+            if let Some(message) = password_issue(existing, &current_password, &current_confirm) {
                 let mut f = failed;
                 f.set(Some(AccountError::Invalid(message)));
                 return;
             }
             let Some(key) = mint_key("account-invitation-accept", &[&token]) else {
                 let mut f = failed;
-                f.set(Some(AccountError::Unavailable(
-                    SECURE_KEY_TEXT.to_owned(),
-                )));
+                f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
                 return;
             };
             let mut a = attempt;
@@ -1903,6 +2897,525 @@ pub fn FirstAdministratorRecord(_port: Arc<dyn AccountPort>) -> Element {
                 }
                 p { class: "acc-muted",
                     "After bootstrap, sign in with the created administrator account."
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DeviceSelectAttempt {
+    input: DeviceSelection,
+}
+
+fn device_select_cb(
+    attempt: Signal<Option<DeviceSelectAttempt>>,
+    failed: Signal<Option<AccountError>>,
+    notice: Signal<Option<String>>,
+    input: DeviceSelection,
+) -> Callback<()> {
+    Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let mut a = attempt;
+        a.set(Some(DeviceSelectAttempt {
+            input: input.clone(),
+        }));
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    })
+}
+
+#[allow(non_snake_case)]
+pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
+    let first = port.clone();
+    let devices = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_device_accounts().await }
+    });
+    let snapshot = use_signal(|| None::<DeviceAccounts>);
+    let init_tried = use_signal(|| None::<i64>);
+    let init_attempt = use_signal(|| None::<i64>);
+    let init_failed = use_signal(|| None::<AccountError>);
+    let init_port = port.clone();
+    let init_write = use_resource(move || {
+        let p = init_port.clone();
+        async move {
+            let current = init_attempt.read().clone();
+            match current {
+                Some(revision) => {
+                    Some((revision, p.initialize_device_accounts(Some(revision)).await))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        if init_attempt.read().is_some() {
+            return;
+        }
+        let got = devices.read();
+        if let View::Ready(current) = view((*got).as_ref()) {
+            if !current.initialized && init_tried.read().clone() != Some(current.revision) {
+                let revision = current.revision;
+                let mut t = init_tried;
+                t.set(Some(revision));
+                let mut a = init_attempt;
+                a.set(Some(revision));
+                let mut f = init_failed;
+                f.set(None);
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = init_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*init_write.read()).clone();
+        let Some(Some((came, result))) = outcome else {
+            return;
+        };
+        if came != current {
+            return;
+        }
+        match result {
+            Ok(done) => {
+                let mut a = init_attempt;
+                a.set(None);
+                let mut s = snapshot;
+                s.set(Some(done));
+                let mut f = init_failed;
+                f.set(None);
+                let mut d = devices;
+                d.restart();
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = init_attempt;
+                    a.set(None);
+                }
+                let mut f = init_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let attempt = use_signal(|| None::<DeviceSelectAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let notice = use_signal(|| None::<String>);
+    let write_port = port.clone();
+    let select_write = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let current = attempt.read().clone();
+            match current {
+                Some(current) => Some((
+                    current.input.clone(),
+                    p.set_active_device(&current.input).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*select_write.read()).clone();
+        let Some(Some((came, result))) = outcome else {
+            return;
+        };
+        if came != current.input {
+            return;
+        }
+        match result {
+            Ok(done) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut s = snapshot;
+                s.set(Some(done.clone()));
+                let mut n = notice;
+                n.set(Some(device_selected_line(&done)));
+                let mut f = failed;
+                f.set(None);
+                let mut d = devices;
+                d.restart();
+            }
+            Err(error) => {
+                let conflict = matches!(error, AccountError::Conflict(_));
+                if !retryable(&error) || conflict {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                if conflict {
+                    let mut s = snapshot;
+                    s.set(None);
+                    let mut d = devices;
+                    d.restart();
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let got = devices.read();
+    let ready_list = match view((*got).as_ref()) {
+        View::Ready(data) => Some(data.clone()),
+        View::Wait | View::Fail(_) => None,
+    };
+    let effective = snapshot.read().clone().or(ready_list);
+    let init_failed_now = init_failed.read().clone();
+    let init_busy = init_attempt.read().is_some() && init_failed_now.is_none();
+    let init_held =
+        init_attempt.read().is_some() && init_failed_now.as_ref().is_some_and(retryable);
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let notice_now = notice.read().clone();
+    let locked = busy || held;
+    let retry = Callback::new(move |_: ()| {
+        let mut s = snapshot;
+        s.set(None);
+        let mut t = init_tried;
+        t.set(None);
+        let mut a = init_attempt;
+        a.set(None);
+        let mut f = init_failed;
+        f.set(None);
+        let mut d = devices;
+        d.restart();
+    });
+    let retry_init = Callback::new(move |_: ()| {
+        let mut w = init_write;
+        w.restart();
+    });
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = select_write;
+        w.restart();
+    });
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Saved accounts")}
+            section { class: "acc-card", aria_label: "Saved accounts",
+                match &effective {
+                    Some(current) => {
+                        let picks: Vec<(Row, Callback<()>, bool)> = current
+                            .accounts
+                            .iter()
+                            .map(|account| {
+                                (
+                                    device_row(account),
+                                    device_select_cb(
+                                        attempt,
+                                        failed,
+                                        notice,
+                                        device_selection(account, current.revision),
+                                    ),
+                                    account.current,
+                                )
+                            })
+                            .collect();
+                        rsx! {
+                            p { class: "acc-muted",
+                                "Choose a saved account to use on this device. Each account keeps its own roles and permissions."
+                            }
+                            if !current.initialized && init_busy {
+                                p { class: "acc-muted", role: "status", "Preparing saved accounts…" }
+                            }
+                            if current.accounts.is_empty() {
+                                div { class: "acc-empty",
+                                    p { class: "acc-empty-title", "No saved accounts yet" }
+                                    p { class: "acc-muted",
+                                        "Sign in with an account to save it on this device."
+                                    }
+                                }
+                            } else {
+                                div { class: "acc-rows",
+                                    for (row, on_use, is_current) in picks {
+                                        div { class: "acc-row", key: "{row.id}",
+                                            span { class: "acc-row-title", "{row.title}" }
+                                            span { class: "acc-row-sub", "{row.sub}" }
+                                            span { class: "acc-row-amount", "{row.amount}" }
+                                            div { class: "acc-tools",
+                                                button {
+                                                    class: "acc-btn",
+                                                    disabled: locked || is_current,
+                                                    aria_label: "Use this saved account",
+                                                    onclick: move |_| on_use.call(()),
+                                                    "Use this account"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(error) = &init_failed_now {
+                                p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                                if init_held {
+                                    div { class: "acc-tools",
+                                        button {
+                                            class: "acc-btn acc-btn-ghost",
+                                            onclick: move |_| retry_init.call(()),
+                                            "Retry original saved accounts setup"
+                                        }
+                                    }
+                                } else {
+                                    div { class: "acc-tools",
+                                        button {
+                                            class: "acc-btn acc-btn-ghost",
+                                            onclick: move |_| retry.call(()),
+                                            "Retry saved accounts"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    None => match view((*got).as_ref()) {
+                        View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry),
+                        View::Ready(_) => rsx! {},
+                    },
+                }
+                if busy {
+                    p { class: "acc-muted", role: "status", "Working…" }
+                }
+                if let Some(error) = &failed_now {
+                    p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                }
+                if let Some(message) = &notice_now {
+                    p { class: "acc-muted", role: "status", "{message}" }
+                }
+                if held {
+                    div { class: "acc-tools",
+                        button {
+                            class: "acc-btn acc-btn-ghost",
+                            onclick: move |_| retry_write.call(()),
+                            "Retry account selection"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SessionAttempt {
+    input: SessionRevoke,
+    all: bool,
+}
+
+fn session_cb(
+    attempt: Signal<Option<SessionAttempt>>,
+    failed: Signal<Option<AccountError>>,
+    notice: Signal<Option<String>>,
+    all: bool,
+) -> Callback<()> {
+    Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let namespace = if all {
+            "account-sessions-all"
+        } else {
+            "account-sessions-others"
+        };
+        let Some(key) = mint_key(namespace, &[if all { "all" } else { "others" }]) else {
+            let mut f = failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = attempt;
+        a.set(Some(SessionAttempt {
+            input: SessionRevoke { key },
+            all,
+        }));
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    })
+}
+
+#[allow(non_snake_case)]
+pub fn SessionsRecord(port: Arc<dyn AccountPort>) -> Element {
+    let first = port.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_sessions().await }
+    });
+    let snapshot = use_signal(|| None::<Vec<ListedSession>>);
+    let attempt = use_signal(|| None::<SessionAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let notice = use_signal(|| None::<String>);
+    let write_port = port.clone();
+    let revoke_write = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let current = attempt.read().clone();
+            match current {
+                Some(current) => {
+                    let result = if current.all {
+                        p.revoke_all_sessions(&current.input).await
+                    } else {
+                        p.revoke_other_sessions(&current.input).await
+                    };
+                    Some((current.input.key.clone(), current.all, result))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*revoke_write.read()).clone();
+        let Some(Some((came_key, came_all, result))) = outcome else {
+            return;
+        };
+        if came_key != current.input.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut n = notice;
+                n.set(Some(if came_all {
+                    all_signed_out_line(&receipt)
+                } else {
+                    others_signed_out_line(&receipt)
+                }));
+                let mut f = failed;
+                f.set(None);
+                if came_all {
+                    let mut s = snapshot;
+                    s.set(Some(Vec::new()));
+                } else {
+                    let mut s = snapshot;
+                    s.set(None);
+                    let mut r = load;
+                    r.restart();
+                }
+            }
+            Err(error) => {
+                let conflict = matches!(error, AccountError::Conflict(_));
+                if !retryable(&error) || conflict {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                if conflict {
+                    let mut s = snapshot;
+                    s.set(None);
+                    let mut r = load;
+                    r.restart();
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let got = load.read();
+    let ready_list = match view((*got).as_ref()) {
+        View::Ready(data) => Some(data.clone()),
+        View::Wait | View::Fail(_) => None,
+    };
+    let effective = snapshot.read().clone().or(ready_list);
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let notice_now = notice.read().clone();
+    let locked = busy || held;
+    let retry = Callback::new(move |_: ()| {
+        let mut s = snapshot;
+        s.set(None);
+        let mut r = load;
+        r.restart();
+    });
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = revoke_write;
+        w.restart();
+    });
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Active sign-ins")}
+            section { class: "acc-card", aria_label: "Active sign-ins",
+                match &effective {
+                    Some(current) => {
+                        let rows: Vec<Row> = session_rows(current);
+                        let on_others = session_cb(attempt, failed, notice, false);
+                        let on_all = session_cb(attempt, failed, notice, true);
+                        let others_ok = can_revoke_others(current);
+                        let all_ok = can_revoke_all(current);
+                        rsx! {
+                            p { class: "acc-muted",
+                                "Each sign-in is listed for this account. Signing out other sign-ins keeps this sign-in active; signing out all sign-ins ends every sign-in, including this one."
+                            }
+                            if rows.is_empty() {
+                                div { class: "acc-empty",
+                                    p { class: "acc-empty-title", "No active sign-ins" }
+                                    p { class: "acc-muted",
+                                        "Sign in to see your active sign-ins."
+                                    }
+                                }
+                            } else {
+                                div { class: "acc-rows",
+                                    for row in rows {
+                                        div { class: "acc-row", key: "{row.id}",
+                                            span { class: "acc-row-title", "{row.title}" }
+                                            span { class: "acc-row-sub", "{row.sub}" }
+                                            span { class: "acc-row-amount", "{row.amount}" }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "acc-tools",
+                                button {
+                                    class: "acc-btn acc-btn-ghost",
+                                    disabled: locked || !others_ok,
+                                    aria_label: "Sign out other sign-ins",
+                                    onclick: move |_| on_others.call(()),
+                                    "Sign out other sign-ins"
+                                }
+                                button {
+                                    class: "acc-btn acc-btn-danger",
+                                    disabled: locked || !all_ok,
+                                    aria_label: "Sign out all sign-ins",
+                                    onclick: move |_| on_all.call(()),
+                                    "Sign out all sign-ins"
+                                }
+                            }
+                        }
+                    }
+                    None => match view((*got).as_ref()) {
+                        View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry),
+                        View::Ready(_) => rsx! {},
+                    },
+                }
+                if busy {
+                    p { class: "acc-muted", role: "status", "Working…" }
+                }
+                if let Some(error) = &failed_now {
+                    p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                }
+                if let Some(message) = &notice_now {
+                    p { class: "acc-muted", role: "status", "{message}" }
+                }
+                if held {
+                    div { class: "acc-tools",
+                        button {
+                            class: "acc-btn acc-btn-ghost",
+                            onclick: move |_| retry_write.call(()),
+                            "Retry sign-in sign out"
+                        }
+                    }
                 }
             }
         }

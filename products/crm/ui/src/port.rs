@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -144,6 +145,20 @@ pub struct LeadReassignReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeadStateChange {
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeadStateReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CaptureBranch {
     pub id: String,
     pub name: String,
@@ -239,6 +254,187 @@ pub struct ActivityChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityAccount {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub finance_party_id: Option<String>,
+    pub review_evidence: Option<String>,
+    pub version: Option<i64>,
+    pub finance_customer_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityContact {
+    pub id: String,
+    pub account_id: String,
+    pub name: String,
+    pub detail: Option<String>,
+    pub version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityGuestLink {
+    pub id: String,
+    pub contact_id: String,
+    pub guest_id: String,
+    pub property_id: String,
+    pub sharing_state: String,
+    pub sharing_evidence: Option<String>,
+    pub version: Option<i64>,
+    pub property_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identities {
+    pub accounts: Vec<IdentityAccount>,
+    pub contacts: Vec<IdentityContact>,
+    pub customers: Vec<QualifyCustomer>,
+    pub guest_links: Vec<IdentityGuestLink>,
+    pub can_review: Option<bool>,
+    pub can_create: Option<bool>,
+    pub can_guest_review: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityAccountCreate {
+    pub kind: String,
+    pub name: String,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityContactCreate {
+    pub account_id: String,
+    pub name: String,
+    pub detail: String,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityLinkFinance {
+    pub account_id: String,
+    pub customer_id: String,
+    pub expected_version: i64,
+    pub evidence: String,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityLinkGuest {
+    pub contact_id: String,
+    pub guest_id: String,
+    pub property_id: String,
+    pub evidence: String,
+    pub sharing_evidence: Option<String>,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityGuestSharing {
+    pub link_id: String,
+    pub expected_version: i64,
+    pub state: String,
+    pub evidence: String,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReportFilters {
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub branch_id: Option<String>,
+    pub property_id: Option<String>,
+    pub campaign_id: Option<String>,
+    pub owner_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportAccess {
+    pub crm: bool,
+    pub marketing: bool,
+    pub hotel: bool,
+    pub sales_revenue: bool,
+    pub hotel_revenue: bool,
+    pub costs: bool,
+    pub revision: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ReportValue {
+    None,
+    Int(i64),
+    Float(f64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReportMetric {
+    pub id: String,
+    pub label: String,
+    pub value: ReportValue,
+    pub unit: String,
+    pub formula: String,
+    pub source: String,
+    pub drilldown: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportDefinition {
+    pub id: String,
+    pub unit: String,
+    pub formula: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportBreak {
+    pub name: String,
+    pub count: i64,
+    pub lead_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportOutcome {
+    pub lead_id: String,
+    pub source: String,
+    pub source_id: String,
+    pub state: String,
+    pub available: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportOption {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReportView {
+    pub from: String,
+    pub to: String,
+    pub branch_id: Option<String>,
+    pub property_id: Option<String>,
+    pub campaign_id: Option<String>,
+    pub owner_id: Option<String>,
+    pub access: ReportAccess,
+    pub metrics: Vec<ReportMetric>,
+    pub definitions: Vec<ReportDefinition>,
+    pub transitions: Vec<ReportBreak>,
+    pub loss_reasons: Vec<ReportBreak>,
+    pub outcomes: Vec<ReportOutcome>,
+    pub branches: Vec<ReportOption>,
+    pub properties: Vec<ReportOption>,
+    pub campaigns: Vec<ReportOption>,
+    pub owners: Vec<ReportOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CrmError {
     Unauthorized,
     NotFound,
@@ -267,6 +463,26 @@ pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, CrmError>> + Send + 
 
 pub trait CrmPort: Send + Sync {
     fn list_leads<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, LeadPage>;
+    fn list_leads_filtered<'a>(
+        &'a self,
+        cursor: Option<&'a str>,
+        search: &'a str,
+        stage: Option<&'a str>,
+    ) -> Fut<'a, LeadPage> {
+        let stage_open = match stage {
+            None => true,
+            Some(value) => value.is_empty(),
+        };
+        if search.trim().is_empty() && stage_open {
+            self.list_leads(cursor)
+        } else {
+            Box::pin(async move {
+                Err(CrmError::Unavailable(
+                    "CRM lead search is unavailable in this port".into(),
+                ))
+            })
+        }
+    }
     fn get_lead<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Lead>>;
     fn list_activities<'a>(&'a self, lead_id: &'a str) -> Fut<'a, ActivityPage>;
     fn get_activity<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Activity>>;
@@ -307,6 +523,17 @@ pub trait CrmPort: Send + Sync {
         Box::pin(async move {
             Err(CrmError::Unavailable(
                 "Lead reassignment is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn change_lead_state<'a>(
+        &'a self,
+        _lead_id: &'a str,
+        _change: &'a LeadStateChange,
+    ) -> Fut<'a, LeadStateReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Lead state changes are unavailable in this port".into(),
             ))
         })
     }
@@ -359,6 +586,70 @@ pub trait CrmPort: Send + Sync {
         Box::pin(async move {
             Err(CrmError::Unavailable(
                 "Activity changes are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_identities<'a>(&'a self) -> Fut<'a, Identities> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "CRM identities are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn create_identity_account<'a>(
+        &'a self,
+        _create: &'a IdentityAccountCreate,
+    ) -> Fut<'a, IdentityReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Identity changes are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn create_identity_contact<'a>(
+        &'a self,
+        _create: &'a IdentityContactCreate,
+    ) -> Fut<'a, IdentityReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Identity changes are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn link_identity_finance<'a>(
+        &'a self,
+        _link: &'a IdentityLinkFinance,
+    ) -> Fut<'a, IdentityReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Identity changes are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn link_identity_guest<'a>(
+        &'a self,
+        _link: &'a IdentityLinkGuest,
+    ) -> Fut<'a, IdentityReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Identity changes are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn change_guest_sharing<'a>(
+        &'a self,
+        _change: &'a IdentityGuestSharing,
+    ) -> Fut<'a, IdentityReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Identity changes are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_report<'a>(&'a self, _filters: &'a ReportFilters) -> Fut<'a, ReportView> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "CRM reports are unavailable in this port".into(),
             ))
         })
     }
@@ -449,13 +740,30 @@ impl<T: Transport> HttpCrmPort<T> {
         )
     }
 
+    fn root_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
     fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
+        self.send_url(&self.url(suffix))
+    }
+
+    fn send_root(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
+        self.send_url(&self.root_url(suffix))
+    }
+
+    fn send_url(&self, url: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
             return Err(FetchError::Invalid("holding slug is required".into()));
         }
         let reply = self
             .transport
-            .get(&self.url(suffix), &self.send_headers())
+            .get(url, &self.send_headers())
             .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -471,6 +779,10 @@ impl<T: Transport> HttpCrmPort<T> {
 
     fn get(&self, suffix: &str) -> Result<TransportResponse, CrmError> {
         self.send(suffix).map_err(FetchError::into_error)
+    }
+
+    fn get_root(&self, suffix: &str) -> Result<TransportResponse, CrmError> {
+        self.send_root(suffix).map_err(FetchError::into_error)
     }
 
     fn post(
@@ -703,6 +1015,571 @@ fn customers_of(data: &Value) -> Vec<QualifyCustomer> {
         .unwrap_or_default()
 }
 
+fn identity_account_of(row: &Value) -> Option<IdentityAccount> {
+    Some(IdentityAccount {
+        id: opt_text(row, &["id"])?,
+        kind: text_of(row, &["kind"]),
+        name: text_of(row, &["name"]),
+        finance_party_id: opt_text(row, &["finance_party_id", "financePartyId"]),
+        review_evidence: opt_text(row, &["review_evidence", "reviewEvidence"]),
+        version: int_of(row, &["version"]),
+        finance_customer_name: opt_text(
+            row,
+            &["finance_customer_name", "financeCustomerName"],
+        ),
+    })
+}
+
+fn identity_contact_of(row: &Value) -> Option<IdentityContact> {
+    Some(IdentityContact {
+        id: opt_text(row, &["id"])?,
+        account_id: text_of(row, &["account_id", "accountId"]),
+        name: text_of(row, &["name"]),
+        detail: opt_text(row, &["detail"]),
+        version: int_of(row, &["version"]),
+    })
+}
+
+fn identity_guest_link_of(row: &Value) -> Option<IdentityGuestLink> {
+    Some(IdentityGuestLink {
+        id: opt_text(row, &["id"])?,
+        contact_id: text_of(row, &["contact_id", "contactId"]),
+        guest_id: text_of(row, &["guest_id", "guestId"]),
+        property_id: text_of(row, &["property_id", "propertyId"]),
+        sharing_state: text_of(row, &["sharing_state", "sharingState", "state"]),
+        sharing_evidence: opt_text(row, &["sharing_evidence", "sharingEvidence"]),
+        version: int_of(row, &["version"]),
+        property_name: opt_text(row, &["property_name", "propertyName"]),
+    })
+}
+
+fn identities_of(data: &Value) -> Result<Identities, CrmError> {
+    let accounts = data
+        .get("accounts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CrmError::Unavailable("missing accounts in CRM response".into()))?;
+    let contacts = data
+        .get("contacts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CrmError::Unavailable("missing contacts in CRM response".into()))?;
+    let customers = data
+        .get("customers")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CrmError::Unavailable("missing customers in CRM response".into()))?;
+    let guest_links = data
+        .get("guestLinks")
+        .or_else(|| data.get("guest_links"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            CrmError::Unavailable("missing guest links in CRM response".into())
+        })?;
+    Ok(Identities {
+        accounts: accounts.iter().filter_map(identity_account_of).collect(),
+        contacts: contacts.iter().filter_map(identity_contact_of).collect(),
+        customers: customers
+            .iter()
+            .filter_map(|row| {
+                Some(QualifyCustomer {
+                    id: opt_text(row, &["id"])?,
+                    name: text_of(row, &["name"]),
+                })
+            })
+            .collect(),
+        guest_links: guest_links
+            .iter()
+            .filter_map(identity_guest_link_of)
+            .collect(),
+        can_review: data.get("canReview").and_then(Value::as_bool),
+        can_create: data.get("canCreate").and_then(Value::as_bool),
+        can_guest_review: data.get("canGuestReview").and_then(Value::as_bool),
+    })
+}
+
+fn exact_keys(row: &Value, keys: &[&str]) -> bool {
+    row.as_object().is_some_and(|object| {
+        object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key))
+    })
+}
+
+fn report_text(row: &Value, key: &str, limit: usize, empty_ok: bool) -> Option<String> {
+    let text = row.get(key)?.as_str()?;
+    if text.chars().count() > limit
+        || text.chars().any(char::is_control)
+        || (!empty_ok && text.is_empty())
+    {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+fn report_access_of(row: &Value) -> Option<ReportAccess> {
+    if !exact_keys(
+        row,
+        &[
+            "crm",
+            "marketing",
+            "hotel",
+            "salesRevenue",
+            "hotelRevenue",
+            "costs",
+            "revision",
+        ],
+    ) {
+        return None;
+    }
+    Some(ReportAccess {
+        crm: row.get("crm")?.as_bool()?,
+        marketing: row.get("marketing")?.as_bool()?,
+        hotel: row.get("hotel")?.as_bool()?,
+        sales_revenue: row.get("salesRevenue")?.as_bool()?,
+        hotel_revenue: row.get("hotelRevenue")?.as_bool()?,
+        costs: row.get("costs")?.as_bool()?,
+        revision: report_text(row, "revision", 512, true)?,
+    })
+}
+
+fn report_ids_of(row: &Value, key: &str, cap: usize) -> Option<Vec<String>> {
+    let rows = row.get(key)?.as_array()?;
+    if rows.len() > cap {
+        return None;
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    for item in rows {
+        let text = item.as_str()?;
+        if text.is_empty() || text.chars().count() > 200 || text.chars().any(char::is_control) {
+            return None;
+        }
+        out.push(text.to_owned());
+    }
+    Some(out)
+}
+
+fn report_value_of(row: &Value) -> Option<ReportValue> {
+    match row.get("value")? {
+        Value::Null => Some(ReportValue::None),
+        Value::Number(number) => number
+            .as_i64()
+            .map(ReportValue::Int)
+            .or_else(|| {
+                number
+                    .as_f64()
+                    .filter(|value| value.is_finite())
+                    .map(ReportValue::Float)
+            }),
+        _ => None,
+    }
+}
+
+fn report_metric_of(row: &Value, from: &str, to: &str) -> Option<ReportMetric> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "unit",
+            "formula",
+            "source",
+            "from",
+            "to",
+            "timezone",
+            "label",
+            "value",
+            "drilldown",
+        ],
+    ) || report_text(row, "from", 10, false).as_deref() != Some(from)
+        || report_text(row, "to", 10, false).as_deref() != Some(to)
+        || report_text(row, "timezone", 32, false).as_deref() != Some("Asia/Bangkok")
+    {
+        return None;
+    }
+    Some(ReportMetric {
+        id: report_text(row, "id", 200, false)?,
+        label: report_text(row, "label", 512, false)?,
+        value: report_value_of(row)?,
+        unit: report_text(row, "unit", 64, false)?,
+        formula: report_text(row, "formula", 2000, false)?,
+        source: report_text(row, "source", 512, false)?,
+        drilldown: report_ids_of(row, "drilldown", 10_000)?,
+    })
+}
+
+fn report_definition_of(row: &Value, from: &str, to: &str) -> Option<ReportDefinition> {
+    if !exact_keys(
+        row,
+        &["id", "unit", "formula", "source", "from", "to", "timezone"],
+    ) || report_text(row, "from", 10, false).as_deref() != Some(from)
+        || report_text(row, "to", 10, false).as_deref() != Some(to)
+        || report_text(row, "timezone", 32, false).as_deref() != Some("Asia/Bangkok")
+    {
+        return None;
+    }
+    Some(ReportDefinition {
+        id: report_text(row, "id", 200, false)?,
+        unit: report_text(row, "unit", 64, false)?,
+        formula: report_text(row, "formula", 2000, false)?,
+        source: report_text(row, "source", 512, false)?,
+    })
+}
+
+fn report_break_of(row: &Value, name_key: &str) -> Option<ReportBreak> {
+    if !exact_keys(row, &[name_key, "count", "leadIds"]) {
+        return None;
+    }
+    let count = row.get("count")?.as_i64()?;
+    if count < 0 {
+        return None;
+    }
+    Some(ReportBreak {
+        name: report_text(row, name_key, 512, false)?,
+        count,
+        lead_ids: report_ids_of(row, "leadIds", 10_000)?,
+    })
+}
+
+fn report_outcome_of(row: &Value) -> Option<ReportOutcome> {
+    if !exact_keys(
+        row,
+        &[
+            "leadId",
+            "source",
+            "sourceId",
+            "currentSourceState",
+            "sourceAvailable",
+        ],
+    ) {
+        return None;
+    }
+    Some(ReportOutcome {
+        lead_id: report_text(row, "leadId", 200, false)?,
+        source: report_text(row, "source", 200, true)?,
+        source_id: report_text(row, "sourceId", 200, true)?,
+        state: report_text(row, "currentSourceState", 512, true)?,
+        available: row.get("sourceAvailable")?.as_bool()?,
+    })
+}
+
+fn report_option_of(row: &Value) -> Option<ReportOption> {
+    if !exact_keys(row, &["id", "name"]) {
+        return None;
+    }
+    Some(ReportOption {
+        id: report_text(row, "id", 200, false)?,
+        name: report_text(row, "name", 512, true)?,
+    })
+}
+
+fn report_options_of(row: &Value, key: &str) -> Option<Vec<ReportOption>> {
+    let rows = row.get(key)?.as_array()?;
+    if rows.len() > 5000 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for item in rows {
+        let option = report_option_of(item)?;
+        if !seen.insert(option.id.clone()) {
+            return None;
+        }
+        out.push(option);
+    }
+    Some(out)
+}
+
+fn report_date(value: &Option<String>) -> Result<Option<String>, CrmError> {
+    match value {
+        None => Ok(None),
+        Some(text) => {
+            let held = text.trim();
+            if held.is_empty() {
+                Ok(None)
+            } else if valid_activity_date(held) {
+                Ok(Some(held.to_owned()))
+            } else {
+                Err(CrmError::Invalid(
+                    "Review the report filters and use valid ISO dates.".into(),
+                ))
+            }
+        }
+    }
+}
+
+fn report_filter_id(value: &Option<String>) -> Result<Option<String>, CrmError> {
+    match value {
+        None => Ok(None),
+        Some(text) => {
+            let held = text.trim();
+            if held.is_empty() {
+                Ok(None)
+            } else if held.chars().count() > 200 || held.chars().any(char::is_control) {
+                Err(CrmError::Invalid(
+                    "Review the report filters and use valid ISO dates.".into(),
+                ))
+            } else {
+                Ok(Some(held.to_owned()))
+            }
+        }
+    }
+}
+
+fn report_normalized(filters: &ReportFilters) -> Result<ReportFilters, CrmError> {
+    let wanted = ReportFilters {
+        from: report_date(&filters.from)?,
+        to: report_date(&filters.to)?,
+        branch_id: report_filter_id(&filters.branch_id)?,
+        property_id: report_filter_id(&filters.property_id)?,
+        campaign_id: report_filter_id(&filters.campaign_id)?,
+        owner_id: report_filter_id(&filters.owner_id)?,
+    };
+    if let (Some(from), Some(to)) = (&wanted.from, &wanted.to) {
+        if from > to {
+            return Err(CrmError::Invalid(
+                "The start date must not follow the end date.".into(),
+            ));
+        }
+    }
+    Ok(wanted)
+}
+
+fn report_suffix_of(wanted: &ReportFilters) -> Result<String, CrmError> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(value) = &wanted.from {
+        parts.push(format!("from={}", escape(value)));
+    }
+    if let Some(value) = &wanted.to {
+        parts.push(format!("to={}", escape(value)));
+    }
+    if let Some(value) = &wanted.branch_id {
+        parts.push(format!("branchId={}", escape(value)));
+    }
+    if let Some(value) = &wanted.property_id {
+        parts.push(format!("propertyId={}", escape(value)));
+    }
+    if let Some(value) = &wanted.campaign_id {
+        parts.push(format!("campaignId={}", escape(value)));
+    }
+    if let Some(value) = &wanted.owner_id {
+        parts.push(format!("ownerId={}", escape(value)));
+    }
+    let query = parts.join("&");
+    if query.chars().count() > 4096 {
+        return Err(CrmError::Invalid(
+            "Review the report filters and use valid ISO dates.".into(),
+        ));
+    }
+    if query.is_empty() {
+        Ok("/reports/sales-crm".to_owned())
+    } else {
+        Ok(format!("/reports/sales-crm?{query}"))
+    }
+}
+
+fn report_view_of(root: &Value, wanted: &ReportFilters) -> Result<ReportView, CrmError> {
+    let bad = || CrmError::Unavailable("malformed CRM report".into());
+    let object = root.as_object().ok_or_else(bad)?;
+    if object.len() > 3
+        || !object.contains_key("data")
+        || !object.contains_key("options")
+        || object
+            .keys()
+            .any(|key| !matches!(key.as_str(), "data" | "options" | "context"))
+        || object
+            .get("context")
+            .is_some_and(|context| !context.is_object())
+    {
+        return Err(bad());
+    }
+    let data = root.get("data").ok_or_else(bad)?;
+    if !exact_keys(
+        data,
+        &[
+            "filters",
+            "access",
+            "metrics",
+            "definitions",
+            "transitions",
+            "lossReasons",
+            "outcomes",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let filters = data.get("filters").ok_or_else(bad)?;
+    let filter_object = filters.as_object().ok_or_else(bad)?;
+    if filter_object.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "from" | "to" | "branchId" | "propertyId" | "campaignId" | "ownerId"
+        )
+    }) || !filter_object.contains_key("from")
+        || !filter_object.contains_key("to")
+    {
+        return Err(bad());
+    }
+    let from = report_text(filters, "from", 10, false).ok_or_else(bad)?;
+    let to = report_text(filters, "to", 10, false).ok_or_else(bad)?;
+    if !valid_activity_date(&from) || !valid_activity_date(&to) || from > to {
+        return Err(bad());
+    }
+    if let Some(want) = &wanted.from {
+        if *want != from {
+            return Err(bad());
+        }
+    }
+    if let Some(want) = &wanted.to {
+        if *want != to {
+            return Err(bad());
+        }
+    }
+    let echo_id = |key: &str| -> Result<Option<String>, CrmError> {
+        if !filter_object.contains_key(key) {
+            return Ok(None);
+        }
+        report_text(filters, key, 200, false).map(Some).ok_or_else(bad)
+    };
+    let branch_id = echo_id("branchId")?;
+    let property_id = echo_id("propertyId")?;
+    let campaign_id = echo_id("campaignId")?;
+    let owner_id = echo_id("ownerId")?;
+    if branch_id != wanted.branch_id
+        || property_id != wanted.property_id
+        || campaign_id != wanted.campaign_id
+        || owner_id != wanted.owner_id
+    {
+        return Err(bad());
+    }
+    let access = report_access_of(data.get("access").ok_or_else(bad)?).ok_or_else(bad)?;
+    let metric_rows = data
+        .get("metrics")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 100)
+        .ok_or_else(bad)?;
+    let mut metrics = Vec::with_capacity(metric_rows.len());
+    let mut metric_ids: BTreeSet<String> = BTreeSet::new();
+    for row in metric_rows {
+        let metric = report_metric_of(row, &from, &to).ok_or_else(bad)?;
+        if !metric_ids.insert(metric.id.clone()) {
+            return Err(bad());
+        }
+        metrics.push(metric);
+    }
+    let definition_rows = data
+        .get("definitions")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 100)
+        .ok_or_else(bad)?;
+    let mut definitions = Vec::with_capacity(definition_rows.len());
+    let mut definition_ids: BTreeSet<String> = BTreeSet::new();
+    for row in definition_rows {
+        let definition = report_definition_of(row, &from, &to).ok_or_else(bad)?;
+        if !definition_ids.insert(definition.id.clone()) {
+            return Err(bad());
+        }
+        definitions.push(definition);
+    }
+    let break_rows = |key: &str, name_key: &str| -> Result<Vec<ReportBreak>, CrmError> {
+        let rows = data
+            .get(key)
+            .and_then(Value::as_array)
+            .filter(|rows| rows.len() <= 1000)
+            .ok_or_else(bad)?;
+        let mut out = Vec::with_capacity(rows.len());
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for row in rows {
+            let item = report_break_of(row, name_key).ok_or_else(bad)?;
+            if !seen.insert(item.name.clone()) {
+                return Err(bad());
+            }
+            out.push(item);
+        }
+        Ok(out)
+    };
+    let transitions = break_rows("transitions", "action")?;
+    let loss_reasons = break_rows("lossReasons", "reason")?;
+    let outcome_rows = data
+        .get("outcomes")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or_else(bad)?;
+    let mut outcomes = Vec::with_capacity(outcome_rows.len());
+    for row in outcome_rows {
+        outcomes.push(report_outcome_of(row).ok_or_else(bad)?);
+    }
+    let options = root.get("options").ok_or_else(bad)?;
+    if !exact_keys(
+        options,
+        &["branches", "properties", "campaigns", "owners", "access"],
+    ) {
+        return Err(bad());
+    }
+    let options_access =
+        report_access_of(options.get("access").ok_or_else(bad)?).ok_or_else(bad)?;
+    if options_access != access {
+        return Err(bad());
+    }
+    Ok(ReportView {
+        from,
+        to,
+        branch_id,
+        property_id,
+        campaign_id,
+        owner_id,
+        access,
+        metrics,
+        definitions,
+        transitions,
+        loss_reasons,
+        outcomes,
+        branches: report_options_of(options, "branches").ok_or_else(bad)?,
+        properties: report_options_of(options, "properties").ok_or_else(bad)?,
+        campaigns: report_options_of(options, "campaigns").ok_or_else(bad)?,
+        owners: report_options_of(options, "owners").ok_or_else(bad)?,
+    })
+}
+
+pub const LEAD_SEARCH_LIMIT: usize = 200;
+
+const LEAD_CURSOR_LIMIT: usize = 4_096;
+
+pub fn valid_lead_stage_filter(stage: &str) -> bool {
+    matches!(
+        stage,
+        "open"
+            | "qualified"
+            | "disqualified"
+            | "discovery"
+            | "proposal"
+            | "negotiation"
+            | "won"
+            | "lost"
+    )
+}
+
+fn validate_lead_list(
+    search: &str,
+    stage: Option<&str>,
+    cursor: Option<&str>,
+) -> Result<(), CrmError> {
+    if search.chars().count() > LEAD_SEARCH_LIMIT || search.chars().any(char::is_control) {
+        return Err(CrmError::Invalid(
+            "Use at most 200 characters to search leads.".into(),
+        ));
+    }
+    if let Some(stage) = stage {
+        if !stage.is_empty() && !valid_lead_stage_filter(stage) {
+            return Err(CrmError::Invalid(
+                "Choose an available CRM pipeline stage.".into(),
+            ));
+        }
+    }
+    if let Some(cursor) = cursor {
+        if cursor.is_empty() || cursor.chars().count() > LEAD_CURSOR_LIMIT {
+            return Err(CrmError::Invalid(
+                "The list page reference is not valid.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn valid_expected_value(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.is_empty() || value.chars().count() > 15 {
@@ -894,6 +1771,76 @@ pub(crate) fn reassign_receipt_matches(
 ) -> bool {
     receipt.id == lead_id
         && reassign.expected_version.checked_add(1) == Some(receipt.version)
+}
+
+pub fn lead_state_key(lead_id: &str, change: &LeadStateChange) -> String {
+    let expected = change.expected_version.to_string();
+    shared_command_key(
+        "crm-lead-state",
+        &[
+            lead_id,
+            change.action.trim(),
+            &expected,
+            change.reason.trim(),
+            &change.intent,
+        ],
+    )
+}
+
+fn validate_lead_state(change: &LeadStateChange) -> Result<(), CrmError> {
+    if !(8..=64).contains(&change.intent.len())
+        || !change
+            .intent
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+    {
+        return Err(CrmError::Invalid("Use a valid lead state intent.".into()));
+    }
+    if !matches!(change.action.trim(), "disqualify" | "reopen") {
+        return Err(CrmError::Invalid("Choose a supported lead action.".into()));
+    }
+    if change.expected_version < 1 {
+        return Err(CrmError::Invalid("Use a positive expected version.".into()));
+    }
+    let reason_len = change.reason.trim().encode_utf16().count();
+    if !(3..=2_000).contains(&reason_len) {
+        return Err(CrmError::Invalid("Use a bounded reason.".into()));
+    }
+    Ok(())
+}
+
+fn lead_state_receipt_of(root: &Value) -> Result<LeadStateReceipt, CrmError> {
+    let row = root
+        .get("data")
+        .filter(|value| value.is_object())
+        .unwrap_or(root);
+    if row
+        .get("opportunityId")
+        .is_some_and(|value| !value.is_null())
+    {
+        return Err(CrmError::Unavailable(
+            "mismatched lead state receipt in CRM response".into(),
+        ));
+    }
+    let id = row
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| CrmError::Unavailable("missing lead id in CRM response".into()))?;
+    let version = int_of(row, &["version"]).ok_or_else(|| {
+        CrmError::Unavailable("missing lead version in CRM response".into())
+    })?;
+    Ok(LeadStateReceipt { id, version })
+}
+
+pub(crate) fn lead_state_receipt_matches(
+    receipt: &LeadStateReceipt,
+    lead_id: &str,
+    change: &LeadStateChange,
+) -> bool {
+    receipt.id == lead_id
+        && change.expected_version.checked_add(1) == Some(receipt.version)
 }
 
 pub fn lead_create_key(create: &LeadCreate) -> String {
@@ -1352,6 +2299,215 @@ pub fn activity_change_key(activity_id: &str, change: &ActivityChange) -> String
     )
 }
 
+const MAX_SAFE_VERSION: i64 = 9_007_199_254_740_991;
+
+fn valid_identity_intent(intent: &str) -> bool {
+    (8..=64).contains(&intent.len())
+        && intent
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+}
+
+pub fn identity_account_key(create: &IdentityAccountCreate) -> String {
+    shared_command_key(
+        "crm-identity-create-account",
+        &[create.kind.trim(), create.name.trim(), &create.intent],
+    )
+}
+
+fn validate_identity_account(create: &IdentityAccountCreate) -> Result<(), CrmError> {
+    if !valid_identity_intent(&create.intent) {
+        return Err(CrmError::Invalid("Use a valid identity intent.".into()));
+    }
+    if !matches!(create.kind.trim(), "business" | "individual") {
+        return Err(CrmError::Invalid("Choose a business or individual account kind.".into()));
+    }
+    if !(2..=160).contains(&text_len(&create.name)) {
+        return Err(CrmError::Invalid("Use a bounded account name.".into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn identity_account_receipt_matches(
+    receipt: &IdentityReceipt,
+    create: &IdentityAccountCreate,
+) -> bool {
+    receipt.id == format!("account-{}", identity_account_key(create)) && receipt.version == 1
+}
+
+pub fn identity_contact_key(create: &IdentityContactCreate) -> String {
+    shared_command_key(
+        "crm-identity-create-contact",
+        &[
+            create.account_id.trim(),
+            create.name.trim(),
+            create.detail.trim(),
+            &create.intent,
+        ],
+    )
+}
+
+fn validate_identity_contact(create: &IdentityContactCreate) -> Result<(), CrmError> {
+    if !valid_identity_intent(&create.intent) {
+        return Err(CrmError::Invalid("Use a valid identity intent.".into()));
+    }
+    if !valid_create_id(&create.account_id) {
+        return Err(CrmError::Invalid("Use a valid account.".into()));
+    }
+    if !(2..=160).contains(&text_len(&create.name)) {
+        return Err(CrmError::Invalid("Use a bounded contact name.".into()));
+    }
+    if !(3..=2_000).contains(&text_len(&create.detail)) {
+        return Err(CrmError::Invalid("Use a bounded contact detail.".into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn identity_contact_receipt_matches(
+    receipt: &IdentityReceipt,
+    create: &IdentityContactCreate,
+) -> bool {
+    receipt.id == format!("contact-{}", identity_contact_key(create)) && receipt.version == 1
+}
+
+pub fn identity_link_finance_key(link: &IdentityLinkFinance) -> String {
+    let expected = link.expected_version.to_string();
+    shared_command_key(
+        "crm-identity-link-finance",
+        &[
+            link.account_id.trim(),
+            link.customer_id.trim(),
+            &expected,
+            link.evidence.trim(),
+            &link.intent,
+        ],
+    )
+}
+
+fn validate_identity_link_finance(link: &IdentityLinkFinance) -> Result<(), CrmError> {
+    if !valid_identity_intent(&link.intent) {
+        return Err(CrmError::Invalid("Use a valid identity intent.".into()));
+    }
+    if !valid_create_id(&link.account_id) || !valid_create_id(&link.customer_id) {
+        return Err(CrmError::Invalid("Use a bounded Finance customer link.".into()));
+    }
+    if !(1..=MAX_SAFE_VERSION).contains(&link.expected_version) {
+        return Err(CrmError::Invalid("Use a positive expected version.".into()));
+    }
+    if !(3..=2_000).contains(&link.evidence.trim().chars().count()) {
+        return Err(CrmError::Invalid("Use bounded review evidence.".into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn identity_link_finance_receipt_matches(
+    receipt: &IdentityReceipt,
+    link: &IdentityLinkFinance,
+) -> bool {
+    receipt.id == link.account_id.trim()
+        && link.expected_version.checked_add(1) == Some(receipt.version)
+}
+
+pub fn identity_link_guest_key(link: &IdentityLinkGuest) -> String {
+    shared_command_key(
+        "crm-identity-link-guest",
+        &[
+            link.contact_id.trim(),
+            link.guest_id.trim(),
+            link.property_id.trim(),
+            link.evidence.trim(),
+            link.sharing_evidence.as_deref().unwrap_or("").trim(),
+            &link.intent,
+        ],
+    )
+}
+
+fn validate_identity_link_guest(link: &IdentityLinkGuest) -> Result<(), CrmError> {
+    if !valid_identity_intent(&link.intent) {
+        return Err(CrmError::Invalid("Use a valid identity intent.".into()));
+    }
+    if !valid_create_id(&link.contact_id)
+        || !valid_create_id(&link.guest_id)
+        || !valid_create_id(&link.property_id)
+    {
+        return Err(CrmError::Invalid("Use valid guest link references.".into()));
+    }
+    if !(3..=2_000).contains(&text_len(&link.evidence)) {
+        return Err(CrmError::Invalid("Use bounded review evidence.".into()));
+    }
+    if let Some(evidence) = &link.sharing_evidence {
+        if !(3..=2_000).contains(&text_len(evidence)) {
+            return Err(CrmError::Invalid("Use bounded guest authorization evidence.".into()));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn identity_link_guest_receipt_matches(
+    receipt: &IdentityReceipt,
+    link: &IdentityLinkGuest,
+) -> bool {
+    receipt.id == link.contact_id.trim() && receipt.version == 1
+}
+
+pub fn guest_sharing_key(change: &IdentityGuestSharing) -> String {
+    let expected = change.expected_version.to_string();
+    shared_command_key(
+        "crm-identity-guest-sharing",
+        &[
+            change.link_id.trim(),
+            &expected,
+            change.state.trim(),
+            change.evidence.trim(),
+            &change.intent,
+        ],
+    )
+}
+
+fn validate_guest_sharing(change: &IdentityGuestSharing) -> Result<(), CrmError> {
+    if !valid_identity_intent(&change.intent) {
+        return Err(CrmError::Invalid("Use a valid identity intent.".into()));
+    }
+    if !valid_create_id(&change.link_id) {
+        return Err(CrmError::Invalid("Use a valid guest link.".into()));
+    }
+    if !(1..=MAX_SAFE_VERSION).contains(&change.expected_version) {
+        return Err(CrmError::Invalid("Use a positive expected version.".into()));
+    }
+    if !matches!(change.state.trim(), "granted" | "revoked") {
+        return Err(CrmError::Invalid("Choose granted or revoked sharing.".into()));
+    }
+    if !(3..=2_000).contains(&text_len(&change.evidence)) {
+        return Err(CrmError::Invalid("Use bounded sharing evidence.".into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn guest_sharing_receipt_matches(
+    receipt: &IdentityReceipt,
+    change: &IdentityGuestSharing,
+) -> bool {
+    receipt.id == change.link_id.trim()
+        && change.expected_version.checked_add(1) == Some(receipt.version)
+}
+
+fn identity_receipt_of(root: &Value) -> Result<IdentityReceipt, CrmError> {
+    let row = root
+        .get("data")
+        .filter(|value| value.is_object())
+        .unwrap_or(root);
+    let id = row
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| CrmError::Unavailable("missing identity id in CRM response".into()))?;
+    let version = int_of(row, &["version"]).ok_or_else(|| {
+        CrmError::Unavailable("missing identity version in CRM response".into())
+    })?;
+    Ok(IdentityReceipt { id, version })
+}
+
 fn activity_change_context_of(row: &Value) -> Option<ActivityChangeContext> {
     let id = row.get("id")?.as_str()?.to_owned();
     Some(ActivityChangeContext {
@@ -1422,23 +2578,59 @@ fn items_of(data: &Value) -> Result<&Vec<Value>, CrmError> {
         .ok_or_else(|| CrmError::Unavailable("missing items in CRM response".into()))
 }
 
+fn lead_page_of(data: &Value) -> Result<LeadPage, CrmError> {
+    let items = items_of(data)?
+        .iter()
+        .filter_map(lead_of)
+        .collect();
+    Ok(LeadPage {
+        items,
+        next_cursor: data
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
 impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
     fn list_leads<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, LeadPage> {
         Box::pin(async move {
             let suffix = format!("/leads{}", cursor_suffix(cursor));
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            let items = items_of(&data)?
-                .iter()
-                .filter_map(lead_of)
-                .collect();
-            Ok(LeadPage {
-                items,
-                next_cursor: data
-                    .get("nextCursor")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            })
+            lead_page_of(&data)
+        })
+    }
+
+    fn list_leads_filtered<'a>(
+        &'a self,
+        cursor: Option<&'a str>,
+        search: &'a str,
+        stage: Option<&'a str>,
+    ) -> Fut<'a, LeadPage> {
+        Box::pin(async move {
+            let search = search.trim();
+            validate_lead_list(search, stage, cursor)?;
+            let mut parts: Vec<String> = Vec::new();
+            if !search.is_empty() {
+                parts.push(format!("q={}", escape(search)));
+            }
+            if let Some(stage) = stage {
+                if !stage.is_empty() {
+                    parts.push(format!("stage={}", escape(stage)));
+                }
+            }
+            if let Some(cursor) = cursor {
+                parts.push(format!("cursor={}", escape(cursor)));
+            }
+            let suffix = if parts.is_empty() {
+                "/leads".to_owned()
+            } else {
+                format!("/leads?{}", parts.join("&"))
+            };
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            lead_page_of(&data)
         })
     }
 
@@ -1605,6 +2797,41 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             if !reassign_receipt_matches(&receipt, lead_id, reassign) {
                 return Err(CrmError::Unavailable(
                     "mismatched lead reassign receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn change_lead_state<'a>(
+        &'a self,
+        lead_id: &'a str,
+        change: &'a LeadStateChange,
+    ) -> Fut<'a, LeadStateReceipt> {
+        Box::pin(async move {
+            if lead_id.is_empty() {
+                return Err(CrmError::Invalid("lead id is required".into()));
+            }
+            validate_lead_state(change)?;
+            let body = serde_json::json!({
+                "action": change.action.trim(),
+                "expectedVersion": change.expected_version,
+                "reason": change.reason.trim(),
+            })
+            .to_string();
+            let key = lead_state_key(lead_id, change);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let suffix = format!("/leads/{}/changes", escape(lead_id));
+            let reply = self.post(&suffix, &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = lead_state_receipt_of(&root)?;
+            if !lead_state_receipt_matches(&receipt, lead_id, change) {
+                return Err(CrmError::Unavailable(
+                    "mismatched lead state receipt in CRM response".into(),
                 ));
             }
             Ok(receipt)
@@ -1841,19 +3068,214 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             Ok(activity_of(row))
         })
     }
+
+    fn get_identities<'a>(&'a self) -> Fut<'a, Identities> {
+        Box::pin(async move {
+            let reply = self.get("/identities")?;
+            let data = data_of(&reply.body)?;
+            identities_of(&data)
+        })
+    }
+
+    fn create_identity_account<'a>(
+        &'a self,
+        create: &'a IdentityAccountCreate,
+    ) -> Fut<'a, IdentityReceipt> {
+        Box::pin(async move {
+            validate_identity_account(create)?;
+            let body = serde_json::json!({
+                "action": "create-account",
+                "kind": create.kind.trim(),
+                "name": create.name.trim(),
+            })
+            .to_string();
+            let key = identity_account_key(create);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let reply = self.post("/identity/changes", &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = identity_receipt_of(&root)?;
+            if !identity_account_receipt_matches(&receipt, create) {
+                return Err(CrmError::Unavailable(
+                    "mismatched identity account receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn create_identity_contact<'a>(
+        &'a self,
+        create: &'a IdentityContactCreate,
+    ) -> Fut<'a, IdentityReceipt> {
+        Box::pin(async move {
+            validate_identity_contact(create)?;
+            let body = serde_json::json!({
+                "action": "create-contact",
+                "accountId": create.account_id.trim(),
+                "name": create.name.trim(),
+                "detail": create.detail.trim(),
+            })
+            .to_string();
+            let key = identity_contact_key(create);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let reply = self.post("/identity/changes", &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = identity_receipt_of(&root)?;
+            if !identity_contact_receipt_matches(&receipt, create) {
+                return Err(CrmError::Unavailable(
+                    "mismatched identity contact receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn link_identity_finance<'a>(
+        &'a self,
+        link: &'a IdentityLinkFinance,
+    ) -> Fut<'a, IdentityReceipt> {
+        Box::pin(async move {
+            validate_identity_link_finance(link)?;
+            let body = serde_json::json!({
+                "action": "link-finance",
+                "accountId": link.account_id.trim(),
+                "customerId": link.customer_id.trim(),
+                "expectedVersion": link.expected_version,
+                "evidence": link.evidence.trim(),
+            })
+            .to_string();
+            let key = identity_link_finance_key(link);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let reply = self.post("/identity/changes", &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = identity_receipt_of(&root)?;
+            if !identity_link_finance_receipt_matches(&receipt, link) {
+                return Err(CrmError::Unavailable(
+                    "mismatched identity link receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn link_identity_guest<'a>(
+        &'a self,
+        link: &'a IdentityLinkGuest,
+    ) -> Fut<'a, IdentityReceipt> {
+        Box::pin(async move {
+            validate_identity_link_guest(link)?;
+            let mut body = serde_json::json!({
+                "action": "link-guest",
+                "contactId": link.contact_id.trim(),
+                "guestId": link.guest_id.trim(),
+                "propertyId": link.property_id.trim(),
+                "evidence": link.evidence.trim(),
+            });
+            if let Some(evidence) = &link.sharing_evidence {
+                body.as_object_mut()
+                    .expect("identity link body")
+                    .insert(
+                        "sharingEvidence".to_owned(),
+                        Value::String(evidence.trim().to_owned()),
+                    );
+            }
+            let body = body.to_string();
+            let key = identity_link_guest_key(link);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let reply = self.post("/identity/changes", &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = identity_receipt_of(&root)?;
+            if !identity_link_guest_receipt_matches(&receipt, link) {
+                return Err(CrmError::Unavailable(
+                    "mismatched identity guest link receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn change_guest_sharing<'a>(
+        &'a self,
+        change: &'a IdentityGuestSharing,
+    ) -> Fut<'a, IdentityReceipt> {
+        Box::pin(async move {
+            validate_guest_sharing(change)?;
+            let body = serde_json::json!({
+                "action": "guest-sharing",
+                "linkId": change.link_id.trim(),
+                "expectedVersion": change.expected_version,
+                "state": change.state.trim(),
+                "evidence": change.evidence.trim(),
+            })
+            .to_string();
+            let key = guest_sharing_key(change);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let reply = self.post("/identity/changes", &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = identity_receipt_of(&root)?;
+            if !guest_sharing_receipt_matches(&receipt, change) {
+                return Err(CrmError::Unavailable(
+                    "mismatched guest sharing receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn get_report<'a>(&'a self, filters: &'a ReportFilters) -> Fut<'a, ReportView> {
+        Box::pin(async move {
+            let wanted = report_normalized(filters)?;
+            let suffix = report_suffix_of(&wanted)?;
+            let reply = self.get_root(&suffix)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            report_view_of(&root, &wanted)
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivityChange, ActivityCreate, ActivityReceipt, LeadCreate, LeadCreateReceipt,
-        LeadQualify, LeadQualifyReceipt, LeadReassign, LeadReassignReceipt, OpportunityChange,
-        OpportunityReceipt, activity_change_context_of, activity_change_key,
-        activity_change_receipt_matches, activity_create_receipt_matches, activity_key,
-        command_key, lead_create_key, lead_create_receipt_matches, opportunity_receipt_matches,
-        qualify_key, qualify_receipt_matches, reassign_key, reassign_receipt_matches,
-        valid_command_key, valid_expected_value, validate_activity, validate_activity_change,
-        validate_change, validate_lead_create, validate_qualify, validate_reassign,
+        ActivityChange, ActivityCreate, ActivityReceipt, IdentityAccountCreate,
+        IdentityContactCreate, IdentityGuestSharing, IdentityLinkFinance, IdentityLinkGuest,
+        IdentityReceipt, LeadCreate, LeadCreateReceipt, LeadQualify, LeadQualifyReceipt,
+        LeadReassign, LeadReassignReceipt, LeadStateChange, LeadStateReceipt, OpportunityChange,
+        OpportunityReceipt,
+        activity_change_context_of, activity_change_key, activity_change_receipt_matches,
+        activity_create_receipt_matches, activity_key, command_key, guest_sharing_key,
+        guest_sharing_receipt_matches, identity_account_key, identity_account_receipt_matches,
+        identity_contact_key, identity_contact_receipt_matches, identity_link_finance_key,
+        identity_link_finance_receipt_matches, identity_link_guest_key,
+        identity_link_guest_receipt_matches, lead_create_key, lead_create_receipt_matches,
+        lead_state_key, lead_state_receipt_matches, opportunity_receipt_matches, qualify_key,
+        qualify_receipt_matches, reassign_key, reassign_receipt_matches, valid_command_key,
+        valid_expected_value, validate_activity, validate_activity_change, validate_change,
+        validate_guest_sharing, validate_lead_state,
+        ReportFilters, report_normalized, report_suffix_of, validate_identity_account,
+        validate_identity_contact, validate_identity_link_finance, validate_identity_link_guest,
+        validate_lead_create, validate_lead_list, validate_qualify, validate_reassign,
+        valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
     };
 
     fn opp(intent: &str) -> OpportunityChange {
@@ -2282,6 +3704,95 @@ mod tests {
         assert!(!reassign_receipt_matches(&wrong_version, "lead-1", &change));
     }
 
+    fn lead_state(action: &str, intent: &str) -> LeadStateChange {
+        LeadStateChange {
+            action: action.to_owned(),
+            expected_version: 2,
+            reason: "Customer confirmed no need".to_owned(),
+            intent: intent.to_owned(),
+        }
+    }
+
+    #[test]
+    fn lead_state_key_stable_per_intent_and_distinct_for_action_and_new_intent() {
+        let change = lead_state("disqualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(lead_state_key("lead-1", &change), lead_state_key("lead-1", &change));
+        assert_ne!(
+            lead_state_key("lead-1", &change),
+            lead_state_key("lead-1", &lead_state("disqualify", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+        );
+        assert_ne!(
+            lead_state_key("lead-1", &change),
+            lead_state_key("lead-1", &lead_state("reopen", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+        );
+        assert!(valid_command_key(&lead_state_key("lead-1", &change)));
+    }
+
+    #[test]
+    fn lead_state_validate_mirrors_server_bounds() {
+        assert!(validate_lead_state(&lead_state("disqualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).is_ok());
+        assert!(validate_lead_state(&lead_state("reopen", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).is_ok());
+        assert!(validate_lead_state(&lead_state("qualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).is_err());
+        let mut short_reason = lead_state("disqualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        short_reason.reason = "no".to_owned();
+        assert!(validate_lead_state(&short_reason).is_err());
+        let mut long_reason = lead_state("reopen", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        long_reason.reason = "r".repeat(2_001);
+        assert!(validate_lead_state(&long_reason).is_err());
+        let mut stale = lead_state("disqualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        stale.expected_version = 0;
+        assert!(validate_lead_state(&stale).is_err());
+        assert!(validate_lead_state(&lead_state("disqualify", "short")).is_err());
+    }
+
+    #[test]
+    fn lead_state_receipt_matches_only_bound_lead_at_next_version() {
+        let change = lead_state("disqualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let receipt = LeadStateReceipt {
+            id: "lead-1".to_owned(),
+            version: 3,
+        };
+        assert!(lead_state_receipt_matches(&receipt, "lead-1", &change));
+        assert!(!lead_state_receipt_matches(&receipt, "lead-2", &change));
+        let mut wrong_version = receipt.clone();
+        wrong_version.version = 2;
+        assert!(!lead_state_receipt_matches(&wrong_version, "lead-1", &change));
+    }
+
+    #[test]
+    fn lead_stage_filter_accepts_server_values_only() {
+        for stage in [
+            "open",
+            "qualified",
+            "disqualified",
+            "discovery",
+            "proposal",
+            "negotiation",
+            "won",
+            "lost",
+        ] {
+            assert!(valid_lead_stage_filter(stage), "{stage}");
+        }
+        assert!(!valid_lead_stage_filter(""));
+        assert!(!valid_lead_stage_filter("bogus"));
+        assert!(!valid_lead_stage_filter("Open"));
+    }
+
+    #[test]
+    fn validate_lead_list_mirrors_server_bounds() {
+        assert!(validate_lead_list("", None, None).is_ok());
+        assert!(validate_lead_list("acme", Some("discovery"), Some("cur1")).is_ok());
+        assert!(validate_lead_list("ก".repeat(LEAD_SEARCH_LIMIT).as_str(), None, None).is_ok());
+        assert!(
+            validate_lead_list("😀".repeat(LEAD_SEARCH_LIMIT + 1).as_str(), None, None).is_err()
+        );
+        assert!(validate_lead_list("a\u{1}b", None, None).is_err());
+        assert!(validate_lead_list("", Some("bogus"), None).is_err());
+        assert!(validate_lead_list("", Some(""), None).is_ok());
+        assert!(validate_lead_list("", None, Some("")).is_err());
+        assert!(validate_lead_list("", None, Some("x".repeat(4_097).as_str())).is_err());
+    }
+
     fn lead_create(intent: &str) -> LeadCreate {
         LeadCreate {
             branch_id: "branch-1".to_owned(),
@@ -2348,5 +3859,209 @@ mod tests {
         let mut wrong_version = receipt;
         wrong_version.version = 2;
         assert!(!lead_create_receipt_matches(&wrong_version, &create));
+    }
+
+    fn id_account(intent: &str) -> IdentityAccountCreate {
+        IdentityAccountCreate {
+            kind: "business".to_owned(),
+            name: "Acme Pty Ltd".to_owned(),
+            intent: intent.to_owned(),
+        }
+    }
+
+    fn id_contact(intent: &str) -> IdentityContactCreate {
+        IdentityContactCreate {
+            account_id: "account-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            detail: "ada@example.com".to_owned(),
+            intent: intent.to_owned(),
+        }
+    }
+
+    fn id_link(intent: &str) -> IdentityLinkFinance {
+        IdentityLinkFinance {
+            account_id: "account-1".to_owned(),
+            customer_id: "customer-1".to_owned(),
+            expected_version: 2,
+            evidence: "Reviewed customer".to_owned(),
+            intent: intent.to_owned(),
+        }
+    }
+
+    fn id_guest(intent: &str) -> IdentityLinkGuest {
+        IdentityLinkGuest {
+            contact_id: "contact-1".to_owned(),
+            guest_id: "guest-1".to_owned(),
+            property_id: "property-1".to_owned(),
+            evidence: "Confirmed stay".to_owned(),
+            sharing_evidence: None,
+            intent: intent.to_owned(),
+        }
+    }
+
+    fn id_sharing(intent: &str) -> IdentityGuestSharing {
+        IdentityGuestSharing {
+            link_id: "guest-link-1".to_owned(),
+            expected_version: 3,
+            state: "revoked".to_owned(),
+            evidence: "Review completed".to_owned(),
+            intent: intent.to_owned(),
+        }
+    }
+
+    #[test]
+    fn identity_keys_stable_per_intent_and_distinct_for_new_intent() {
+        let account = id_account("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(identity_account_key(&account), identity_account_key(&account));
+        assert_ne!(
+            identity_account_key(&account),
+            identity_account_key(&id_account("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+        );
+        assert!(valid_command_key(&identity_account_key(&account)));
+        let contact = id_contact("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(identity_contact_key(&contact), identity_contact_key(&contact));
+        assert_ne!(
+            identity_contact_key(&contact),
+            identity_contact_key(&id_contact("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+        );
+        let link = id_link("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(identity_link_finance_key(&link), identity_link_finance_key(&link));
+        assert_ne!(
+            identity_link_finance_key(&link),
+            identity_link_finance_key(&id_link("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+        );
+        let guest = id_guest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(identity_link_guest_key(&guest), identity_link_guest_key(&guest));
+        let mut granted = guest.clone();
+        granted.sharing_evidence = Some("Guest consented".to_owned());
+        assert_ne!(identity_link_guest_key(&guest), identity_link_guest_key(&granted));
+        let sharing = id_sharing("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(guest_sharing_key(&sharing), guest_sharing_key(&sharing));
+        assert_ne!(
+            guest_sharing_key(&sharing),
+            guest_sharing_key(&id_sharing("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+        );
+    }
+
+    #[test]
+    fn identity_validate_mirrors_server_bounds() {
+        assert!(validate_identity_account(&id_account("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).is_ok());
+        let mut bad_kind = id_account("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        bad_kind.kind = "organization".to_owned();
+        assert!(validate_identity_account(&bad_kind).is_err());
+        let mut short_name = id_account("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        short_name.name = "A".to_owned();
+        assert!(validate_identity_account(&short_name).is_err());
+        assert!(validate_identity_account(&id_account("short")).is_err());
+        assert!(validate_identity_contact(&id_contact("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).is_ok());
+        let mut blank_account = id_contact("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        blank_account.account_id = "  ".to_owned();
+        assert!(validate_identity_contact(&blank_account).is_err());
+        let mut short_detail = id_contact("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        short_detail.detail = "ab".to_owned();
+        assert!(validate_identity_contact(&short_detail).is_err());
+        assert!(validate_identity_link_finance(&id_link("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).is_ok());
+        let mut unversioned = id_link("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        unversioned.expected_version = 0;
+        assert!(validate_identity_link_finance(&unversioned).is_err());
+        let mut huge = id_link("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        huge.expected_version = 9_007_199_254_740_992;
+        assert!(validate_identity_link_finance(&huge).is_err());
+        let mut short_evidence = id_link("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        short_evidence.evidence = "no".to_owned();
+        assert!(validate_identity_link_finance(&short_evidence).is_err());
+        assert!(validate_identity_link_guest(&id_guest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).is_ok());
+        let mut blank_guest = id_guest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        blank_guest.guest_id = String::new();
+        assert!(validate_identity_link_guest(&blank_guest).is_err());
+        let mut short_sharing = id_guest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        short_sharing.sharing_evidence = Some("no".to_owned());
+        assert!(validate_identity_link_guest(&short_sharing).is_err());
+        assert!(validate_guest_sharing(&id_sharing("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).is_ok());
+        let mut bad_state = id_sharing("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        bad_state.state = "pending".to_owned();
+        assert!(validate_guest_sharing(&bad_state).is_err());
+        let mut zero_version = id_sharing("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        zero_version.expected_version = 0;
+        assert!(validate_guest_sharing(&zero_version).is_err());
+    }
+
+    #[test]
+    fn identity_receipts_match_only_bound_id_and_version() {
+        let account = id_account("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let account_receipt = IdentityReceipt {
+            id: format!("account-{}", identity_account_key(&account)),
+            version: 1,
+        };
+        assert!(identity_account_receipt_matches(&account_receipt, &account));
+        let mut wrong = account_receipt.clone();
+        wrong.version = 2;
+        assert!(!identity_account_receipt_matches(&wrong, &account));
+        let contact = id_contact("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let contact_receipt = IdentityReceipt {
+            id: format!("contact-{}", identity_contact_key(&contact)),
+            version: 1,
+        };
+        assert!(identity_contact_receipt_matches(&contact_receipt, &contact));
+        let mut wrong_contact = contact_receipt.clone();
+        wrong_contact.id = "contact-other".to_owned();
+        assert!(!identity_contact_receipt_matches(&wrong_contact, &contact));
+        let link = id_link("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let link_receipt = IdentityReceipt {
+            id: "account-1".to_owned(),
+            version: 3,
+        };
+        assert!(identity_link_finance_receipt_matches(&link_receipt, &link));
+        let mut stale = link_receipt.clone();
+        stale.version = 2;
+        assert!(!identity_link_finance_receipt_matches(&stale, &link));
+        let guest = id_guest("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let guest_receipt = IdentityReceipt {
+            id: "contact-1".to_owned(),
+            version: 1,
+        };
+        assert!(identity_link_guest_receipt_matches(&guest_receipt, &guest));
+        let mut wrong_guest = guest_receipt.clone();
+        wrong_guest.id = "guest-link-1".to_owned();
+        assert!(!identity_link_guest_receipt_matches(&wrong_guest, &guest));
+        let sharing = id_sharing("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let sharing_receipt = IdentityReceipt {
+            id: "guest-link-1".to_owned(),
+            version: 4,
+        };
+        assert!(guest_sharing_receipt_matches(&sharing_receipt, &sharing));
+        let mut wrong_sharing = sharing_receipt.clone();
+        wrong_sharing.version = 3;
+        assert!(!guest_sharing_receipt_matches(&wrong_sharing, &sharing));
+    }
+
+    #[test]
+    fn report_normalized_mirrors_server_bounds_and_range() {
+        let filters = ReportFilters {
+            from: Some(" 2026-01-01 ".to_owned()),
+            to: Some("2026-01-31".to_owned()),
+            branch_id: Some(" br1 ".to_owned()),
+            property_id: Some("  ".to_owned()),
+            campaign_id: None,
+            owner_id: Some("u1".to_owned()),
+        };
+        let wanted = report_normalized(&filters).expect("normalized report filters");
+        assert_eq!(wanted.from.as_deref(), Some("2026-01-01"));
+        assert_eq!(wanted.branch_id.as_deref(), Some("br1"));
+        assert_eq!(wanted.property_id, None);
+        assert_eq!(
+            report_suffix_of(&wanted).expect("report suffix"),
+            "/reports/sales-crm?from=2026-01-01&to=2026-01-31&branchId=br1&ownerId=u1"
+        );
+        assert_eq!(
+            report_suffix_of(&ReportFilters::default()).expect("blank report suffix"),
+            "/reports/sales-crm"
+        );
+        let mut reversed = filters.clone();
+        reversed.from = Some("2026-02-01".to_owned());
+        assert!(report_normalized(&reversed).is_err());
+        let mut impossible = filters;
+        impossible.to = Some("2026-02-30".to_owned());
+        assert!(report_normalized(&impossible).is_err());
     }
 }

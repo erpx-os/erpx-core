@@ -4,11 +4,16 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
-    ActivityPage, ActivityRecipient, CaptureCampaign, CaptureContext, CrmError, CrmPort, Lead,
-    LeadCreate, LeadPage, LeadQualify, LeadReassign, LinkedSales, Opportunity,
-    OpportunityChange, QualifyCustomer, activity_change_receipt_matches,
-    activity_create_receipt_matches, lead_create_receipt_matches, valid_activity_date,
-    valid_expected_value,
+    ActivityPage, ActivityRecipient, CaptureCampaign, CaptureContext, CrmError, CrmPort,
+    Identities, IdentityAccount, IdentityAccountCreate, IdentityContact,
+    IdentityContactCreate, IdentityGuestLink, IdentityGuestSharing, IdentityLinkFinance,
+    IdentityLinkGuest, Lead, LeadCreate, LeadPage, LeadQualify, LeadReassign, LeadStateChange,
+    LinkedSales,
+    Opportunity, OpportunityChange, QualifyCustomer, ReportAccess, ReportBreak, ReportFilters,
+    ReportMetric, ReportOutcome, ReportValue, ReportView, activity_change_receipt_matches,
+    activity_create_receipt_matches, identity_account_key, identity_contact_key,
+    lead_create_receipt_matches, valid_activity_date, valid_expected_value,
+    valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
 };
 
 const CSS: &str = include_str!("crm.css");
@@ -159,6 +164,54 @@ pub fn stage_label(stage: &str) -> String {
         "lost" => "Lost".to_owned(),
         "" => "No stage".to_owned(),
         other => other.to_owned(),
+    }
+}
+
+pub const STAGE_FILTERS: [&str; 8] = [
+    "open",
+    "qualified",
+    "disqualified",
+    "discovery",
+    "proposal",
+    "negotiation",
+    "won",
+    "lost",
+];
+
+pub fn stage_filter_label(stage: &str) -> String {
+    match stage {
+        "" => "All stages".to_owned(),
+        "open" => "Open".to_owned(),
+        "qualified" => "Qualified".to_owned(),
+        "disqualified" => "Disqualified".to_owned(),
+        other => stage_label(other),
+    }
+}
+
+pub fn build_lead_filter(search: &str, stage: &str) -> Result<(String, Option<String>), String> {
+    let search = search.trim();
+    if search.chars().count() > LEAD_SEARCH_LIMIT {
+        return Err(format!(
+            "Use at most {LEAD_SEARCH_LIMIT} characters to search leads."
+        ));
+    }
+    if search.chars().any(char::is_control) {
+        return Err("Search text cannot contain control characters.".to_owned());
+    }
+    if stage.is_empty() {
+        return Ok((search.to_owned(), None));
+    }
+    if !valid_lead_stage_filter(stage) {
+        return Err("Choose an available pipeline stage.".to_owned());
+    }
+    Ok((search.to_owned(), Some(stage.to_owned())))
+}
+
+pub fn append_leads(into: &mut Vec<Lead>, page: &LeadPage) {
+    for lead in &page.items {
+        if !into.iter().any(|seen| seen.id == lead.id) {
+            into.push(lead.clone());
+        }
     }
 }
 
@@ -752,6 +805,87 @@ pub fn build_reassign(
     })
 }
 
+const DISQUALIFY_OWNER_BLOCKED: &str =
+    "Only the assigned salesperson can disqualify this lead.";
+const DISQUALIFY_UNKNOWN_BLOCKED: &str =
+    "Disqualify availability is unknown — reload the record before disqualifying this lead.";
+const DISQUALIFY_VERSIONS_BLOCKED: &str =
+    "Record version is unavailable — reload the record before disqualifying this lead.";
+const NONCE_BLOCKED_DISQUALIFY: &str =
+    "A secure reference could not be created, so no disqualification was recorded. Try again.";
+
+pub fn disqualify_block(opp: &Opportunity) -> Option<String> {
+    if opp.status != "open" {
+        return Some("Only an open lead can be disqualified.".to_owned());
+    }
+    match opp.can_act {
+        Some(true) => {}
+        Some(false) => return Some(DISQUALIFY_OWNER_BLOCKED.to_owned()),
+        None => return Some(DISQUALIFY_UNKNOWN_BLOCKED.to_owned()),
+    }
+    if !opp.lead_version.is_some_and(|version| version >= 1) {
+        return Some(DISQUALIFY_VERSIONS_BLOCKED.to_owned());
+    }
+    None
+}
+
+pub fn build_disqualify(opp: &Opportunity, reason: &str) -> Result<LeadStateChange, String> {
+    if let Some(note) = disqualify_block(opp) {
+        return Err(note);
+    }
+    let trimmed = reason.trim();
+    if !bounded_text(trimmed, 3, 2_000) {
+        return Err("Add a reason of at least 3 characters before disqualifying this lead.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_DISQUALIFY.to_owned())?;
+    Ok(LeadStateChange {
+        action: "disqualify".to_owned(),
+        expected_version: opp.lead_version.unwrap_or_default(),
+        reason: trimmed.to_owned(),
+        intent,
+    })
+}
+
+const REOPEN_MANAGER_BLOCKED: &str = "Reopening a lead needs manager approval access.";
+const REOPEN_UNKNOWN_BLOCKED: &str =
+    "Reopen availability is unknown — reload the record before reopening this lead.";
+const REOPEN_VERSIONS_BLOCKED: &str =
+    "Record version is unavailable — reload the record before reopening this lead.";
+const NONCE_BLOCKED_REOPEN: &str =
+    "A secure reference could not be created, so no reopen was recorded. Try again.";
+
+pub fn reopen_block(opp: &Opportunity) -> Option<String> {
+    if opp.status != "disqualified" {
+        return Some("Only a disqualified lead can be reopened.".to_owned());
+    }
+    match opp.can_manage {
+        Some(true) => {}
+        Some(false) => return Some(REOPEN_MANAGER_BLOCKED.to_owned()),
+        None => return Some(REOPEN_UNKNOWN_BLOCKED.to_owned()),
+    }
+    if !opp.lead_version.is_some_and(|version| version >= 1) {
+        return Some(REOPEN_VERSIONS_BLOCKED.to_owned());
+    }
+    None
+}
+
+pub fn build_reopen(opp: &Opportunity, reason: &str) -> Result<LeadStateChange, String> {
+    if let Some(note) = reopen_block(opp) {
+        return Err(note);
+    }
+    let trimmed = reason.trim();
+    if !bounded_text(trimmed, 3, 2_000) {
+        return Err("Add a reason of at least 3 characters before reopening this lead.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_REOPEN.to_owned())?;
+    Ok(LeadStateChange {
+        action: "reopen".to_owned(),
+        expected_version: opp.lead_version.unwrap_or_default(),
+        reason: trimmed.to_owned(),
+        intent,
+    })
+}
+
 const NONCE_BLOCKED_CAPTURE: &str =
     "A secure reference could not be created, so no lead was captured. Try again.";
 const CAPTURE_ROLE_BLOCKED: &str =
@@ -1002,6 +1136,420 @@ pub fn build_activity_change(
     })
 }
 
+const IDENTITY_CREATE_ROLE_BLOCKED: &str =
+    "Creating prospect identities is not available for your role. Ask a sales manager if you need access.";
+const IDENTITY_CREATE_UNKNOWN_BLOCKED: &str =
+    "Create availability is unknown — reload the identities before creating a record.";
+const IDENTITY_REVIEW_ROLE_BLOCKED: &str =
+    "Only a reviewer can link a Finance customer. Ask a reviewer to confirm this link.";
+const IDENTITY_REVIEW_UNKNOWN_BLOCKED: &str =
+    "Review availability is unknown — reload the identities before confirming a link.";
+const IDENTITY_GUEST_ROLE_BLOCKED: &str =
+    "Reviewing hotel guest links is not available for your role. Ask a reviewer with hotel history access.";
+const IDENTITY_GUEST_UNKNOWN_BLOCKED: &str =
+    "Guest review availability is unknown — reload the identities before reviewing a guest link.";
+const IDENTITY_VERSIONS_BLOCKED: &str =
+    "Record version is unavailable — reload the identities before confirming this change.";
+const NONCE_BLOCKED_IDENTITY: &str =
+    "A secure reference could not be created, so no identity change was recorded. Try again.";
+
+pub fn identity_create_block(ids: &Identities) -> Option<String> {
+    match ids.can_create {
+        Some(true) => None,
+        Some(false) => Some(IDENTITY_CREATE_ROLE_BLOCKED.to_owned()),
+        None => Some(IDENTITY_CREATE_UNKNOWN_BLOCKED.to_owned()),
+    }
+}
+
+pub fn identity_review_block(ids: &Identities) -> Option<String> {
+    match ids.can_review {
+        Some(true) => None,
+        Some(false) => Some(IDENTITY_REVIEW_ROLE_BLOCKED.to_owned()),
+        None => Some(IDENTITY_REVIEW_UNKNOWN_BLOCKED.to_owned()),
+    }
+}
+
+pub fn identity_guest_block(ids: &Identities) -> Option<String> {
+    match ids.can_guest_review {
+        Some(true) => None,
+        Some(false) => Some(IDENTITY_GUEST_ROLE_BLOCKED.to_owned()),
+        None => Some(IDENTITY_GUEST_UNKNOWN_BLOCKED.to_owned()),
+    }
+}
+
+pub fn unlinked_accounts(ids: &Identities) -> Vec<IdentityAccount> {
+    ids.accounts
+        .iter()
+        .filter(|account| account.finance_party_id.is_none())
+        .cloned()
+        .collect()
+}
+
+pub fn identity_account_name(ids: &Identities, account_id: &str) -> String {
+    ids.accounts
+        .iter()
+        .find(|account| account.id == account_id)
+        .map(|account| account.name.clone())
+        .unwrap_or_else(|| "Account unavailable".to_owned())
+}
+
+pub fn guest_link_label(ids: &Identities, link: &IdentityGuestLink) -> String {
+    let contact = ids
+        .contacts
+        .iter()
+        .find(|contact| contact.id == link.contact_id)
+        .map(|contact| contact.name.as_str())
+        .unwrap_or("Contact");
+    join_bits(&[
+        contact,
+        link.property_name.as_deref().unwrap_or(""),
+        &link.sharing_state,
+    ])
+}
+
+pub fn account_row(account: &IdentityAccount) -> Row {
+    let kind = match account.kind.as_str() {
+        "business" => "Business",
+        "individual" => "Individual",
+        other => other,
+    };
+    let link = account
+        .finance_customer_name
+        .as_deref()
+        .unwrap_or("Prospect");
+    Row {
+        id: account.id.clone(),
+        title: account.name.clone(),
+        sub: join_bits(&[kind, link]),
+        amount: String::new(),
+    }
+}
+
+pub fn contact_row(ids: &Identities, contact: &IdentityContact) -> Row {
+    Row {
+        id: contact.id.clone(),
+        title: contact.name.clone(),
+        sub: join_bits(&[
+            &identity_account_name(ids, &contact.account_id),
+            contact.detail.as_deref().unwrap_or(""),
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn build_identity_account(
+    ids: &Identities,
+    kind: &str,
+    name: &str,
+) -> Result<IdentityAccountCreate, String> {
+    if let Some(note) = identity_create_block(ids) {
+        return Err(note);
+    }
+    let kind = kind.trim();
+    if !matches!(kind, "business" | "individual") {
+        return Err("Choose a business or individual account kind.".to_owned());
+    }
+    if !bounded_text(name, 2, 160) {
+        return Err("Use an account name of 2 to 160 characters.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_IDENTITY.to_owned())?;
+    Ok(IdentityAccountCreate {
+        kind: kind.to_owned(),
+        name: name.trim().to_owned(),
+        intent,
+    })
+}
+
+pub fn build_identity_contact(
+    ids: &Identities,
+    account_id: &str,
+    name: &str,
+    detail: &str,
+) -> Result<IdentityContactCreate, String> {
+    if let Some(note) = identity_create_block(ids) {
+        return Err(note);
+    }
+    let account = account_id.trim();
+    if !ids.accounts.iter().any(|item| item.id == account) {
+        return Err("Choose a prospect account.".to_owned());
+    }
+    if !bounded_text(name, 2, 160) {
+        return Err("Use a contact name of 2 to 160 characters.".to_owned());
+    }
+    if !bounded_text(detail, 3, 2_000) {
+        return Err("Use contact details of 3 to 2,000 characters.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_IDENTITY.to_owned())?;
+    Ok(IdentityContactCreate {
+        account_id: account.to_owned(),
+        name: name.trim().to_owned(),
+        detail: detail.trim().to_owned(),
+        intent,
+    })
+}
+
+pub fn build_identity_link_finance(
+    ids: &Identities,
+    account_id: &str,
+    customer_id: &str,
+    evidence: &str,
+) -> Result<IdentityLinkFinance, String> {
+    if let Some(note) = identity_review_block(ids) {
+        return Err(note);
+    }
+    let account = ids
+        .accounts
+        .iter()
+        .find(|item| item.id == account_id.trim())
+        .ok_or_else(|| "Choose a prospect account.".to_owned())?;
+    if account.finance_party_id.is_some() {
+        return Err("This prospect is already linked to a Finance customer.".to_owned());
+    }
+    let version = account.version.unwrap_or_default();
+    if version < 1 {
+        return Err(IDENTITY_VERSIONS_BLOCKED.to_owned());
+    }
+    let customer = customer_id.trim();
+    if !ids.customers.iter().any(|item| item.id == customer) {
+        return Err("Choose a verified Finance customer.".to_owned());
+    }
+    if !(3..=2_000).contains(&evidence.trim().chars().count()) {
+        return Err("Add review evidence of at least 3 characters before confirming the link.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_IDENTITY.to_owned())?;
+    Ok(IdentityLinkFinance {
+        account_id: account.id.clone(),
+        customer_id: customer.to_owned(),
+        expected_version: version,
+        evidence: evidence.trim().to_owned(),
+        intent,
+    })
+}
+
+pub fn build_identity_guest_link(
+    ids: &Identities,
+    contact_id: &str,
+    guest_id: &str,
+    property_id: &str,
+    evidence: &str,
+    sharing_evidence: &str,
+) -> Result<IdentityLinkGuest, String> {
+    if let Some(note) = identity_guest_block(ids) {
+        return Err(note);
+    }
+    let contact = contact_id.trim();
+    if !ids.contacts.iter().any(|item| item.id == contact) {
+        return Err("Choose a contact.".to_owned());
+    }
+    if !valid_close_reference(guest_id) || !valid_close_reference(property_id) {
+        return Err("Enter the hotel guest and property references.".to_owned());
+    }
+    if !bounded_text(evidence, 3, 2_000) {
+        return Err("Add identity review evidence of at least 3 characters.".to_owned());
+    }
+    let sharing = sharing_evidence.trim();
+    let sharing_evidence = if sharing.is_empty() {
+        None
+    } else if bounded_text(sharing, 3, 2_000) {
+        Some(sharing.to_owned())
+    } else {
+        return Err("Use guest authorization evidence of 3 to 2,000 characters.".to_owned());
+    };
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_IDENTITY.to_owned())?;
+    Ok(IdentityLinkGuest {
+        contact_id: contact.to_owned(),
+        guest_id: guest_id.trim().to_owned(),
+        property_id: property_id.trim().to_owned(),
+        evidence: evidence.trim().to_owned(),
+        sharing_evidence,
+        intent,
+    })
+}
+
+pub fn build_identity_guest_sharing(
+    ids: &Identities,
+    link_id: &str,
+    state: &str,
+    evidence: &str,
+) -> Result<IdentityGuestSharing, String> {
+    if let Some(note) = identity_guest_block(ids) {
+        return Err(note);
+    }
+    let link = ids
+        .guest_links
+        .iter()
+        .find(|item| item.id == link_id.trim())
+        .ok_or_else(|| "Choose a guest link.".to_owned())?;
+    let version = link.version.unwrap_or_default();
+    if version < 1 {
+        return Err(IDENTITY_VERSIONS_BLOCKED.to_owned());
+    }
+    let state = state.trim();
+    if !matches!(state, "granted" | "revoked") {
+        return Err("Choose granted or revoked sharing.".to_owned());
+    }
+    if !bounded_text(evidence, 3, 2_000) {
+        return Err("Add sharing evidence of at least 3 characters.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_IDENTITY.to_owned())?;
+    Ok(IdentityGuestSharing {
+        link_id: link.id.clone(),
+        expected_version: version,
+        state: state.to_owned(),
+        evidence: evidence.trim().to_owned(),
+        intent,
+    })
+}
+
+pub fn report_count_text(value: i64) -> String {
+    if value < 0 {
+        format!("-{}", grouped(value.unsigned_abs()))
+    } else {
+        grouped(value as u64)
+    }
+}
+
+pub fn report_value_text(metric: &ReportMetric) -> String {
+    match metric.value {
+        ReportValue::None => "—".to_owned(),
+        ReportValue::Int(value) => {
+            if metric.unit == "minor THB" {
+                money(value, "THB")
+            } else {
+                report_count_text(value)
+            }
+        }
+        ReportValue::Float(value) => format!("{:.1}%", value * 100.0),
+    }
+}
+
+pub fn report_row(metric: &ReportMetric) -> Row {
+    Row {
+        id: metric.id.clone(),
+        title: metric.label.clone(),
+        sub: join_bits(&[
+            &metric.formula,
+            &format!("{} records", metric.drilldown.len()),
+        ]),
+        amount: report_value_text(metric),
+    }
+}
+
+pub fn report_rows(view: &ReportView) -> Vec<Row> {
+    view.metrics.iter().map(report_row).collect()
+}
+
+pub fn report_break_row(item: &ReportBreak) -> Row {
+    Row {
+        id: item.name.clone(),
+        title: item.name.clone(),
+        sub: format!("{} leads", item.lead_ids.len()),
+        amount: report_count_text(item.count),
+    }
+}
+
+pub fn report_outcome_row(outcome: &ReportOutcome) -> Row {
+    let source = if outcome.available {
+        join_bits(&[&outcome.source, &outcome.source_id, &outcome.state])
+    } else {
+        join_bits(&[&outcome.source, &outcome.state])
+    };
+    Row {
+        id: outcome.lead_id.clone(),
+        title: outcome.lead_id.clone(),
+        sub: source,
+        amount: if outcome.available {
+            "Available".to_owned()
+        } else {
+            "Restricted".to_owned()
+        },
+    }
+}
+
+pub fn report_access_text(access: &ReportAccess) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if access.crm {
+        parts.push("CRM");
+    }
+    if access.marketing {
+        parts.push("Marketing");
+    }
+    if access.hotel {
+        parts.push("Hotel");
+    }
+    if access.sales_revenue {
+        parts.push("Sales revenue");
+    }
+    if access.hotel_revenue {
+        parts.push("Hotel revenue");
+    }
+    if access.costs {
+        parts.push("Costs");
+    }
+    if parts.is_empty() {
+        "No report sources are available in this workspace.".to_owned()
+    } else {
+        format!("Available sources: {}", parts.join(" · "))
+    }
+}
+
+pub fn report_block(view: &ReportView) -> Option<String> {
+    if view.access.crm {
+        None
+    } else {
+        Some(
+            "The original current report authority and purchased history are required."
+                .to_owned(),
+        )
+    }
+}
+
+fn report_form_date(value: &str) -> Result<Option<String>, String> {
+    let held = value.trim();
+    if held.is_empty() {
+        Ok(None)
+    } else if valid_activity_date(held) {
+        Ok(Some(held.to_owned()))
+    } else {
+        Err("Review the report filters and use valid ISO dates.".to_owned())
+    }
+}
+
+fn report_form_id(value: &str) -> Result<Option<String>, String> {
+    let held = value.trim();
+    if held.is_empty() {
+        Ok(None)
+    } else if held.chars().count() > 200 || held.chars().any(char::is_control) {
+        Err("Review the report filters and use valid ISO dates.".to_owned())
+    } else {
+        Ok(Some(held.to_owned()))
+    }
+}
+
+pub fn build_report_filters(
+    from: &str,
+    to: &str,
+    branch: &str,
+    property: &str,
+    campaign: &str,
+    owner: &str,
+) -> Result<ReportFilters, String> {
+    let filters = ReportFilters {
+        from: report_form_date(from)?,
+        to: report_form_date(to)?,
+        branch_id: report_form_id(branch)?,
+        property_id: report_form_id(property)?,
+        campaign_id: report_form_id(campaign)?,
+        owner_id: report_form_id(owner)?,
+    };
+    if let (Some(start), Some(end)) = (&filters.from, &filters.to) {
+        if start > end {
+            return Err("The start date must not follow the end date.".to_owned());
+        }
+    }
+    Ok(filters)
+}
+
 pub fn activities_lead(picked: &Option<String>) -> Option<String> {
     picked.clone()
 }
@@ -1209,6 +1757,22 @@ pub fn OpportunityPanel(
             }
         }
     });
+    let mut dq_reason = use_signal(String::new);
+    let mut ro_reason = use_signal(String::new);
+    let mut ls_intent = use_signal(|| None::<LeadStateChange>);
+    let mut ls_validation = use_signal(|| None::<String>);
+    let fifth = port.clone();
+    let ls_lead_id = lead_id.clone();
+    let ls_submit = use_resource(move || {
+        let p = fifth.clone();
+        let ls_lead_id = ls_lead_id.clone();
+        async move {
+            match ls_intent.read().clone() {
+                Some(change) => p.change_lead_state(&ls_lead_id, &change).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let got_opp = opp_res.read();
     let opp_waiting = (*got_opp).is_none();
     let (opportunity, opp_error, opp_missing) = match (*got_opp).as_ref() {
@@ -1272,6 +1836,36 @@ pub fn OpportunityPanel(
     let ra_submitting = ra_intent.read().is_some() && (*got_ra).is_none();
     let ra_held = matches!(&ra_error, Some(CrmError::Unavailable(_)));
     let ra_locked = ra_submitting || ra_held;
+    let got_ls = ls_submit.read();
+    let (ls_receipt, ls_error) = match ((*got_ls).as_ref(), ls_intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) if done.id == lead_id => (Some(done.clone()), None),
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this lead change. Retry this lead change or reload the record."
+                    .to_owned(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let ls_submitting = ls_intent.read().is_some() && (*got_ls).is_none();
+    let ls_held = matches!(&ls_error, Some(CrmError::Unavailable(_)));
+    let ls_locked = ls_submitting || ls_held;
+    let ls_action_now = ls_intent.read().clone().map(|change| change.action);
+    let dq_done = ls_receipt.is_some() && ls_action_now.as_deref() == Some("disqualify");
+    let ro_done = ls_receipt.is_some() && ls_action_now.as_deref() == Some("reopen");
+    let dq_submitting = ls_submitting && ls_action_now.as_deref() == Some("disqualify");
+    let ro_submitting = ls_submitting && ls_action_now.as_deref() == Some("reopen");
+    let dq_note = opportunity.as_ref().and_then(disqualify_block);
+    let ro_note = opportunity.as_ref().and_then(reopen_block);
+    let dq_open = opportunity.as_ref().is_some_and(|opp| opp.status == "open");
+    let ro_disqualified = opportunity.as_ref().is_some_and(|opp| opp.status == "disqualified");
+    let opp_for_dq = opportunity.clone();
+    let opp_for_ro = opportunity.clone();
+    let dq_reason_now = dq_reason.read().clone();
+    let ro_reason_now = ro_reason.read().clone();
+    let ls_validation_now = ls_validation.read().clone();
     let ra_note = opportunity.as_ref().and_then(reassign_block);
     let opp_for_ra = opportunity.clone();
     let ra_recipients_now: Vec<ActivityRecipient> = opportunity
@@ -1315,6 +1909,13 @@ pub fn OpportunityPanel(
     let retry_ra = Callback::new(move |_: ()| {
         ra_validation.set(None);
         let mut s = ra_submit;
+        s.restart();
+        let mut o = opp_res;
+        o.restart();
+    });
+    let retry_ls = Callback::new(move |_: ()| {
+        ls_validation.set(None);
+        let mut s = ls_submit;
         s.restart();
         let mut o = opp_res;
         o.restart();
@@ -1964,6 +2565,190 @@ pub fn OpportunityPanel(
                     }
                 }
             }
+            if dq_open || ro_disqualified {
+                section { class: "crm-card", aria_label: "Lead outcome",
+                    h2 { class: "crm-h2", "Lead outcome" }
+                    if dq_open {
+                        if let Some(note) = &dq_note {
+                            p { class: "crm-muted", role: "status", "{note}" }
+                        } else if dq_done {
+                            div { class: "crm-done", role: "status",
+                                p { class: "crm-empty-title", "Lead disqualified" }
+                                p { class: "crm-muted",
+                                    "The lead is disqualified (lead version {ls_receipt.as_ref().map(|done| done.version).unwrap_or_default()})."
+                                }
+                                button {
+                                    class: "crm-btn crm-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        ls_intent.set(None);
+                                        dq_reason.set(String::new());
+                                        let mut s = ls_submit;
+                                        s.restart();
+                                        let mut o = opp_res;
+                                        o.restart();
+                                    },
+                                    "Reload record"
+                                }
+                            }
+                        } else {
+                            label { class: "crm-form-label", r#for: "crm-disqualify-reason",
+                                "Reason"
+                                input {
+                                    id: "crm-disqualify-reason",
+                                    class: "crm-input",
+                                    value: "{dq_reason_now}",
+                                    disabled: ls_locked,
+                                    oninput: move |event| dq_reason.set(event.value()),
+                                }
+                            }
+                            if ls_action_now.as_deref() == Some("disqualify") {
+                                if let Some(message) = &ls_validation_now {
+                                    p { class: "crm-error", role: "alert", "{message}" }
+                                }
+                                if let Some(error) = &ls_error {
+                                    {fail_block(error, retry_ls)}
+                                }
+                            }
+                            button {
+                                class: "crm-btn",
+                                type: "button",
+                                disabled: ls_locked,
+                                onclick: move |_| {
+                                    let Some(found) = opp_for_dq.clone() else {
+                                        return;
+                                    };
+                                    if ls_held {
+                                        let Some(prev) = ls_intent.read().clone() else {
+                                            return;
+                                        };
+                                        let same = prev.action == "disqualify"
+                                            && dq_reason.read().trim() == prev.reason.as_str();
+                                        if same {
+                                            ls_validation.set(None);
+                                            let mut s = ls_submit;
+                                            s.restart();
+                                        } else {
+                                            ls_validation.set(Some(
+                                                "This lead is already being changed. Retry the recorded lead change or reload the record."
+                                                    .to_owned(),
+                                            ));
+                                        }
+                                        return;
+                                    }
+                                    match build_disqualify(&found, &dq_reason.read()) {
+                                        Ok(mut change) => {
+                                            ls_validation.set(None);
+                                            if let Some(prev) = ls_intent.read().clone() {
+                                                let mut held = change.clone();
+                                                held.intent = prev.intent.clone();
+                                                if held == prev {
+                                                    change.intent = prev.intent;
+                                                }
+                                            }
+                                            ls_intent.set(Some(change));
+                                            let mut s = ls_submit;
+                                            s.restart();
+                                        }
+                                        Err(message) => ls_validation.set(Some(message)),
+                                    }
+                                },
+                                if dq_submitting { "Disqualifying…" } else { "Disqualify lead" }
+
+                            }
+                        }
+                    }
+                    if ro_disqualified {
+                        if let Some(note) = &ro_note {
+                            p { class: "crm-muted", role: "status", "{note}" }
+                        } else if ro_done {
+                            div { class: "crm-done", role: "status",
+                                p { class: "crm-empty-title", "Lead reopened" }
+                                p { class: "crm-muted",
+                                    "The lead is open again (lead version {ls_receipt.as_ref().map(|done| done.version).unwrap_or_default()})."
+                                }
+                                button {
+                                    class: "crm-btn crm-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        ls_intent.set(None);
+                                        ro_reason.set(String::new());
+                                        let mut s = ls_submit;
+                                        s.restart();
+                                        let mut o = opp_res;
+                                        o.restart();
+                                    },
+                                    "Reload record"
+                                }
+                            }
+                        } else {
+                            label { class: "crm-form-label", r#for: "crm-reopen-reason",
+                                "Reason"
+                                input {
+                                    id: "crm-reopen-reason",
+                                    class: "crm-input",
+                                    value: "{ro_reason_now}",
+                                    disabled: ls_locked,
+                                    oninput: move |event| ro_reason.set(event.value()),
+                                }
+                            }
+                            if ls_action_now.as_deref() == Some("reopen") {
+                                if let Some(message) = &ls_validation_now {
+                                    p { class: "crm-error", role: "alert", "{message}" }
+                                }
+                                if let Some(error) = &ls_error {
+                                    {fail_block(error, retry_ls)}
+                                }
+                            }
+                            button {
+                                class: "crm-btn",
+                                type: "button",
+                                disabled: ls_locked,
+                                onclick: move |_| {
+                                    let Some(found) = opp_for_ro.clone() else {
+                                        return;
+                                    };
+                                    if ls_held {
+                                        let Some(prev) = ls_intent.read().clone() else {
+                                            return;
+                                        };
+                                        let same = prev.action == "reopen"
+                                            && ro_reason.read().trim() == prev.reason.as_str();
+                                        if same {
+                                            ls_validation.set(None);
+                                            let mut s = ls_submit;
+                                            s.restart();
+                                        } else {
+                                            ls_validation.set(Some(
+                                                "This lead is already being changed. Retry the recorded lead change or reload the record."
+                                                    .to_owned(),
+                                            ));
+                                        }
+                                        return;
+                                    }
+                                    match build_reopen(&found, &ro_reason.read()) {
+                                        Ok(mut change) => {
+                                            ls_validation.set(None);
+                                            if let Some(prev) = ls_intent.read().clone() {
+                                                let mut held = change.clone();
+                                                held.intent = prev.intent.clone();
+                                                if held == prev {
+                                                    change.intent = prev.intent;
+                                                }
+                                            }
+                                            ls_intent.set(Some(change));
+                                            let mut s = ls_submit;
+                                            s.restart();
+                                        }
+                                        Err(message) => ls_validation.set(Some(message)),
+                                    }
+                                },
+                                if ro_submitting { "Reopening…" } else { "Reopen lead" }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2249,6 +3034,1167 @@ fn not_found(title: &str) -> Element {
         div { class: "crm-empty",
             p { class: "crm-empty-title", "{title}" }
             p { class: "crm-muted", "It may belong to another workspace, or it may no longer exist." }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[allow(non_snake_case)]
+pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let ids_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_identities().await }
+    });
+    let mut acc_kind = use_signal(|| "business".to_owned());
+    let mut acc_name = use_signal(String::new);
+    let mut acc_intent = use_signal(|| None::<IdentityAccountCreate>);
+    let mut acc_validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let acc_submit = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match acc_intent.read().clone() {
+                Some(change) => p.create_identity_account(&change).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut con_account = use_signal(String::new);
+    let mut con_name = use_signal(String::new);
+    let mut con_detail = use_signal(String::new);
+    let mut con_intent = use_signal(|| None::<IdentityContactCreate>);
+    let mut con_validation = use_signal(|| None::<String>);
+    let third = port.clone();
+    let con_submit = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match con_intent.read().clone() {
+                Some(change) => p.create_identity_contact(&change).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut fin_account = use_signal(String::new);
+    let mut fin_customer = use_signal(String::new);
+    let mut fin_evidence = use_signal(String::new);
+    let mut fin_intent = use_signal(|| None::<IdentityLinkFinance>);
+    let mut fin_validation = use_signal(|| None::<String>);
+    let fourth = port.clone();
+    let fin_submit = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match fin_intent.read().clone() {
+                Some(change) => p.link_identity_finance(&change).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut gst_contact = use_signal(String::new);
+    let mut gst_guest = use_signal(String::new);
+    let mut gst_property = use_signal(String::new);
+    let mut gst_evidence = use_signal(String::new);
+    let mut gst_sharing = use_signal(String::new);
+    let mut gst_intent = use_signal(|| None::<IdentityLinkGuest>);
+    let mut gst_validation = use_signal(|| None::<String>);
+    let fifth = port.clone();
+    let gst_submit = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            match gst_intent.read().clone() {
+                Some(change) => p.link_identity_guest(&change).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut shr_link = use_signal(String::new);
+    let mut shr_state = use_signal(|| "granted".to_owned());
+    let mut shr_evidence = use_signal(String::new);
+    let mut shr_intent = use_signal(|| None::<IdentityGuestSharing>);
+    let mut shr_validation = use_signal(|| None::<String>);
+    let sixth = port.clone();
+    let shr_submit = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            match shr_intent.read().clone() {
+                Some(change) => p.change_guest_sharing(&change).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_ids = ids_res.read();
+    let (identities, ids_error) = match (*got_ids).as_ref() {
+        None => (None, None),
+        Some(Ok(found)) => (Some(found.clone()), None),
+        Some(Err(error)) => (None, Some(error.clone())),
+    };
+    let ids_waiting = (*got_ids).is_none();
+    let acc_intent_now = acc_intent.read().clone();
+    let acc_want = acc_intent_now
+        .as_ref()
+        .map(|change| format!("account-{}", identity_account_key(change)));
+    let acc_got = acc_submit.read();
+    let (acc_receipt, acc_error) = match (
+        (*acc_got).as_ref(),
+        acc_intent_now.as_ref(),
+        acc_want.as_ref(),
+    ) {
+        (Some(Ok(Some(done))), Some(_), Some(want)) if done.id == *want => {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_), _) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this identity change. Retry this change or reload the identities."
+                    .to_owned(),
+            )),
+        ),
+        (Some(Err(error)), Some(_), _) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let acc_submitting = acc_intent_now.is_some() && (*acc_got).is_none();
+    let acc_held = matches!(&acc_error, Some(CrmError::Unavailable(_)));
+    let acc_locked = acc_submitting || acc_held;
+    let con_intent_now = con_intent.read().clone();
+    let con_want = con_intent_now
+        .as_ref()
+        .map(|change| format!("contact-{}", identity_contact_key(change)));
+    let con_got = con_submit.read();
+    let (con_receipt, con_error) = match (
+        (*con_got).as_ref(),
+        con_intent_now.as_ref(),
+        con_want.as_ref(),
+    ) {
+        (Some(Ok(Some(done))), Some(_), Some(want)) if done.id == *want => {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_), _) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this identity change. Retry this change or reload the identities."
+                    .to_owned(),
+            )),
+        ),
+        (Some(Err(error)), Some(_), _) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let con_submitting = con_intent_now.is_some() && (*con_got).is_none();
+    let con_held = matches!(&con_error, Some(CrmError::Unavailable(_)));
+    let con_locked = con_submitting || con_held;
+    let fin_intent_now = fin_intent.read().clone();
+    let fin_got = fin_submit.read();
+    let (fin_receipt, fin_error) = match ((*fin_got).as_ref(), fin_intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(change)) if done.id == change.account_id => {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this identity change. Retry this change or reload the identities."
+                    .to_owned(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let fin_submitting = fin_intent_now.is_some() && (*fin_got).is_none();
+    let fin_held = matches!(&fin_error, Some(CrmError::Unavailable(_)));
+    let fin_locked = fin_submitting || fin_held;
+    let gst_intent_now = gst_intent.read().clone();
+    let gst_got = gst_submit.read();
+    let (gst_receipt, gst_error) = match ((*gst_got).as_ref(), gst_intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(change)) if done.id == change.contact_id => {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this identity change. Retry this change or reload the identities."
+                    .to_owned(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let gst_submitting = gst_intent_now.is_some() && (*gst_got).is_none();
+    let gst_held = matches!(&gst_error, Some(CrmError::Unavailable(_)));
+    let gst_locked = gst_submitting || gst_held;
+    let shr_intent_now = shr_intent.read().clone();
+    let shr_got = shr_submit.read();
+    let (shr_receipt, shr_error) = match ((*shr_got).as_ref(), shr_intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(change)) if done.id == change.link_id => {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this identity change. Retry this change or reload the identities."
+                    .to_owned(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let shr_submitting = shr_intent_now.is_some() && (*shr_got).is_none();
+    let shr_held = matches!(&shr_error, Some(CrmError::Unavailable(_)));
+    let shr_locked = shr_submitting || shr_held;
+    let create_note = identities.as_ref().and_then(identity_create_block);
+    let review_note = identities.as_ref().and_then(identity_review_block);
+    let guest_note = identities.as_ref().and_then(identity_guest_block);
+    let accounts_now: Vec<IdentityAccount> = identities
+        .as_ref()
+        .map(|found| found.accounts.clone())
+        .unwrap_or_default();
+    let contacts_now: Vec<IdentityContact> = identities
+        .as_ref()
+        .map(|found| found.contacts.clone())
+        .unwrap_or_default();
+    let customers_now: Vec<QualifyCustomer> = identities
+        .as_ref()
+        .map(|found| found.customers.clone())
+        .unwrap_or_default();
+    let guest_links_now: Vec<IdentityGuestLink> = identities
+        .as_ref()
+        .map(|found| found.guest_links.clone())
+        .unwrap_or_default();
+    let unlinked_now: Vec<IdentityAccount> = identities
+        .as_ref()
+        .map(unlinked_accounts)
+        .unwrap_or_default();
+    let ids_for_acc = identities.clone();
+    let ids_for_con = identities.clone();
+    let ids_for_fin = identities.clone();
+    let ids_for_gst = identities.clone();
+    let ids_for_shr = identities.clone();
+    let acc_kind_now = acc_kind.read().clone();
+    let acc_name_now = acc_name.read().clone();
+    let acc_validation_now = acc_validation.read().clone();
+    let con_account_now = con_account.read().clone();
+    let con_name_now = con_name.read().clone();
+    let con_detail_now = con_detail.read().clone();
+    let con_validation_now = con_validation.read().clone();
+    let fin_account_now = fin_account.read().clone();
+    let fin_customer_now = fin_customer.read().clone();
+    let fin_evidence_now = fin_evidence.read().clone();
+    let fin_validation_now = fin_validation.read().clone();
+    let gst_contact_now = gst_contact.read().clone();
+    let gst_guest_now = gst_guest.read().clone();
+    let gst_property_now = gst_property.read().clone();
+    let gst_evidence_now = gst_evidence.read().clone();
+    let gst_sharing_now = gst_sharing.read().clone();
+    let gst_validation_now = gst_validation.read().clone();
+    let shr_link_now = shr_link.read().clone();
+    let shr_state_now = shr_state.read().clone();
+    let shr_evidence_now = shr_evidence.read().clone();
+    let shr_validation_now = shr_validation.read().clone();
+    let retry_ids = Callback::new(move |_: ()| {
+        let mut r = ids_res;
+        r.restart();
+    });
+    let retry_acc = Callback::new(move |_: ()| {
+        acc_validation.set(None);
+        let mut s = acc_submit;
+        s.restart();
+    });
+    let retry_con = Callback::new(move |_: ()| {
+        con_validation.set(None);
+        let mut s = con_submit;
+        s.restart();
+    });
+    let retry_fin = Callback::new(move |_: ()| {
+        fin_validation.set(None);
+        let mut s = fin_submit;
+        s.restart();
+    });
+    let retry_gst = Callback::new(move |_: ()| {
+        gst_validation.set(None);
+        let mut s = gst_submit;
+        s.restart();
+    });
+    let retry_shr = Callback::new(move |_: ()| {
+        shr_validation.set(None);
+        let mut s = shr_submit;
+        s.restart();
+    });
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("Prospects and identities", &holding_slug)}
+            p { class: "crm-muted", "Prospects stay separate until their customer link is reviewed." }
+            if ids_waiting {
+                p { class: "crm-muted", "Loading identities…" }
+            }
+            if let Some(error) = &ids_error {
+                {fail_block(error, retry_ids)}
+            }
+            if let Some(found) = &identities {
+                section { class: "crm-card", "aria-label": "Prospect accounts",
+                    h2 { class: "crm-h2", "Prospects" }
+                    if accounts_now.is_empty() {
+                        p { class: "crm-empty", "No matching records in this scope." }
+                    }
+                    div { class: "crm-rows",
+                        for account in accounts_now.clone() {
+                            div { class: "crm-row", key: "{account.id}",
+                                span { class: "crm-row-title", "{account.name}" }
+                                span { class: "crm-row-sub", "{account_row(&account).sub}" }
+                            }
+                        }
+                    }
+                }
+                section { class: "crm-card", "aria-label": "Prospect contacts",
+                    h2 { class: "crm-h2", "Contacts" }
+                    if contacts_now.is_empty() {
+                        p { class: "crm-empty", "No matching records in this scope." }
+                    }
+                    div { class: "crm-rows",
+                        for contact in contacts_now.clone() {
+                            div { class: "crm-row", key: "{contact.id}",
+                                span { class: "crm-row-title", "{contact.name}" }
+                                span { class: "crm-row-sub", "{contact_row(found, &contact).sub}" }
+                            }
+                        }
+                    }
+                }
+                section { class: "crm-card", "aria-label": "New prospect account",
+                    h2 { class: "crm-h2", "New prospect account" }
+                    if let Some(note) = &create_note {
+                        p { class: "crm-action-note", "{note}" }
+                    } else {
+                        label { class: "crm-form-label", r#for: "crm-identity-account-kind",
+                            "Account type"
+                            select {
+                                id: "crm-identity-account-kind",
+                                class: "crm-input",
+                                value: "{acc_kind_now}",
+                                disabled: acc_locked,
+                                onchange: move |event| acc_kind.set(event.value()),
+                                option { value: "business", "Business" }
+                                option { value: "individual", "Individual" }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-identity-account-name",
+                            "Account name"
+                            input {
+                                id: "crm-identity-account-name",
+                                class: "crm-input",
+                                value: "{acc_name_now}",
+                                disabled: acc_locked,
+                                oninput: move |event| acc_name.set(event.value()),
+                            }
+                        }
+                        if let Some(message) = &acc_validation_now {
+                            p { class: "crm-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &acc_error {
+                            {fail_block(error, retry_acc)}
+                        }
+                        if let Some(done) = &acc_receipt {
+                            p { class: "crm-done", "Account recorded — version {done.version}." }
+                        }
+                        button {
+                            class: "crm-btn",
+                            type: "button",
+                            disabled: acc_locked,
+                            onclick: move |_| {
+                                let Some(found) = ids_for_acc.clone() else {
+                                    return;
+                                };
+                                if acc_held {
+                                    let Some(prev) = acc_intent.read().clone() else {
+                                        return;
+                                    };
+                                    let same = acc_kind.read().trim() == prev.kind.as_str()
+                                        && acc_name.read().trim() == prev.name.as_str();
+                                    if same {
+                                        acc_validation.set(None);
+                                        let mut s = acc_submit;
+                                        s.restart();
+                                    } else {
+                                        acc_validation.set(Some(
+                                            "This account is already being recorded. Retry the recorded change or reload the identities."
+                                                .to_owned(),
+                                        ));
+                                    }
+                                    return;
+                                }
+                                match build_identity_account(
+                                    &found,
+                                    &acc_kind.read(),
+                                    &acc_name.read(),
+                                ) {
+                                    Ok(mut change) => {
+                                        acc_validation.set(None);
+                                        if let Some(prev) = acc_intent.read().clone() {
+                                            let mut held = change.clone();
+                                            held.intent = prev.intent.clone();
+                                            if held == prev {
+                                                change.intent = prev.intent;
+                                            }
+                                        }
+                                        acc_intent.set(Some(change));
+                                        let mut s = acc_submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => acc_validation.set(Some(message)),
+                                }
+                            },
+                            if acc_submitting { "Creating…" } else { "Create account" }
+                        }
+                    }
+                }
+                section { class: "crm-card", "aria-label": "New prospect contact",
+                    h2 { class: "crm-h2", "New contact" }
+                    if let Some(note) = &create_note {
+                        p { class: "crm-action-note", "{note}" }
+                    } else {
+                        label { class: "crm-form-label", r#for: "crm-identity-contact-account",
+                            "Prospect account"
+                            select {
+                                id: "crm-identity-contact-account",
+                                class: "crm-input",
+                                value: "{con_account_now}",
+                                disabled: con_locked,
+                                onchange: move |event| con_account.set(event.value()),
+                                option { value: "", "Select account" }
+                                for account in accounts_now.clone() {
+                                    option { key: "{account.id}", value: "{account.id}", "{account.name}" }
+                                }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-identity-contact-name",
+                            "Contact name"
+                            input {
+                                id: "crm-identity-contact-name",
+                                class: "crm-input",
+                                value: "{con_name_now}",
+                                disabled: con_locked,
+                                oninput: move |event| con_name.set(event.value()),
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-identity-contact-detail",
+                            "Contact detail"
+                            textarea {
+                                id: "crm-identity-contact-detail",
+                                class: "crm-input crm-area",
+                                value: "{con_detail_now}",
+                                disabled: con_locked,
+                                oninput: move |event| con_detail.set(event.value()),
+                            }
+                        }
+                        if let Some(message) = &con_validation_now {
+                            p { class: "crm-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &con_error {
+                            {fail_block(error, retry_con)}
+                        }
+                        if let Some(done) = &con_receipt {
+                            p { class: "crm-done", "Contact recorded — version {done.version}." }
+                        }
+                        button {
+                            class: "crm-btn",
+                            type: "button",
+                            disabled: con_locked,
+                            onclick: move |_| {
+                                let Some(found) = ids_for_con.clone() else {
+                                    return;
+                                };
+                                if con_held {
+                                    let Some(prev) = con_intent.read().clone() else {
+                                        return;
+                                    };
+                                    let same = con_account.read().trim() == prev.account_id.as_str()
+                                        && con_name.read().trim() == prev.name.as_str()
+                                        && con_detail.read().trim() == prev.detail.as_str();
+                                    if same {
+                                        con_validation.set(None);
+                                        let mut s = con_submit;
+                                        s.restart();
+                                    } else {
+                                        con_validation.set(Some(
+                                            "This contact is already being recorded. Retry the recorded change or reload the identities."
+                                                .to_owned(),
+                                        ));
+                                    }
+                                    return;
+                                }
+                                match build_identity_contact(
+                                    &found,
+                                    &con_account.read(),
+                                    &con_name.read(),
+                                    &con_detail.read(),
+                                ) {
+                                    Ok(mut change) => {
+                                        con_validation.set(None);
+                                        if let Some(prev) = con_intent.read().clone() {
+                                            let mut held = change.clone();
+                                            held.intent = prev.intent.clone();
+                                            if held == prev {
+                                                change.intent = prev.intent;
+                                            }
+                                        }
+                                        con_intent.set(Some(change));
+                                        let mut s = con_submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => con_validation.set(Some(message)),
+                                }
+                            },
+                            if con_submitting { "Creating…" } else { "Create contact" }
+                        }
+                    }
+                }
+                section { class: "crm-card", "aria-label": "Review Finance customer link",
+                    h2 { class: "crm-h2", "Review Finance customer link" }
+                    if let Some(note) = &review_note {
+                        p { class: "crm-action-note", "{note}" }
+                    } else {
+                        label { class: "crm-form-label", r#for: "crm-identity-link-account",
+                            "Prospect account"
+                            select {
+                                id: "crm-identity-link-account",
+                                class: "crm-input",
+                                value: "{fin_account_now}",
+                                disabled: fin_locked,
+                                onchange: move |event| fin_account.set(event.value()),
+                                option { value: "", "Select account" }
+                                for account in unlinked_now.clone() {
+                                    option { key: "{account.id}", value: "{account.id}", "{account.name}" }
+                                }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-identity-link-customer",
+                            "Verified Finance customer"
+                            select {
+                                id: "crm-identity-link-customer",
+                                class: "crm-input",
+                                value: "{fin_customer_now}",
+                                disabled: fin_locked,
+                                onchange: move |event| fin_customer.set(event.value()),
+                                option { value: "", "Select customer" }
+                                for customer in customers_now.clone() {
+                                    option { key: "{customer.id}", value: "{customer.id}", "{customer.name}" }
+                                }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-identity-link-evidence",
+                            "Review evidence"
+                            textarea {
+                                id: "crm-identity-link-evidence",
+                                class: "crm-input crm-area",
+                                value: "{fin_evidence_now}",
+                                disabled: fin_locked,
+                                oninput: move |event| fin_evidence.set(event.value()),
+                            }
+                        }
+                        if let Some(message) = &fin_validation_now {
+                            p { class: "crm-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &fin_error {
+                            {fail_block(error, retry_fin)}
+                        }
+                        if let Some(done) = &fin_receipt {
+                            p { class: "crm-done", "Finance customer linked — version {done.version}." }
+                        }
+                        button {
+                            class: "crm-btn",
+                            type: "button",
+                            disabled: fin_locked,
+                            onclick: move |_| {
+                                let Some(found) = ids_for_fin.clone() else {
+                                    return;
+                                };
+                                if fin_held {
+                                    let Some(prev) = fin_intent.read().clone() else {
+                                        return;
+                                    };
+                                    let same = fin_account.read().trim() == prev.account_id.as_str()
+                                        && fin_customer.read().trim() == prev.customer_id.as_str()
+                                        && fin_evidence.read().trim() == prev.evidence.as_str();
+                                    if same {
+                                        fin_validation.set(None);
+                                        let mut s = fin_submit;
+                                        s.restart();
+                                    } else {
+                                        fin_validation.set(Some(
+                                            "This link is already being recorded. Retry the recorded change or reload the identities."
+                                                .to_owned(),
+                                        ));
+                                    }
+                                    return;
+                                }
+                                match build_identity_link_finance(
+                                    &found,
+                                    &fin_account.read(),
+                                    &fin_customer.read(),
+                                    &fin_evidence.read(),
+                                ) {
+                                    Ok(mut change) => {
+                                        fin_validation.set(None);
+                                        if let Some(prev) = fin_intent.read().clone() {
+                                            let mut held = change.clone();
+                                            held.intent = prev.intent.clone();
+                                            if held == prev {
+                                                change.intent = prev.intent;
+                                            }
+                                        }
+                                        fin_intent.set(Some(change));
+                                        let mut s = fin_submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => fin_validation.set(Some(message)),
+                                }
+                            },
+                            if fin_submitting { "Linking…" } else { "Confirm link" }
+                        }
+                    }
+                }
+                section { class: "crm-card", "aria-label": "Hotel guest sharing",
+                    h2 { class: "crm-h2", "Hotel guest links" }
+                    if guest_links_now.is_empty() {
+                        p { class: "crm-empty", "No guest links in this scope." }
+                    }
+                    div { class: "crm-rows",
+                        for link in guest_links_now.clone() {
+                            div { class: "crm-row", key: "{link.id}",
+                                span { class: "crm-row-title", "{guest_link_label(found, &link)}" }
+                                span { class: "crm-row-sub", "{link.sharing_state}" }
+                            }
+                        }
+                    }
+                }
+                section { class: "crm-card", "aria-label": "Link hotel guest",
+                    h2 { class: "crm-h2", "Link hotel guest" }
+                    p { class: "crm-muted", "A different reviewer confirms the contact identity. Sharing hotel service history requires separate guest authorization evidence." }
+                    if let Some(note) = &guest_note {
+                        p { class: "crm-action-note", "{note}" }
+                    } else {
+                        label { class: "crm-form-label", r#for: "crm-identity-guest-contact",
+                            "Contact"
+                            select {
+                                id: "crm-identity-guest-contact",
+                                class: "crm-input",
+                                value: "{gst_contact_now}",
+                                disabled: gst_locked,
+                                onchange: move |event| gst_contact.set(event.value()),
+                                option { value: "", "Choose contact" }
+                                for contact in contacts_now.clone() {
+                                    option { key: "{contact.id}", value: "{contact.id}", "{contact.name}" }
+                                }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-identity-guest-id",
+                            "Hotel guest ID"
+                            input {
+                                id: "crm-identity-guest-id",
+                                class: "crm-input",
+                                value: "{gst_guest_now}",
+                                disabled: gst_locked,
+                                oninput: move |event| gst_guest.set(event.value()),
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-identity-guest-property",
+                            "Hotel property ID"
+                            input {
+                                id: "crm-identity-guest-property",
+                                class: "crm-input",
+                                value: "{gst_property_now}",
+                                disabled: gst_locked,
+                                oninput: move |event| gst_property.set(event.value()),
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-identity-guest-evidence",
+                            "Identity review evidence"
+                            textarea {
+                                id: "crm-identity-guest-evidence",
+                                class: "crm-input crm-area",
+                                value: "{gst_evidence_now}",
+                                disabled: gst_locked,
+                                oninput: move |event| gst_evidence.set(event.value()),
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-identity-guest-sharing",
+                            "Guest authorization evidence (optional)"
+                            textarea {
+                                id: "crm-identity-guest-sharing",
+                                class: "crm-input crm-area",
+                                value: "{gst_sharing_now}",
+                                disabled: gst_locked,
+                                oninput: move |event| gst_sharing.set(event.value()),
+                            }
+                        }
+                        if let Some(message) = &gst_validation_now {
+                            p { class: "crm-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &gst_error {
+                            {fail_block(error, retry_gst)}
+                        }
+                        if let Some(done) = &gst_receipt {
+                            p { class: "crm-done", "Hotel guest linked — version {done.version}." }
+                        }
+                        button {
+                            class: "crm-btn",
+                            type: "button",
+                            disabled: gst_locked,
+                            onclick: move |_| {
+                                let Some(found) = ids_for_gst.clone() else {
+                                    return;
+                                };
+                                if gst_held {
+                                    let Some(prev) = gst_intent.read().clone() else {
+                                        return;
+                                    };
+                                    let same = gst_contact.read().trim() == prev.contact_id.as_str()
+                                        && gst_guest.read().trim() == prev.guest_id.as_str()
+                                        && gst_property.read().trim() == prev.property_id.as_str()
+                                        && gst_evidence.read().trim() == prev.evidence.as_str()
+                                        && gst_sharing.read().trim()
+                                            == prev.sharing_evidence.as_deref().unwrap_or("");
+                                    if same {
+                                        gst_validation.set(None);
+                                        let mut s = gst_submit;
+                                        s.restart();
+                                    } else {
+                                        gst_validation.set(Some(
+                                            "This guest link is already being recorded. Retry the recorded change or reload the identities."
+                                                .to_owned(),
+                                        ));
+                                    }
+                                    return;
+                                }
+                                match build_identity_guest_link(
+                                    &found,
+                                    &gst_contact.read(),
+                                    &gst_guest.read(),
+                                    &gst_property.read(),
+                                    &gst_evidence.read(),
+                                    &gst_sharing.read(),
+                                ) {
+                                    Ok(mut change) => {
+                                        gst_validation.set(None);
+                                        if let Some(prev) = gst_intent.read().clone() {
+                                            let mut held = change.clone();
+                                            held.intent = prev.intent.clone();
+                                            if held == prev {
+                                                change.intent = prev.intent;
+                                            }
+                                        }
+                                        gst_intent.set(Some(change));
+                                        let mut s = gst_submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => gst_validation.set(Some(message)),
+                                }
+                            },
+                            if gst_submitting { "Linking…" } else { "Confirm guest link" }
+                        }
+                    }
+                }
+                section { class: "crm-card", "aria-label": "Guest history sharing",
+                    h2 { class: "crm-h2", "Guest sharing authority" }
+                    if let Some(note) = &guest_note {
+                        p { class: "crm-action-note", "{note}" }
+                    } else {
+                        label { class: "crm-form-label", r#for: "crm-identity-sharing-link",
+                            "Guest link"
+                            select {
+                                id: "crm-identity-sharing-link",
+                                class: "crm-input",
+                                value: "{shr_link_now}",
+                                disabled: shr_locked,
+                                onchange: move |event| shr_link.set(event.value()),
+                                option { value: "", "Choose link" }
+                                for link in guest_links_now.clone() {
+                                    option { key: "{link.id}", value: "{link.id}", "{guest_link_label(found, &link)}" }
+                                }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-identity-sharing-state",
+                            "Decision"
+                            select {
+                                id: "crm-identity-sharing-state",
+                                class: "crm-input",
+                                value: "{shr_state_now}",
+                                disabled: shr_locked,
+                                onchange: move |event| shr_state.set(event.value()),
+                                option { value: "granted", "Authorize service history sharing" }
+                                option { value: "revoked", "Revoke sharing" }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-identity-sharing-evidence",
+                            "Authority or withdrawal evidence"
+                            textarea {
+                                id: "crm-identity-sharing-evidence",
+                                class: "crm-input crm-area",
+                                value: "{shr_evidence_now}",
+                                disabled: shr_locked,
+                                oninput: move |event| shr_evidence.set(event.value()),
+                            }
+                        }
+                        if let Some(message) = &shr_validation_now {
+                            p { class: "crm-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &shr_error {
+                            {fail_block(error, retry_shr)}
+                        }
+                        if let Some(done) = &shr_receipt {
+                            p { class: "crm-done", "Sharing decision recorded — version {done.version}." }
+                        }
+                        button {
+                            class: "crm-btn",
+                            type: "button",
+                            disabled: shr_locked,
+                            onclick: move |_| {
+                                let Some(found) = ids_for_shr.clone() else {
+                                    return;
+                                };
+                                if shr_held {
+                                    let Some(prev) = shr_intent.read().clone() else {
+                                        return;
+                                    };
+                                    let same = shr_link.read().trim() == prev.link_id.as_str()
+                                        && shr_state.read().trim() == prev.state.as_str()
+                                        && shr_evidence.read().trim() == prev.evidence.as_str();
+                                    if same {
+                                        shr_validation.set(None);
+                                        let mut s = shr_submit;
+                                        s.restart();
+                                    } else {
+                                        shr_validation.set(Some(
+                                            "This sharing decision is already being recorded. Retry the recorded change or reload the identities."
+                                                .to_owned(),
+                                        ));
+                                    }
+                                    return;
+                                }
+                                match build_identity_guest_sharing(
+                                    &found,
+                                    &shr_link.read(),
+                                    &shr_state.read(),
+                                    &shr_evidence.read(),
+                                ) {
+                                    Ok(mut change) => {
+                                        shr_validation.set(None);
+                                        if let Some(prev) = shr_intent.read().clone() {
+                                            let mut held = change.clone();
+                                            held.intent = prev.intent.clone();
+                                            if held == prev {
+                                                change.intent = prev.intent;
+                                            }
+                                        }
+                                        shr_intent.set(Some(change));
+                                        let mut s = shr_submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => shr_validation.set(Some(message)),
+                                }
+                            },
+                            if shr_submitting { "Saving…" } else { "Save sharing decision" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let f_from = use_signal(String::new);
+    let f_to = use_signal(String::new);
+    let f_branch = use_signal(String::new);
+    let f_property = use_signal(String::new);
+    let f_campaign = use_signal(String::new);
+    let f_owner = use_signal(String::new);
+    let applied = use_signal(ReportFilters::default);
+    let filter_failed = use_signal(|| None::<String>);
+    let first = port.clone();
+    let report = use_resource(move || {
+        let p = first.clone();
+        let filters = applied.read().clone();
+        async move { p.get_report(&filters).await }
+    });
+    let retry_report = Callback::new(move |_: ()| {
+        let mut r = report;
+        r.restart();
+    });
+    let apply = Callback::new(move |_: ()| {
+        match build_report_filters(
+            &f_from.read().clone(),
+            &f_to.read().clone(),
+            &f_branch.read().clone(),
+            &f_property.read().clone(),
+            &f_campaign.read().clone(),
+            &f_owner.read().clone(),
+        ) {
+            Ok(filters) => {
+                let mut a = applied;
+                a.set(filters);
+                let mut f = filter_failed;
+                f.set(None);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let got = report.read();
+    let ready_view: Option<ReportView> = match (*got).as_ref() {
+        Some(Ok(held)) => Some(held.clone()),
+        _ => None,
+    };
+    let waiting = (*got).is_none();
+    let view_error = match (*got).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let branches = ready_view
+        .as_ref()
+        .map(|held| held.branches.clone())
+        .unwrap_or_default();
+    let properties = ready_view
+        .as_ref()
+        .map(|held| held.properties.clone())
+        .unwrap_or_default();
+    let campaigns = ready_view
+        .as_ref()
+        .map(|held| held.campaigns.clone())
+        .unwrap_or_default();
+    let owners = ready_view
+        .as_ref()
+        .map(|held| held.owners.clone())
+        .unwrap_or_default();
+    let show_property = ready_view
+        .as_ref()
+        .map(|held| held.access.hotel)
+        .unwrap_or(true);
+    let show_campaign = ready_view
+        .as_ref()
+        .map(|held| held.access.marketing)
+        .unwrap_or(true);
+    let blocked = ready_view.as_ref().and_then(report_block);
+    let from_text = f_from.read().clone();
+    let to_text = f_to.read().clone();
+    let branch_text = f_branch.read().clone();
+    let property_text = f_property.read().clone();
+    let campaign_text = f_campaign.read().clone();
+    let owner_text = f_owner.read().clone();
+    let filter_error = filter_failed.read().clone();
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("CRM reports", &holding_slug)}
+            section { class: "crm-card", aria_label: "Report filters",
+                h2 { class: "crm-h2", "CRM report" }
+                p { class: "crm-muted", "Holding-scoped report. Leave dates empty for the default period. Only filters your role can use are offered." }
+                label { class: "crm-form-label",
+                    "From"
+                    input {
+                        class: "crm-input",
+                        r#type: "date",
+                        value: "{from_text}",
+                        aria_label: "Report from date",
+                        oninput: move |e| {
+                            let mut s = f_from;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "crm-form-label",
+                    "To"
+                    input {
+                        class: "crm-input",
+                        r#type: "date",
+                        value: "{to_text}",
+                        aria_label: "Report to date",
+                        oninput: move |e| {
+                            let mut s = f_to;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "crm-form-label",
+                    "Branch"
+                    select {
+                        class: "crm-input",
+                        value: "{branch_text}",
+                        aria_label: "Report branch",
+                        onchange: move |e| {
+                            let mut s = f_branch;
+                            s.set(e.value());
+                        },
+                        option { value: "", "All branches" }
+                        for option in branches.iter() {
+                            option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                        }
+                    }
+                }
+                if show_property {
+                    label { class: "crm-form-label",
+                        "Property"
+                        select {
+                            class: "crm-input",
+                            value: "{property_text}",
+                            aria_label: "Report property",
+                            onchange: move |e| {
+                                let mut s = f_property;
+                                s.set(e.value());
+                            },
+                            option { value: "", "All properties" }
+                            for option in properties.iter() {
+                                option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                            }
+                        }
+                    }
+                }
+                if show_campaign {
+                    label { class: "crm-form-label",
+                        "Campaign"
+                        select {
+                            class: "crm-input",
+                            value: "{campaign_text}",
+                            aria_label: "Report campaign",
+                            onchange: move |e| {
+                                let mut s = f_campaign;
+                                s.set(e.value());
+                            },
+                            option { value: "", "All campaigns" }
+                            for option in campaigns.iter() {
+                                option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                            }
+                        }
+                    }
+                }
+                label { class: "crm-form-label",
+                    "Owner"
+                    select {
+                        class: "crm-input",
+                        value: "{owner_text}",
+                        aria_label: "Report owner",
+                        onchange: move |e| {
+                            let mut s = f_owner;
+                            s.set(e.value());
+                        },
+                        option { value: "", "All owners" }
+                        for option in owners.iter() {
+                            option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                        }
+                    }
+                }
+                div { class: "crm-actions",
+                    button {
+                        class: "crm-btn",
+                        aria_label: "Apply report filters",
+                        onclick: move |_| apply.call(()),
+                        "Apply filters"
+                    }
+                }
+                if let Some(message) = &filter_error {
+                    p { class: "crm-error", role: "alert", "{message}" }
+                }
+            }
+            section { class: "crm-card", aria_label: "CRM report results",
+                if waiting {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_report) }
+                }
+                if let Some(message) = &blocked {
+                    div { class: "crm-empty",
+                        p { class: "crm-empty-title", "Report unavailable" }
+                        p { class: "crm-muted", "{message}" }
+                    }
+                }
+                if let Some(held) = &ready_view {
+                    if blocked.is_none() {
+                        p { class: "crm-row-title", "{held.from} — {held.to} · Asia/Bangkok" }
+                        p { class: "crm-muted", "{report_access_text(&held.access)}" }
+                        if held.metrics.is_empty() {
+                            div { class: "crm-empty",
+                                p { class: "crm-muted", "No report metrics for these filters." }
+                            }
+                        }
+                        div { class: "crm-rows",
+                            for row in report_rows(held).iter() {
+                                div {
+                                    key: "{row.id}",
+                                    class: "crm-row",
+                                    span {
+                                        span { class: "crm-row-title", "{row.title}" }
+                                        span { class: "crm-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "crm-row-amount", "{row.amount}" }
+                                }
+                            }
+                        }
+                        if !held.transitions.is_empty() {
+                            h2 { class: "crm-h2", "Transitions" }
+                            div { class: "crm-rows",
+                                for item in held.transitions.iter() {
+                                    div {
+                                        key: "transition-{item.name}",
+                                        class: "crm-row",
+                                        span {
+                                            span { class: "crm-row-title", "{item.name}" }
+                                            span { class: "crm-row-sub", "{item.lead_ids.len()} leads" }
+                                        }
+                                        span { class: "crm-row-amount", "{report_count_text(item.count)}" }
+                                    }
+                                }
+                            }
+                        }
+                        if !held.loss_reasons.is_empty() {
+                            h2 { class: "crm-h2", "Loss reasons" }
+                            div { class: "crm-rows",
+                                for item in held.loss_reasons.iter() {
+                                    div {
+                                        key: "loss-{item.name}",
+                                        class: "crm-row",
+                                        span {
+                                            span { class: "crm-row-title", "{item.name}" }
+                                            span { class: "crm-row-sub", "{item.lead_ids.len()} leads" }
+                                        }
+                                        span { class: "crm-row-amount", "{report_count_text(item.count)}" }
+                                    }
+                                }
+                            }
+                        }
+                        if !held.outcomes.is_empty() {
+                            h2 { class: "crm-h2", "Outcomes" }
+                            div { class: "crm-rows",
+                                for outcome in held.outcomes.iter() {
+                                    div {
+                                        key: "outcome-{outcome.lead_id}",
+                                        class: "crm-row",
+                                        span {
+                                            span { class: "crm-row-title", "{outcome.lead_id}" }
+                                            span { class: "crm-row-sub", "{report_outcome_row(outcome).sub}" }
+                                        }
+                                        span { class: "crm-row-amount", "{report_outcome_row(outcome).amount}" }
+                                    }
+                                }
+                            }
+                        }
+                        if !held.definitions.is_empty() {
+                            h2 { class: "crm-h2", "Definitions" }
+                            div { class: "crm-rows",
+                                for def in held.definitions.iter() {
+                                    div {
+                                        key: "definition-{def.id}",
+                                        class: "crm-row",
+                                        span {
+                                            span { class: "crm-row-title", "{def.id}" }
+                                            span { class: "crm-row-sub", "{def.formula} · {def.source} · {def.unit}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2625,15 +4571,68 @@ pub fn LeadCapture(
     }
 }
 
+struct LeadLoad {
+    page: LeadPage,
+    more_error: Option<CrmError>,
+}
+
 #[allow(non_snake_case)]
 pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let first = port.clone();
+    let mut pages_wanted = use_signal(|| 1u32);
+    let mut applied_search = use_signal(String::new);
+    let mut applied_stage = use_signal(|| None::<String>);
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_leads(None).await }
+        async move {
+            let want_pages = pages_wanted.read().max(1);
+            let search = applied_search.read().clone();
+            let stage = applied_stage.read().clone();
+            let mut merged: Vec<Lead> = Vec::new();
+            let mut cursor: Option<String> = None;
+            let mut next_cursor: Option<String> = None;
+            let mut more_error: Option<CrmError> = None;
+            let mut failed: Option<CrmError> = None;
+            for _ in 0..want_pages {
+                let fetched = p
+                    .list_leads_filtered(cursor.as_deref(), &search, stage.as_deref())
+                    .await;
+                match fetched {
+                    Ok(page) => {
+                        append_leads(&mut merged, &page);
+                        next_cursor = page.next_cursor.clone();
+                        cursor = page.next_cursor;
+                        if cursor.is_none() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        if cursor.is_none() {
+                            failed = Some(error);
+                        } else {
+                            more_error = Some(error);
+                        }
+                        break;
+                    }
+                }
+            }
+            match failed {
+                Some(error) => Err(error),
+                None => Ok(LeadLoad {
+                    page: LeadPage {
+                        items: merged,
+                        next_cursor,
+                    },
+                    more_error,
+                }),
+            }
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut capture_open = use_signal(|| false);
+    let mut search_text = use_signal(String::new);
+    let mut stage_text = use_signal(String::new);
+    let mut filter_error = use_signal(|| None::<String>);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -2646,19 +4645,51 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
         }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (lead_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, next_cursor_now, more_error_now, list_error) = match view((*got).as_ref()) {
+        View::Ready(load) => (
+            lead_rows(&load.page),
+            load.page.next_cursor.clone(),
+            load.more_error.clone(),
+            None,
+        ),
+        View::Fail(error) => (Vec::new(), None, None, Some(error.clone())),
+        View::Wait => (Vec::new(), None, None, None),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let capture_now = *capture_open.read();
+    let search_now = search_text.read().clone();
+    let stage_now = stage_text.read().clone();
+    let filter_note = filter_error.read().clone();
+    let filtered_now = !applied_search.read().is_empty() || applied_stage.read().is_some();
     let activities_id = activities_lead(&want);
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
+    });
+    let apply_filter = Callback::new(move |_: ()| {
+        match build_lead_filter(&search_text.read(), &stage_text.read()) {
+            Ok((search, stage)) => {
+                filter_error.set(None);
+                applied_search.set(search);
+                applied_stage.set(stage);
+                pages_wanted.set(1);
+            }
+            Err(note) => filter_error.set(Some(note)),
+        }
+    });
+    let clear_filter = Callback::new(move |_: ()| {
+        filter_error.set(None);
+        search_text.set(String::new());
+        stage_text.set(String::new());
+        applied_search.set(String::new());
+        applied_stage.set(None);
+        pages_wanted.set(1);
+    });
+    let load_more = Callback::new(move |_: ()| {
+        let next = pages_wanted.read().saturating_add(1);
+        pages_wanted.set(next);
     });
     let retry_record = Callback::new(move |_: ()| {
         let mut r = record;
@@ -2677,12 +4708,52 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
             section { class: "crm-card", aria_label: "Leads",
                 h2 { class: "crm-h2", "Leads" }
                 div { class: "crm-actions",
+                    label { class: "crm-form-label", r#for: "crm-lead-search",
+                        "Search leads"
+                        input {
+                            id: "crm-lead-search",
+                            class: "crm-input",
+                            value: "{search_now}",
+                            placeholder: "Title, contact or customer",
+                            oninput: move |event| search_text.set(event.value()),
+                        }
+                    }
+                    label { class: "crm-form-label", r#for: "crm-lead-stage",
+                        "Stage"
+                        select {
+                            id: "crm-lead-stage",
+                            class: "crm-input",
+                            value: "{stage_now}",
+                            onchange: move |event| stage_text.set(event.value()),
+                            option { value: "", "All stages" }
+                            for stage in STAGE_FILTERS {
+                                option { key: "{stage}", value: "{stage}",
+                                    "{stage_filter_label(stage)}"
+                                }
+                            }
+                        }
+                    }
+                    button {
+                        class: "crm-btn",
+                        type: "button",
+                        onclick: move |_| apply_filter.call(()),
+                        "Search"
+                    }
+                    button {
+                        class: "crm-btn crm-btn-ghost",
+                        type: "button",
+                        onclick: move |_| clear_filter.call(()),
+                        "Clear"
+                    }
                     button {
                         class: "crm-btn",
                         type: "button",
                         onclick: move |_| capture_open.set(true),
                         "Capture lead"
                     }
+                }
+                if let Some(note) = &filter_note {
+                    p { class: "crm-error", role: "alert", "{note}" }
                 }
                 if waiting {
                     p { class: "crm-muted", "Loading…" }
@@ -2692,7 +4763,12 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                 }
                 if !waiting && list_error.is_none() && rows.is_empty() {
                     div { class: "crm-empty",
-                        p { class: "crm-empty-title", "No leads yet" }
+                        if filtered_now {
+                            p { class: "crm-empty-title", "No leads match" }
+                        }
+                        if !filtered_now {
+                            p { class: "crm-empty-title", "No leads yet" }
+                        }
                         p { class: "crm-muted", "New leads will appear here as soon as they arrive." }
                     }
                 }
@@ -2708,6 +4784,19 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                                 span { class: "crm-row-sub", "{row.sub}" }
                             }
                             span { class: "crm-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if let Some(error) = &more_error_now {
+                    {fail_block(error, retry_list)}
+                }
+                if next_cursor_now.is_some() && more_error_now.is_none() {
+                    div { class: "crm-actions",
+                        button {
+                            class: "crm-btn crm-btn-ghost",
+                            type: "button",
+                            onclick: move |_| load_more.call(()),
+                            "Load more leads"
                         }
                     }
                 }
@@ -3208,15 +5297,30 @@ pub fn ActivityRecord(
 #[cfg(test)]
 mod tests {
     use super::{
-        CANCEL_BLOCKED, COMPLETE_BLOCKED, OWNER_BLOCKED, OWNER_UNKNOWN,
+        CANCEL_BLOCKED, COMPLETE_BLOCKED, IDENTITY_CREATE_ROLE_BLOCKED,
+        IDENTITY_CREATE_UNKNOWN_BLOCKED, IDENTITY_GUEST_ROLE_BLOCKED,
+        IDENTITY_GUEST_UNKNOWN_BLOCKED, IDENTITY_REVIEW_ROLE_BLOCKED,
+        IDENTITY_REVIEW_UNKNOWN_BLOCKED, IDENTITY_VERSIONS_BLOCKED, OWNER_BLOCKED, OWNER_UNKNOWN,
         QUALIFY_CUSTOMER_BLOCKED, QUALIFY_LINK_BLOCKED, QUALIFY_STATUS_BLOCKED,
+        DISQUALIFY_OWNER_BLOCKED, DISQUALIFY_UNKNOWN_BLOCKED, DISQUALIFY_VERSIONS_BLOCKED,
         QUALIFY_VERSIONS_BLOCKED, REASSIGN_MANAGER_BLOCKED, REASSIGN_RECIPIENTS_BLOCKED,
-        REASSIGN_UNKNOWN_BLOCKED, REASSIGN_VERSIONS_BLOCKED, StageAction,
-        activity_change_actions, build_close_change, build_qualify, build_reassign,
-        change_context_state, qualify_block, reassign_block, reviewed_customers, stage_actions,
+        REASSIGN_UNKNOWN_BLOCKED, REASSIGN_VERSIONS_BLOCKED, REOPEN_MANAGER_BLOCKED,
+        REOPEN_UNKNOWN_BLOCKED, REOPEN_VERSIONS_BLOCKED, StageAction,
+        STAGE_FILTERS, activity_change_actions, append_leads, build_close_change,
+        build_disqualify, build_identity_account, build_identity_contact, build_identity_guest_link,
+        build_identity_guest_sharing, build_identity_link_finance, build_lead_filter,
+        build_qualify, build_reassign, build_reopen, build_report_filters, change_context_state,
+        disqualify_block, identity_create_block, identity_guest_block, identity_review_block,
+        qualify_block, reassign_block, reopen_block, report_access_text, report_block,
+        report_break_row, report_count_text,
+        report_outcome_row, report_rows, reviewed_customers, stage_actions, stage_filter_label,
+        unlinked_accounts,
     };
     use crate::port::{
-        ActivityChangeContext, ActivityRecipient, CrmError, Opportunity, QualifyCustomer,
+        ActivityChangeContext, ActivityRecipient, CrmError, Identities, IdentityAccount,
+        IdentityContact, IdentityGuestLink, Lead, LeadPage, Opportunity, QualifyCustomer,
+        ReportAccess, ReportBreak, ReportDefinition, ReportMetric, ReportOption, ReportOutcome,
+        ReportValue, ReportView, LEAD_SEARCH_LIMIT, valid_lead_stage_filter,
     };
 
     fn ctx(
@@ -3395,6 +5499,71 @@ mod tests {
         assert!(build_qualify(&found, "", "1.00", "2026-12-31", "Reviewed").is_err());
     }
 
+    #[test]
+    fn lead_filter_builder_trims_and_carries_stage() {
+        assert_eq!(
+            build_lead_filter("  acme  ", "").expect("open filter"),
+            ("acme".to_owned(), None)
+        );
+        assert_eq!(
+            build_lead_filter("", "discovery").expect("stage filter"),
+            (String::new(), Some("discovery".to_owned()))
+        );
+        assert_eq!(
+            build_lead_filter("", "open").expect("status filter"),
+            (String::new(), Some("open".to_owned()))
+        );
+        assert!(build_lead_filter("", "bogus").is_err());
+        assert!(build_lead_filter("a\u{1}b", "").is_err());
+        assert!(build_lead_filter(&"x".repeat(LEAD_SEARCH_LIMIT + 1), "").is_err());
+        assert!(build_lead_filter(&"ก".repeat(LEAD_SEARCH_LIMIT), "won").is_ok());
+    }
+
+    #[test]
+    fn stage_filter_labels_cover_server_values() {
+        assert_eq!(stage_filter_label(""), "All stages");
+        assert_eq!(stage_filter_label("open"), "Open");
+        assert_eq!(stage_filter_label("qualified"), "Qualified");
+        assert_eq!(stage_filter_label("disqualified"), "Disqualified");
+        assert_eq!(stage_filter_label("discovery"), "Discovery");
+        assert_eq!(stage_filter_label("won"), "Won");
+        for stage in STAGE_FILTERS {
+            assert!(valid_lead_stage_filter(stage), "{stage}");
+        }
+    }
+
+    #[test]
+    fn append_leads_merges_pages_without_duplicates() {
+        let first = LeadPage {
+            items: vec![sample_lead("lead1"), sample_lead("lead2")],
+            next_cursor: Some("cur2".to_owned()),
+        };
+        let second = LeadPage {
+            items: vec![sample_lead("lead2"), sample_lead("lead3")],
+            next_cursor: None,
+        };
+        let mut merged: Vec<Lead> = Vec::new();
+        append_leads(&mut merged, &first);
+        append_leads(&mut merged, &second);
+        let ids: Vec<&str> = merged.iter().map(|lead| lead.id.as_str()).collect();
+        assert_eq!(ids, ["lead1", "lead2", "lead3"]);
+    }
+
+    fn sample_lead(id: &str) -> Lead {
+        Lead {
+            id: id.to_owned(),
+            title: "Acme expansion".to_owned(),
+            contact_name: "Niran".to_owned(),
+            state: "discovery".to_owned(),
+            owner_name: "Somsri".to_owned(),
+            customer_name: "Acme Co".to_owned(),
+            expected_minor: Some(250_000),
+            currency: "THB".to_owned(),
+            due_date: "2026-12-18".to_owned(),
+            close_date: "2027-01-15".to_owned(),
+        }
+    }
+
     fn reassign_opp(can_manage: Option<bool>) -> Opportunity {
         let mut found = sample_opp(Some(true), can_manage, "discovery");
         found.status = "qualified".to_owned();
@@ -3460,6 +5629,73 @@ mod tests {
         assert!(build_reassign(&found, "", "2026-03-01", "Owner left the region").is_err());
         assert!(build_reassign(&found, "user-2", "2026-13-01", "Owner left the region").is_err());
         assert!(build_reassign(&found, "user-2", "2026-03-01", "no").is_err());
+    }
+
+    #[test]
+    fn disqualify_needs_open_status_confirmed_owner_and_version() {
+        let found = open_opp(Some(true));
+        assert!(disqualify_block(&found).is_none());
+        let built = build_disqualify(&found, "Customer confirmed no need").expect("disqualify");
+        assert_eq!(built.action, "disqualify");
+        assert_eq!(built.expected_version, 2);
+        assert_eq!(built.reason, "Customer confirmed no need");
+        assert_eq!(
+            disqualify_block(&open_opp(Some(false))).as_deref(),
+            Some(DISQUALIFY_OWNER_BLOCKED)
+        );
+        assert_eq!(
+            disqualify_block(&open_opp(None)).as_deref(),
+            Some(DISQUALIFY_UNKNOWN_BLOCKED)
+        );
+        assert!(build_disqualify(&open_opp(Some(false)), "Customer confirmed no need").is_err());
+        let mut qualified = open_opp(Some(true));
+        qualified.status = "qualified".to_owned();
+        assert_eq!(
+            disqualify_block(&qualified).as_deref(),
+            Some("Only an open lead can be disqualified.")
+        );
+        let mut versionless = open_opp(Some(true));
+        versionless.lead_version = None;
+        assert_eq!(
+            disqualify_block(&versionless).as_deref(),
+            Some(DISQUALIFY_VERSIONS_BLOCKED)
+        );
+        assert!(build_disqualify(&found, "no").is_err());
+        assert!(build_disqualify(&found, "").is_err());
+    }
+
+    #[test]
+    fn reopen_needs_disqualified_status_confirmed_manager_and_version() {
+        let mut found = open_opp(Some(true));
+        found.status = "disqualified".to_owned();
+        found.can_manage = Some(true);
+        assert!(reopen_block(&found).is_none());
+        let built = build_reopen(&found, "Customer asked to resume").expect("reopen");
+        assert_eq!(built.action, "reopen");
+        assert_eq!(built.expected_version, 2);
+        let mut unmanaged = found.clone();
+        unmanaged.can_manage = Some(false);
+        assert_eq!(
+            reopen_block(&unmanaged).as_deref(),
+            Some(REOPEN_MANAGER_BLOCKED)
+        );
+        assert!(build_reopen(&unmanaged, "Customer asked to resume").is_err());
+        let mut unknown = found.clone();
+        unknown.can_manage = None;
+        assert_eq!(reopen_block(&unknown).as_deref(), Some(REOPEN_UNKNOWN_BLOCKED));
+        let mut open = found.clone();
+        open.status = "open".to_owned();
+        assert_eq!(
+            reopen_block(&open).as_deref(),
+            Some("Only a disqualified lead can be reopened.")
+        );
+        let mut versionless = found.clone();
+        versionless.lead_version = None;
+        assert_eq!(
+            reopen_block(&versionless).as_deref(),
+            Some(REOPEN_VERSIONS_BLOCKED)
+        );
+        assert!(build_reopen(&found, "no").is_err());
     }
 
     #[test]
@@ -3566,5 +5802,328 @@ mod tests {
         assert_eq!(context, None);
         assert_eq!(error, None);
         assert!(!missing);
+    }
+
+    fn identities(can_create: Option<bool>) -> Identities {
+        Identities {
+            accounts: vec![
+                IdentityAccount {
+                    id: "account-1".to_owned(),
+                    kind: "business".to_owned(),
+                    name: "Acme Pty Ltd".to_owned(),
+                    finance_party_id: None,
+                    review_evidence: None,
+                    version: Some(2),
+                    finance_customer_name: None,
+                },
+                IdentityAccount {
+                    id: "account-2".to_owned(),
+                    kind: "individual".to_owned(),
+                    name: "Linked Person".to_owned(),
+                    finance_party_id: Some("customer-1".to_owned()),
+                    review_evidence: Some("Reviewed customer".to_owned()),
+                    version: Some(3),
+                    finance_customer_name: Some("Acme Customer".to_owned()),
+                },
+            ],
+            contacts: vec![IdentityContact {
+                id: "contact-1".to_owned(),
+                account_id: "account-1".to_owned(),
+                name: "Ada Lovelace".to_owned(),
+                detail: Some("ada@example.com".to_owned()),
+                version: Some(1),
+            }],
+            customers: vec![QualifyCustomer {
+                id: "customer-1".to_owned(),
+                name: "Acme Customer".to_owned(),
+            }],
+            guest_links: vec![IdentityGuestLink {
+                id: "guest-link-1".to_owned(),
+                contact_id: "contact-1".to_owned(),
+                guest_id: "guest-1".to_owned(),
+                property_id: "property-1".to_owned(),
+                sharing_state: "granted".to_owned(),
+                sharing_evidence: Some("Guest consented".to_owned()),
+                version: Some(3),
+                property_name: Some("Hotel One".to_owned()),
+            }],
+            can_review: Some(true),
+            can_create,
+            can_guest_review: Some(true),
+        }
+    }
+
+    #[test]
+    fn identity_blocks_fail_closed_for_unknown_and_denied_roles() {
+        let denied = identities(Some(false));
+        assert_eq!(
+            identity_create_block(&denied).as_deref(),
+            Some(IDENTITY_CREATE_ROLE_BLOCKED)
+        );
+        assert_eq!(
+            build_identity_account(&denied, "business", "Acme Pty Ltd").expect_err("denied"),
+            IDENTITY_CREATE_ROLE_BLOCKED
+        );
+        let mut unknown = identities(Some(true));
+        unknown.can_create = None;
+        unknown.can_review = None;
+        unknown.can_guest_review = None;
+        assert_eq!(
+            identity_create_block(&unknown).as_deref(),
+            Some(IDENTITY_CREATE_UNKNOWN_BLOCKED)
+        );
+        assert_eq!(
+            identity_review_block(&unknown).as_deref(),
+            Some(IDENTITY_REVIEW_UNKNOWN_BLOCKED)
+        );
+        assert_eq!(
+            identity_guest_block(&unknown).as_deref(),
+            Some(IDENTITY_GUEST_UNKNOWN_BLOCKED)
+        );
+        let mut no_review = identities(Some(true));
+        no_review.can_review = Some(false);
+        assert_eq!(
+            identity_review_block(&no_review).as_deref(),
+            Some(IDENTITY_REVIEW_ROLE_BLOCKED)
+        );
+        let mut no_guest = identities(Some(true));
+        no_guest.can_guest_review = Some(false);
+        assert_eq!(
+            identity_guest_block(&no_guest).as_deref(),
+            Some(IDENTITY_GUEST_ROLE_BLOCKED)
+        );
+        let ready = identities(Some(true));
+        assert!(identity_create_block(&ready).is_none());
+        assert!(identity_review_block(&ready).is_none());
+        assert!(identity_guest_block(&ready).is_none());
+        assert_eq!(unlinked_accounts(&ready).len(), 1);
+        assert_eq!(unlinked_accounts(&ready)[0].id, "account-1");
+    }
+
+    #[test]
+    fn identity_builders_carry_expected_versions_and_reject_bad_fields() {
+        let found = identities(Some(true));
+        let account = build_identity_account(&found, "business", "  Acme Pty Ltd  ")
+            .expect("account");
+        assert_eq!(account.name, "Acme Pty Ltd");
+        assert_eq!(account.kind, "business");
+        assert!(build_identity_account(&found, "organization", "Acme Pty Ltd").is_err());
+        assert!(build_identity_account(&found, "business", "A").is_err());
+        let contact = build_identity_contact(
+            &found,
+            "account-1",
+            "Ada Lovelace",
+            "ada@example.com",
+        )
+        .expect("contact");
+        assert_eq!(contact.account_id, "account-1");
+        assert!(build_identity_contact(&found, "account-9", "Ada Lovelace", "ada@example.com").is_err());
+        let link = build_identity_link_finance(
+            &found,
+            "account-1",
+            "customer-1",
+            "Reviewed customer",
+        )
+        .expect("link");
+        assert_eq!(link.expected_version, 2);
+        assert!(build_identity_link_finance(&found, "account-2", "customer-1", "Reviewed customer").is_err());
+        assert!(build_identity_link_finance(&found, "account-1", "customer-9", "Reviewed customer").is_err());
+        assert!(build_identity_link_finance(&found, "account-1", "customer-1", "no").is_err());
+        let guest = build_identity_guest_link(
+            &found,
+            "contact-1",
+            "guest-1",
+            "property-1",
+            "Confirmed stay",
+            "  ",
+        )
+        .expect("guest link");
+        assert_eq!(guest.sharing_evidence, None);
+        let granted = build_identity_guest_link(
+            &found,
+            "contact-1",
+            "guest-1",
+            "property-1",
+            "Confirmed stay",
+            "Guest consented",
+        )
+        .expect("granted guest link");
+        assert_eq!(granted.sharing_evidence.as_deref(), Some("Guest consented"));
+        assert!(build_identity_guest_link(&found, "contact-9", "guest-1", "property-1", "Confirmed stay", "").is_err());
+        assert!(build_identity_guest_link(&found, "contact-1", "", "property-1", "Confirmed stay", "").is_err());
+        let sharing = build_identity_guest_sharing(
+            &found,
+            "guest-link-1",
+            "revoked",
+            "Review completed",
+        )
+        .expect("sharing");
+        assert_eq!(sharing.expected_version, 3);
+        assert!(build_identity_guest_sharing(&found, "guest-link-1", "pending", "Review completed").is_err());
+        assert!(build_identity_guest_sharing(&found, "guest-link-9", "revoked", "Review completed").is_err());
+    }
+
+    fn sample_report_view(crm: bool) -> ReportView {
+        ReportView {
+            from: "2026-01-01".to_owned(),
+            to: "2026-01-31".to_owned(),
+            branch_id: Some("br1".to_owned()),
+            property_id: None,
+            campaign_id: None,
+            owner_id: Some("u1".to_owned()),
+            access: ReportAccess {
+                crm,
+                marketing: false,
+                hotel: false,
+                sales_revenue: true,
+                hotel_revenue: false,
+                costs: false,
+                revision: "rev-1".to_owned(),
+            },
+            metrics: vec![
+                ReportMetric {
+                    id: "received".to_owned(),
+                    label: "Leads received".to_owned(),
+                    value: ReportValue::Int(3),
+                    unit: "count".to_owned(),
+                    formula: "Distinct leads created in the selected dates".to_owned(),
+                    source: "crm_leads".to_owned(),
+                    drilldown: vec!["l1".to_owned(), "l2".to_owned(), "l3".to_owned()],
+                },
+                ReportMetric {
+                    id: "conversion".to_owned(),
+                    label: "Lead to won conversion".to_owned(),
+                    value: ReportValue::Float(0.5),
+                    unit: "ratio".to_owned(),
+                    formula: "Won cohort leads / received cohort leads".to_owned(),
+                    source: "crm_case_events + crm_leads".to_owned(),
+                    drilldown: Vec::new(),
+                },
+                ReportMetric {
+                    id: "booked".to_owned(),
+                    label: "Confirmed booked value".to_owned(),
+                    value: ReportValue::Int(125000),
+                    unit: "minor THB".to_owned(),
+                    formula: "Sum confirmed THB values".to_owned(),
+                    source: "commerce_orders".to_owned(),
+                    drilldown: vec!["l1".to_owned()],
+                },
+                ReportMetric {
+                    id: "repeat".to_owned(),
+                    label: "Repeat customers".to_owned(),
+                    value: ReportValue::None,
+                    unit: "count".to_owned(),
+                    formula: "Restricted".to_owned(),
+                    source: "crm_accounts".to_owned(),
+                    drilldown: Vec::new(),
+                },
+            ],
+            definitions: vec![ReportDefinition {
+                id: "transitions".to_owned(),
+                unit: "count".to_owned(),
+                formula: "One opportunity event per stage change".to_owned(),
+                source: "crm_case_events".to_owned(),
+            }],
+            transitions: vec![ReportBreak {
+                name: "qualify".to_owned(),
+                count: 2,
+                lead_ids: vec!["l1".to_owned(), "l2".to_owned()],
+            }],
+            loss_reasons: vec![ReportBreak {
+                name: "price".to_owned(),
+                count: 1,
+                lead_ids: vec!["l3".to_owned()],
+            }],
+            outcomes: vec![ReportOutcome {
+                lead_id: "l1".to_owned(),
+                source: "sales".to_owned(),
+                source_id: "o1".to_owned(),
+                state: "confirmed".to_owned(),
+                available: true,
+            }],
+            branches: vec![ReportOption {
+                id: "br1".to_owned(),
+                name: "Bangkok".to_owned(),
+            }],
+            properties: Vec::new(),
+            campaigns: Vec::new(),
+            owners: vec![ReportOption {
+                id: "u1".to_owned(),
+                name: "Ada".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn report_helpers_format_values_and_gate_on_crm_access() {
+        let view = sample_report_view(true);
+        let rows = report_rows(&view);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].title, "Leads received");
+        assert_eq!(rows[0].amount, "3");
+        assert!(rows[0].sub.contains("3 records"), "row sub: {}", rows[0].sub);
+        assert_eq!(rows[1].amount, "50.0%");
+        assert_eq!(rows[2].amount, "1,250.00 THB");
+        assert_eq!(rows[3].amount, "—");
+        assert_eq!(report_count_text(125000), "125,000");
+        assert_eq!(report_count_text(-5), "-5");
+        let break_row = report_break_row(&view.transitions[0]);
+        assert_eq!(break_row.title, "qualify");
+        assert_eq!(break_row.amount, "2");
+        assert_eq!(break_row.sub, "2 leads");
+        let outcome_row = report_outcome_row(&view.outcomes[0]);
+        assert_eq!(outcome_row.title, "l1");
+        assert_eq!(outcome_row.amount, "Available");
+        assert!(outcome_row.sub.contains("confirmed"), "outcome sub: {}", outcome_row.sub);
+        let restricted = ReportOutcome {
+            available: false,
+            ..view.outcomes[0].clone()
+        };
+        assert_eq!(report_outcome_row(&restricted).amount, "Restricted");
+        assert_eq!(report_access_text(&view.access), "Available sources: CRM · Sales revenue");
+        assert_eq!(
+            report_access_text(&ReportAccess {
+                crm: false,
+                marketing: false,
+                hotel: false,
+                sales_revenue: false,
+                hotel_revenue: false,
+                costs: false,
+                revision: String::new(),
+            }),
+            "No report sources are available in this workspace."
+        );
+        assert_eq!(report_block(&view), None);
+        assert!(report_block(&sample_report_view(false)).is_some());
+    }
+
+    #[test]
+    fn report_builder_trims_dates_and_rejects_bad_range_and_ids() {
+        let built = build_report_filters("2026-01-01", "2026-01-31", " br1 ", "", "", "u1")
+            .expect("report filters");
+        assert_eq!(built.branch_id.as_deref(), Some("br1"));
+        assert_eq!(built.owner_id.as_deref(), Some("u1"));
+        assert_eq!(built.property_id, None);
+        assert!(build_report_filters("2026-02-30", "", "", "", "", "").is_err());
+        assert!(build_report_filters("2026-02-01", "2026-01-01", "", "", "", "").is_err());
+        assert!(build_report_filters("", "", &"x".repeat(201), "", "", "").is_err());
+        assert!(build_report_filters("", "", "", "", "", "u\u{0001}").is_err());
+    }
+
+    #[test]
+    fn identity_link_builders_reject_versionless_records() {
+        let mut found = identities(Some(true));
+        found.accounts[0].version = None;
+        assert_eq!(
+            build_identity_link_finance(&found, "account-1", "customer-1", "Reviewed customer")
+                .expect_err("versionless account"),
+            IDENTITY_VERSIONS_BLOCKED
+        );
+        found.guest_links[0].version = Some(0);
+        assert_eq!(
+            build_identity_guest_sharing(&found, "guest-link-1", "revoked", "Review completed")
+                .expect_err("versionless link"),
+            IDENTITY_VERSIONS_BLOCKED
+        );
     }
 }
