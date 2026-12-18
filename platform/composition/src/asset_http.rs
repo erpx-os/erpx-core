@@ -415,7 +415,10 @@ async fn replay_asset_receipt(
         )
         .into());
     }
-    let result: String = row.try_get("result_json")?;
+    let result: Option<String> = row.try_get("result_json")?;
+    let Some(result) = result else {
+        return Err(unavailable().into());
+    };
     Ok(Some(
         serde_json::from_str::<Value>(&result).map_err(|_| unavailable())?,
     ))

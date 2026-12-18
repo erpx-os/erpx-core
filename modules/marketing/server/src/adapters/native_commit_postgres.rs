@@ -93,13 +93,17 @@ async fn lock_and_receipt(
         return Err(conflict());
     }
     let stored_actor: String = row.try_get("actor_id").map_err(|_| unavailable())?;
-    let authority_json: String = row.try_get("authority_json").map_err(|_| unavailable())?;
+    let authority_json: Option<String> = row.try_get("authority_json").map_err(|_| unavailable())?;
+    let Some(authority_json) = authority_json else {
+        return Err(scope_forbidden());
+    };
     let stored_authority: Value =
         serde_json::from_str(&authority_json).map_err(|_| unavailable())?;
     if !receipt_matches(&stored_actor, &stored_authority, user, company) {
         return Err(scope_forbidden());
     }
-    let result_json: String = row.try_get("result_json").map_err(|_| unavailable())?;
+    let result_json: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
+    let result_json = result_json.ok_or_else(unavailable)?;
     let stored = serde_json::from_str::<Value>(&result_json).map_err(|_| unavailable())?;
     Ok(Some(stored))
 }

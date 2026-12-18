@@ -396,7 +396,11 @@ mod tests {
                 "acme.example.test",
                 "acme",
                 "manufacturing_write_bogus",
-                &[Value::String("x".into()); 3],
+                &[
+                    Value::String("x".into()),
+                    Value::String("x".into()),
+                    Value::String("x".into()),
+                ],
             )
             .await
             .unwrap_err();

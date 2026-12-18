@@ -980,7 +980,12 @@ impl ProductionOrderHttpBackend for PgProductionOrderBackend {
                             .verify(&mut *connection, ProductionOrderDisposition::Replay)
                             .await?;
                         require_same(&*actors, &probe, &command_owned, &company, &current).await?;
-                        let stored: String = row.try_get("result_json")?;
+                        let stored: Option<String> = row.try_get("result_json")?;
+                        let stored = stored.ok_or_else(|| {
+                            ExecError::from(PersistenceError::new(
+                                "PRODUCTION_ORDER_RECEIPT_INVALID",
+                            ))
+                        })?;
                         return serde_json::from_str(&stored).map_err(|_| {
                             ExecError::from(PersistenceError::new(
                                 "PRODUCTION_ORDER_RECEIPT_INVALID",

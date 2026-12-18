@@ -799,9 +799,11 @@ mod tests {
             .unwrap();
             assert_eq!(receipt.try_get::<String, _>("operation").unwrap(), "overtime.eligibility");
             assert_eq!(receipt.try_get::<String, _>("record_id").unwrap(), "e-req");
-            let stored: Value =
-                serde_json::from_str(&receipt.try_get::<String, _>("result_json").unwrap())
-                    .unwrap();
+            let stored_raw = receipt
+                .try_get::<Option<String>, _>("result_json")
+                .unwrap()
+                .unwrap();
+            let stored: Value = serde_json::from_str(&stored_raw).unwrap();
             assert_eq!(stored, result);
             assert_eq!(count(&pool, format!("SELECT count(*) FROM audit_events WHERE command_id='{key}'")).await, 1);
             assert_eq!(count(&pool, format!("SELECT count(*) FROM outbox_events WHERE command_id='{key}'")).await, 1);

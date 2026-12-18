@@ -574,8 +574,9 @@ pub async fn execute_native_command(
         if stored_hash != digest || stored_actor != actor.user_id.as_str() {
             return Err(idempotency_conflict());
         }
-        let result: Value =
-            serde_json::from_str(&row.try_get::<String, _>("result_json")?).map_err(|_| unavailable())?;
+        let raw: Option<String> = row.try_get("result_json")?;
+        let raw = raw.ok_or_else(unavailable)?;
+        let result: Value = serde_json::from_str(&raw).map_err(|_| unavailable())?;
         return Ok(serde_json::json!({"ok": true, "replayed": true, "result": result}));
     }
 

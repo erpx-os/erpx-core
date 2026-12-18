@@ -178,11 +178,12 @@ impl DailyPlanBackend for PgDailyPlanBackend {
                         "This command key belongs to a different request.",
                     ));
                 }
-                let result: Value = serde_json::from_str(
-                    &row.try_get::<String, _>("result_json")
-                        .map_err(|_| unavailable("The daily plan could not be saved."))?,
-                )
-                .map_err(|_| unavailable("The daily plan could not be saved."))?;
+                let raw: Option<String> = row
+                    .try_get("result_json")
+                    .map_err(|_| unavailable("The daily plan could not be saved."))?;
+                let raw = raw.ok_or_else(|| unavailable("The daily plan could not be saved."))?;
+                let result: Value = serde_json::from_str(&raw)
+                    .map_err(|_| unavailable("The daily plan could not be saved."))?;
                 return Ok(result);
             }
             let stored_items = checked_stored_items(&save, &snapshot)?;

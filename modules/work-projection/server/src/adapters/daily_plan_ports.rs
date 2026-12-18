@@ -494,7 +494,7 @@ fn historical_actor(authority_json: Option<&str>, user_id: &str) -> Option<Comma
 #[derive(Clone, Copy)]
 struct ReplayDecision<'a> {
     stored_hash: &'a str,
-    result_json: &'a str,
+    result_json: Option<&'a str>,
     stored_actor: &'a str,
     stored_record: &'a str,
     authority_json: Option<&'a str>,
@@ -533,6 +533,7 @@ fn replay_decision(
     if !matches {
         return Err(idempotency_conflict());
     }
+    let result_json = result_json.ok_or_else(unavailable)?;
     let result: serde_json::Value = serde_json::from_str(result_json).map_err(|_| unavailable())?;
     let date = result
         .get("date")
@@ -594,7 +595,7 @@ impl DailyPlanReplayPort for PgDailyPlanReplayPort {
                     };
                     let business = |_| PgTransactionError::Business(unavailable());
                     let stored_hash: String = row.try_get("request_hash").map_err(business)?;
-                    let result_json: String = row.try_get("result_json").map_err(business)?;
+                    let result_json: Option<String> = row.try_get("result_json").map_err(business)?;
                     let stored_actor: String = row.try_get("actor_id").map_err(business)?;
                     let stored_record: String = row.try_get("record_id").map_err(business)?;
                     let authority_json: Option<String> =
@@ -605,7 +606,7 @@ impl DailyPlanReplayPort for PgDailyPlanReplayPort {
                     };
                     let decision = replay_decision(&ReplayDecision {
                         stored_hash: &stored_hash,
-                        result_json: &result_json,
+                        result_json: result_json.as_deref(),
                         stored_actor: &stored_actor,
                         stored_record: &stored_record,
                         authority_json: authority_json.as_deref(),
@@ -693,7 +694,7 @@ mod tests {
         let (hash, authority, actor, record, input) = stamped();
         let prior = replay_decision(&ReplayDecision {
             stored_hash: &hash,
-            result_json: r#"{"date":"2026-09-26","version":4}"#,
+            result_json: Some(r#"{"date":"2026-09-26","version":4}"#),
             stored_actor: "user-1",
             stored_record: &record,
             authority_json: Some(&authority),
@@ -720,7 +721,7 @@ mod tests {
         changed.items[0].source_updated_at = 11;
         let error = replay_decision(&ReplayDecision {
             stored_hash: &hash,
-            result_json: result,
+            result_json: Some(result),
             stored_actor: "user-1",
             stored_record: &record,
             authority_json: Some(&authority),
@@ -733,7 +734,7 @@ mod tests {
 
         let error = replay_decision(&ReplayDecision {
             stored_hash: &hash,
-            result_json: result,
+            result_json: Some(result),
             stored_actor: "user-2",
             stored_record: &record,
             authority_json: Some(&authority),
@@ -746,7 +747,7 @@ mod tests {
 
         let error = replay_decision(&ReplayDecision {
             stored_hash: &hash,
-            result_json: result,
+            result_json: Some(result),
             stored_actor: "user-1",
             stored_record: &record,
             authority_json: None,
