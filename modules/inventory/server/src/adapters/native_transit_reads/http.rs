@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::adapters::native_transit_reads::postgres::PgInventoryTransitRead as PgReader;
+use crate::domain::native_command::ActorScope;
 
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -119,28 +119,10 @@ fn scope(
         .get(&(host.to_owned(), slug.to_owned()))
         .ok_or_else(missing)?
         .clone();
-    let company = unique_header(headers, CONTEXT_COMPANY)?
-        .filter(|v| valid_id(v))
-        .ok_or_else(|| {
-            invalid(
-                "INVENTORY_TRANSIT_COMPANY_INVALID",
-                "Use one bounded Company context.",
-            )
-        })?
-        .to_owned();
-    let branch = unique_header(headers, CONTEXT_BRANCH)?
-        .filter(|v| !v.is_empty())
-        .map(|value| {
-            if valid_id(value) {
-                Ok(value.to_owned())
-            } else {
-                Err(invalid(
-                    "INVENTORY_TRANSIT_BRANCH_INVALID",
-                    "Use one bounded branch scope.",
-                ))
-            }
-        })
-        .transpose()?;
+    let scope = ActorScope::from_headers(headers, CONTEXT_BRANCH)?;
+    scope.require(crate::application::native_command::READ_PERMISSION)?;
+    let company = scope.company.clone();
+    let branch = scope.branch.clone();
     let request = TransitListRequest { company, branch };
     request.validate()?;
     Ok((reader, request))
@@ -320,8 +302,9 @@ mod tests {
     #[test]
     fn duplicate_context_headers_are_rejected() {
         let mut headers = HeaderMap::new();
-        headers.append(CONTEXT_COMPANY, HeaderValue::from_static("company-1"));
-        headers.append(CONTEXT_COMPANY, HeaderValue::from_static("company-2"));
-        assert!(unique_header(&headers, CONTEXT_COMPANY).is_err());
+        let company = HeaderName::from_static("x-erpx-context-company");
+        headers.append(company.clone(), HeaderValue::from_static("company-1"));
+        headers.append(company.clone(), HeaderValue::from_static("company-2"));
+        assert!(unique_header(&headers, company).is_err());
     }
 }

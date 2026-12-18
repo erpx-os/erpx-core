@@ -99,8 +99,6 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
             Value::Number(number) => {
                 if let Some(int) = number.as_i64() {
                     arguments.add(int).map_err(|_| invalid())?;
-                } else if let Some(float) = number.as_f64() {
-                    arguments.add(float).map_err(|_| invalid())?;
                 } else {
                     return Err(invalid());
                 }
@@ -112,7 +110,9 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
                 arguments.add(text.clone()).map_err(|_| invalid())?;
             }
             Value::Array(items) => {
-                if items.iter().all(|item| matches!(item, Value::String(_))) {
+                if !items.is_empty()
+                    && items.iter().all(|item| matches!(item, Value::String(_)))
+                {
                     let mut texts = Vec::with_capacity(items.len());
                     for item in items {
                         let text = item.as_str().unwrap_or_default();
@@ -122,23 +122,18 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
                         texts.push(text.to_owned());
                     }
                     arguments.add(texts).map_err(|_| invalid())?;
-                } else if let Some(ints) = items.iter().map(Value::as_i64).collect::<Option<Vec<_>>>() {
-                    arguments.add(ints).map_err(|_| invalid())?;
-                } else {
-                    let text = value.to_string();
-                    if text.chars().count() > MAX_TEXT {
+                } else if let Some(ints) =
+                    items.iter().map(Value::as_i64).collect::<Option<Vec<_>>>()
+                {
+                    if ints.is_empty() {
                         return Err(invalid());
                     }
-                    arguments.add(text).map_err(|_| invalid())?;
-                }
-            }
-            Value::Object(_) => {
-                let text = value.to_string();
-                if text.chars().count() > MAX_TEXT {
+                    arguments.add(ints).map_err(|_| invalid())?;
+                } else {
                     return Err(invalid());
                 }
-                arguments.add(text).map_err(|_| invalid())?;
             }
+            Value::Object(_) => return Err(invalid()),
         }
     }
     Ok(arguments)
@@ -410,6 +405,11 @@ mod tests {
         assert!(bind_values(&[json!(vec!["\u{00e9}".repeat(MAX_TEXT + 1)])]).is_err());
         assert!(bind_values(&[json!(vec![1, 2]), json!(true), Value::Null]).is_ok());
         assert!(bind_values(&[json!({"k": "\u{00e9}".repeat(MAX_TEXT)})]).is_err());
+        assert!(bind_values(&[json!(1.5)]).is_err());
+        assert!(bind_values(&[json!({"k": 1})]).is_err());
+        assert!(bind_values(&[json!([])]).is_err());
+        assert!(bind_values(&[json!([1, "a"])]).is_err());
+        assert!(bind_values(&[json!([1.5, 2])]).is_err());
     }
 
     #[test]

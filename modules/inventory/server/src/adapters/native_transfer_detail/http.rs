@@ -13,6 +13,7 @@ use crate::adapters::native_transfer_detail::domain::{
     TransferDetailRequest, valid_id, valid_slug,
 };
 use crate::adapters::native_transfer_detail::postgres::PgInventoryTransferDetailRead as PgReader;
+use crate::domain::native_command::ActorScope;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -22,7 +23,6 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
 const MAX_BODY: usize = 1024;
 
@@ -197,20 +197,10 @@ async fn read(
             .readers
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(|| invalid("INVENTORY_TRANSFER_DETAIL_COMPANY_INVALID"))?
-            .to_owned();
-        let branch = unique_header(request.headers(), CONTEXT_BRANCH)?
-            .filter(|value| !value.is_empty())
-            .map(|value| {
-                if valid_id(value) {
-                    Ok(value.to_owned())
-                } else {
-                    Err(invalid("INVENTORY_TRANSFER_DETAIL_BRANCH_INVALID"))
-                }
-            })
-            .transpose()?;
+        let scope = ActorScope::from_headers(request.headers(), CONTEXT_BRANCH)?;
+        scope.require(crate::application::native_command::READ_PERMISSION)?;
+        let company = scope.company.clone();
+        let branch = scope.branch.clone();
         let bytes = to_bytes(request.into_body(), MAX_BODY)
             .await
             .map_err(|_| invalid("INVENTORY_TRANSFER_DETAIL_REQUEST_INVALID"))?;

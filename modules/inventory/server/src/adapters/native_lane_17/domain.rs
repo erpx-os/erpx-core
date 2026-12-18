@@ -90,6 +90,15 @@ impl LaneReadKind {
     pub fn needs_company_witness(self) -> bool {
         self.company_value_index().is_none()
     }
+
+    pub fn branch_value_indexes(self) -> &'static [usize] {
+        match self {
+            Self::LandedCostScoped | Self::LandedCostsForOrder => &[2, 3],
+            Self::LandedCostWorkRows | Self::ReorderPolicies => &[1, 2],
+            Self::ServiceSpares => &[1],
+            Self::LandedCostMovedStock | Self::CountLotLines => &[],
+        }
+    }
 }
 
 /// A bounded, already-authorized read request. The native app owns the SQL and
@@ -97,6 +106,7 @@ impl LaneReadKind {
 #[derive(Clone, Debug)]
 pub struct LaneReadRequest {
     pub company: String,
+    pub branch: Option<String>,
     pub kind: LaneReadKind,
     pub values: Vec<Value>,
 }
@@ -162,6 +172,22 @@ impl LaneReadRequest {
                     "The read Company differs from the request Company.",
                 ));
             }
+        if let Some(branch) = &self.branch {
+            if !valid_id(branch) {
+                return Err(invalid(
+                    "INVENTORY_LANE17_SCOPE_INVALID",
+                    "The read branch differs from the actor branch.",
+                ));
+            }
+            for index in self.kind.branch_value_indexes() {
+                if self.values[*index].as_str() != Some(branch.as_str()) {
+                    return Err(invalid(
+                        "INVENTORY_LANE17_SCOPE_INVALID",
+                        "The read branch differs from the actor branch.",
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -184,6 +210,7 @@ mod tests {
     fn company_context_must_match_the_bound_company_value() {
         let request = LaneReadRequest {
             company: "company-1".into(),
+            branch: None,
             kind: LaneReadKind::LandedCostScoped,
             values: vec![
                 json!("cost-1"),
@@ -207,6 +234,7 @@ mod tests {
     fn caller_values_are_bounded_scalars() {
         let base = LaneReadRequest {
             company: "company-1".into(),
+            branch: None,
             kind: LaneReadKind::LandedCostsForOrder,
             values: vec![
                 json!("order-1"),
@@ -255,6 +283,7 @@ mod tests {
         assert_eq!(LaneReadKind::ServiceSpares.value_count(), 2);
         let request = LaneReadRequest {
             company: "company-1".into(),
+            branch: None,
             kind: LaneReadKind::ReorderPolicies,
             values: vec![json!("company-1"), json!("branch-1"), json!("branch-1")],
         };
@@ -269,6 +298,35 @@ mod tests {
             .code,
             "INVENTORY_LANE17_SCOPE_INVALID"
         );
+    }
+
+    #[test]
+    fn branch_scoped_actor_values_must_match_the_actor_branch() {
+        let scoped = LaneReadRequest {
+            company: "company-1".into(),
+            branch: Some("branch-1".into()),
+            kind: LaneReadKind::LandedCostScoped,
+            values: vec![
+                json!("cost-1"),
+                json!("company-1"),
+                json!(null),
+                json!(null),
+            ],
+        };
+        assert_eq!(
+            scoped.validate().unwrap_err().code,
+            "INVENTORY_LANE17_SCOPE_INVALID"
+        );
+        let matched = LaneReadRequest {
+            values: vec![
+                json!("cost-1"),
+                json!("company-1"),
+                json!("branch-1"),
+                json!("branch-1"),
+            ],
+            ..scoped
+        };
+        assert!(matched.validate().is_ok());
     }
 
     #[test]

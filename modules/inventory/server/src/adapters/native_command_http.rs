@@ -12,6 +12,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 const BODY_LIMIT: usize = 256 * 1024;
 const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
+const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -81,6 +82,9 @@ pub fn envelope(command: &NativeCommand) -> Result<NativeEnvelope, BusinessError
         .filter(|value| value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .ok_or_else(invalid)?
         .to_owned();
+    if request_hash != crate::domain::native_command::fingerprint(&command.kind, &command.values) {
+        return Err(invalid());
+    }
     let result = command.result.clone().ok_or_else(invalid)?;
     if serde_json::to_string(&result)
         .map(|text| text.chars().count() > 64 * 1024)
@@ -244,7 +248,7 @@ fn target<'a>(
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
         .ok_or_else(missing)?;
-    if unique(headers, ORIGIN_HEADER)?.is_some_and(|v| v != t.origin) {
+    if unique(headers, ORIGIN_HEADER)?.filter(|v| v == t.origin).is_none() {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
             "ORIGIN_FORBIDDEN",
@@ -252,6 +256,10 @@ fn target<'a>(
         ));
     }
     Ok(t)
+}
+
+fn actor(headers: &HeaderMap) -> Result<crate::domain::native_command::ActorScope, BusinessError> {
+    crate::domain::native_command::ActorScope::from_headers(headers, CONTEXT_BRANCH)
 }
 fn bounded_command(raw: &Value) -> Result<NativeCommand, BusinessError> {
     crate::domain::native_command::NativeCommand::parse(raw)?;
@@ -285,6 +293,8 @@ async fn write(
                 BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key.")
             })
             .and_then(CommandKey::new)?;
+        actor(&headers)?
+            .require(crate::application::native_command::WRITE_PERMISSION)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -323,6 +333,9 @@ async fn company_write(
                 BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key.")
             })
             .and_then(CommandKey::new)?;
+        let scope = actor(&headers)?;
+        scope.check_company(&company_id)?;
+        scope.require(crate::application::native_command::WRITE_PERMISSION)?;
         let body = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| invalid())?;
@@ -368,12 +381,19 @@ async fn plan_read(
             .map_err(|_| invalid())?;
         let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
         let command = bounded_command(&raw)?;
+        let is_read = crate::adapters::native_command_sql::read_statement(&command.kind).is_some();
         let statement = crate::adapters::native_command_sql::read_statement(&command.kind)
             .or_else(|| crate::adapters::native_command_sql::write_statement(&command.kind))
             .ok_or_else(invalid)?;
         if command.values.len() != statement.bind_count {
             return Err(invalid());
         }
+        let scope = actor(&headers)?;
+        scope.require(if is_read {
+            crate::application::native_command::READ_PERMISSION
+        } else {
+            crate::application::native_command::WRITE_PERMISSION
+        })?;
         let mut data = serde_json::json!({
             "statements": [{ "sql": statement.sql, "values": command.values }]
         });
@@ -386,7 +406,7 @@ async fn plan_read(
                 .execute_plan(InventoryPlanExecuteRequest {
                     host: &t.host,
                     holding_slug: &t.holding_slug,
-                    company_id: "",
+                    company_id: &scope.company,
                     headers: &headers,
                     kind: &command.kind,
                     values: &command.values,
@@ -421,12 +441,20 @@ async fn company_plan_read(
             .map_err(|_| invalid())?;
         let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
         let command = bounded_command(&raw)?;
+        let is_read = crate::adapters::native_command_sql::read_statement(&command.kind).is_some();
         let statement = crate::adapters::native_command_sql::read_statement(&command.kind)
             .or_else(|| crate::adapters::native_command_sql::write_statement(&command.kind))
             .ok_or_else(invalid)?;
         if command.values.len() != statement.bind_count {
             return Err(invalid());
         }
+        let scope = actor(&headers)?;
+        scope.check_company(&company_id)?;
+        scope.require(if is_read {
+            crate::application::native_command::READ_PERMISSION
+        } else {
+            crate::application::native_command::WRITE_PERMISSION
+        })?;
         let mut data = serde_json::json!({
             "statements": [{ "sql": statement.sql, "values": command.values }]
         });
@@ -515,6 +543,8 @@ async fn plan_guard(
             .plan_executor
             .as_ref()
             .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
+        let scope = actor(&headers)?;
+        scope.require(crate::application::native_command::WRITE_PERMISSION)?;
         let mut data = serde_json::json!({
             "statements": [{ "sql": sql, "values": values }]
         });
@@ -522,7 +552,7 @@ async fn plan_guard(
             .execute_plan(InventoryPlanExecuteRequest {
                 host: &t.host,
                 holding_slug: &t.holding_slug,
-                company_id: "",
+                company_id: &scope.company,
                 headers: &headers,
                 kind: &command.kind,
                 values: &command.values,
@@ -573,6 +603,8 @@ async fn plan_lock(
             .plan_executor
             .as_ref()
             .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
+        let scope = actor(&headers)?;
+        scope.require(crate::application::native_command::READ_PERMISSION)?;
         let mut data = serde_json::json!({
             "statements": [{ "sql": lock.sql, "values": command.values }]
         });
@@ -580,7 +612,7 @@ async fn plan_lock(
             .execute_plan(InventoryPlanExecuteRequest {
                 host: &t.host,
                 holding_slug: &t.holding_slug,
-                company_id: "",
+                company_id: &scope.company,
                 headers: &headers,
                 kind: &command.kind,
                 values: &command.values,
@@ -650,6 +682,9 @@ async fn company_plan_guard(
             .plan_executor
             .as_ref()
             .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
+        let scope = actor(&headers)?;
+        scope.check_company(&company_id)?;
+        scope.require(crate::application::native_command::WRITE_PERMISSION)?;
         let mut data = serde_json::json!({
             "statements": [{ "sql": sql, "values": values }]
         });
@@ -703,6 +738,9 @@ async fn company_plan_lock(
             .plan_executor
             .as_ref()
             .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
+        let scope = actor(&headers)?;
+        scope.check_company(&company_id)?;
+        scope.require(crate::application::native_command::READ_PERMISSION)?;
         let mut data = serde_json::json!({
             "statements": [{ "sql": lock.sql, "values": command.values }]
         });
@@ -921,7 +959,17 @@ mod tests {
             .method("POST")
             .uri("/api/v1/holdings/acme/inventory/command-plan")
             .header(header::HOST, host)
-            .header(header::CONTENT_TYPE, "application/json");
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-erpx-context-user", "user-1")
+            .header("x-erpx-context-company", "company-1")
+            .header("x-erpx-context-assignment", "assignment-1")
+            .header("x-erpx-context-revision", "1")
+            .header("x-erpx-context-assignment-version", "1")
+            .header(
+                "x-erpx-context-permissions",
+                "inventory.read,inventory.write",
+            )
+            .header("x-erpx-context-modules", "inventory");
         if let Some(origin) = origin {
             builder = builder.header("origin", origin);
         }
@@ -993,7 +1041,7 @@ mod tests {
         assert_eq!(payload["data"]["statements"][0]["values"], json!(["count-1", "company-1"]));
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            ["acme.example.test|acme||inventory_rd_count_status|[\"count-1\",\"company-1\"]"]
+            ["acme.example.test|acme|company-1|inventory_rd_count_status|[\"count-1\",\"company-1\"]"]
         );
         assert!(backend_seen.lock().unwrap().is_empty());
     }
@@ -1075,7 +1123,7 @@ mod tests {
         );
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            ["acme.example.test|acme||inventory_guard_no_lot_balance|[\"lot-1\",\"warehouse-1\"]"]
+            ["acme.example.test|acme|company-1|inventory_guard_no_lot_balance|[\"lot-1\",\"warehouse-1\"]"]
         );
     }
 
@@ -1400,5 +1448,37 @@ mod tests {
         assert_eq!(status, 503, "{payload}");
         assert_eq!(payload["error"]["code"], "INVENTORY_PLAN_EXECUTE_UNAVAILABLE");
         assert!(backend_seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn missing_origin_and_missing_actor_fail_closed() {
+        let (executor, seen) = make_executor(json!({"rows": [{"id": "x"}]}), false);
+        let (state, _) = plan_state(Some(executor));
+        let body = r#"{"kind":"inventory_rd_count_status","values":["count-1","company-1"]}"#;
+        let (status, payload) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("acme.example.test", None, body, None),
+        )
+        .await;
+        assert_eq!(status, 403, "{payload}");
+        assert_eq!(payload["error"]["code"], "ORIGIN_FORBIDDEN");
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(actor(&HeaderMap::new()).is_err());
+        let forged = crate::domain::native_command::fingerprint("inventory_stmt_9", &[json!(1)]);
+        let mut command = NativeCommand {
+            kind: "inventory_stmt_9".into(),
+            values: vec![json!(1)],
+            now: 0,
+            operation: Some("count.post".into()),
+            record_id: Some("count-1".into()),
+            request_hash: Some("0".repeat(64)),
+            result: Some(json!({})),
+            authority: Some(json!({})),
+        };
+        assert!(envelope(&command).is_err());
+        command.request_hash = Some(forged);
+        assert!(envelope(&command).is_ok());
+        assert_eq!(seen.lock().unwrap().len(), 0);
     }
 }

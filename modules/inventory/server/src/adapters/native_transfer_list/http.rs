@@ -8,8 +8,9 @@
 
 use crate::adapters::native_transfer_list::application::InventoryTransferListRead;
 use crate::adapters::native_transfer_list::domain::{
-    READ_PATH, TransferListRequest, valid_id, valid_slug,
+    READ_PATH, TransferListRequest, valid_slug,
 };
+use crate::domain::native_command::ActorScope;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -21,7 +22,6 @@ use std::sync::Arc;
 
 use crate::adapters::native_transfer_list::postgres::PgInventoryTransferListRead as PgReader;
 
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
 const MAX_BODY: usize = 1024;
 
@@ -189,20 +189,10 @@ async fn read(
             .readers
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(|| invalid("INVENTORY_TRANSFER_LIST_COMPANY_INVALID"))?
-            .to_owned();
-        let branch = unique_header(request.headers(), CONTEXT_BRANCH)?
-            .filter(|value| !value.is_empty())
-            .map(|value| {
-                if valid_id(value) {
-                    Ok(value.to_owned())
-                } else {
-                    Err(invalid("INVENTORY_TRANSFER_LIST_BRANCH_INVALID"))
-                }
-            })
-            .transpose()?;
+        let scope = ActorScope::from_headers(request.headers(), CONTEXT_BRANCH)?;
+        scope.require(crate::application::native_command::READ_PERMISSION)?;
+        let company = scope.company.clone();
+        let branch = scope.branch.clone();
         let bytes = to_bytes(request.into_body(), MAX_BODY)
             .await
             .map_err(|_| invalid("INVENTORY_TRANSFER_LIST_REQUEST_INVALID"))?;

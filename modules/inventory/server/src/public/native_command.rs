@@ -30,10 +30,12 @@ pub use crate::adapters::native_command_sql::{
     supported,
 };
 pub use crate::application::native_command::{
-    NativeCommandFuture, NativeCommandOutcome, NativeCommandRepository, admit,
-    execute_native_command, plan,
+    NativeCommandFuture, NativeCommandOutcome, NativeCommandRepository, READ_PERMISSION,
+    Receipt, WRITE_PERMISSION, admit, execute_native_command, plan,
 };
-pub use crate::domain::native_command::{NativeCommand, invalid, unavailable};
+pub use crate::domain::native_command::{
+    ActorScope, NativeCommand, fingerprint, invalid, unavailable,
+};
 
 #[cfg(test)]
 mod tests {
