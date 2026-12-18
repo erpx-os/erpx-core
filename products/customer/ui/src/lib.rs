@@ -46,7 +46,8 @@ pub use booking::{
     manage_href, payment_of, pin_ok, polls,
 };
 pub use duplicates::{
-    CustomerDuplicates, DupChangeInput, DupChangeIntent, DupChangeView, DupCustomer, DupDetail,
+    CustomerDuplicates, CustomerDuplicatesFor, DupChangeInput, DupChangeIntent, DupChangeView,
+    DupCustomer, DupDetail,
     DupEvent, DupReceipt, DupRequestInput, DupRequestIntent, DupRequestView, DupReview, DupRow,
     DupWorkspace, dup_action_label, dup_action_status, dup_allowed_actions, dup_change_body,
     dup_change_input_for, dup_change_key, dup_change_view_for, dup_evidence_error, dup_pair_error,

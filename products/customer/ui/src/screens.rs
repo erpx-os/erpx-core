@@ -2,12 +2,13 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::access::CustomerAccessFor;
+use crate::access::{CustomerAccess, CustomerAccessFor};
 use crate::activity::CustomerActivity;
 use crate::attachments::EvidenceUploadForm;
 use crate::booking::{BookingPanel, BookingPaymentRecord, BookingPort};
 use crate::forms::{PublicCustomerForm, PublicFormConfig, PublicFormPort};
-use crate::identity::CustomerIdentityFor;
+use crate::duplicates::{CustomerDuplicates, CustomerDuplicatesFor};
+use crate::identity::{CustomerIdentity, CustomerIdentityFor};
 use crate::legal_portal::{
     LegalEnrollForm, LegalPortalHome, LegalPortalHomePreselected, LegalPortalPort,
 };
@@ -24,7 +25,7 @@ use crate::port::{
     stale_org_error,
 };
 use crate::support_threads::{SupportThreads, thread_visible};
-use crate::tickets::{TicketList, TicketPort};
+use crate::tickets::{TicketList, TicketPort, TicketRecord};
 
 const CSS: &str = include_str!("customer.css");
 const SIGN_IN_TEXT: &str =
@@ -1446,6 +1447,15 @@ fn home_body(port: Arc<dyn CustomerPort>, ports: HomePorts, holding_slug: String
                     li {
                         a { class: "cus-link", href: "#customer-activity", "Recent customer activity" }
                     }
+                    li {
+                        a { class: "cus-link", href: "#customer-duplicates", "Duplicate reviews" }
+                    }
+                    li {
+                        a { class: "cus-link", href: "#customer-identity", "Identity changes" }
+                    }
+                    li {
+                        a { class: "cus-link", href: "#customer-access", "Portal access" }
+                    }
                 }
             }
             section { class: "cus-tiles", aria_label: "Customer summary",
@@ -1504,6 +1514,24 @@ fn home_body(port: Arc<dyn CustomerPort>, ports: HomePorts, holding_slug: String
                 h2 { class: "cus-h2", "Recent customer activity" }
                 div { key: "activity-{stamp}",
                     { CustomerActivity(port.clone(), holding_slug.clone()) }
+                }
+            }
+            section { id: "customer-duplicates", class: "cus-home-section", aria_label: "Duplicate reviews",
+                h2 { class: "cus-h2", "Duplicate reviews" }
+                div { key: "duplicates-{stamp}",
+                    { CustomerDuplicates(port.clone(), holding_slug.clone()) }
+                }
+            }
+            section { id: "customer-identity", class: "cus-home-section", aria_label: "Identity changes",
+                h2 { class: "cus-h2", "Identity changes" }
+                div { key: "identity-{stamp}",
+                    { CustomerIdentity(port.clone(), holding_slug.clone()) }
+                }
+            }
+            section { id: "customer-access", class: "cus-home-section", aria_label: "Portal access",
+                h2 { class: "cus-h2", "Portal access" }
+                div { key: "access-{stamp}",
+                    { CustomerAccess(port.clone(), holding_slug.clone()) }
                 }
             }
         }
@@ -1578,8 +1606,12 @@ pub fn CustomerPublicRoute(
         PublicRoute::BookingManage { holding_slug: slug } => {
             booking_route(&port, &ports, slug, None, None, &stamp)
         }
-        PublicRoute::TicketList { holding_slug: slug } => {
+        PublicRoute::TicketList {
+            holding_slug: slug,
+            binding_id,
+        } => {
             let tickets = ports.tickets.clone().or_else(|| port.ticket_port());
+            let binding_key = binding_id.as_deref().unwrap_or("-");
             match tickets {
                 Some(tickets) => rsx! {
                     div { class: "cus-root",
@@ -1587,8 +1619,12 @@ pub fn CustomerPublicRoute(
                         {head("Support tickets", slug)}
                         section { class: "cus-home-section", aria_label: "Support tickets",
                             h2 { class: "cus-h2", "Support tickets" }
-                            div { key: "tickets-{stamp}",
-                                { TicketList(tickets, slug.clone()) }
+                            div { key: "tickets-{stamp}-{binding_key}",
+                                if let Some(binding) = binding_id {
+                                    { TicketRecord(tickets, slug.clone(), binding.clone()) }
+                                } else {
+                                    { TicketList(tickets, slug.clone()) }
+                                }
                             }
                         }
                     }
@@ -2106,6 +2142,12 @@ pub fn CustomerRecord(
                 h2 { class: "cus-h2", "Portal access" }
                 div { key: "access-{id}-{stamp}",
                     { CustomerAccessFor(port.clone(), id.clone()) }
+                }
+            }
+            section { class: "cus-card", aria_label: "Duplicate reviews",
+                h2 { class: "cus-h2", "Duplicate reviews" }
+                div { key: "duplicates-{id}-{stamp}",
+                    { CustomerDuplicatesFor(port.clone(), id.clone()) }
                 }
             }
         }
@@ -2941,5 +2983,389 @@ pub fn DocRecord(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+
+    use super::*;
+    use crate::access::{AccessRow, AccessSource, AccessWorkspace};
+    use crate::identity::{IdAddress, IdCustomer, IdRow, IdSnapshot, IdWorkspace};
+    use crate::port::Fut;
+    use crate::tickets::{Ticket, TicketAck, TicketFut, TicketProjection, TicketResponse};
+
+    struct StubCustomer;
+
+    impl CustomerPort for StubCustomer {
+        fn list_customers<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
+            Box::pin(async move {
+                Ok(CustomerPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                })
+            })
+        }
+
+        fn get_customer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TimelinePage>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_customer_page<'a>(
+            &'a self,
+            _id: &'a str,
+            _cursor: Option<&'a str>,
+        ) -> Fut<'a, Option<TimelineDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
+            Box::pin(async move {
+                Ok(DocPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_doc<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    struct StubTickets;
+
+    impl TicketPort for StubTickets {
+        fn list_tickets<'a>(&'a self) -> TicketFut<'a, TicketProjection> {
+            Box::pin(async move {
+                Ok(TicketProjection {
+                    schema_available: true,
+                    context_key: "ctx".to_owned(),
+                    items: vec![Ticket {
+                        id: "bind-1".to_owned(),
+                        ticket_id: "T-100".to_owned(),
+                        subject: "Delivery question".to_owned(),
+                        summary: "Where is my parcel?".to_owned(),
+                        customer_name: "Ada Lovelace".to_owned(),
+                        version: 2,
+                        expires_at: 1800000000000,
+                        response: Some(TicketResponse {
+                            id: "resp-1".to_owned(),
+                            version: 3,
+                            message: "We replaced the damaged part.".to_owned(),
+                            published_at: 1700000000000,
+                        }),
+                        acknowledged_at: None,
+                        shared_files: Vec::new(),
+                    }],
+                })
+            })
+        }
+
+        fn acknowledge<'a>(
+            &'a self,
+            _ticket: &'a Ticket,
+            _note: &'a str,
+            _key: &'a str,
+        ) -> TicketFut<'a, TicketAck> {
+            Box::pin(async move {
+                Err(CustomerError::Unavailable("unused".to_owned()))
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct PortWrap(Arc<dyn CustomerPort>);
+
+    impl PartialEq for PortWrap {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone)]
+    struct TicketWrap(Arc<dyn TicketPort>);
+
+    impl PartialEq for TicketWrap {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct TicketRouteProps {
+        port: PortWrap,
+        tickets: TicketWrap,
+        route: PublicRoute,
+    }
+
+    fn ticket_route_root(props: TicketRouteProps) -> Element {
+        CustomerPublicRoute(
+            props.port.0,
+            HomePorts::none().with_tickets(props.tickets.0),
+            "acme".to_owned(),
+            props.route,
+        )
+    }
+
+    fn collect(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn ticket_texts(route: PublicRoute) -> Vec<String> {
+        let mut dom = VirtualDom::new_with_props(
+            ticket_route_root,
+            TicketRouteProps {
+                port: PortWrap(Arc::new(StubCustomer)),
+                tickets: TicketWrap(Arc::new(StubTickets)),
+                route,
+            },
+        );
+        let mut texts = Vec::new();
+        collect(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        texts
+    }
+
+    fn has(texts: &[String], needle: &str) -> bool {
+        texts.iter().any(|text| text.contains(needle))
+    }
+
+    fn id_snapshot(name: &str) -> IdSnapshot {
+        IdSnapshot {
+            name: name.to_owned(),
+            tax_registration: Some("010555".to_owned()),
+            phone: None,
+            address: Some(IdAddress {
+                line1: "1 River Rd".to_owned(),
+                line2: None,
+                city: "Bangkok".to_owned(),
+                region: None,
+                postal_code: "10110".to_owned(),
+                country_code: "TH".to_owned(),
+            }),
+            notification_email: Some("ops@acme.example".to_owned()),
+            notification_consent: "granted".to_owned(),
+        }
+    }
+
+    struct StubHomeCustomer;
+
+    impl CustomerPort for StubHomeCustomer {
+        fn list_customers<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
+            Box::pin(async move {
+                Ok(CustomerPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                })
+            })
+        }
+
+        fn get_customer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TimelinePage>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_customer_page<'a>(
+            &'a self,
+            _id: &'a str,
+            _cursor: Option<&'a str>,
+        ) -> Fut<'a, Option<TimelineDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
+            Box::pin(async move {
+                Ok(DocPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_doc<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_identity<'a>(&'a self) -> Fut<'a, IdWorkspace> {
+            Box::pin(async move {
+                Ok(IdWorkspace {
+                    rows: vec![IdRow {
+                        id: "chg-1".to_owned(),
+                        company_id: "co-1".to_owned(),
+                        customer_id: "c1".to_owned(),
+                        customer_name: "Acme Identity".to_owned(),
+                        customer_code: "ACM-1".to_owned(),
+                        current_customer_version: 5,
+                        expected_customer_version: 5,
+                        previous: id_snapshot("Acme"),
+                        proposed: id_snapshot("Acme New"),
+                        status: "pending".to_owned(),
+                        evidence: "Registered name changed at the registry".to_owned(),
+                        created_by: "u-requester".to_owned(),
+                        reviewed_by: None,
+                        version: 1,
+                        created_at: 1_700_000_000_000,
+                        updated_at: 1_700_000_000_000,
+                        actor_eligible: true,
+                        can_review: true,
+                        can_resubmit: false,
+                    }],
+                    customers: vec![IdCustomer {
+                        id: "c1".to_owned(),
+                        name: "Acme Identity".to_owned(),
+                        code: "ACM-1".to_owned(),
+                        tax_registration: Some("010555".to_owned()),
+                        phone: None,
+                        address: None,
+                        version: 5,
+                    }],
+                    can_create: true,
+                })
+            })
+        }
+
+        fn list_access<'a>(&'a self) -> Fut<'a, AccessWorkspace> {
+            Box::pin(async move {
+                Ok(AccessWorkspace {
+                    rows: vec![AccessRow {
+                        id: "bind-1".to_owned(),
+                        company_id: "co-1".to_owned(),
+                        order_id: "ord-1".to_owned(),
+                        customer_id: "c1".to_owned(),
+                        email: "ops@acme.example".to_owned(),
+                        expires_at: 1_800_000_000_000,
+                        status: "pending".to_owned(),
+                        reason: "Portal billing documents".to_owned(),
+                        created_by: "u-requester".to_owned(),
+                        approved_by: None,
+                        reviewed_at: None,
+                        version: 1,
+                        created_at: 1_700_000_000_000,
+                        updated_at: 1_700_000_000_000,
+                        number: "ORD-9".to_owned(),
+                        order_state: "open".to_owned(),
+                        branch_id: None,
+                        department_id: None,
+                        reviewers: 0,
+                        can_review: false,
+                        can_reject: false,
+                        can_revoke: false,
+                        can_invite: false,
+                    }],
+                    sources: vec![AccessSource {
+                        id: "ord-1".to_owned(),
+                        number: "ORD-9".to_owned(),
+                        name: "Acme Identity".to_owned(),
+                        version: 3,
+                    }],
+                    can_create: false,
+                })
+            })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct HomeProps {
+        port: PortWrap,
+    }
+
+    fn home_root(props: HomeProps) -> Element {
+        CustomerHome(props.port.0, "acme".to_owned())
+    }
+
+    fn home_texts(port: Arc<dyn CustomerPort>) -> Vec<String> {
+        let mut dom = VirtualDom::new_with_props(home_root, HomeProps { port: PortWrap(port) });
+        let mut texts = Vec::new();
+        collect(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn home_identity_access_rows_render_from_port_with_server_flags() {
+        let texts = home_texts(Arc::new(StubHomeCustomer));
+        assert!(has(&texts, "Identity changes"), "{texts:?}");
+        assert!(has(&texts, "Portal access"), "{texts:?}");
+        assert!(has(&texts, "#customer-identity"), "{texts:?}");
+        assert!(has(&texts, "#customer-access"), "{texts:?}");
+        assert!(has(&texts, "Acme Identity"), "{texts:?}");
+        assert!(has(&texts, "Request identity change"), "{texts:?}");
+        assert!(has(&texts, "ORD-9"), "{texts:?}");
+        assert!(
+            !has(&texts, "Request portal access for an eligible document"),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn home_identity_access_fail_closed_without_port_data() {
+        let texts = home_texts(Arc::new(StubCustomer));
+        assert!(has(&texts, "Identity changes"), "{texts:?}");
+        assert!(has(&texts, "Portal access"), "{texts:?}");
+        assert!(
+            has(&texts, "Customer identity reviews are not available"),
+            "{texts:?}"
+        );
+        assert!(
+            has(&texts, "Customer access reviews are not available"),
+            "{texts:?}"
+        );
+        assert!(!has(&texts, "Acme Identity"), "{texts:?}");
+        assert!(!has(&texts, "Request identity change"), "{texts:?}");
+    }
+
+    #[test]
+    fn ticket_record_route_preselects_published_response() {
+        let route = PublicRoute::parse("/customer-portal/acme/tickets?ticket=bind-1").unwrap();
+        let texts = ticket_texts(route);
+        assert!(has(&texts, "Delivery question"), "{texts:?}");
+        assert!(has(&texts, "We replaced the damaged part."), "{texts:?}");
+        assert!(
+            has(&texts, "Acknowledge response revision"),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn ticket_record_route_unknown_binding_fails_closed() {
+        let route = PublicRoute::ticket_record("acme", "bind-404").unwrap();
+        let texts = ticket_texts(route);
+        assert!(has(&texts, "Ticket not found"), "{texts:?}");
+        assert!(!has(&texts, "We replaced the damaged part."), "{texts:?}");
+        assert!(!has(&texts, "Acknowledge response revision"), "{texts:?}");
+    }
+
+    #[test]
+    fn ticket_list_route_shows_rows_without_detail() {
+        let route = PublicRoute::ticket_list("acme").unwrap();
+        let texts = ticket_texts(route);
+        assert!(has(&texts, "Delivery question"), "{texts:?}");
+        assert!(!has(&texts, "We replaced the damaged part."), "{texts:?}");
     }
 }

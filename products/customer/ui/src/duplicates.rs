@@ -679,6 +679,7 @@ fn request_section(
     customers: &[DupCustomer],
     left: &str,
     right: &str,
+    lock_left: bool,
     evidence: &str,
     on_left: Callback<String>,
     on_right: Callback<String>,
@@ -697,7 +698,7 @@ fn request_section(
             div { class: "cus-ack",
                 p { class: "cus-muted", "Ask an independent sales manager to review two customer records. Your permission is checked again when the review is requested." }
                 label { class: "cus-support-label", "First customer" }
-                {customer_options(customers, left, on_left, false)}
+                {customer_options(customers, left, on_left, lock_left)}
                 label { class: "cus-support-label", "Second customer" }
                 {customer_options(customers, right, on_right, false)}
                 label { class: "cus-support-label", "Evidence" }
@@ -1188,6 +1189,19 @@ fn local_request_state(
 
 #[allow(non_snake_case)]
 pub fn CustomerDuplicates(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
+    dup_body(port, Some(holding_slug), None)
+}
+
+#[allow(non_snake_case)]
+pub fn CustomerDuplicatesFor(port: Arc<dyn CustomerPort>, customer_id: String) -> Element {
+    dup_body(port, None, Some(customer_id))
+}
+
+fn dup_body(
+    port: Arc<dyn CustomerPort>,
+    holding_slug: Option<String>,
+    only_customer: Option<String>,
+) -> Element {
     let load_port = port.clone();
     let load = use_resource(move || {
         let p = load_port.clone();
@@ -1204,7 +1218,8 @@ pub fn CustomerDuplicates(port: Arc<dyn CustomerPort>, holding_slug: String) -> 
     let mut picked = use_signal(|| None::<String>);
     let mut request_intent = use_signal(|| None::<DupRequestIntent>);
     let mut request_local = use_signal(|| None::<CustomerError>);
-    let mut left_pick = use_signal(String::new);
+    let left_seed = only_customer.clone();
+    let mut left_pick = use_signal(move || left_seed.clone().unwrap_or_default());
     let mut right_pick = use_signal(String::new);
     let mut evidence = use_signal(String::new);
     let request_port = port.clone();
@@ -1257,14 +1272,15 @@ pub fn CustomerDuplicates(port: Arc<dyn CustomerPort>, holding_slug: String) -> 
         },
         View::Ready(loaded) => {
             let loaded = loaded.clone();
+            let fixed = only_customer.clone();
             let state = local_request_state(
-                loaded.can_create,
+                dup_can_create(loaded.can_create, &loaded.customers, fixed.as_deref()),
                 request_intent.read().as_ref(),
                 request_local.read().as_ref(),
                 (*got_request).as_ref(),
             );
             let customers_now = loaded.customers.clone();
-            let rows_now = loaded.rows.clone();
+            let rows_now = dup_rows_for(&loaded.rows, fixed.as_deref());
             let picked_now = picked.read().clone();
             let left_now = left_pick.read().clone();
             let right_now = right_pick.read().clone();
@@ -1281,9 +1297,15 @@ pub fn CustomerDuplicates(port: Arc<dyn CustomerPort>, holding_slug: String) -> 
                 evidence.set(text);
                 request_local.set(None);
             });
+            let lock_left = fixed.is_some();
+            let fixed_left = fixed.clone().unwrap_or_default();
             let on_submit = Callback::new(move |_: ()| {
                 let input = DupRequestInput {
-                    left_customer_id: left_pick.read().clone(),
+                    left_customer_id: if fixed_left.is_empty() {
+                        left_pick.read().clone()
+                    } else {
+                        fixed_left.clone()
+                    },
                     right_customer_id: right_pick.read().clone(),
                     evidence: evidence.read().clone(),
                 };
@@ -1305,15 +1327,22 @@ pub fn CustomerDuplicates(port: Arc<dyn CustomerPort>, holding_slug: String) -> 
                 picked.set(Some(id));
             });
             let detail_port = port.clone();
+            let empty_text = if fixed.is_some() {
+                "No duplicate reviews for this customer yet."
+            } else {
+                "No duplicate reviews yet"
+            };
             rsx! {
                 div { class: "cus-notes",
-                    div { class: "cus-head",
-                        p { class: "cus-eyebrow", "Customer duplicates" }
-                        p { class: "cus-muted", "{holding_slug}" }
+                    if let Some(slug) = &holding_slug {
+                        div { class: "cus-head",
+                            p { class: "cus-eyebrow", "Customer duplicates" }
+                            p { class: "cus-muted", "{slug}" }
+                        }
                     }
                     if rows_now.is_empty() {
                         div { class: "cus-empty",
-                            p { class: "cus-empty-title", "No duplicate reviews yet" }
+                            p { class: "cus-empty-title", "{empty_text}" }
                             p { class: "cus-muted", "Reviews requested for this company will appear here." }
                         }
                     }
@@ -1339,9 +1368,103 @@ pub fn CustomerDuplicates(port: Arc<dyn CustomerPort>, holding_slug: String) -> 
                             }
                         }
                     }
-                    { request_section(&state, &customers_now, &left_now, &right_now, &evidence_now, on_left, on_right, on_text, on_submit, retry_request, refresh) }
+                    { request_section(&state, &customers_now, &left_now, &right_now, lock_left, &evidence_now, on_left, on_right, on_text, on_submit, retry_request, refresh) }
                 }
             }
         }
+    }
+}
+
+fn dup_rows_for(rows: &[DupRow], only_customer: Option<&str>) -> Vec<DupRow> {
+    rows.iter()
+        .filter(|row| {
+            only_customer
+                .is_none_or(|id| row.left_customer_id == id || row.right_customer_id == id)
+        })
+        .cloned()
+        .collect()
+}
+
+fn dup_can_create(
+    can_create: bool,
+    customers: &[DupCustomer],
+    only_customer: Option<&str>,
+) -> bool {
+    can_create
+        && only_customer.is_none_or(|id| customers.iter().any(|customer| customer.id == id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn customer(id: &str) -> DupCustomer {
+        DupCustomer {
+            id: id.to_owned(),
+            name: format!("Name {id}"),
+            code: format!("CODE-{id}"),
+            tax_registration: None,
+            version: 1,
+        }
+    }
+
+    fn row(left: &str, right: &str) -> DupRow {
+        DupRow {
+            id: format!("rev-{left}-{right}"),
+            company_id: "co-1".to_owned(),
+            left_customer_id: left.to_owned(),
+            right_customer_id: right.to_owned(),
+            left_name: format!("Name {left}"),
+            right_name: format!("Name {right}"),
+            left_code: format!("CODE-{left}"),
+            right_code: format!("CODE-{right}"),
+            left_tax_registration: None,
+            right_tax_registration: None,
+            left_status: "active".to_owned(),
+            right_status: "active".to_owned(),
+            left_merged_into_id: None,
+            right_merged_into_id: None,
+            status: "pending".to_owned(),
+            canonical_customer_id: None,
+            evidence: "Possible duplicate registration".to_owned(),
+            created_by: "u1".to_owned(),
+            reviewed_by: None,
+            version: 1,
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+            actor_eligible: true,
+            can_review: true,
+            can_reopen: false,
+            can_merge: false,
+        }
+    }
+
+    #[test]
+    fn rows_for_none_keeps_all() {
+        let rows = vec![row("c1", "c2"), row("c2", "c3")];
+        assert_eq!(dup_rows_for(&rows, None).len(), 2);
+    }
+
+    #[test]
+    fn rows_for_matches_left_and_right_sides() {
+        let rows = vec![row("c1", "c2"), row("c3", "c2"), row("c3", "c4")];
+        let found = dup_rows_for(&rows, Some("c2"));
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|seen| seen.left_customer_id == "c2" || seen.right_customer_id == "c2"));
+    }
+
+    #[test]
+    fn can_create_workspace_follows_server_flag() {
+        let customers = vec![customer("c1")];
+        assert!(dup_can_create(true, &customers, None));
+        assert!(!dup_can_create(false, &customers, None));
+    }
+
+    #[test]
+    fn can_create_fixed_requires_listed_customer() {
+        let customers = vec![customer("c1")];
+        assert!(dup_can_create(true, &customers, Some("c1")));
+        assert!(!dup_can_create(true, &customers, Some("c9")));
+        assert!(!dup_can_create(false, &customers, Some("c1")));
     }
 }

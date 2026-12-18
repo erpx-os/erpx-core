@@ -11,6 +11,7 @@ const MAX_ATTEMPT_UTF16: usize = 200;
 const MAX_ENROLL_TOKEN_UTF16: usize = 8_000;
 const MAX_CONTINUE_HOLDING_LEN: usize = 100;
 const MAX_CONTINUE_SHARE_LEN: usize = 200;
+const MAX_TICKET_BINDING_LEN: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PublicRouteError {
@@ -115,6 +116,13 @@ fn valid_property_id(value: &str) -> bool {
 fn valid_share_id(value: &str) -> bool {
     !value.is_empty()
         && value.encode_utf16().count() <= MAX_OPAQUE_UTF16
+        && !value.contains("/")
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_ticket_binding(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_TICKET_BINDING_LEN
         && !value.contains("/")
         && !value.chars().any(char::is_control)
 }
@@ -240,6 +248,7 @@ pub enum PublicRoute {
     },
     TicketList {
         holding_slug: String,
+        binding_id: Option<String>,
     },
     PortalEnroll {
         token: Option<EnrollToken>,
@@ -317,7 +326,27 @@ impl PublicRoute {
         if !valid_holding_slug(&holding_slug) {
             return Err(PublicRouteError::InvalidHoldingSlug);
         }
-        Ok(Self::TicketList { holding_slug })
+        Ok(Self::TicketList {
+            holding_slug,
+            binding_id: None,
+        })
+    }
+
+    pub fn ticket_record(
+        holding_slug: impl Into<String>,
+        binding_id: &str,
+    ) -> Result<Self, PublicRouteError> {
+        let holding_slug = holding_slug.into();
+        if !valid_holding_slug(&holding_slug) {
+            return Err(PublicRouteError::InvalidHoldingSlug);
+        }
+        if !valid_ticket_binding(binding_id) {
+            return Err(PublicRouteError::InvalidId);
+        }
+        Ok(Self::TicketList {
+            holding_slug,
+            binding_id: Some(binding_id.to_owned()),
+        })
     }
 
     pub fn legal_portal(
@@ -436,8 +465,14 @@ impl PublicRoute {
                 Self::booking_property(*slug, *property_id, attempt)
             }
             ["customer-portal", slug, third] if *third == "tickets" => {
-                reject_query_fragment(&query, &fragment)?;
-                Self::ticket_list(*slug)
+                reject_fragment(&fragment)?;
+                match query.as_deref() {
+                    None => Self::ticket_list(*slug),
+                    Some([(key, value)]) if key == "ticket" => {
+                        Self::ticket_record(*slug, value)
+                    }
+                    Some(_) => Err(PublicRouteError::InvalidQuery),
+                }
             }
             ["customer-portal", second] if *second == "enroll" => {
                 reject_query(&query)?;
@@ -506,7 +541,7 @@ impl PublicRoute {
             | Self::BookingCatalog { holding_slug }
             | Self::BookingProperty { holding_slug, .. }
             | Self::BookingManage { holding_slug }
-            | Self::TicketList { holding_slug }
+            | Self::TicketList { holding_slug, .. }
             | Self::LegalPortal { holding_slug, .. }
             | Self::LegalContinue { holding_slug, .. } => Some(holding_slug),
             Self::LegalEnroll { .. } | Self::PortalEnroll { .. } => None,
@@ -535,6 +570,13 @@ impl PublicRoute {
         }
     }
 
+    pub fn ticket_binding(&self) -> Option<&str> {
+        match self {
+            Self::TicketList { binding_id, .. } => binding_id.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn path(&self) -> String {
         match self {
             Self::PublicForm {
@@ -558,8 +600,15 @@ impl PublicRoute {
             Self::BookingManage { holding_slug } => {
                 format!("/book/{}/manage", escape(holding_slug))
             }
-            Self::TicketList { holding_slug } => {
-                format!("/customer-portal/{}/tickets", escape(holding_slug))
+            Self::TicketList {
+                holding_slug,
+                binding_id,
+            } => {
+                let base = format!("/customer-portal/{}/tickets", escape(holding_slug));
+                match binding_id {
+                    Some(binding) => format!("{base}?ticket={}", escape(binding)),
+                    None => base,
+                }
             }
             Self::LegalPortal {
                 holding_slug,
@@ -653,6 +702,10 @@ mod tests {
             PublicRoute::ticket_list("acme").unwrap()
         );
         assert_eq!(
+            PublicRoute::parse("/customer-portal/acme/tickets?ticket=bind-1").unwrap(),
+            PublicRoute::ticket_record("acme", "bind-1").unwrap()
+        );
+        assert_eq!(
             PublicRoute::parse("/legal-portal/acme").unwrap(),
             PublicRoute::legal_portal("acme", None).unwrap()
         );
@@ -683,6 +736,8 @@ mod tests {
             PublicRoute::parse("/legal-portal/acme?share=a%2Eb%3Ac").unwrap(),
             PublicRoute::legal_portal("acme", Some("a.b:c")).unwrap()
         );
+        let ticket = PublicRoute::ticket_record("acme", "bind:ไทย.1").unwrap();
+        assert_eq!(PublicRoute::parse(&ticket.path()).unwrap(), ticket);
     }
 
     #[test]
@@ -741,6 +796,14 @@ mod tests {
             PublicRoute::parse("/legal-portal/acme?share=a%2Fb"),
             Err(PublicRouteError::InvalidId)
         );
+        assert_eq!(
+            PublicRoute::parse("/customer-portal/acme/tickets?ticket=a%2Fb"),
+            Err(PublicRouteError::InvalidId)
+        );
+        assert_eq!(
+            PublicRoute::parse("/customer-portal/acme/tickets?ticket="),
+            Err(PublicRouteError::InvalidId)
+        );
         assert_eq!(PublicRoute::parse(""), Err(PublicRouteError::Malformed));
         for raw in [
             "/forms/acme/form-1?x=1",
@@ -749,6 +812,7 @@ mod tests {
             "/book/acme/hotel-1?other=a",
             "/book/acme/hotel-1?",
             "/customer-portal/acme/tickets?x=1",
+            "/customer-portal/acme/tickets?ticket=a&ticket=b",
             "/legal-portal/acme?share=a&share=b",
             "/legal-portal/acme?token=secret",
             "/legal-portal/continue?holding=acme",
@@ -863,6 +927,18 @@ mod tests {
             PublicRoute::legal_continue("acme", "a/b"),
             Err(PublicRouteError::InvalidId)
         );
+        assert_eq!(
+            PublicRoute::ticket_record("acme", "a/b"),
+            Err(PublicRouteError::InvalidId)
+        );
+        assert_eq!(
+            PublicRoute::ticket_record("Acme", "bind-1"),
+            Err(PublicRouteError::InvalidHoldingSlug)
+        );
+        assert_eq!(
+            PublicRoute::ticket_record("acme", &"x".repeat(201)),
+            Err(PublicRouteError::InvalidId)
+        );
         assert_eq!(AttemptToken::new(""), Err(PublicRouteError::InvalidToken));
         assert_eq!(
             EnrollToken::new("a\nb"),
@@ -878,6 +954,7 @@ mod tests {
             "/book/acme/hotel-1",
             "/book/acme/manage",
             "/customer-portal/acme/tickets",
+            "/customer-portal/acme/tickets?ticket=bind-1",
             "/legal-portal/acme",
             "/legal-portal/continue?holding=acme&share=share-1",
         ] {
@@ -899,6 +976,25 @@ mod tests {
     }
 
     #[test]
+    fn ticket_binding_comes_from_record_route_only() {
+        let record = PublicRoute::parse("/customer-portal/acme/tickets?ticket=bind-1").unwrap();
+        assert_eq!(record.ticket_binding(), Some("bind-1"));
+        assert_eq!(record.holding_slug(), Some("acme"));
+        assert!(record.scoped_to("acme"));
+        assert!(!record.scoped_to("other"));
+        assert_eq!(
+            PublicRoute::ticket_list("acme").unwrap().ticket_binding(),
+            None
+        );
+        assert_eq!(
+            PublicRoute::legal_portal("acme", Some("share-1"))
+                .unwrap()
+                .ticket_binding(),
+            None
+        );
+    }
+
+    #[test]
     fn round_trips_canonical_paths() {
         for raw in [
             "/forms/acme/form-1",
@@ -907,6 +1003,7 @@ mod tests {
             "/book/acme/hotel-1?attempt=uuid.sig",
             "/book/acme/manage",
             "/customer-portal/acme/tickets",
+            "/customer-portal/acme/tickets?ticket=bind-1",
             "/legal-portal/acme",
             "/legal-portal/acme?share=share-1",
             "/legal-portal/enroll",
