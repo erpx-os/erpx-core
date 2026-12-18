@@ -164,6 +164,45 @@ pub const ASSERTION_CONDITION_IDENTIFIERS: &[&str] = &[
     "platform.pms_legal_feature_reviewers",
     "platform.pms_legal_feature_reviewers.unbuilt",
     "identity.workflow_assignment_guard",
+    "organization.acceptance_submit_version_check",
+    "organization.acceptance_review_version_check",
+    "organization.acceptance_revoke_version_check",
+    "organization.attachment_holding_brand_guard",
+    "organization.attachment_branch_brand_guard",
+    "organization.attachment_company_storefront_brand_guard",
+    "organization.attachment_node_version_guard",
+    "organization.attachment_change_version_guard",
+    "organization.dept_auth_guard_owner_power",
+    "organization.dept_auth_guard_appointment_version",
+    "organization.dept_auth_guard_flow_version",
+    "organization.org_guard_appointed_hr_seat",
+    "organization.org_guard_appointed_policy_person",
+    "organization.org_guard_appointed_policy_authority",
+    "organization.org_guard_change_version_submitted",
+    "organization.org_guard_independent_review",
+    "organization.org_guard_node_version",
+    "organization.org_guard_branch_active",
+    "organization.org_guard_node_no_children",
+    "organization.org_guard_node_slug_available",
+    "organization.org_guard_relocation_head",
+    "organization.org_guard_relocation_head_absent",
+    "organization.org_guard_relocation_legacy_head",
+    "organization.org_guard_relocation_legacy_head_absent",
+    "organization.org_guard_relocation_flow",
+    "organization.org_guard_relocation_flow_absent",
+    "organization.org_guard_change_version_editable",
+    "organization.org_guard_conversation_rollout_open",
+    "organization.org_guard_conversation_rollout_prod",
+    "organization.org_guard_node_active_scope",
+    "organization.org_guard_organization_graph",
+    "organization.people_directory_guard_department",
+    "organization.people_hire_placement_guard",
+    "organization.spending_template_guard",
+    "organization.staff_settings_guard_level_version",
+    "organization.staff_settings_guard_level_active",
+    "organization.staff_settings_guard_department",
+    "organization.staff_settings_guard_head_version",
+    "agent.ag_guard_private_session",
 ];
 pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static str> {
     match identifier {
@@ -236,6 +275,45 @@ pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static st
         "platform.pms_legal_feature_reviewers" => Some(PLATFORM_PMS_LEGAL_FEATURE_REVIEWERS_CONDITION),
         "platform.pms_legal_feature_reviewers.unbuilt" => Some(PLATFORM_PMS_LEGAL_FEATURE_REVIEWERS_UNBUILT_CONDITION),
         "identity.workflow_assignment_guard" => Some(IDENTITY_WORKFLOW_ASSIGNMENT_GUARD_CONDITION),
+        "organization.acceptance_submit_version_check" => Some(ORGANIZATION_ACCEPTANCE_SUBMIT_VERSION_CHECK_CONDITION),
+        "organization.acceptance_review_version_check" => Some(ORGANIZATION_ACCEPTANCE_REVIEW_VERSION_CHECK_CONDITION),
+        "organization.acceptance_revoke_version_check" => Some(ORGANIZATION_ACCEPTANCE_REVOKE_VERSION_CHECK_CONDITION),
+        "organization.attachment_holding_brand_guard" => Some(ORGANIZATION_ATTACHMENT_HOLDING_BRAND_GUARD_CONDITION),
+        "organization.attachment_branch_brand_guard" => Some(ORGANIZATION_ATTACHMENT_BRANCH_BRAND_GUARD_CONDITION),
+        "organization.attachment_company_storefront_brand_guard" => Some(ORGANIZATION_ATTACHMENT_COMPANY_STOREFRONT_BRAND_GUARD_CONDITION),
+        "organization.attachment_node_version_guard" => Some(ORGANIZATION_ATTACHMENT_NODE_VERSION_GUARD_CONDITION),
+        "organization.attachment_change_version_guard" => Some(ORGANIZATION_ATTACHMENT_CHANGE_VERSION_GUARD_CONDITION),
+        "organization.dept_auth_guard_owner_power" => Some(ORGANIZATION_DEPT_AUTH_GUARD_OWNER_POWER_CONDITION),
+        "organization.dept_auth_guard_appointment_version" => Some(ORGANIZATION_DEPT_AUTH_GUARD_APPOINTMENT_VERSION_CONDITION),
+        "organization.dept_auth_guard_flow_version" => Some(ORGANIZATION_DEPT_AUTH_GUARD_FLOW_VERSION_CONDITION),
+        "organization.org_guard_appointed_hr_seat" => Some(ORGANIZATION_ORG_GUARD_APPOINTED_HR_SEAT_CONDITION),
+        "organization.org_guard_appointed_policy_person" => Some(ORGANIZATION_ORG_GUARD_APPOINTED_POLICY_PERSON_CONDITION),
+        "organization.org_guard_appointed_policy_authority" => Some(ORGANIZATION_ORG_GUARD_APPOINTED_POLICY_AUTHORITY_CONDITION),
+        "organization.org_guard_change_version_submitted" => Some(ORGANIZATION_ORG_GUARD_CHANGE_VERSION_SUBMITTED_CONDITION),
+        "organization.org_guard_independent_review" => Some(ORGANIZATION_ORG_GUARD_INDEPENDENT_REVIEW_CONDITION),
+        "organization.org_guard_node_version" => Some(ORGANIZATION_ORG_GUARD_NODE_VERSION_CONDITION),
+        "organization.org_guard_branch_active" => Some(ORGANIZATION_ORG_GUARD_BRANCH_ACTIVE_CONDITION),
+        "organization.org_guard_node_no_children" => Some(ORGANIZATION_ORG_GUARD_NODE_NO_CHILDREN_CONDITION),
+        "organization.org_guard_node_slug_available" => Some(ORGANIZATION_ORG_GUARD_NODE_SLUG_AVAILABLE_CONDITION),
+        "organization.org_guard_relocation_head" => Some(ORGANIZATION_ORG_GUARD_RELOCATION_HEAD_CONDITION),
+        "organization.org_guard_relocation_head_absent" => Some(ORGANIZATION_ORG_GUARD_RELOCATION_HEAD_ABSENT_CONDITION),
+        "organization.org_guard_relocation_legacy_head" => Some(ORGANIZATION_ORG_GUARD_RELOCATION_LEGACY_HEAD_CONDITION),
+        "organization.org_guard_relocation_legacy_head_absent" => Some(ORGANIZATION_ORG_GUARD_RELOCATION_LEGACY_HEAD_ABSENT_CONDITION),
+        "organization.org_guard_relocation_flow" => Some(ORGANIZATION_ORG_GUARD_RELOCATION_FLOW_CONDITION),
+        "organization.org_guard_relocation_flow_absent" => Some(ORGANIZATION_ORG_GUARD_RELOCATION_FLOW_ABSENT_CONDITION),
+        "organization.org_guard_change_version_editable" => Some(ORGANIZATION_ORG_GUARD_CHANGE_VERSION_EDITABLE_CONDITION),
+        "organization.org_guard_conversation_rollout_open" => Some(ORGANIZATION_ORG_GUARD_CONVERSATION_ROLLOUT_OPEN_CONDITION),
+        "organization.org_guard_conversation_rollout_prod" => Some(ORGANIZATION_ORG_GUARD_CONVERSATION_ROLLOUT_PROD_CONDITION),
+        "organization.org_guard_node_active_scope" => Some(ORGANIZATION_ORG_GUARD_NODE_ACTIVE_SCOPE_CONDITION),
+        "organization.org_guard_organization_graph" => Some(ORGANIZATION_ORG_GUARD_ORGANIZATION_GRAPH_CONDITION),
+        "organization.people_directory_guard_department" => Some(ORGANIZATION_PEOPLE_DIRECTORY_GUARD_DEPARTMENT_CONDITION),
+        "organization.people_hire_placement_guard" => Some(ORGANIZATION_PEOPLE_HIRE_PLACEMENT_GUARD_CONDITION),
+        "organization.spending_template_guard" => Some(ORGANIZATION_SPENDING_TEMPLATE_GUARD_CONDITION),
+        "organization.staff_settings_guard_level_version" => Some(ORGANIZATION_STAFF_SETTINGS_GUARD_LEVEL_VERSION_CONDITION),
+        "organization.staff_settings_guard_level_active" => Some(ORGANIZATION_STAFF_SETTINGS_GUARD_LEVEL_ACTIVE_CONDITION),
+        "organization.staff_settings_guard_department" => Some(ORGANIZATION_STAFF_SETTINGS_GUARD_DEPARTMENT_CONDITION),
+        "organization.staff_settings_guard_head_version" => Some(ORGANIZATION_STAFF_SETTINGS_GUARD_HEAD_VERSION_CONDITION),
+        "agent.ag_guard_private_session" => Some(AGENT_AG_GUARD_PRIVATE_SESSION_CONDITION),
         _ => None,
     }
 }
@@ -977,6 +1055,51 @@ pub const PLATFORM_PMS_FEATURE_REVIEWERS_UNBUILT_CONDITION: &str = "FALSE";
 pub const PLATFORM_PMS_LEGAL_FEATURE_REVIEWERS_CONDITION: &str = "EXISTS(SELECT 1 FROM company_release_acceptances release\n    JOIN company_legal_release_revisions revision ON revision.company_id=release.company_id\n    JOIN (SELECT \"company_id\",\"status\",\"version\" FROM company_business_acceptance) setup ON setup.company_id=release.company_id\n    WHERE release.company_id=? AND release.revoked_at IS NULL\n    AND release.scope_version='legal-th-operations-v1' AND release.software_version=?\n    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version\n    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)\n    \n    AND NOT EXISTS(SELECT 1 FROM (VALUES ('legal_workflows','legal.manage'),('legal_content','legal.manage'),('legal_access','organization.manage'),('legal_documents','legal.manage'),('legal_ai','legal.manage'),('legal_release','organization.manage'),('legal_operations','organization.manage')) AS required(id,permission) WHERE NOT EXISTS(\n      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments) reviewer ON reviewer.id=gate.assignment_id\n      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id\n      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id\n      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'\n      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)\n      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id))))";
 pub const PLATFORM_PMS_LEGAL_FEATURE_REVIEWERS_UNBUILT_CONDITION: &str = "FALSE";
 pub const IDENTITY_WORKFLOW_ASSIGNMENT_GUARD_CONDITION: &str = "EXISTS(SELECT 1 FROM assignments WHERE id=? AND user_id=? AND role=? AND company_id=? AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=?::text) OR (scope_kind='department' AND scope_node_id=?::text)) AND revoked_at IS NULL AND valid_from<=(floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND valid_until>(floor(extract(epoch FROM clock_timestamp())*1000)::bigint))";
+pub const ORGANIZATION_ACCEPTANCE_SUBMIT_VERSION_CHECK_CONDITION: &str = "EXISTS(SELECT 1 FROM company_business_acceptance WHERE company_id=? AND version=? AND status IN ('draft','rejected','revoked'))";
+pub const ORGANIZATION_ACCEPTANCE_REVIEW_VERSION_CHECK_CONDITION: &str = "EXISTS(SELECT 1 FROM company_business_acceptance WHERE company_id=? AND version=? AND status='submitted')";
+pub const ORGANIZATION_ACCEPTANCE_REVOKE_VERSION_CHECK_CONDITION: &str = "EXISTS(SELECT 1 FROM company_business_acceptance WHERE company_id=? AND version=? AND status='accepted')";
+pub const ORGANIZATION_ATTACHMENT_HOLDING_BRAND_GUARD_CONDITION: &str = "?=1 AND EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND kind='company' AND status='active')";
+pub const ORGANIZATION_ATTACHMENT_BRANCH_BRAND_GUARD_CONDITION: &str = "?=1 AND EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND kind='branch' AND status='active')";
+pub const ORGANIZATION_ATTACHMENT_COMPANY_STOREFRONT_BRAND_GUARD_CONDITION: &str = "?=1 AND EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND id=? AND kind='company' AND status='active')";
+pub const ORGANIZATION_ATTACHMENT_NODE_VERSION_GUARD_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND hierarchy_revision=?)";
+pub const ORGANIZATION_ATTACHMENT_CHANGE_VERSION_GUARD_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_node_changes WHERE id=? AND company_id=? AND version=?)";
+pub const ORGANIZATION_DEPT_AUTH_GUARD_OWNER_POWER_CONDITION: &str = "EXISTS(SELECT 1 FROM (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments) assignments WHERE id=? AND user_id=? AND company_id=? AND role='holding_owner' AND scope_kind='holding' AND revoked_at IS NULL AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint))";
+pub const ORGANIZATION_DEPT_AUTH_GUARD_APPOINTMENT_VERSION_CONDITION: &str = "(?=0 AND NOT EXISTS(SELECT 1 FROM authority_seats WHERE company_id=? AND kind=? AND scope_id=?)) OR EXISTS(SELECT 1 FROM authority_seats WHERE company_id=? AND kind=? AND scope_id=? AND version=?)";
+pub const ORGANIZATION_DEPT_AUTH_GUARD_FLOW_VERSION_CONDITION: &str = "(SELECT COALESCE(MAX(version),0) FROM department_flow_versions WHERE company_id=? AND department_id=?)=?";
+pub const ORGANIZATION_ORG_GUARD_APPOINTED_HR_SEAT_CONDITION: &str = "EXISTS(SELECT 1 FROM authority_seats seat JOIN (SELECT \"id\",\"user_id\",\"company_id\",\"legal_name\",\"preferred_name\",\"email\",\"phone\",\"country_code\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"merged_into_id\",\"work_email\",\"work_phone\" FROM hr_people) person ON person.id=seat.person_id AND person.company_id=seat.company_id WHERE seat.company_id=? AND seat.kind='hr' AND seat.scope_id=seat.company_id AND seat.person_id=? AND iam_same_person(person.user_id,?,person.company_id) AND person.status='active' AND seat.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
+pub const ORGANIZATION_ORG_GUARD_APPOINTED_POLICY_PERSON_CONDITION: &str = "EXISTS(SELECT 1 FROM (SELECT \"id\",\"user_id\",\"company_id\",\"legal_name\",\"preferred_name\",\"email\",\"phone\",\"country_code\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"merged_into_id\",\"work_email\",\"work_phone\" FROM hr_people) p JOIN (SELECT \"id\",\"person_id\",\"company_id\",\"branch_id\",\"department_id\",\"worker_type\",\"employment_type\",\"status\",\"start_date\",\"end_date\",\"manager_person_id\",\"job_title\",\"currency\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"pay_group_id\",\"level_id\",\"position_id\",\"self_service_top_level\" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id WHERE p.id=? AND p.company_id=? AND iam_same_person(p.user_id,?,p.company_id) AND p.status='active' AND e.status='active' AND (?::text IS NULL OR e.position_id=?))";
+pub const ORGANIZATION_ORG_GUARD_APPOINTED_POLICY_AUTHORITY_CONDITION: &str = "EXISTS(SELECT 1 FROM authority_seats s JOIN (SELECT \"id\",\"user_id\",\"company_id\",\"legal_name\",\"preferred_name\",\"email\",\"phone\",\"country_code\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"merged_into_id\",\"work_email\",\"work_phone\" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=s.company_id AND s.person_id=? AND iam_same_person(p.user_id,?,p.company_id) AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
+pub const ORGANIZATION_ORG_GUARD_CHANGE_VERSION_SUBMITTED_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_node_changes WHERE id=? AND company_id=? AND version=? AND state='submitted')";
+pub const ORGANIZATION_ORG_GUARD_INDEPENDENT_REVIEW_CONDITION: &str = "NOT iam_same_person(?,?,?)";
+pub const ORGANIZATION_ORG_GUARD_NODE_VERSION_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND hierarchy_revision=? AND kind=? AND branch_id IS NOT DISTINCT FROM ?)";
+pub const ORGANIZATION_ORG_GUARD_BRANCH_ACTIVE_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND kind='branch' AND status='active')";
+pub const ORGANIZATION_ORG_GUARD_NODE_NO_CHILDREN_CONDITION: &str = "NOT EXISTS(SELECT 1 FROM organization_nodes WHERE company_id=? AND parent_id=? AND status<>'archived')";
+pub const ORGANIZATION_ORG_GUARD_NODE_SLUG_AVAILABLE_CONDITION: &str = "NOT EXISTS(SELECT 1 FROM organization_nodes destination JOIN organization_nodes source ON source.id=? AND source.company_id=destination.company_id WHERE destination.company_id=? AND destination.parent_id=? AND destination.slug=source.slug)";
+pub const ORGANIZATION_ORG_GUARD_RELOCATION_HEAD_CONDITION: &str = "EXISTS(SELECT 1 FROM authority_seats WHERE company_id=? AND kind='head' AND scope_id=? AND version=? AND position_id IS NOT DISTINCT FROM ? AND person_id IS NOT DISTINCT FROM ? AND effective_at IS NOT DISTINCT FROM ?)";
+pub const ORGANIZATION_ORG_GUARD_RELOCATION_HEAD_ABSENT_CONDITION: &str = "NOT EXISTS(SELECT 1 FROM authority_seats WHERE company_id=? AND kind='head' AND scope_id=?)";
+pub const ORGANIZATION_ORG_GUARD_RELOCATION_LEGACY_HEAD_CONDITION: &str = "EXISTS(SELECT 1 FROM department_heads WHERE company_id=? AND department_id=? AND version=? AND person_id=?)";
+pub const ORGANIZATION_ORG_GUARD_RELOCATION_LEGACY_HEAD_ABSENT_CONDITION: &str = "NOT EXISTS(SELECT 1 FROM department_heads WHERE company_id=? AND department_id=?)";
+pub const ORGANIZATION_ORG_GUARD_RELOCATION_FLOW_CONDITION: &str = "(SELECT id FROM department_flow_versions WHERE company_id=? AND department_id=? ORDER BY version DESC LIMIT 1)=? AND EXISTS(SELECT 1 FROM department_flow_versions WHERE id=? AND company_id=? AND department_id=? AND version=? AND steps_json=?::jsonb)";
+pub const ORGANIZATION_ORG_GUARD_RELOCATION_FLOW_ABSENT_CONDITION: &str = "NOT EXISTS(SELECT 1 FROM department_flow_versions WHERE company_id=? AND department_id=?)";
+pub const ORGANIZATION_ORG_GUARD_CHANGE_VERSION_EDITABLE_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_node_changes WHERE id=? AND company_id=? AND version=? AND state IN ('draft','rejected'))";
+pub const ORGANIZATION_ORG_GUARD_CONVERSATION_ROLLOUT_OPEN_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_nodes worker_company WHERE worker_company.id=? AND (TRUE AND TRUE))";
+pub const ORGANIZATION_ORG_GUARD_CONVERSATION_ROLLOUT_PROD_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_nodes worker_company WHERE worker_company.id=? AND (EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=worker_company.id AND f.module_id='collaboration' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)) AND FALSE))";
+pub const ORGANIZATION_ORG_GUARD_NODE_ACTIVE_SCOPE_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND kind=? AND status='active')";
+pub const ORGANIZATION_ORG_GUARD_ORGANIZATION_GRAPH_CONDITION: &str = r#"((SELECT jsonb_build_object(
+ 'people',(SELECT jsonb_agg(p.snapshot ORDER BY p.id) FROM (SELECT person.id,person.company_id,to_jsonb(person) snapshot FROM hr_people person) p WHERE p.company_id=?),
+ 'engagements',(SELECT jsonb_agg(e.snapshot ORDER BY e.id) FROM (SELECT engagement.id,engagement.company_id,to_jsonb(engagement) snapshot FROM hr_engagements engagement) e WHERE e.company_id=?),
+ 'positions',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM organization_positions p WHERE p.company_id=?),
+ 'levels',(SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM staff_levels l WHERE l.company_id=?),
+ 'nodes',(SELECT jsonb_agg(to_jsonb(n) ORDER BY n.id) FROM organization_nodes n WHERE n.company_id=?)
+)::text snapshot)::jsonb = ?::jsonb)"#;
+pub const ORGANIZATION_PEOPLE_DIRECTORY_GUARD_DEPARTMENT_CONDITION: &str = "?::text IS NULL OR EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND branch_id=? AND kind='department' AND status='active')";
+pub const ORGANIZATION_PEOPLE_HIRE_PLACEMENT_GUARD_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND status='active') AND (?::text IS NULL OR EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND branch_id=? AND status='active'))";
+pub const ORGANIZATION_SPENDING_TEMPLATE_GUARD_CONDITION: &str = "COALESCE((SELECT version FROM spending_approval_templates WHERE company_id=?),1)=?";
+pub const ORGANIZATION_STAFF_SETTINGS_GUARD_LEVEL_VERSION_CONDITION: &str = "EXISTS(SELECT 1 FROM staff_levels WHERE id=? AND company_id=? AND version=?)";
+pub const ORGANIZATION_STAFF_SETTINGS_GUARD_LEVEL_ACTIVE_CONDITION: &str = "EXISTS(SELECT 1 FROM staff_levels WHERE id=? AND company_id=? AND active=1)";
+pub const ORGANIZATION_STAFF_SETTINGS_GUARD_DEPARTMENT_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND kind='department' AND status='active')";
+pub const ORGANIZATION_STAFF_SETTINGS_GUARD_HEAD_VERSION_CONDITION: &str = "(?=0 AND NOT EXISTS(SELECT 1 FROM department_heads WHERE department_id=?)) OR EXISTS(SELECT 1 FROM department_heads WHERE department_id=? AND version=?)";
+pub const AGENT_AG_GUARD_PRIVATE_SESSION_CONDITION: &str = "EXISTS(SELECT 1 FROM ai_private_sessions s JOIN ai_private_session_controls c ON c.session_id=s.id WHERE s.id=? AND s.company_id=? AND s.user_id=? AND s.assignment_id=? AND c.status='active' AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
 /// Byte-exact caller-unit statements for the retired asset caller-unit
 /// JSON contract values, named so the arms below never duplicate literals.
 pub const ASSET_ATTACHMENT_VERSION_STEP_SQL: &str =
