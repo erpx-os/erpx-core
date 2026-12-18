@@ -13,6 +13,8 @@ use crate::port::{
 const CSS: &str = include_str!("recruit.css");
 const SIGN_IN_TEXT: &str =
     "Sign-in required — your session has expired. Sign in again, then try again.";
+const FORBIDDEN_TEXT: &str =
+    "Access denied — you do not have permission to do this. Ask an administrator if this looks wrong.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -39,6 +41,7 @@ pub fn view<'a, T>(value: Option<&'a Result<T, RecruitError>>) -> View<'a, T> {
 pub fn error_line(error: &RecruitError) -> String {
     match error {
         RecruitError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        RecruitError::Forbidden => FORBIDDEN_TEXT.to_owned(),
         RecruitError::NotFound => "That record was not found.".to_owned(),
         RecruitError::Conflict(message) => message.clone(),
         RecruitError::Unavailable(message) => message.clone(),
@@ -59,6 +62,14 @@ pub fn held_uncertain(held: bool, error: Option<&RecruitError>) -> bool {
 
 pub fn held_locked(held: bool, pending: bool, error: Option<&RecruitError>) -> bool {
     held && (pending || error.is_some_and(retryable))
+}
+
+pub fn conflict_blocked(error: Option<&RecruitError>) -> bool {
+    matches!(error, Some(RecruitError::Conflict(_)))
+}
+
+pub fn held_without_error(held: bool, error: Option<&RecruitError>) -> bool {
+    held && error.is_none()
 }
 
 pub fn requisition_row(req: &Requisition) -> Row {
@@ -168,10 +179,10 @@ pub fn legal_actions(
 }
 
 pub fn can_reject(detail: &ApplicationDetail) -> bool {
-    !matches!(
+    matches!(
         (detail.actor_id.as_deref(), detail.created_by.as_deref()),
         (Some(actor), Some(created))
-            if !actor.is_empty() && !created.is_empty() && actor == created
+            if !actor.is_empty() && !created.is_empty() && actor != created
     )
 }
 
@@ -202,6 +213,17 @@ pub fn change_ok(
     } else {
         true
     }
+}
+
+pub fn change_submit_ok(
+    detail: &ApplicationDetail,
+    action: ApplicationAction,
+    reason: &str,
+    owner: &str,
+) -> bool {
+    detail.can_write == Some(true)
+        && legal_actions_for(detail).contains(&action)
+        && change_ok(action, reason, owner, &detail.owners)
 }
 
 pub fn score_of(text: &str) -> Option<i64> {
@@ -911,6 +933,7 @@ pub struct ChangeDraft {
     pub expected_version: i64,
     pub reason: String,
     pub owner_id: Option<String>,
+    pub current_status: String,
     pub key: String,
 }
 
@@ -1201,7 +1224,7 @@ fn privacy_change_view(
             div { class: "rec-change-actions",
                 button {
                     class: "rec-btn",
-                    disabled: saving || !ready_ok,
+                    disabled: saving || !ready_ok || conflict_blocked(error),
                     onclick: move |_| h.submit.call(()),
                     if saving {
                         "Saving…"
@@ -1387,7 +1410,7 @@ fn application_change_view(
                 div { class: "rec-change-actions",
                     button {
                         class: "rec-btn",
-                        disabled: saving || !ready_ok,
+                        disabled: saving || !ready_ok || conflict_blocked(error),
                         onclick: move |_| h.submit.call(()),
                         if saving {
                             "Saving…"
@@ -1542,7 +1565,7 @@ fn proposal_view(
             div { class: "rec-change-actions",
                 button {
                     class: "rec-btn",
-                    disabled: saving || !ready_ok,
+                    disabled: saving || !ready_ok || conflict_blocked(error),
                     onclick: move |_| h.submit.call(()),
                     if saving {
                         "Saving…"
@@ -1652,7 +1675,7 @@ fn review_view(
             div { class: "rec-change-actions",
                 button {
                     class: "rec-btn",
-                    disabled: saving || !ready_ok,
+                    disabled: saving || !ready_ok || conflict_blocked(error),
                     onclick: move |_| h.submit.call(()),
                     if saving {
                         "Saving…"
@@ -1827,7 +1850,7 @@ fn offer_view(
             div { class: "rec-change-actions",
                 button {
                     class: "rec-btn",
-                    disabled: saving || !ready_ok,
+                    disabled: saving || !ready_ok || conflict_blocked(error),
                     onclick: move |_| h.submit.call(()),
                     if saving {
                         "Saving…"
@@ -1958,7 +1981,7 @@ fn offer_change_view(
             div { class: "rec-change-actions",
                 button {
                     class: "rec-btn",
-                    disabled: saving || !ready_ok,
+                    disabled: saving || !ready_ok || conflict_blocked(error),
                     onclick: move |_| h.submit.call(()),
                     if saving {
                         "Saving…"
@@ -2060,7 +2083,7 @@ fn requisition_change_view(
             div { class: "rec-change-actions",
                 button {
                     class: "rec-btn",
-                    disabled: saving || !ready_ok,
+                    disabled: saving || !ready_ok || conflict_blocked(error),
                     onclick: move |_| h.submit.call(()),
                     if saving {
                         "Saving…"
@@ -2178,7 +2201,7 @@ fn requisition_create_view(
             div { class: "rec-change-actions",
                 button {
                     class: "rec-btn",
-                    disabled: saving || !ready_ok,
+                    disabled: saving || !ready_ok || conflict_blocked(error),
                     onclick: move |_| h.submit.call(()),
                     if saving {
                         "Saving…"
@@ -2323,7 +2346,7 @@ fn candidate_create_view(
             div { class: "rec-change-actions",
                 button {
                     class: "rec-btn",
-                    disabled: saving || !ready_ok,
+                    disabled: saving || !ready_ok || conflict_blocked(error),
                     onclick: move |_| h.submit.call(()),
                     if saving {
                         "Saving…"
@@ -2457,7 +2480,7 @@ fn application_create_view(
             div { class: "rec-change-actions",
                 button {
                     class: "rec-btn",
-                    disabled: saving || !ready_ok,
+                    disabled: saving || !ready_ok || conflict_blocked(error),
                     onclick: move |_| h.submit.call(()),
                     if saving {
                         "Saving…"
@@ -2666,6 +2689,12 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
         if held_uncertain(req_draft.read().is_some(), create_error_for_submit.as_ref()) {
             return;
         }
+        if conflict_blocked(create_error_for_submit.as_ref()) {
+            return;
+        }
+        if held_without_error(req_draft.read().is_some(), create_error_for_submit.as_ref()) {
+            return;
+        }
         let title = req_title.read().trim().to_owned();
         let openings_text = req_openings.read().clone();
         let Some(openings) = openings_of(&openings_text) else {
@@ -2765,6 +2794,12 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
             ) {
                 return;
             }
+            if conflict_blocked(error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(req_change_draft.read().is_some(), error_for_submit.as_ref()) {
+                return;
+            }
             let (Some(req), Some(act)) = (&req_for_submit, action_for_submit) else {
                 return;
             };
@@ -2775,8 +2810,19 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
             if !review_ok(&reason) {
                 return;
             }
-            let Some(key) = requisition_change_key() else {
-                return;
+            let key = match req_change_draft.read().clone() {
+                Some(current)
+                    if current.id == req.id
+                        && current.action == act
+                        && current.expected_version == req.version
+                        && current.reason == reason =>
+                {
+                    current.key.clone()
+                }
+                _ => match requisition_change_key() {
+                    Some(key) => key,
+                    None => return,
+                },
             };
             req_change_draft.set(Some(RequisitionChangeDraft {
                 id: req.id.clone(),
@@ -2943,6 +2989,12 @@ pub fn RequisitionRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             if held_uncertain(change_draft.read().is_some(), error_for_submit.as_ref()) {
                 return;
             }
+            if conflict_blocked(error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(change_draft.read().is_some(), error_for_submit.as_ref()) {
+                return;
+            }
             let (Some(req), Some(act)) = (&req_for_submit, action_for_submit) else {
                 return;
             };
@@ -2953,8 +3005,19 @@ pub fn RequisitionRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             if !review_ok(&reason) {
                 return;
             }
-            let Some(key) = requisition_change_key() else {
-                return;
+            let key = match change_draft.read().clone() {
+                Some(current)
+                    if current.id == req.id
+                        && current.action == act
+                        && current.expected_version == req.version
+                        && current.reason == reason =>
+                {
+                    current.key.clone()
+                }
+                _ => match requisition_change_key() {
+                    Some(key) => key,
+                    None => return,
+                },
             };
             change_draft.set(Some(RequisitionChangeDraft {
                 id: req.id.clone(),
@@ -3072,6 +3135,7 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                         want.expected_version,
                         &want.reason,
                         want.owner_id.as_deref(),
+                        &want.current_status,
                         &want.key,
                     )
                     .await
@@ -3435,6 +3499,12 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             ) {
                 return;
             }
+            if conflict_blocked(proposal_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(prop_draft.read().is_some(), proposal_error_for_submit.as_ref()) {
+                return;
+            }
             let Some(detail) = &detail_for_submit else {
                 return;
             };
@@ -3448,8 +3518,20 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             if !proposal_ok(&score_pick.read(), &evidence) {
                 return;
             }
-            let Some(key) = proposal_create_key() else {
-                return;
+            let key = match prop_draft.read().clone() {
+                Some(current)
+                    if current.application_id == detail.application.id
+                        && current.application_version == detail.version.unwrap_or(0)
+                        && current.recommendation == recommendation_now
+                        && current.score_bps == score_bps
+                        && current.evidence == evidence =>
+                {
+                    current.key.clone()
+                }
+                _ => match proposal_create_key() {
+                    Some(key) => key,
+                    None => return,
+                },
             };
             prop_draft.set(Some(ProposalCreateDraft {
                 application_id: detail.application.id.clone(),
@@ -3471,6 +3553,12 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             ) {
                 return;
             }
+            if conflict_blocked(review_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(review_draft.read().is_some(), review_error_for_submit.as_ref()) {
+                return;
+            }
             let (Some(detail), Some(act)) = (&detail_for_submit, review_action_now) else {
                 return;
             };
@@ -3484,8 +3572,19 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             let Some(proposal) = &detail.proposal else {
                 return;
             };
-            let Some(key) = proposal_review_key() else {
-                return;
+            let key = match review_draft.read().clone() {
+                Some(current)
+                    if current.proposal_id == proposal.id
+                        && current.action == act
+                        && current.expected_version == proposal.version
+                        && current.reason == reason =>
+                {
+                    current.key.clone()
+                }
+                _ => match proposal_review_key() {
+                    Some(key) => key,
+                    None => return,
+                },
             };
             review_draft.set(Some(ProposalReviewDraft {
                 proposal_id: proposal.id.clone(),
@@ -3557,6 +3656,12 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             ) {
                 return;
             }
+            if conflict_blocked(offer_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(offer_draft.read().is_some(), offer_error_for_submit.as_ref()) {
+                return;
+            }
             let Some(detail) = &detail_for_submit else {
                 return;
             };
@@ -3571,8 +3676,22 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             if !offer_draft_ok(&currency, &amount, &start, &expires, &terms) {
                 return;
             }
-            let Some(key) = offer_create_key() else {
-                return;
+            let key = match offer_draft.read().clone() {
+                Some(current)
+                    if current.application_id == detail.application.id
+                        && current.application_version == detail.version.unwrap_or(0)
+                        && current.currency == currency.to_ascii_uppercase()
+                        && current.base_amount == amount
+                        && current.start_date == start
+                        && current.expires_on == expires
+                        && current.terms == terms =>
+                {
+                    current.key.clone()
+                }
+                _ => match offer_create_key() {
+                    Some(key) => key,
+                    None => return,
+                },
             };
             offer_draft.set(Some(OfferCreateDraft {
                 application_id: detail.application.id.clone(),
@@ -3596,6 +3715,12 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             ) {
                 return;
             }
+            if conflict_blocked(offer_change_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(offer_change_draft.read().is_some(), offer_change_error_for_submit.as_ref()) {
+                return;
+            }
             let (Some(detail), Some(act)) = (&detail_for_submit, offer_action_now) else {
                 return;
             };
@@ -3610,8 +3735,21 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             if !offer_change_ok(act, &reason, &evidence) {
                 return;
             }
-            let Some(key) = offer_change_key() else {
-                return;
+            let key = match offer_change_draft.read().clone() {
+                Some(current)
+                    if current.offer_id == offer.id
+                        && current.action == act
+                        && current.expected_version == offer.version
+                        && current.reason == reason
+                        && current.acceptance_evidence.as_deref()
+                            == (act == OfferAction::Accept).then_some(evidence.as_str()) =>
+                {
+                    current.key.clone()
+                }
+                _ => match offer_change_key() {
+                    Some(key) => key,
+                    None => return,
+                },
             };
             offer_change_draft.set(Some(OfferChangeDraft {
                 offer_id: offer.id.clone(),
@@ -3683,22 +3821,48 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             if held_uncertain(draft.read().is_some(), change_error_for_submit.as_ref()) {
                 return;
             }
+            if conflict_blocked(change_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(draft.read().is_some(), change_error_for_submit.as_ref()) {
+                return;
+            }
             let (Some(detail), Some(act)) = (&detail_for_submit, action_now) else {
                 return;
             };
-            let Some(key) = application_change_key() else {
+            let reason = reason_pick.read().trim().to_owned();
+            let owner = owner_pick.read().trim().to_owned();
+            if !change_submit_ok(detail, act, &reason, &owner) {
                 return;
+            }
+            let owner_id = if act == ApplicationAction::Reassign {
+                Some(owner.clone())
+            } else {
+                None
+            };
+            let key = match draft.read().clone() {
+                Some(current)
+                    if current.id == detail.application.id
+                        && current.action == act
+                        && current.expected_version == detail.version.unwrap_or(0)
+                        && current.reason == reason
+                        && current.owner_id == owner_id
+                        && current.current_status == detail.application.state =>
+                {
+                    current.key.clone()
+                }
+                _ => match application_change_key() {
+                    Some(key) => key,
+                    None => return,
+                },
             };
             draft.set(Some(ChangeDraft {
                 id: detail.application.id.clone(),
                 action: act,
                 expected_version: detail.version.unwrap_or(0),
-                reason: reason_pick.read().clone().trim().to_owned(),
-                owner_id: if act == ApplicationAction::Reassign {
-                    Some(owner_pick.read().clone().trim().to_owned())
-                } else {
-                    None
-                },
+                reason,
+                owner_id,
+                current_status: detail.application.state.clone(),
                 key,
             }));
         })
@@ -3827,6 +3991,12 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             ) {
                 return;
             }
+            if conflict_blocked(cand_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(cand_draft.read().is_some(), cand_error_for_submit.as_ref()) {
+                return;
+            }
             let Some(workspace) = &workspace_for_submit else {
                 return;
             };
@@ -3918,6 +4088,12 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                 app_draft.read().is_some(),
                 app_error_for_submit.as_ref(),
             ) {
+                return;
+            }
+            if conflict_blocked(app_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(app_draft.read().is_some(), app_error_for_submit.as_ref()) {
                 return;
             }
             let Some(workspace) = &workspace_for_submit else {
@@ -4245,6 +4421,7 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                         want.expected_version,
                         &want.reason,
                         want.owner_id.as_deref(),
+                        &want.current_status,
                         &want.key,
                     )
                     .await
@@ -4531,6 +4708,12 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             ) {
                 return;
             }
+            if conflict_blocked(proposal_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(prop_draft.read().is_some(), proposal_error_for_submit.as_ref()) {
+                return;
+            }
             let Some(detail) = &detail_for_submit else {
                 return;
             };
@@ -4544,8 +4727,20 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             if !proposal_ok(&score_pick.read(), &evidence) {
                 return;
             }
-            let Some(key) = proposal_create_key() else {
-                return;
+            let key = match prop_draft.read().clone() {
+                Some(current)
+                    if current.application_id == detail.application.id
+                        && current.application_version == detail.version.unwrap_or(0)
+                        && current.recommendation == recommendation_now
+                        && current.score_bps == score_bps
+                        && current.evidence == evidence =>
+                {
+                    current.key.clone()
+                }
+                _ => match proposal_create_key() {
+                    Some(key) => key,
+                    None => return,
+                },
             };
             prop_draft.set(Some(ProposalCreateDraft {
                 application_id: detail.application.id.clone(),
@@ -4567,6 +4762,12 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             ) {
                 return;
             }
+            if conflict_blocked(review_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(review_draft.read().is_some(), review_error_for_submit.as_ref()) {
+                return;
+            }
             let (Some(detail), Some(act)) = (&detail_for_submit, review_action_now) else {
                 return;
             };
@@ -4580,8 +4781,19 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             let Some(proposal) = &detail.proposal else {
                 return;
             };
-            let Some(key) = proposal_review_key() else {
-                return;
+            let key = match review_draft.read().clone() {
+                Some(current)
+                    if current.proposal_id == proposal.id
+                        && current.action == act
+                        && current.expected_version == proposal.version
+                        && current.reason == reason =>
+                {
+                    current.key.clone()
+                }
+                _ => match proposal_review_key() {
+                    Some(key) => key,
+                    None => return,
+                },
             };
             review_draft.set(Some(ProposalReviewDraft {
                 proposal_id: proposal.id.clone(),
@@ -4653,6 +4865,12 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             ) {
                 return;
             }
+            if conflict_blocked(offer_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(offer_draft.read().is_some(), offer_error_for_submit.as_ref()) {
+                return;
+            }
             let Some(detail) = &detail_for_submit else {
                 return;
             };
@@ -4667,8 +4885,22 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             if !offer_draft_ok(&currency, &amount, &start, &expires, &terms) {
                 return;
             }
-            let Some(key) = offer_create_key() else {
-                return;
+            let key = match offer_draft.read().clone() {
+                Some(current)
+                    if current.application_id == detail.application.id
+                        && current.application_version == detail.version.unwrap_or(0)
+                        && current.currency == currency.to_ascii_uppercase()
+                        && current.base_amount == amount
+                        && current.start_date == start
+                        && current.expires_on == expires
+                        && current.terms == terms =>
+                {
+                    current.key.clone()
+                }
+                _ => match offer_create_key() {
+                    Some(key) => key,
+                    None => return,
+                },
             };
             offer_draft.set(Some(OfferCreateDraft {
                 application_id: detail.application.id.clone(),
@@ -4692,6 +4924,12 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             ) {
                 return;
             }
+            if conflict_blocked(offer_change_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(offer_change_draft.read().is_some(), offer_change_error_for_submit.as_ref()) {
+                return;
+            }
             let (Some(detail), Some(act)) = (&detail_for_submit, offer_action_now) else {
                 return;
             };
@@ -4706,8 +4944,21 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             if !offer_change_ok(act, &reason, &evidence) {
                 return;
             }
-            let Some(key) = offer_change_key() else {
-                return;
+            let key = match offer_change_draft.read().clone() {
+                Some(current)
+                    if current.offer_id == offer.id
+                        && current.action == act
+                        && current.expected_version == offer.version
+                        && current.reason == reason
+                        && current.acceptance_evidence.as_deref()
+                            == (act == OfferAction::Accept).then_some(evidence.as_str()) =>
+                {
+                    current.key.clone()
+                }
+                _ => match offer_change_key() {
+                    Some(key) => key,
+                    None => return,
+                },
             };
             offer_change_draft.set(Some(OfferChangeDraft {
                 offer_id: offer.id.clone(),
@@ -4777,22 +5028,48 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             if held_uncertain(draft.read().is_some(), change_error_for_submit.as_ref()) {
                 return;
             }
+            if conflict_blocked(change_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(draft.read().is_some(), change_error_for_submit.as_ref()) {
+                return;
+            }
             let (Some(detail), Some(act)) = (&detail_for_submit, action_now) else {
                 return;
             };
-            let Some(key) = application_change_key() else {
+            let reason = reason_pick.read().trim().to_owned();
+            let owner = owner_pick.read().trim().to_owned();
+            if !change_submit_ok(detail, act, &reason, &owner) {
                 return;
+            }
+            let owner_id = if act == ApplicationAction::Reassign {
+                Some(owner.clone())
+            } else {
+                None
+            };
+            let key = match draft.read().clone() {
+                Some(current)
+                    if current.id == detail.application.id
+                        && current.action == act
+                        && current.expected_version == detail.version.unwrap_or(0)
+                        && current.reason == reason
+                        && current.owner_id == owner_id
+                        && current.current_status == detail.application.state =>
+                {
+                    current.key.clone()
+                }
+                _ => match application_change_key() {
+                    Some(key) => key,
+                    None => return,
+                },
             };
             draft.set(Some(ChangeDraft {
                 id: detail.application.id.clone(),
                 action: act,
                 expected_version: detail.version.unwrap_or(0),
-                reason: reason_pick.read().clone().trim().to_owned(),
-                owner_id: if act == ApplicationAction::Reassign {
-                    Some(owner_pick.read().clone().trim().to_owned())
-                } else {
-                    None
-                },
+                reason,
+                owner_id,
+                current_status: detail.application.state.clone(),
                 key,
             }));
         })
@@ -5071,6 +5348,12 @@ pub fn CandidatePrivacyRecord(port: Arc<dyn RecruitPort>, holding_slug: String, 
             if held_uncertain(draft.read().is_some(), error_for_submit.as_ref()) {
                 return;
             }
+            if conflict_blocked(error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(draft.read().is_some(), error_for_submit.as_ref()) {
+                return;
+            }
             let (Some(privacy), Some(act)) = (&view_for_submit, action_now) else {
                 return;
             };
@@ -5081,8 +5364,19 @@ pub fn CandidatePrivacyRecord(port: Arc<dyn RecruitPort>, holding_slug: String, 
             if !privacy_ok(&reason) {
                 return;
             }
-            let Some(key) = privacy_change_key() else {
-                return;
+            let key = match draft.read().clone() {
+                Some(current)
+                    if current.id == privacy.id
+                        && current.action == act
+                        && current.expected_version == privacy.version
+                        && current.reason == reason =>
+                {
+                    current.key.clone()
+                }
+                _ => match privacy_change_key() {
+                    Some(key) => key,
+                    None => return,
+                },
             };
             draft.set(Some(PrivacyChangeDraft {
                 id: privacy.id.clone(),
@@ -5743,18 +6037,159 @@ mod tests {
         use crate::port::RecruitError;
         let lost = RecruitError::Unavailable("lost".into());
         let denied = RecruitError::Unauthorized;
+        let forbidden = RecruitError::Forbidden;
         let conflict = RecruitError::Conflict("moved".into());
         let invalid = RecruitError::Invalid("bad".into());
         assert!(super::held_locked(true, true, None));
         assert!(super::held_locked(true, false, Some(&lost)));
         assert!(super::held_locked(true, false, Some(&denied)));
+        assert!(!super::held_locked(true, false, Some(&forbidden)));
         assert!(!super::held_locked(true, false, Some(&conflict)));
         assert!(!super::held_locked(true, false, Some(&invalid)));
         assert!(!super::held_locked(true, false, None));
         assert!(!super::held_locked(false, true, Some(&lost)));
         assert!(super::held_uncertain(true, Some(&lost)));
+        assert!(!super::held_uncertain(true, Some(&forbidden)));
         assert!(!super::held_uncertain(true, Some(&conflict)));
         assert!(!super::held_uncertain(false, Some(&lost)));
+    }
+
+    #[test]
+    fn forbidden_is_definite_denial_not_retryable_or_held() {
+        use crate::port::RecruitError;
+        let forbidden = RecruitError::Forbidden;
+        assert!(!super::retryable(&forbidden));
+        assert!(!super::held_uncertain(true, Some(&forbidden)));
+        assert!(!super::held_locked(true, false, Some(&forbidden)));
+        let line = super::error_line(&forbidden);
+        assert!(line.contains("Access denied"), "{line}");
+        assert!(!line.contains("Sign-in required"), "{line}");
+        assert_ne!(line, super::error_line(&RecruitError::Unauthorized));
+        assert_eq!(forbidden.to_string(), "forbidden");
+        assert!(super::retryable(&RecruitError::Unauthorized));
+    }
+
+    #[test]
+    fn conflict_blocks_submit_until_refresh() {
+        use crate::port::RecruitError;
+        assert!(super::conflict_blocked(Some(&RecruitError::Conflict(
+            "moved".into()
+        ))));
+        assert!(!super::conflict_blocked(Some(&RecruitError::Invalid(
+            "bad".into()
+        ))));
+        assert!(!super::conflict_blocked(Some(&RecruitError::Forbidden)));
+        assert!(!super::conflict_blocked(Some(&RecruitError::Unavailable(
+            "lost".into()
+        ))));
+        assert!(!super::conflict_blocked(None));
+    }
+
+    #[test]
+    fn held_without_error_blocks_a_second_submit() {
+        use crate::port::RecruitError;
+        assert!(super::held_without_error(true, None));
+        assert!(!super::held_without_error(
+            true,
+            Some(&RecruitError::Conflict("moved".into()))
+        ));
+        assert!(!super::held_without_error(
+            true,
+            Some(&RecruitError::Invalid("bad".into()))
+        ));
+        assert!(!super::held_without_error(
+            true,
+            Some(&RecruitError::Unavailable("lost".into()))
+        ));
+        assert!(!super::held_without_error(false, None));
+    }
+
+    #[test]
+    fn reject_hidden_without_both_parties_present_and_unequal() {
+        for (actor, created) in [
+            (None, Some("user-1")),
+            (Some("user-1"), None),
+            (None, None),
+            (Some(""), Some("user-1")),
+            (Some("user-1"), Some("")),
+            (Some("user-1"), Some("user-1")),
+        ] {
+            let mut seen = detail("applied", None, Some(true), actor, Some("user-1"));
+            seen.created_by = created.map(str::to_owned);
+            assert!(!can_reject(&seen), "actor: {actor:?} created: {created:?}");
+            assert!(
+                !legal_actions_for(&seen).contains(&ApplicationAction::Reject),
+                "actor: {actor:?} created: {created:?}"
+            );
+        }
+        let mut theirs = detail("applied", None, Some(true), Some("user-2"), Some("user-1"));
+        theirs.created_by = Some("user-1".to_owned());
+        assert!(can_reject(&theirs));
+        assert!(legal_actions_for(&theirs).contains(&ApplicationAction::Reject));
+    }
+
+    #[test]
+    fn change_submit_rechecks_write_legal_action_and_input() {
+        let mut seen = detail("applied", None, Some(true), Some("user-2"), Some("user-1"));
+        seen.created_by = Some("user-1".to_owned());
+        seen.owners = vec![Owner {
+            id: "user-2".to_owned(),
+            name: "Recruiter".to_owned(),
+        }];
+        assert!(super::change_submit_ok(
+            &seen,
+            ApplicationAction::Interview,
+            "Ready to talk",
+            ""
+        ));
+        assert!(!super::change_submit_ok(
+            &seen,
+            ApplicationAction::Interview,
+            "no",
+            ""
+        ));
+        assert!(!super::change_submit_ok(
+            &seen,
+            ApplicationAction::Select,
+            "Ready to talk",
+            ""
+        ));
+        let mut read_only = seen.clone();
+        read_only.can_write = Some(false);
+        assert!(!super::change_submit_ok(
+            &read_only,
+            ApplicationAction::Interview,
+            "Ready to talk",
+            ""
+        ));
+        let mut unknown_write = seen.clone();
+        unknown_write.can_write = None;
+        assert!(!super::change_submit_ok(
+            &unknown_write,
+            ApplicationAction::Interview,
+            "Ready to talk",
+            ""
+        ));
+        let mut ineligible = seen.clone();
+        ineligible.owner_eligible = Some(false);
+        assert!(super::change_submit_ok(
+            &ineligible,
+            ApplicationAction::Reassign,
+            "Owner left the company",
+            "user-2"
+        ));
+        assert!(!super::change_submit_ok(
+            &ineligible,
+            ApplicationAction::Reassign,
+            "Owner left the company",
+            "user-9"
+        ));
+        assert!(!super::change_submit_ok(
+            &seen,
+            ApplicationAction::Reassign,
+            "Owner left the company",
+            "user-2"
+        ));
     }
 
     fn privacy(

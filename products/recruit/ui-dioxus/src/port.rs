@@ -298,6 +298,25 @@ impl ApplicationAction {
             ApplicationAction::Reassign => "reassign",
         }
     }
+
+    pub fn target<'a>(self, current: &'a str) -> Option<&'a str> {
+        match self {
+            ApplicationAction::Interview => Some("interview"),
+            ApplicationAction::Select => Some("selected"),
+            ApplicationAction::Reject => Some("rejected"),
+            ApplicationAction::Withdraw => Some("withdrawn"),
+            ApplicationAction::Reassign => {
+                known_application_status(current).then_some(current)
+            }
+        }
+    }
+}
+
+pub fn known_application_status(status: &str) -> bool {
+    matches!(
+        status,
+        "applied" | "interview" | "selected" | "offered" | "accepted" | "rejected" | "withdrawn"
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -398,6 +417,7 @@ pub struct Workspace {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecruitError {
     Unauthorized,
+    Forbidden,
     NotFound,
     Conflict(String),
     Unavailable(String),
@@ -408,6 +428,7 @@ impl fmt::Display for RecruitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RecruitError::Unauthorized => write!(f, "unauthorized"),
+            RecruitError::Forbidden => write!(f, "forbidden"),
             RecruitError::NotFound => write!(f, "not found"),
             RecruitError::Conflict(message) => write!(f, "conflict: {message}"),
             RecruitError::Unavailable(message) => write!(f, "unavailable: {message}"),
@@ -473,6 +494,7 @@ pub trait RecruitPort: Send + Sync {
         _expected_version: i64,
         _reason: &'a str,
         _owner_id: Option<&'a str>,
+        _current_status: &'a str,
         _key: &'a str,
     ) -> Fut<'a, ApplicationReceipt> {
         Box::pin(async move {
@@ -785,7 +807,8 @@ impl Fetch {
             Fetch::Http {
                 status, message, ..
             } => match status {
-                401 | 403 => RecruitError::Unauthorized,
+                401 => RecruitError::Unauthorized,
+                403 => RecruitError::Forbidden,
                 404 => RecruitError::NotFound,
                 409 => RecruitError::Conflict(message),
                 400 | 422 => RecruitError::Invalid(message),
@@ -977,10 +1000,7 @@ fn proposal_of(data: &Value, application_id: &str) -> Result<Option<Proposal>, R
         None | Some(Value::Null) => Ok(None),
         Some(row @ Value::Object(_)) => {
             let application_id_of = opt_text(row, "application_id")?;
-            if application_id_of
-                .as_deref()
-                .is_some_and(|seen| seen != application_id)
-            {
+            if application_id_of.as_deref() != Some(application_id) {
                 return Err(RecruitError::Unavailable("malformed proposal".into()));
             }
             let recommendation = req_text(row, "recommendation")
@@ -1050,10 +1070,7 @@ fn offer_of(data: &Value, application_id: &str) -> Result<Option<Offer>, Recruit
         None | Some(Value::Null) => Ok(None),
         Some(row @ Value::Object(_)) => {
             let application_id_of = opt_text(row, "application_id")?;
-            if application_id_of
-                .as_deref()
-                .is_some_and(|seen| seen != application_id)
-            {
+            if application_id_of.as_deref() != Some(application_id) {
                 return Err(RecruitError::Unavailable("malformed offer".into()));
             }
             let status = req_text(row, "status")
@@ -1324,16 +1341,28 @@ fn receipt_of(data: &Value, id: &str) -> Result<ApplicationReceipt, RecruitError
     if receipt.id != id {
         return Err(RecruitError::Unavailable("application id mismatch".into()));
     }
+    if !known_application_status(&receipt.status) {
+        return Err(RecruitError::Unavailable(
+            "malformed application receipt".into(),
+        ));
+    }
     Ok(receipt)
 }
 
 fn application_change_receipt_of(
     data: &Value,
     id: &str,
+    action: ApplicationAction,
     expected_version: i64,
+    current_status: &str,
 ) -> Result<ApplicationReceipt, RecruitError> {
     let receipt = receipt_of(data, id)?;
-    if receipt.version != expected_version.saturating_add(1) {
+    let Some(want) = action.target(current_status) else {
+        return Err(RecruitError::Unavailable(
+            "malformed application receipt".into(),
+        ));
+    };
+    if receipt.status != want || receipt.version != expected_version.saturating_add(1) {
         return Err(RecruitError::Unavailable(
             "malformed application receipt".into(),
         ));
@@ -2363,6 +2392,7 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
         expected_version: i64,
         reason: &'a str,
         owner_id: Option<&'a str>,
+        current_status: &'a str,
         key: &'a str,
     ) -> Fut<'a, ApplicationReceipt> {
         Box::pin(async move {
@@ -2376,7 +2406,7 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
             let suffix = format!("/applications/{}", escape(id));
             let reply = self.post(&suffix, &body, key)?;
             let data = data_of(&reply.body)?;
-            application_change_receipt_of(&data, id, expected_version)
+            application_change_receipt_of(&data, id, action, expected_version, current_status)
         })
     }
 
@@ -2772,19 +2802,123 @@ mod tests {
     #[test]
     fn application_change_receipt_binds_version() {
         let data = json!({"id": "app1", "status": "interview", "version": 5});
-        let receipt = application_change_receipt_of(&data, "app1", 4).expect("receipt");
+        let receipt =
+            application_change_receipt_of(&data, "app1", ApplicationAction::Interview, 4, "applied")
+                .expect("receipt");
         assert_eq!(receipt.version, 5);
         for version in [3, 4, 6] {
             let seen = json!({"id": "app1", "status": "interview", "version": version});
             assert!(
                 matches!(
-                    application_change_receipt_of(&seen, "app1", 4),
+                    application_change_receipt_of(
+                        &seen,
+                        "app1",
+                        ApplicationAction::Interview,
+                        4,
+                        "applied"
+                    ),
                     Err(RecruitError::Unavailable(_))
                 ),
                 "{version}"
             );
         }
-        assert!(application_change_receipt_of(&data, "app2", 4).is_err());
+        assert!(
+            application_change_receipt_of(&data, "app2", ApplicationAction::Interview, 4, "applied")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn application_change_receipt_binds_target_status() {
+        for (action, current, want) in [
+            (ApplicationAction::Interview, "applied", "interview"),
+            (ApplicationAction::Select, "interview", "selected"),
+            (ApplicationAction::Reject, "applied", "rejected"),
+            (ApplicationAction::Withdraw, "selected", "withdrawn"),
+            (ApplicationAction::Reassign, "applied", "applied"),
+            (ApplicationAction::Reassign, "offered", "offered"),
+        ] {
+            let data = json!({"id": "app1", "status": want, "version": 5});
+            let receipt =
+                application_change_receipt_of(&data, "app1", action, 4, current).expect("receipt");
+            assert_eq!(receipt.status, want, "{action:?} from {current}");
+            for stale in ["applied", "interview", "selected", "offered", "accepted", "rejected", "withdrawn"] {
+                if stale == want {
+                    continue;
+                }
+                let seen = json!({"id": "app1", "status": stale, "version": 5});
+                assert!(
+                    application_change_receipt_of(&seen, "app1", action, 4, current).is_err(),
+                    "{action:?} from {current} accepted {stale}"
+                );
+            }
+        }
+        let unknown_current = json!({"id": "app1", "status": "applied", "version": 5});
+        assert!(
+            application_change_receipt_of(
+                &unknown_current,
+                "app1",
+                ApplicationAction::Reassign,
+                4,
+                "mystery"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn receipt_rejects_unknown_status() {
+        for status in ["mystery", "pending", "draft", "submitted", ""] {
+            let data = json!({"id": "app1", "status": status, "version": 5});
+            assert!(receipt_of(&data, "app1").is_err(), "status: {status}");
+            assert!(
+                application_change_receipt_of(
+                    &data,
+                    "app1",
+                    ApplicationAction::Interview,
+                    4,
+                    "applied"
+                )
+                .is_err(),
+                "status: {status}"
+            );
+        }
+        for status in ["applied", "interview", "selected", "offered", "accepted", "rejected", "withdrawn"] {
+            let data = json!({"id": "app1", "status": status, "version": 5});
+            assert!(receipt_of(&data, "app1").is_ok(), "status: {status}");
+        }
+    }
+
+    #[test]
+    fn detail_rejects_proposal_and_offer_without_application_id() {
+        assert!(
+            detail_full(&json!({
+                "application": {"id":"a1","job_title":"E","candidate_name":"J","status":"interview"},
+                "proposal": {"id":"p1","recommendation":"hire","score_bps":1,"evidence":"Evidence","status":"submitted","version":1}
+            }))
+            .is_err()
+        );
+        assert!(
+            detail_full(&json!({
+                "application": {"id":"a1","job_title":"E","candidate_name":"J","status":"interview"},
+                "proposal": {"id":"p1","application_id":null,"recommendation":"hire","score_bps":1,"evidence":"Evidence","status":"submitted","version":1}
+            }))
+            .is_err()
+        );
+        assert!(
+            detail_full(&json!({
+                "application": {"id":"a1","job_title":"E","candidate_name":"J","status":"selected"},
+                "offer": {"id":"o1","application_version":1,"currency":"THB","base_amount_minor":100,"start_date":"2026-11-25","expires_on":"2026-12-01","terms":"Twelve-month contract","status":"draft","version":1}
+            }))
+            .is_err()
+        );
+        assert!(
+            detail_full(&json!({
+                "application": {"id":"a1","job_title":"E","candidate_name":"J","status":"selected"},
+                "offer": {"id":"o1","application_id":null,"application_version":1,"currency":"THB","base_amount_minor":100,"start_date":"2026-11-25","expires_on":"2026-12-01","terms":"Twelve-month contract","status":"draft","version":1}
+            }))
+            .is_err()
+        );
     }
 
     #[test]

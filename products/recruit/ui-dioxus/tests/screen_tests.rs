@@ -442,6 +442,8 @@ fn error_lines_and_retry_flags() {
     );
     assert!(retryable(&RecruitError::Unavailable("down".to_owned())));
     assert!(!retryable(&RecruitError::Invalid("bad".to_owned())));
+    assert!(error_line(&RecruitError::Forbidden).contains("Access denied"));
+    assert!(!retryable(&RecruitError::Forbidden));
 }
 
 #[test]
@@ -602,7 +604,7 @@ fn http_unauthorized_maps_to_error() {
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.get_application("app1")).expect_err("must be unauthorized");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
 }
 
 #[test]
@@ -796,13 +798,13 @@ fn http_denied_lists_are_unauthorized_not_empty() {
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.list_applications()).expect_err("denied list must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     let port = http(Rec::new(
         403,
         r#"{"error":{"code":"TALENT_PRIVACY_FORBIDDEN","message":"Candidate data requires Talent reviewer access."}}"#,
     ));
     let err = run(port.list_requisitions()).expect_err("denied list must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
 }
 
 #[test]
@@ -813,7 +815,7 @@ fn http_denied_by_id_detail_reads_are_unauthorized() {
     );
     let port = http(rec.clone());
     let err = run(port.get_requisition("req1")).expect_err("denied detail must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, "GET");
@@ -835,7 +837,7 @@ fn http_denied_by_id_detail_reads_are_unauthorized() {
     );
     let port = http(rec.clone());
     let err = run(port.get_application_detail("app1")).expect_err("denied detail must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, "GET");
@@ -1252,7 +1254,7 @@ fn http_change_requisition_errors_and_local_validation() {
         "rec-requisition-change-test1",
     ))
     .expect_err("denied change must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     let port = http(Rec::new(
         200,
         r#"{"data":{"id":"req1","status":"open","version":3},"context":{}}"#,
@@ -1388,7 +1390,7 @@ fn http_get_candidate_privacy_not_found_and_denied() {
         r#"{"error":{"code":"CANDIDATE_PRIVACY_FORBIDDEN","message":"Choose a current Company privacy work role."}}"#,
     ));
     let err = run(port.get_candidate_privacy("cand1")).expect_err("denied privacy must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_candidate_privacy("cand1")).expect_err("must be unavailable");
     assert_eq!(
@@ -1901,7 +1903,7 @@ fn http_create_requisition_validation_and_forbidden() {
         "rec-requisition-create-test1",
     ))
     .expect_err("forbidden create must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     assert_eq!(rec.calls().len(), 1);
     let rec = Rec::new(200, "{}");
     let port = http(rec.clone());
@@ -1976,6 +1978,7 @@ fn http_change_application_success_receipt() {
         2,
         "  Panel scheduled for Tuesday  ",
         None,
+        "applied",
         "rec-application-change-test1",
     ))
     .expect("receipt");
@@ -2014,6 +2017,7 @@ fn http_change_application_success_receipt() {
         2,
         "Owner is unavailable this week",
         Some("user-2"),
+        "interview",
         "rec-application-reassign-test1",
     ))
     .expect("reassign receipt");
@@ -2037,6 +2041,7 @@ fn http_change_application_validation_and_forbidden() {
         2,
         "Panel scheduled for Tuesday",
         None,
+        "applied",
         "rec-application-change-test1",
     ))
     .expect_err("server validation must fail");
@@ -2057,10 +2062,11 @@ fn http_change_application_validation_and_forbidden() {
         2,
         "Panel scheduled for Tuesday",
         None,
+        "applied",
         "rec-application-change-test1",
     ))
     .expect_err("forbidden change must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     assert_eq!(rec.calls().len(), 1);
     let rec = Rec::new(200, "{}");
     let port = http(rec.clone());
@@ -2072,7 +2078,7 @@ fn http_change_application_validation_and_forbidden() {
         ("", ApplicationAction::Interview, 2, "Panel scheduled", None, "rec-application-change-test1"),
         ("app1", ApplicationAction::Interview, 2, "Panel scheduled", None, "short"),
     ] {
-        let err = run(port.change_application(id, action, version, reason, owner, key))
+        let err = run(port.change_application(id, action, version, reason, owner, "applied", key))
             .expect_err("invalid input must fail locally");
         assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
         assert_not_locks(&err);
@@ -2090,6 +2096,7 @@ fn http_change_application_unknown_result_locks_held_draft() {
         2,
         "Panel scheduled for Tuesday",
         None,
+        "applied",
         "rec-application-change-test1",
     ))
     .expect_err("transport failure must fail");
@@ -2114,6 +2121,7 @@ fn http_change_application_unknown_result_locks_held_draft() {
         2,
         "Panel scheduled for Tuesday",
         None,
+        "applied",
         "rec-application-change-test1",
     ))
     .expect_err("malformed receipt must fail");
@@ -2203,7 +2211,7 @@ fn http_create_proposal_validation_and_forbidden() {
         "rec-proposal-create-test1",
     ))
     .expect_err("forbidden create must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     assert_eq!(rec.calls().len(), 1);
     let rec = Rec::new(200, "{}");
     let port = http(rec.clone());
@@ -2337,7 +2345,7 @@ fn http_change_proposal_validation_and_forbidden() {
         "rec-proposal-change-test1",
     ))
     .expect_err("forbidden change must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     assert_eq!(rec.calls().len(), 1);
     let rec = Rec::new(200, "{}");
     let port = http(rec.clone());
@@ -2485,7 +2493,7 @@ fn http_create_offer_validation_and_forbidden() {
         "rec-offer-create-test1",
     ))
     .expect_err("forbidden create must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     assert_eq!(rec.calls().len(), 1);
     let rec = Rec::new(200, "{}");
     let port = http(rec.clone());
@@ -2655,7 +2663,7 @@ fn http_change_offer_validation_and_forbidden() {
         "rec-offer-change-test1",
     ))
     .expect_err("forbidden change must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     assert_eq!(rec.calls().len(), 1);
     let rec = Rec::new(200, "{}");
     let port = http(rec.clone());
@@ -2754,7 +2762,7 @@ fn http_change_requisition_validation_and_forbidden() {
         "rec-requisition-change-test1",
     ))
     .expect_err("forbidden change must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     assert_eq!(rec.calls().len(), 1);
     assert_eq!(
         header(&rec.calls()[0].2, "idempotency-key"),
@@ -2835,7 +2843,7 @@ fn http_change_candidate_privacy_validation_and_forbidden() {
         "rec-privacy-change-test1",
     ))
     .expect_err("forbidden change must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     assert_eq!(rec.calls().len(), 1);
     assert_eq!(
         header(&rec.calls()[0].2, "idempotency-key"),
@@ -2916,7 +2924,7 @@ fn http_create_candidate_validation_and_forbidden() {
         "rec-candidate-test1",
     ))
     .expect_err("forbidden create must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     assert_eq!(rec.calls().len(), 1);
     assert_eq!(
         header(&rec.calls()[0].2, "idempotency-key"),
@@ -2997,7 +3005,7 @@ fn http_create_application_validation_and_forbidden() {
         "rec-application-create-test1",
     ))
     .expect_err("forbidden create must fail");
-    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(err, RecruitError::Forbidden);
     assert_eq!(rec.calls().len(), 1);
     assert_eq!(
         header(&rec.calls()[0].2, "idempotency-key"),
@@ -3114,7 +3122,7 @@ fn http_get_candidate_denied_and_transport_are_errors() {
     ));
     assert_eq!(
         run(port.get_candidate("cand1")).expect_err("denied candidate must fail"),
-        RecruitError::Unauthorized
+        RecruitError::Forbidden
     );
     let port = http(Rec::down("connection refused"));
     assert_eq!(
@@ -3243,7 +3251,7 @@ fn http_get_requisition_detail_not_found_and_denied() {
     ));
     assert_eq!(
         run(port.get_requisition_detail("req1")).expect_err("denied detail must fail"),
-        RecruitError::Unauthorized
+        RecruitError::Forbidden
     );
     let port = http(Rec::down("connection refused"));
     assert_eq!(
@@ -3368,6 +3376,7 @@ fn http_change_application_replay_same_key_same_receipt() {
             2,
             "Panel scheduled for Tuesday",
             None,
+            "applied",
             "rec-application-change-test1",
         ))
         .expect("receipt");
@@ -3421,14 +3430,17 @@ fn http_candidate_record_pane_validation_and_forbidden_fail_closed() {
         RecruitError::Invalid("candidate id is required".to_owned())
     );
     assert!(rec.calls().is_empty());
-    for status in [401, 403] {
+    for (status, want) in [
+        (401, RecruitError::Unauthorized),
+        (403, RecruitError::Forbidden),
+    ] {
         let port = http(Rec::new(
             status,
             r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
         ));
         assert_eq!(
             run(port.get_candidate("cand1")).expect_err("denied pane candidate must fail"),
-            RecruitError::Unauthorized
+            want
         );
     }
     let port = http(Rec::new(
