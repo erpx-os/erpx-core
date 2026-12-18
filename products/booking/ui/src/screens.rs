@@ -7,12 +7,12 @@ use erpx_client::wire::escape;
 use erpx_client::new_intent_nonce;
 
 use crate::port::{
-    BookingError, BookingPort, ChangeKind, ChangeQuote, ChangeReceipt, DocumentEntry, DocumentRow,
-    EditRoom, Guest, GuestDocument, HistoryRow, Hotel, HotelImage, HotelRecord, ManageRate,
-    ManagedBooking, ManagedRoom, Night, PaymentStatus, Purchases, Quote, QuoteGrant, QuoteLine,
-    Receipt,
-    ReserveIn, RoomChoice, RoomContent, SearchInput, check_room, plus_days, uuid_key,
-    validate_guest, validate_recover, validate_search,
+    BookingError, BookingPort, ChangeKind, ChangeQuote, ChangeReceipt, DocumentEntry,
+    DocumentRow, EditRoom, Guest, GuestDocument, HistoryRow, Hotel, HotelImage,
+    HotelRecord, ManageRate, ManagedBooking, ManagedRoom, Night, PaymentStatus, Purchases, Quote,
+    QuoteGrant, QuoteLine, Receipt, ReserveIn, RoomChoice, RoomContent, SearchInput, check_room,
+    default_search, plus_days, uuid_key, valid_link, validate_guest, validate_recover,
+    validate_search,
 };
 
 const CSS: &str = include_str!("booking.css");
@@ -412,6 +412,194 @@ pub fn manage_href(slug: &str, token: &str) -> String {
     format!("/book/{}/manage#token={}", escape(slug), escape(token))
 }
 
+pub fn access_key(slug: &str) -> String {
+    format!("booking-access:{slug}")
+}
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                let hex = |byte: u8| -> Option<u8> {
+                    match byte {
+                        b'0'..=b'9' => Some(byte - b'0'),
+                        b'a'..=b'f' => Some(byte - b'a' + 10),
+                        b'A'..=b'F' => Some(byte - b'A' + 10),
+                        _ => None,
+                    }
+                };
+                out.push((hex(*bytes.get(index + 1)?)? << 4) | hex(*bytes.get(index + 2)?)?);
+                index += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hash_params(hash: &str) -> Vec<(&str, &str)> {
+    let body = hash.strip_prefix('#').unwrap_or(hash);
+    body.split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| match pair.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (pair, ""),
+        })
+        .collect()
+}
+
+pub fn hash_token(hash: &str) -> Option<String> {
+    let mut found = None;
+    for (name, value) in hash_params(hash) {
+        if percent_decode(name).as_deref() == Some("token") {
+            if found.is_some() {
+                return None;
+            }
+            found = percent_decode(value);
+        }
+    }
+    found.filter(|token| valid_link(token))
+}
+
+pub fn hash_without_token(hash: &str) -> String {
+    let body = hash.strip_prefix('#').unwrap_or(hash);
+    body.split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let name = pair.split('=').next().unwrap_or(pair);
+            percent_decode(name).as_deref() != Some("token")
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+pub fn manage_token(prop: &str, hash: Option<&str>, stored: Option<&str>) -> Option<String> {
+    if valid_link(prop) {
+        return Some(prop.to_owned());
+    }
+    if let Some(token) = hash.and_then(hash_token) {
+        return Some(token);
+    }
+    stored.filter(|token| valid_link(token)).map(str::to_owned)
+}
+
+pub fn query_attempt(search: &str) -> Option<String> {
+    let body = search.strip_prefix('?').unwrap_or(search);
+    let mut found = None;
+    for pair in body.split('&').filter(|pair| !pair.is_empty()) {
+        let (name, value) = match pair.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (pair, ""),
+        };
+        if percent_decode(name).as_deref() == Some("attempt") {
+            if found.is_some() {
+                return None;
+            }
+            found = percent_decode(value);
+        }
+    }
+    found.filter(|attempt| attempt_ok(attempt))
+}
+
+pub fn search_ready(search: &SearchInput) -> bool {
+    validate_search(search).is_ok()
+}
+
+pub fn today_text(now: i64) -> String {
+    plus_days("1970-01-01", now.div_euclid(86_400_000)).unwrap_or_default()
+}
+
+pub fn search_start(search: &SearchInput, now: i64) -> SearchInput {
+    if search_ready(search) {
+        return search.clone();
+    }
+    default_search(&today_text(now)).unwrap_or_else(|| search.clone())
+}
+
+fn search_defaults_fill(
+    search: SearchInput,
+    start: SearchInput,
+    mut applied: Signal<SearchInput>,
+    mut arrival: Signal<String>,
+    mut departure: Signal<String>,
+    mut adults: Signal<String>,
+    mut children: Signal<String>,
+    mut quantity: Signal<String>,
+) {
+    use_future(move || {
+        let search = search.clone();
+        let start = start.clone();
+        async move {
+        #[cfg(target_arch = "wasm32")]
+        {
+            if search_ready(&search) {
+                return;
+            }
+            let today = document::eval("return new Date().toLocaleDateString('en-CA');")
+                .join::<String>()
+                .await
+                .unwrap_or_default();
+            let Some(wanted) = default_search(&today) else {
+                return;
+            };
+            if *applied.read() == start {
+                applied.set(wanted.clone());
+            }
+            if *arrival.read() == start.arrival {
+                arrival.set(wanted.arrival.clone());
+            }
+            if *departure.read() == start.departure {
+                departure.set(wanted.departure.clone());
+            }
+            if *adults.read() == start.adults.to_string() {
+                adults.set(wanted.adults.to_string());
+            }
+            let wanted_children = wanted
+                .child_ages
+                .iter()
+                .map(|age| age.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let start_children = start
+                .child_ages
+                .iter()
+                .map(|age| age.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if *children.read() == start_children {
+                children.set(wanted_children);
+            }
+            if *quantity.read() == start.quantity.to_string() {
+                quantity.set(wanted.quantity.to_string());
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (
+                &search,
+                &start,
+                &mut applied,
+                &mut arrival,
+                &mut departure,
+                &mut adults,
+                &mut children,
+                &mut quantity,
+            );
+        }
+        }
+    });
+}
+
 pub fn child_ages_of(text: &str) -> Option<Vec<i64>> {
     text.split(|ch: char| ch.is_whitespace() || ch == ',')
         .filter(|part| !part.is_empty())
@@ -563,6 +751,20 @@ fn now_ms() -> i64 {
     0
 }
 
+async fn clock_now() -> i64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        match document::eval("Date.now()").join::<f64>().await {
+            Ok(millis) if millis > 0.0 => millis as i64,
+            _ => now_ms(),
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        now_ms()
+    }
+}
+
 pub fn proposal_expired(expires_at: i64, now: i64) -> bool {
     now > 0 && expires_at <= now
 }
@@ -710,12 +912,192 @@ pub fn search_block(pending: bool) -> Option<&'static str> {
     pending.then_some("Recover the original reservation before searching again.")
 }
 
+pub fn pick_ok(pending: bool) -> bool {
+    !pending
+}
+
 pub fn drop_sel(cart: &[Sel], index: usize) -> Vec<Sel> {
     cart.iter()
         .enumerate()
         .filter(|(seen, _)| *seen != index)
         .map(|(_, item)| item.clone())
         .collect()
+}
+
+pub const BOOKING_LANGUAGE_COOKIE: &str = "erpx_booking_language";
+pub const BOOKING_APPEARANCE_COOKIE: &str = "erpx_appearance";
+
+pub fn parse_language(value: &str) -> &'static str {
+    if value == "th" {
+        "th"
+    } else {
+        "en"
+    }
+}
+
+pub fn parse_theme(value: &str) -> &'static str {
+    match value {
+        "light" => "light",
+        "dark" => "dark",
+        _ => "system",
+    }
+}
+
+pub fn cookie_value(raw: &str, name: &str) -> Option<String> {
+    for part in raw.split(';') {
+        let part = part.trim();
+        if let Some((key, value)) = part.split_once('=') {
+            if key.trim() == name {
+                return Some(value.trim().to_owned());
+            }
+        }
+    }
+    None
+}
+
+pub fn language_cookie(language: &str) -> String {
+    format!(
+        "{BOOKING_LANGUAGE_COOKIE}={}; Path=/; Max-Age=31536000; SameSite=Lax",
+        parse_language(language)
+    )
+}
+
+pub fn theme_cookie(theme: &str) -> String {
+    format!(
+        "{BOOKING_APPEARANCE_COOKIE}={}; Path=/; Max-Age=31536000; SameSite=Lax",
+        parse_theme(theme)
+    )
+}
+
+pub fn copy_text<'a>(language: &str, en: &'a str, th: &'a str) -> &'a str {
+    if parse_language(language) == "th" {
+        th
+    } else {
+        en
+    }
+}
+
+pub fn brand_text(language: &str) -> &'static str {
+    copy_text(language, "Stay with us", "พักผ่อนกับเรา")
+}
+
+pub fn manage_text(language: &str) -> &'static str {
+    copy_text(language, "Manage booking", "จัดการการจอง")
+}
+
+pub fn footer_text(language: &str) -> &'static str {
+    copy_text(
+        language,
+        "Book directly with the hotel · No account needed",
+        "จองตรงกับโรงแรม · ไม่ต้องสมัครสมาชิก",
+    )
+}
+
+pub fn nav_label(language: &str) -> &'static str {
+    copy_text(language, "Booking navigation", "เมนูการจอง")
+}
+
+pub fn theme_text(language: &str, key: &str) -> &'static str {
+    match key {
+        "label" => copy_text(language, "Theme", "ธีม"),
+        "system" => copy_text(language, "System", "ตามระบบ"),
+        "light" => copy_text(language, "Light", "สว่าง"),
+        "dark" => copy_text(language, "Dark", "มืด"),
+        _ => "",
+    }
+}
+
+pub fn directory_text(language: &str, key: &str) -> &'static str {
+    match key {
+        "eyebrow" => copy_text(
+            language,
+            "A place for your next chapter",
+            "พื้นที่สำหรับเรื่องราวบทใหม่ของคุณ",
+        ),
+        "title" => copy_text(
+            language,
+            "Find a stay that feels right.",
+            "เลือกการพักผ่อนที่เหมาะกับคุณ",
+        ),
+        "intro" => copy_text(
+            language,
+            "Choose a hotel to see available rooms, reserve a stay or manage an existing booking.",
+            "เลือกโรงแรมเพื่อดูห้องว่าง จองห้องพัก หรือจัดการการจองเดิม",
+        ),
+        "hotels" => copy_text(language, "Our hotels", "โรงแรมของเรา"),
+        "view" => copy_text(language, "View hotel", "ดูโรงแรม"),
+        "empty_title" => copy_text(
+            language,
+            "Online reservations are not open yet",
+            "ยังไม่เปิดรับการจองออนไลน์",
+        ),
+        "empty_body" => copy_text(
+            language,
+            "Our hotels will appear here when they are ready to accept direct bookings.",
+            "โรงแรมของเราจะแสดงที่นี่เมื่อพร้อมรับการจองตรง",
+        ),
+        _ => "",
+    }
+}
+
+pub fn booking_host_allowed(product: Option<&str>) -> bool {
+    product == Some("booking")
+}
+
+pub fn brand_href(slug: Option<&str>) -> String {
+    match slug.filter(|value| !value.is_empty()) {
+        Some(slug) => format!("/book/{}", escape(slug)),
+        None => "/".to_owned(),
+    }
+}
+
+pub fn directory_hotel_href(slug: &str, id: &str) -> String {
+    format!("/book/{}/{id}", escape(slug), id = escape(id))
+}
+
+pub fn directory_manage_href(slug: &str) -> String {
+    format!("/book/{}/manage", escape(slug))
+}
+
+pub fn attempt_ok(attempt: &str) -> bool {
+    valid_link(attempt)
+}
+
+pub fn contact_href(email: &str) -> Option<String> {
+    if email.is_empty()
+        || email
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        None
+    } else {
+        Some(format!("mailto:{email}"))
+    }
+}
+
+pub fn prototype_allowed(production: bool, flag: Option<&str>) -> bool {
+    !production && flag == Some("1")
+}
+
+pub fn proto_quote_ready(state: &Option<Option<Result<QuoteGrant, BookingError>>>) -> bool {
+    matches!(state, Some(Some(Ok(_))))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtoStep {
+    Search,
+    Review,
+    Done,
+    Manage,
+}
+
+pub fn proto_step_text(step: ProtoStep, language: &str) -> &'static str {
+    match step {
+        ProtoStep::Search => copy_text(language, "Choose a room", "เลือกห้อง"),
+        ProtoStep::Review => copy_text(language, "Review", "ตรวจรายการ"),
+        ProtoStep::Done => copy_text(language, "Confirmation", "ยืนยัน"),
+        ProtoStep::Manage => copy_text(language, "Manage", "จัดการจอง"),
+    }
 }
 
 fn head(title: &str, slug: &str) -> Element {
@@ -765,6 +1147,127 @@ fn not_found(title: &str) -> Element {
     }
 }
 
+async fn write_cookie(value: String) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Ok(js) = serde_json::to_string(&value) {
+            let _ = document::eval(&format!("document.cookie = {js};"))
+                .join::<serde_json::Value>()
+                .await;
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = value;
+    }
+}
+
+async fn apply_theme(value: String) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let (Ok(theme_js), Ok(cookie_js)) = (
+            serde_json::to_string(&value),
+            serde_json::to_string(&theme_cookie(&value)),
+        ) {
+            let _ = document::eval(&format!(
+                "document.documentElement.setAttribute('data-theme', {theme_js});document.cookie = {cookie_js} + (location.protocol === 'https:' ? '; Secure' : '');window.dispatchEvent(new Event('erpx-appearance'));"
+            ))
+            .join::<serde_json::Value>()
+            .await;
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = value;
+    }
+}
+
+fn shell_sync(mut language: Signal<String>, mut theme: Signal<String>) -> Element {
+    use_future(move || async move {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let raw = document::eval("return document.cookie;")
+                .join::<String>()
+                .await
+                .unwrap_or_default();
+            if let Some(value) = cookie_value(&raw, BOOKING_LANGUAGE_COOKIE) {
+                let next = parse_language(&value).to_owned();
+                if *language.read() != next {
+                    language.set(next);
+                }
+            }
+            if let Some(value) = cookie_value(&raw, BOOKING_APPEARANCE_COOKIE) {
+                let next = parse_theme(&value).to_owned();
+                if *theme.read() != next {
+                    theme.set(next);
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (&mut language, &mut theme);
+        }
+    });
+    use_effect(move || {
+        spawn(write_cookie(language_cookie(&language.read())));
+    });
+    use_effect(move || {
+        spawn(apply_theme(parse_theme(&theme.read()).to_owned()));
+    });
+    rsx! {}
+}
+
+fn shell_head(slug: Option<String>, mut language: Signal<String>, mut theme: Signal<String>) -> Element {
+    let lang = language.read().clone();
+    let current_theme = theme.read().clone();
+    let brand = brand_href(slug.as_deref());
+    let manage = slug.as_deref().map(directory_manage_href);
+    let manage_label = manage_text(&lang);
+    let nav = nav_label(&lang);
+    let theme_label = theme_text(&lang, "label");
+    let system_label = theme_text(&lang, "system");
+    let light_label = theme_text(&lang, "light");
+    let dark_label = theme_text(&lang, "dark");
+    rsx! {
+        nav { class: "bk-shell-nav", aria_label: "{nav}",
+            a { class: "bk-shell-brand", href: "{brand}", "{brand_text(&lang)}" }
+            if let Some(href) = manage {
+                a { href: "{href}", "{manage_label}" }
+            }
+            label { class: "bk-shell-label", r#for: "bk-lang", "Language / ภาษา" }
+            select {
+                id: "bk-lang",
+                class: "bk-shell-select",
+                aria_label: "Language / ภาษา",
+                value: "{lang}",
+                onchange: move |event| {
+                    language.set(parse_language(&event.value()).to_owned());
+                },
+                option { value: "th", "ไทย" }
+                option { value: "en", "English" }
+            }
+            label { class: "bk-shell-label", r#for: "bk-theme", "{theme_label}" }
+            select {
+                id: "bk-theme",
+                class: "bk-shell-select",
+                value: "{current_theme}",
+                onchange: move |event| {
+                    theme.set(parse_theme(&event.value()).to_owned());
+                },
+                option { value: "system", "{system_label}" }
+                option { value: "light", "{light_label}" }
+                option { value: "dark", "{dark_label}" }
+            }
+        }
+    }
+}
+
+fn shell_foot(language: &str) -> Element {
+    rsx! {
+        footer { class: "bk-shell-foot", "{footer_text(language)}" }
+    }
+}
+
 #[component]
 fn Gallery(slug: String, images: Vec<HotelImage>, compact: bool) -> Element {
     let mut shown = use_signal(|| 0usize);
@@ -798,6 +1301,15 @@ fn Gallery(slug: String, images: Vec<HotelImage>, compact: bool) -> Element {
 fn hotel_view(record: &HotelRecord, slug: &str) -> Element {
     let hotel = &record.hotel;
     let check = join_bits(&[&hotel.check_in, &hotel.check_out, &hotel.timezone]);
+    let contact = match contact_href(&hotel.contact_email) {
+        Some(href) => rsx! {
+            a { href: "{href}", "{hotel.contact_email}" }
+            " · {hotel.contact_phone}"
+        },
+        None => rsx! {
+            "{hotel.contact_email} · {hotel.contact_phone}"
+        },
+    };
     rsx! {
         div {
             Gallery { slug: slug.to_owned(), images: hotel.images.clone(), compact: false }
@@ -806,7 +1318,7 @@ fn hotel_view(record: &HotelRecord, slug: &str) -> Element {
             dl { class: "bk-fields",
                 div { class: "bk-field", dt { "Address" } dd { "{hotel.address}" } }
                 div { class: "bk-field", dt { "Check-in · out" } dd { "{check}" } }
-                div { class: "bk-field", dt { "Contact" } dd { "{hotel.contact_email} · {hotel.contact_phone}" } }
+                div { class: "bk-field", dt { "Contact" } dd { {contact} } }
             }
             h3 { class: "bk-h3", "Rooms" }
             div { class: "bk-rows",
@@ -857,7 +1369,7 @@ fn night_row_view(line: &QuoteLine, night: &Night, currency: &str) -> Element {
     let (net, service, tax, total) = night_amounts(line.quantity, night);
     rsx! {
         div { class: "bk-row-static",
-            div { div { class: "bk-row-sub", "{night.date} · Net {money(net, currency)} · Service {money(service, currency)} · Tax {money(tax, currency)}" } }
+            div { div { class: "bk-row-sub", "{line.room_name} · {night.date} · {line.quantity} room(s) · Net {money(net, currency)} · Service {money(service, currency)} · Tax {money(tax, currency)}" } }
             div { class: "bk-row-amount", "{money(total, currency)}" }
         }
     }
@@ -891,6 +1403,7 @@ fn quote_view(quote: &Quote) -> Element {
             if let Some(policy) = &quote.policy_text {
                 p { class: "bk-muted", "{policy}" }
             }
+            p { class: "bk-muted", "Availability is checked again when you confirm. Searching does not hold a room." }
         }
     }
 }
@@ -1081,6 +1594,14 @@ fn ManageDetail(
     let mut history_for = use_signal(|| None::<String>);
     let mut cancel_for = use_signal(|| None::<String>);
     let mut pending_for = use_signal(|| None::<String>);
+    let clock = use_signal(|| now_ms());
+    let mut clock_tick = clock;
+    use_future(move || async move {
+        loop {
+            clock_tick.set(clock_now().await);
+            wait_ms(5_000).await;
+        }
+    });
     let confirm_port = port.clone();
     let confirm_token = token.clone();
     let confirm_res = use_resource(move || {
@@ -1241,9 +1762,10 @@ fn ManageDetail(
         )
     });
     let cancel_conflict = matches!(cancel_error, Some(BookingError::Conflict(_)));
+    let now_now = *clock.read();
     let proposal_is_expired = proposal
         .as_ref()
-        .is_some_and(|quoted| proposal_expired(quoted.expires_at, now_ms()));
+        .is_some_and(|quoted| proposal_expired(quoted.expires_at, now_now));
     let editor_now = editor.read().clone();
     let toggle = Callback::new(move |id: String| {
         let mut next = selected.read().clone();
@@ -1344,12 +1866,13 @@ fn ManageDetail(
     });
     let proposal_for_confirm = proposal.clone();
     let booking_for_confirm = booking.clone();
+    let clock_for_confirm = clock;
     let on_confirm = Callback::new(move |_: ()| {
         let Some(quoted) = proposal_for_confirm.clone() else {
             local_error.set(Some("Review a new proposal.".to_owned()));
             return;
         };
-        if proposal_expired(quoted.expires_at, now_ms()) {
+        if proposal_expired(quoted.expires_at, *clock_for_confirm.read()) {
             local_error.set(Some(
                 "This proposal has expired. Go back and review a new proposal.".to_owned(),
             ));
@@ -3296,23 +3819,51 @@ pub fn HotelRecord(
     property_id: String,
     search: SearchInput,
 ) -> Element {
-    let mut applied = use_signal(|| search.clone());
-    let mut arrival = use_signal(|| search.arrival.clone());
-    let mut departure = use_signal(|| search.departure.clone());
-    let mut adults = use_signal(|| search.adults.to_string());
+    let mut payment_attempt = use_signal(|| None::<String>);
+    use_future(move || async move {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let search = document::eval("return location.search;")
+                .join::<String>()
+                .await
+                .unwrap_or_default();
+            if let Some(found) = query_attempt(&search) {
+                payment_attempt.set(Some(found));
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = &mut payment_attempt;
+        }
+    });
+    let start = search_start(&search, now_ms());
+    let mut applied = use_signal(|| start.clone());
+    let mut arrival = use_signal(|| start.arrival.clone());
+    let mut departure = use_signal(|| start.departure.clone());
+    let mut adults = use_signal(|| start.adults.to_string());
     let mut children = use_signal(|| {
-        search
+        start
             .child_ages
             .iter()
             .map(|age| age.to_string())
             .collect::<Vec<_>>()
             .join(", ")
     });
-    let mut quantity = use_signal(|| search.quantity.to_string());
+    let mut quantity = use_signal(|| start.quantity.to_string());
+    search_defaults_fill(
+        search.clone(),
+        start,
+        applied,
+        arrival,
+        departure,
+        adults,
+        children,
+        quantity,
+    );
     let mut search_error = use_signal(|| None::<String>);
     let mut cart = use_signal(Vec::<Sel>::new);
     let mut cart_hotel = use_signal(|| None::<String>);
-    let mut pend = use_signal(|| false);
+    let pend = use_signal(|| false);
     let first = port.clone();
     let want = property_id.clone();
     let record = use_resource(move || {
@@ -3320,7 +3871,10 @@ pub fn HotelRecord(
         let want = want.clone();
         async move {
             let wanted = applied.read().clone();
-            p.get_hotel(&wanted, &want).await
+            match search_ready(&wanted) {
+                true => p.get_hotel(&wanted, &want).await,
+                false => Ok(None),
+            }
         }
     });
     let got = record.read();
@@ -3360,10 +3914,15 @@ pub fn HotelRecord(
     let quantity_now = quantity.read().clone();
     let hotel_search_error = search_error.read().clone();
     let pend_now = *pend.read();
+    let ready_now = search_ready(&applied.read());
+    let today_now = today_text(now_ms());
+    let payment_attempt_now = payment_attempt.read().clone();
     rsx! {
         div { class: "bk-root",
             style { "{CSS}" }
             {head("Hotel", &holding_slug)}
+            {PaymentRecord(port.clone(), holding_slug.clone(), payment_attempt_now.clone().unwrap_or_default(), Some(property_id.clone()))}
+            if payment_attempt_now.is_none() {
             section { class: "bk-card", aria_label: "Search availability",
                 div { class: "bk-form",
                     div {
@@ -3372,6 +3931,7 @@ pub fn HotelRecord(
                             id: "bk-h-arrival",
                             class: "bk-input",
                             r#type: "date",
+                            min: "{today_now}",
                             required: true,
                             value: "{arrival_now}",
                             oninput: move |event| {
@@ -3392,6 +3952,7 @@ pub fn HotelRecord(
                             id: "bk-h-departure",
                             class: "bk-input",
                             r#type: "date",
+                            min: "{today_now}",
                             required: true,
                             value: "{departure_now}",
                             oninput: move |event| {
@@ -3482,6 +4043,8 @@ pub fn HotelRecord(
                     "Search availability"
                 }
             }
+            }
+            if payment_attempt_now.is_none() {
             section { class: "bk-card", aria_label: "Hotel record",
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
@@ -3498,8 +4061,12 @@ pub fn HotelRecord(
                         }
                         SelPanel { port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), cart: cart, cart_hotel: cart_hotel, pend: pend }
                     },
-                    View::Ready(None) => not_found("Hotel not found"),
+                    View::Ready(None) => match ready_now {
+                        true => not_found("Hotel not found"),
+                        false => rsx! { p { class: "bk-muted", "Choose your dates and guests, then search availability." } },
+                    },
                 }
+            }
             }
         }
     }
@@ -3507,6 +4074,23 @@ pub fn HotelRecord(
 
 #[allow(non_snake_case)]
 pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: SearchInput) -> Element {
+    let mut payment_attempt = use_signal(|| None::<String>);
+    use_future(move || async move {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let search = document::eval("return location.search;")
+                .join::<String>()
+                .await
+                .unwrap_or_default();
+            if let Some(found) = query_attempt(&search) {
+                payment_attempt.set(Some(found));
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = &mut payment_attempt;
+        }
+    });
     let first = port.clone();
     let catalog = use_resource(move || {
         let p = first.clone();
@@ -3515,30 +4099,41 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
     let mut picked = use_signal(|| None::<String>);
     let mut cart = use_signal(Vec::<Sel>::new);
     let mut cart_hotel = use_signal(|| None::<String>);
-    let mut pend = use_signal(|| false);
+    let pend = use_signal(|| false);
     let mut offers_intent = use_signal(|| None::<SearchInput>);
-    let mut applied = use_signal(|| search.clone());
-    let mut arrival = use_signal(|| search.arrival.clone());
-    let mut departure = use_signal(|| search.departure.clone());
-    let mut adults = use_signal(|| search.adults.to_string());
+    let start = search_start(&search, now_ms());
+    let mut applied = use_signal(|| start.clone());
+    let mut arrival = use_signal(|| start.arrival.clone());
+    let mut departure = use_signal(|| start.departure.clone());
+    let mut adults = use_signal(|| start.adults.to_string());
     let mut children = use_signal(|| {
-        search
+        start
             .child_ages
             .iter()
             .map(|age| age.to_string())
             .collect::<Vec<_>>()
             .join(", ")
     });
-    let mut quantity = use_signal(|| search.quantity.to_string());
+    let mut quantity = use_signal(|| start.quantity.to_string());
+    search_defaults_fill(
+        search.clone(),
+        start,
+        applied,
+        arrival,
+        departure,
+        adults,
+        children,
+        quantity,
+    );
     let mut search_error = use_signal(|| None::<String>);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
             let wanted = applied.read().clone();
-            match picked.read().clone() {
-                Some(id) => p.get_hotel(&wanted, &id).await,
-                None => Ok(None),
+            match (search_ready(&wanted), picked.read().clone()) {
+                (true, Some(id)) => p.get_hotel(&wanted, &id).await,
+                _ => Ok(None),
             }
         }
     });
@@ -3565,6 +4160,7 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
     let offers_searched = offers_intent.read().is_some();
     let cart_hotel_now = cart_hotel.read().clone();
     let pend_now = *pend.read();
+    let ready_now = search_ready(&applied.read());
     let retry_list = Callback::new(move |_: ()| {
         let mut c = catalog;
         c.restart();
@@ -3609,10 +4205,14 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
     let children_now = children.read().clone();
     let quantity_now = quantity.read().clone();
     let error_now = search_error.read().clone();
+    let today_now = today_text(now_ms());
+    let payment_attempt_now = payment_attempt.read().clone();
     rsx! {
         div { class: "bk-root",
             style { "{CSS}" }
             {head("Hotels", &holding_slug)}
+            {PaymentRecord(port.clone(), holding_slug.clone(), payment_attempt_now.clone().unwrap_or_default(), None)}
+            if payment_attempt_now.is_none() {
             section { class: "bk-card", aria_label: "Search availability",
                 div { class: "bk-form",
                     div {
@@ -3621,6 +4221,7 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                             id: "bk-arrival",
                             class: "bk-input",
                             r#type: "date",
+                            min: "{today_now}",
                             required: true,
                             value: "{arrival_now}",
                             oninput: move |event| {
@@ -3641,6 +4242,7 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                             id: "bk-departure",
                             class: "bk-input",
                             r#type: "date",
+                            min: "{today_now}",
                             required: true,
                             value: "{departure_now}",
                             oninput: move |event| {
@@ -3731,6 +4333,8 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                     "Search availability"
                 }
             }
+            }
+            if payment_attempt_now.is_none() {
             section { class: "bk-card", aria_label: "Hotels",
                 if waiting {
                     p { class: "bk-muted", role: "status", "Loading…" }
@@ -3744,7 +4348,11 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                             button {
                                 class: if want.as_deref() == Some(row.id.as_str()) { "bk-row bk-row-active" } else { "bk-row" },
                                 aria_pressed: if want.as_deref() == Some(row.id.as_str()) { "true" } else { "false" },
+                                disabled: !pick_ok(pend_now),
                                 onclick: move |_| {
+                                    if !pick_ok(*pend.read()) {
+                                        return;
+                                    }
                                     let next_id = row.id.clone();
                                     if picked.read().as_deref() != Some(next_id.as_str()) {
                                         cart.set(Vec::new());
@@ -3764,7 +4372,8 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                     }
                 }
             }
-            if want.is_some() {
+            }
+            if want.is_some() && payment_attempt_now.is_none() {
                 section { class: "bk-card", aria_label: "Hotel record",
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
@@ -3783,11 +4392,14 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                                 SelPanel { port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), cart: cart, cart_hotel: cart_hotel, pend: pend }
                             }
                         },
-                        View::Ready(None) => not_found("Hotel not found"),
+                        View::Ready(None) => match ready_now {
+                            true => not_found("Hotel not found"),
+                            false => rsx! { p { class: "bk-muted", "Choose your dates and guests, then search availability." } },
+                        },
                     }
                 }
             }
-            if offers_searched {
+            if offers_searched && payment_attempt_now.is_none() {
                 section { class: "bk-card", aria_label: "Available rooms",
                     match view(got_offers.as_ref().and_then(|inner| inner.as_ref())) {
                         View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
@@ -3862,7 +4474,12 @@ pub fn PaymentRecord(
         let p = first.clone();
         let want = want.clone();
         let prop = prop.clone();
-        async move { p.payment_status(&want, prop.as_deref()).await }
+        async move {
+            match attempt_ok(&want) {
+                true => p.payment_status(&want, prop.as_deref()).await,
+                false => Ok(None),
+            }
+        }
     });
     let mut shown = use_signal(|| None::<PaymentStatus>);
     let mut poll_err = use_signal(|| None::<BookingError>);
@@ -3958,6 +4575,9 @@ pub fn PaymentRecord(
     });
     let shown_now = shown.read().clone();
     let poll_err_now = poll_err.read().clone();
+    if !attempt_ok(&attempt) {
+        return rsx! {};
+    }
     rsx! {
         div { class: "bk-root",
             style { "{CSS}" }
@@ -3995,23 +4615,84 @@ pub fn PaymentRecord(
 
 #[allow(non_snake_case)]
 pub fn ManageRecord(port: Arc<dyn BookingPort>, holding_slug: String, token: String) -> Element {
+    let mut effective = use_signal(|| manage_token(&token, None, None));
+    let slug_for_resolve = holding_slug.clone();
+    let prop_for_resolve = token.clone();
+    use_future(move || {
+        let slug = slug_for_resolve.clone();
+        let prop = prop_for_resolve.clone();
+        async move {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let hash = document::eval("return location.hash;")
+                    .join::<String>()
+                    .await
+                    .unwrap_or_default();
+                let key_js =
+                    serde_json::to_string(&access_key(&slug)).unwrap_or_else(|_| "\"\"".to_owned());
+                let stored = document::eval(&format!(
+                    "return (()=>{{try{{return sessionStorage.getItem({key_js})}}catch{{return null}}}})();"
+                ))
+                .join::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned));
+                let resolved = manage_token(&prop, Some(&hash), stored.as_deref());
+                if let Some(found) = hash_token(&hash) {
+                    if let Ok(token_js) = serde_json::to_string(&found) {
+                        let _ = document::eval(&format!(
+                            "(()=>{{try{{sessionStorage.setItem({key_js},{token_js})}}catch{{}}}})()"
+                        ))
+                        .join::<serde_json::Value>()
+                        .await;
+                    }
+                }
+                if hash_params(&hash)
+                    .iter()
+                    .any(|(name, _)| percent_decode(name).as_deref() == Some("token"))
+                {
+                    let rest = hash_without_token(&hash);
+                    let suffix = match rest.is_empty() {
+                        true => String::new(),
+                        false => format!("#{rest}"),
+                    };
+                    if let Ok(suffix_js) = serde_json::to_string(&suffix) {
+                        let _ = document::eval(&format!(
+                            "history.replaceState(history.state,'',location.pathname+location.search+{suffix_js})"
+                        ))
+                        .join::<serde_json::Value>()
+                        .await;
+                    }
+                }
+                if resolved.is_some() {
+                    effective.set(resolved);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = (&slug, &prop, &mut effective);
+            }
+        }
+    });
     let first = port.clone();
-    let want = token.clone();
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
-        async move { p.manage(&want).await }
+        async move {
+            match effective.read().clone() {
+                Some(want) => p.manage(&want).await,
+                None => Err(BookingError::Unauthorized),
+            }
+        }
     });
     let mut opened = use_signal(|| None::<String>);
     let second = port.clone();
-    let doc_token = token.clone();
     let document = use_resource(move || {
         let p = second.clone();
-        let doc_token = doc_token.clone();
         async move {
-            match opened.read().clone() {
-                Some(id) => p.document(&doc_token, &id).await,
-                None => Ok(None),
+            match (opened.read().clone(), effective.read().clone()) {
+                (Some(id), Some(doc_token)) => p.document(&doc_token, &id).await,
+                (Some(_), None) => Err(BookingError::Unauthorized),
+                (None, _) => Ok(None),
             }
         }
     });
@@ -4045,7 +4726,7 @@ pub fn ManageRecord(port: Arc<dyn BookingPort>, holding_slug: String, token: Str
                         RecoverPanel { port: BookPort(port.clone()) }
                     },
                     View::Ready(booking) => rsx! {
-                        ManagePanel { port: BookPort(port.clone()), token: token.clone(), booking: booking.clone(), refresh: refresh, open_doc: open_doc }
+                        ManagePanel { port: BookPort(port.clone()), token: effective.read().clone().unwrap_or_default(), booking: booking.clone(), refresh: refresh, open_doc: open_doc }
                         RecoverPanel { port: BookPort(port.clone()) }
                     },
                 }
@@ -4498,6 +5179,12 @@ mod tests {
     }
 
     #[test]
+    fn pick_ok_only_when_no_reserve_pending() {
+        assert!(pick_ok(false));
+        assert!(!pick_ok(true));
+    }
+
+    #[test]
     fn quote_fits_only_for_the_quoted_cart_rooms() {
         let room = |arrival: &str, quantity: i64| RoomChoice {
             type_id: "deluxe".to_owned(),
@@ -4819,4 +5506,308 @@ mod tests {
         other_id.id = "res-2".to_owned();
         assert_ne!(receipt_key(&base), receipt_key(&other_id));
     }
+
+    #[test]
+    fn hash_token_reads_the_private_link_token() {
+        assert_eq!(
+            hash_token("#token=mgmt-1.sig"),
+            Some("mgmt-1.sig".to_owned())
+        );
+        assert_eq!(
+            hash_token("#from=pay&token=mgmt-1.sig&next=/book"),
+            Some("mgmt-1.sig".to_owned())
+        );
+        assert_eq!(
+            hash_token("token=mgmt%2D1.sig"),
+            Some("mgmt-1.sig".to_owned())
+        );
+        assert_eq!(hash_token("#from=pay"), None);
+        assert_eq!(hash_token("#token="), None);
+        assert_eq!(hash_token("#token=a&token=b"), None);
+        assert_eq!(hash_token("#token=has%20space"), None);
+        assert_eq!(hash_token(&format!("#token={}", "x".repeat(201))), None);
+    }
+
+    #[test]
+    fn hash_without_token_keeps_other_params() {
+        assert_eq!(hash_without_token("#token=mgmt-1.sig"), "");
+        assert_eq!(
+            hash_without_token("#from=pay&token=mgmt-1.sig&next=/book"),
+            "from=pay&next=/book"
+        );
+        assert_eq!(hash_without_token("#from=pay"), "from=pay");
+        assert_eq!(hash_without_token(""), "");
+    }
+
+    #[test]
+    fn manage_token_prefers_valid_prop_then_hash_then_stored() {
+        assert_eq!(
+            manage_token("prop-1", Some("#token=hash-1"), Some("stored-1")),
+            Some("prop-1".to_owned())
+        );
+        assert_eq!(
+            manage_token("", Some("#token=hash-1"), Some("stored-1")),
+            Some("hash-1".to_owned())
+        );
+        assert_eq!(
+            manage_token("has space", Some("#token=hash-1"), None),
+            Some("hash-1".to_owned())
+        );
+        assert_eq!(
+            manage_token("", Some("#from=pay"), Some("stored-1")),
+            Some("stored-1".to_owned())
+        );
+        assert_eq!(manage_token("", Some("#token="), Some("")), None);
+        assert_eq!(manage_token("", None, None), None);
+        assert_eq!(access_key("acme"), "booking-access:acme");
+    }
+
+    #[test]
+    fn search_ready_only_for_a_valid_search() {
+        let valid = SearchInput {
+            arrival: "2026-11-01".to_owned(),
+            departure: "2026-11-03".to_owned(),
+            adults: 2,
+            child_ages: vec![7],
+            quantity: 1,
+        };
+        assert!(search_ready(&valid));
+        let empty = SearchInput {
+            arrival: String::new(),
+            departure: String::new(),
+            adults: 1,
+            child_ages: Vec::new(),
+            quantity: 1,
+        };
+        assert!(!search_ready(&empty));
+        let reversed = SearchInput {
+            departure: "2026-11-01".to_owned(),
+            arrival: "2026-11-03".to_owned(),
+            ..valid.clone()
+        };
+        assert!(!search_ready(&reversed));
+    }
+
+    #[test]
+    fn shell_language_and_theme_values_are_validated() {
+        assert_eq!(parse_language("th"), "th");
+        assert_eq!(parse_language("en"), "en");
+        assert_eq!(parse_language("fr"), "en");
+        assert_eq!(parse_language(""), "en");
+        assert_eq!(parse_theme("light"), "light");
+        assert_eq!(parse_theme("dark"), "dark");
+        assert_eq!(parse_theme("system"), "system");
+        assert_eq!(parse_theme("neon"), "system");
+        assert_eq!(
+            language_cookie("th"),
+            "erpx_booking_language=th; Path=/; Max-Age=31536000; SameSite=Lax"
+        );
+        assert_eq!(
+            language_cookie("fr"),
+            "erpx_booking_language=en; Path=/; Max-Age=31536000; SameSite=Lax"
+        );
+        assert_eq!(
+            theme_cookie("dark"),
+            "erpx_appearance=dark; Path=/; Max-Age=31536000; SameSite=Lax"
+        );
+        assert_eq!(
+            cookie_value("other=1; erpx_booking_language=th; erpx_appearance=dark", BOOKING_LANGUAGE_COOKIE),
+            Some("th".to_owned())
+        );
+        assert_eq!(
+            cookie_value("erpx_booking_language=th", BOOKING_APPEARANCE_COOKIE),
+            None
+        );
+        assert_eq!(cookie_value("", BOOKING_LANGUAGE_COOKIE), None);
+    }
+
+    #[test]
+    fn shell_and_directory_copy_has_thai() {
+        assert_eq!(brand_text("en"), "Stay with us");
+        assert_eq!(brand_text("th"), "พักผ่อนกับเรา");
+        assert_eq!(manage_text("th"), "จัดการการจอง");
+        assert_eq!(
+            footer_text("th"),
+            "จองตรงกับโรงแรม · ไม่ต้องสมัครสมาชิก"
+        );
+        assert_eq!(nav_label("th"), "เมนูการจอง");
+        assert_eq!(theme_text("th", "dark"), "มืด");
+        assert_eq!(directory_text("en", "hotels"), "Our hotels");
+        assert_eq!(directory_text("th", "hotels"), "โรงแรมของเรา");
+        assert_eq!(
+            directory_text("th", "empty_title"),
+            "ยังไม่เปิดรับการจองออนไลน์"
+        );
+        assert_eq!(directory_text("th", "view"), "ดูโรงแรม");
+        assert_eq!(directory_text("en", "missing"), "");
+    }
+
+    #[test]
+    fn directory_host_gate_and_hrefs_match_legacy_paths() {
+        assert!(booking_host_allowed(Some("booking")));
+        assert!(!booking_host_allowed(Some("pms")));
+        assert!(!booking_host_allowed(None));
+        assert_eq!(brand_href(None), "/");
+        assert_eq!(brand_href(Some("")), "/");
+        assert_eq!(brand_href(Some("acme")), "/book/acme");
+        assert_eq!(directory_hotel_href("acme", "h-1"), "/book/acme/h-1");
+        assert_eq!(directory_hotel_href("acme", "h 1"), "/book/acme/h%201");
+        assert_eq!(directory_manage_href("acme"), "/book/acme/manage");
+    }
+
+    #[test]
+    fn attempt_and_contact_guards_reject_unsafe_values() {
+        assert!(attempt_ok("pay-1.sig"));
+        assert!(!attempt_ok(""));
+        assert!(!attempt_ok("has space"));
+        assert!(!attempt_ok("a\u{0001}b"));
+        assert!(!attempt_ok(&"a".repeat(201)));
+        assert_eq!(
+            contact_href("stay@hotel.example"),
+            Some("mailto:stay@hotel.example".to_owned())
+        );
+        assert_eq!(contact_href("has space@hotel.example"), None);
+        assert_eq!(contact_href(""), None);
+    }
+
+    #[test]
+    fn prototype_gate_is_dev_only_and_flagged() {
+        assert!(prototype_allowed(false, Some("1")));
+        assert!(!prototype_allowed(true, Some("1")));
+        assert!(!prototype_allowed(false, Some("0")));
+        assert!(!prototype_allowed(false, None));
+        assert_eq!(proto_step_text(ProtoStep::Search, "en"), "Choose a room");
+        assert_eq!(proto_step_text(ProtoStep::Review, "th"), "ตรวจรายการ");
+        assert_eq!(proto_step_text(ProtoStep::Done, "th"), "ยืนยัน");
+        assert_eq!(proto_step_text(ProtoStep::Manage, "en"), "Manage");
+    }
+
+    #[test]
+    fn proto_quote_ready_only_for_a_loaded_grant() {
+        assert!(!proto_quote_ready(&None));
+        assert!(!proto_quote_ready(&Some(None)));
+        assert!(!proto_quote_ready(&Some(Some(Err(BookingError::NotFound)))));
+        let grant = QuoteGrant {
+            token: "qt-1.sig".to_owned(),
+            quote: Quote {
+                property_id: "h-1".to_owned(),
+                currency: "THB".to_owned(),
+                total: 0,
+                due_now: 0,
+                due_at_hotel: 0,
+                lines: Vec::new(),
+                policy_text: None,
+            },
+        };
+        assert!(proto_quote_ready(&Some(Some(Ok(grant)))));
+    }
+
+    #[test]
+    fn query_attempt_reads_the_stripe_return_token() {
+        assert_eq!(
+            query_attempt("?attempt=pay-1.sig"),
+            Some("pay-1.sig".to_owned())
+        );
+        assert_eq!(
+            query_attempt("attempt=pay-1.sig"),
+            Some("pay-1.sig".to_owned())
+        );
+        assert_eq!(
+            query_attempt("?x=1&attempt=pay%2D1.sig&y=2"),
+            Some("pay-1.sig".to_owned())
+        );
+        assert_eq!(
+            query_attempt("?%61ttempt=pay-1.sig"),
+            Some("pay-1.sig".to_owned())
+        );
+        assert_eq!(query_attempt(""), None);
+        assert_eq!(query_attempt("?"), None);
+        assert_eq!(query_attempt("?x=1"), None);
+    }
+
+    #[test]
+    fn query_attempt_rejects_duplicates_and_unsafe_values() {
+        assert_eq!(query_attempt("?attempt=a&attempt=b"), None);
+        assert_eq!(query_attempt("?attempt="), None);
+        assert_eq!(query_attempt("?attempt"), None);
+        assert_eq!(query_attempt("?attempt=has%20space"), None);
+        assert_eq!(query_attempt("?attempt=has+space"), None);
+        assert_eq!(query_attempt(&format!("?attempt={}", "a".repeat(201))), None);
+    }
+
+    #[test]
+    fn clock_now_returns_positive_epoch_ms() {
+        let mut fut = Box::pin(clock_now());
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(&waker);
+        match fut.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(value) => assert!(value > 0),
+            std::task::Poll::Pending => assert!(now_ms() >= 0),
+        }
+    }
+
+    #[test]
+    fn proposal_expiry_follows_the_supplied_clock() {
+        assert!(!proposal_expired(2_000, 1_999));
+        assert!(proposal_expired(2_000, 2_000));
+        assert!(proposal_expired(2_000, 2_001));
+        assert!(!proposal_expired(2_000, 0));
+    }
+
+    #[test]
+    fn today_text_maps_epoch_ms_to_the_utc_date() {
+        assert_eq!(today_text(0), "1970-01-01");
+        assert_eq!(today_text(86_399_999), "1970-01-01");
+        assert_eq!(today_text(86_400_000), "1970-01-02");
+        assert_eq!(today_text(-1), "1969-12-31");
+        assert_eq!(today_text(1_793_200_000_000), "2026-10-28");
+    }
+
+    #[test]
+    fn search_start_keeps_a_valid_search_unchanged() {
+        let wanted = SearchInput {
+            arrival: "2026-11-01".to_owned(),
+            departure: "2026-11-03".to_owned(),
+            adults: 3,
+            child_ages: vec![7],
+            quantity: 2,
+        };
+        assert_eq!(search_start(&wanted, 0), wanted);
+    }
+
+    #[test]
+    fn search_start_defaults_an_empty_search_to_today_plus_one() {
+        let empty = SearchInput {
+            arrival: String::new(),
+            departure: String::new(),
+            adults: 1,
+            child_ages: Vec::new(),
+            quantity: 1,
+        };
+        let filled = search_start(&empty, 1_793_200_000_000);
+        assert_eq!(filled.arrival, "2026-10-28");
+        assert_eq!(filled.departure, "2026-10-29");
+        assert_eq!(filled.adults, 2);
+        assert_eq!(filled.quantity, 1);
+        assert!(filled.child_ages.is_empty());
+        assert!(search_ready(&filled));
+    }
+
+    #[test]
+    fn search_start_defaults_an_invalid_search_to_today_plus_one() {
+        let invalid = SearchInput {
+            arrival: "2026-11-03".to_owned(),
+            departure: "2026-11-01".to_owned(),
+            adults: 0,
+            child_ages: vec![99],
+            quantity: 99,
+        };
+        let filled = search_start(&invalid, 1_793_200_000_000);
+        assert_eq!(filled.arrival, "2026-10-28");
+        assert_eq!(filled.departure, "2026-10-29");
+        assert_eq!(filled.adults, 2);
+        assert_eq!(filled.quantity, 1);
+        assert!(search_ready(&filled));
+    }
+
 }

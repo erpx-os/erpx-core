@@ -103,6 +103,25 @@ pub struct HotelRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryEntry {
+    pub slug: String,
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub address: String,
+    pub images: Vec<HotelImage>,
+}
+
+pub fn sort_directory(rows: &mut Vec<DirectoryEntry>) {
+    rows.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.slug.cmp(&right.slug))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchInput {
     pub arrival: String,
     pub departure: String,
@@ -491,7 +510,7 @@ pub fn valid_origin(origin: &str) -> bool {
         })
 }
 
-fn valid_link(value: &str) -> bool {
+pub fn valid_link(value: &str) -> bool {
     !value.is_empty()
         && value.encode_utf16().count() <= 200
         && !value
@@ -607,6 +626,18 @@ pub fn validate_search(search: &SearchInput) -> Result<(), BookingError> {
         return Err(invalid("Rooms per selection must be between 1 and 20."));
     }
     Ok(())
+}
+
+pub fn default_search(today: &str) -> Option<SearchInput> {
+    let search = SearchInput {
+        arrival: today.to_owned(),
+        departure: plus_days(today, 1)?,
+        adults: 2,
+        child_ages: Vec::new(),
+        quantity: 1,
+    };
+    validate_search(&search).ok()?;
+    Some(search)
 }
 
 pub fn valid_checkout_url(url: &str) -> bool {
@@ -1504,6 +1535,14 @@ fn change_receipt_of(
 
 pub trait BookingPort: Send + Sync {
     fn catalog<'a>(&'a self) -> Fut<'a, Vec<Hotel>>;
+    fn directory<'a>(&'a self) -> Fut<'a, Vec<DirectoryEntry>> {
+        let _ = self;
+        Box::pin(async move {
+            Err(BookingError::Unavailable(
+                "booking directory unavailable".to_owned(),
+            ))
+        })
+    }
     fn get_hotel<'a>(
         &'a self,
         search: &'a SearchInput,
@@ -1644,6 +1683,7 @@ pub struct HttpBookingPort<T: Transport> {
     origin: String,
     headers: Vec<(String, String)>,
     transport: T,
+    directory_slugs: Vec<String>,
 }
 
 impl<T: Transport> HttpBookingPort<T> {
@@ -1672,14 +1712,24 @@ impl<T: Transport> HttpBookingPort<T> {
             origin,
             headers,
             transport,
+            directory_slugs: Vec::new(),
         })
     }
 
+    pub fn with_directory_slugs(mut self, slugs: Vec<String>) -> Self {
+        self.directory_slugs = slugs;
+        self
+    }
+
     fn url(&self, action: &str) -> String {
+        self.url_for(&self.slug, action)
+    }
+
+    fn url_for(&self, slug: &str, action: &str) -> String {
         format!(
             "{}/api/public/booking/{}/{action}",
             self.base,
-            escape(&self.slug)
+            escape(slug)
         )
     }
 
@@ -1776,6 +1826,52 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
                 hotels.push(hotel_of(row).ok_or_else(bad)?);
             }
             Ok(hotels)
+        })
+    }
+
+    fn directory<'a>(&'a self) -> Fut<'a, Vec<DirectoryEntry>> {
+        Box::pin(async move {
+            let slugs: Vec<String> = if self.directory_slugs.is_empty() {
+                vec![self.slug.clone()]
+            } else {
+                self.directory_slugs.clone()
+            };
+            let mut rows = Vec::new();
+            for slug in &slugs {
+                if !valid_link(slug) {
+                    return Err(invalid("holding slug is required"));
+                }
+                let reply = self
+                    .transport
+                    .get(&self.url_for(slug, "catalog"), &self.public_headers())
+                    .map_err(BookingError::Unavailable)?;
+                if !(200..300).contains(&reply.status) {
+                    if error_fields(&reply.body).0.as_deref() == Some("BOOKING_COMING_SOON") {
+                        continue;
+                    }
+                    return Err(map_status(reply.status, &reply.body));
+                }
+                let data = data_of(&reply.body)?;
+                for row in data.as_array().ok_or_else(bad)? {
+                    let hotel = hotel_of(row).ok_or_else(bad)?;
+                    if rows
+                        .iter()
+                        .any(|seen: &DirectoryEntry| seen.slug == *slug && seen.id == hotel.id)
+                    {
+                        return Err(bad());
+                    }
+                    rows.push(DirectoryEntry {
+                        slug: slug.clone(),
+                        id: hotel.id,
+                        name: hotel.name,
+                        description: hotel.description,
+                        address: hotel.address,
+                        images: hotel.images,
+                    });
+                }
+            }
+            sort_directory(&mut rows);
+            Ok(rows)
         })
     }
 
@@ -2450,6 +2546,96 @@ mod tests {
             Err(BookingError::Conflict(
                 "Complete the pending change first".to_owned()
             ))
+        );
+    }
+
+    #[test]
+    fn default_search_uses_today_plus_one_and_two_adults() {
+        let found = default_search("2026-11-01").expect("valid today");
+        assert_eq!(found.arrival, "2026-11-01");
+        assert_eq!(found.departure, "2026-11-02");
+        assert_eq!(found.adults, 2);
+        assert!(found.child_ages.is_empty());
+        assert_eq!(found.quantity, 1);
+        let leap = default_search("2028-02-28").expect("leap eve");
+        assert_eq!(leap.departure, "2028-02-29");
+        assert_eq!(default_search("2026-02-30"), None);
+        assert_eq!(default_search(""), None);
+        assert_eq!(default_search("9999-12-31"), None);
+    }
+
+    #[test]
+    fn directory_sorts_by_name_slug_then_id() {
+        let row = |slug: &str, id: &str, name: &str| DirectoryEntry {
+            slug: slug.to_owned(),
+            id: id.to_owned(),
+            name: name.to_owned(),
+            description: String::new(),
+            address: String::new(),
+            images: Vec::new(),
+        };
+        let mut rows = vec![
+            row("globex", "h-2", "Same"),
+            row("acme", "h-9", "Same"),
+            row("acme", "h-1", "Alpha"),
+        ];
+        sort_directory(&mut rows);
+        let keys: Vec<(String, String)> =
+            rows.iter().map(|entry| (entry.slug.clone(), entry.id.clone())).collect();
+        assert_eq!(
+            keys,
+            vec![
+                ("acme".to_owned(), "h-1".to_owned()),
+                ("acme".to_owned(), "h-9".to_owned()),
+                ("globex".to_owned(), "h-2".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn directory_reads_each_public_slug_catalog() {
+        let body = serde_json::json!({ "data": [hotel("h-2"), hotel("h-1")] }).to_string();
+        let rec = Rec::new(200, &body);
+        let found = run(
+            port(rec.clone())
+                .with_directory_slugs(vec!["globex".to_owned(), "acme".to_owned()])
+                .directory(),
+        )
+        .expect("directory");
+        assert_eq!(found.len(), 4);
+        assert_eq!(found[0].slug, "acme");
+        assert_eq!(found[0].id, "h-1");
+        assert_eq!(found[0].name, "Hotel One");
+        assert_eq!(found[3].slug, "globex");
+        assert_eq!(found[3].id, "h-2");
+        let urls: Vec<String> = rec.calls().into_iter().map(|(_, url, _, _)| url).collect();
+        assert!(
+            urls.iter()
+                .any(|url| url.contains("/api/public/booking/globex/catalog")),
+            "{urls:?}"
+        );
+        assert!(
+            urls.iter()
+                .any(|url| url.contains("/api/public/booking/acme/catalog")),
+            "{urls:?}"
+        );
+        let single = run(port(Rec::new(200, &body)).directory()).expect("single directory");
+        assert_eq!(single.len(), 2);
+        assert!(single.iter().all(|entry| entry.slug == "acme"));
+    }
+
+    #[test]
+    fn directory_is_empty_when_booking_pilot_is_disabled() {
+        let disabled = err(
+            404,
+            "BOOKING_COMING_SOON",
+            "Online booking is not available in the pilot",
+        );
+        assert_eq!(run(port(disabled).directory()), Ok(Vec::new()));
+        let missing = err(404, "NOT_FOUND", "Not found.");
+        assert_eq!(
+            run(port(missing).directory()),
+            Err(BookingError::NotFound)
         );
     }
 }
