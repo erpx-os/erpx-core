@@ -17,7 +17,8 @@ use crate::port::{
     RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
     StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountSaveAllocation,
     StockCountSaveInput, StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput,
-    Supplier, SupplierPage, SupplierSaveInput, SupplyError, SupplyPort, Transit, TransitActInput,
+    StockRegister, StockRegisterCount, StockRegisterLot, Supplier, SupplierPage,
+    SupplierSaveInput, SupplyError, SupplyPort, Transit, TransitActInput,
     TransitCancelInput,
     TransitDetail, TransitDispatchInput, TransitEvent, TransitLine, TransitLossDecisionInput,
     TransitLossInput, TransitLot, TransitLotAllocationInput, TransitPage, TransitReceiveInput,
@@ -226,6 +227,113 @@ pub fn filter_stocks(items: &[Availability], query: &str) -> Vec<Availability> {
         })
         .cloned()
         .collect()
+}
+
+pub fn register_lot_row(lot: &StockRegisterLot) -> Row {
+    let title = lot
+        .lot_code
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| lot.serial_number.clone())
+        .unwrap_or_else(|| lot.id.clone());
+    Row {
+        id: lot.id.clone(),
+        title,
+        sub: join_bits(&[&lot.sku, &lot.warehouse_name, &lot.status]),
+        tag: qty_text(lot.quantity_milli, ""),
+    }
+}
+
+pub fn register_count_row(count: &StockRegisterCount, currency: &str) -> Row {
+    Row {
+        id: count.id.clone(),
+        title: if count.number.trim().is_empty() {
+            count.id.clone()
+        } else {
+            count.number.clone()
+        },
+        sub: join_bits(&[&count.warehouse_name, &count.status, &count.count_date]),
+        tag: money(count.net_value_minor, currency),
+    }
+}
+
+pub fn register_lots_for(
+    register: &StockRegister,
+    warehouse_id: &str,
+    product_id: &str,
+) -> Vec<StockRegisterLot> {
+    register
+        .lots
+        .iter()
+        .filter(|lot| lot.warehouse_id == warehouse_id && lot.product_id == product_id)
+        .cloned()
+        .collect()
+}
+
+pub fn filter_register_lots(
+    items: &[StockRegisterLot],
+    query: &str,
+) -> Vec<StockRegisterLot> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return items.to_vec();
+    }
+    items
+        .iter()
+        .filter(|item| {
+            item.id.to_lowercase().contains(&needle)
+                || item.sku.to_lowercase().contains(&needle)
+                || item.warehouse_name.to_lowercase().contains(&needle)
+                || item.status.to_lowercase().contains(&needle)
+                || item
+                    .lot_code
+                    .as_ref()
+                    .is_some_and(|value| value.to_lowercase().contains(&needle))
+                || item
+                    .serial_number
+                    .as_ref()
+                    .is_some_and(|value| value.to_lowercase().contains(&needle))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn filter_register_counts(
+    items: &[StockRegisterCount],
+    query: &str,
+) -> Vec<StockRegisterCount> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return items.to_vec();
+    }
+    items
+        .iter()
+        .filter(|item| {
+            item.number.to_lowercase().contains(&needle)
+                || item.warehouse_name.to_lowercase().contains(&needle)
+                || item.status.to_lowercase().contains(&needle)
+                || item.count_date.to_lowercase().contains(&needle)
+                || item.reason.to_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn register_totals_line(register: &StockRegister) -> String {
+    let totals = &register.totals;
+    let verdict = if totals.consistent {
+        "Reconciled"
+    } else {
+        "Does not reconcile"
+    };
+    format!(
+        "{} · tracked {} · lots {} · tracked value {} · lot value {} · {verdict}",
+        register.currency,
+        qty_text(totals.tracked_quantity_milli, ""),
+        qty_text(totals.lot_quantity_milli, ""),
+        money(totals.tracked_value_minor, &register.currency),
+        money(totals.lot_value_minor, &register.currency),
+    )
 }
 
 pub fn warehouse_options(items: &[Availability]) -> Vec<(String, String)> {
@@ -3603,6 +3711,198 @@ fn mint_posting_key(attempt: u64) -> Option<String> {
 }
 
 #[allow(non_snake_case)]
+#[allow(non_snake_case)]
+pub fn StockRegisterJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let register_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_stock_register().await }
+    });
+    let mut query = use_signal(String::new);
+    let mut picked = use_signal(|| None::<String>);
+    let got = register_res.read();
+    let (register, reg_error, reg_waiting) = match view((*got).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None, false),
+        View::Fail(error) => (None, Some(error.clone()), false),
+        View::Wait => (None, None, true),
+    };
+    let retry_register = Callback::new(move |_: ()| {
+        let mut r = register_res;
+        r.restart();
+    });
+    let search_text = query.read().clone();
+    let want = picked.read().clone();
+    let stock_items = register
+        .as_ref()
+        .map(|page| filter_stocks(&page.stock, &search_text))
+        .unwrap_or_default();
+    let lot_items = register
+        .as_ref()
+        .map(|page| filter_register_lots(&page.lots, &search_text))
+        .unwrap_or_default();
+    let count_items = register
+        .as_ref()
+        .map(|page| filter_register_counts(&page.counts, &search_text))
+        .unwrap_or_default();
+    let picked_lots = match (&register, &want) {
+        (Some(page), Some(key)) => match stock_refs(key) {
+            Some((warehouse_id, product_id)) => {
+                register_lots_for(page, &warehouse_id, &product_id)
+            }
+            None => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    rsx! {
+        section { class: "sup-card", aria_label: "Stock register",
+            h2 { class: "sup-h2", "Stock register" }
+            div { class: "sup-search",
+                label { class: "sup-search-label", "Search register" }
+                input {
+                    id: "sup-register-search",
+                    class: "sup-search-input",
+                    aria_label: "Search register",
+                    r#type: "search",
+                    value: "{search_text}",
+                    placeholder: "SKU, product, lot or warehouse",
+                    oninput: move |evt| query.set(evt.value()),
+                }
+            }
+            if reg_waiting {
+                p { class: "sup-muted", "Loading…" }
+            }
+            if let Some(error) = &reg_error {
+                {fail_block(error, retry_register)}
+            }
+            if let Some(page) = &register {
+                p { class: "sup-muted", "{register_totals_line(page)}" }
+                if !page.totals.consistent {
+                    p { class: "sup-muted", "Tracked stock and lot balances do not reconcile. Review the lots below before relying on these totals." }
+                }
+                if page.stock.is_empty() && page.lots.is_empty() && page.counts.is_empty() {
+                    div { class: "sup-empty",
+                        p { class: "sup-empty-title", "No stock register entries" }
+                        p { class: "sup-muted", "Stock, lots and counts will appear here as soon as they are recorded." }
+                    }
+                }
+                if !page.stock.is_empty() {
+                    h3 { "Stock" }
+                    if stock_items.is_empty() {
+                        p { class: "sup-muted", "No stock matches your search." }
+                    }
+                    div { class: "sup-rows",
+                        for item in stock_items.clone() {
+                            {
+                                let row = stock_row(&item);
+                                let key = row.id.clone();
+                                let active = want.as_ref() == Some(&key);
+                                rsx! {
+                                    button {
+                                        key: "{row.id}",
+                                        class: if active { "sup-row sup-row-active" } else { "sup-row" },
+                                        aria_pressed: if active { "true" } else { "false" },
+                                        onclick: move |_| picked.set(Some(key.clone())),
+                                        span {
+                                            span { class: "sup-row-title", "{row.title}" }
+                                            span { class: "sup-row-sub", "{row.sub}" }
+                                        }
+                                        span { class: "sup-row-tag", "{row.tag}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !page.lots.is_empty() {
+                    h3 { "Lots" }
+                    if lot_items.is_empty() {
+                        p { class: "sup-muted", "No lots match your search." }
+                    }
+                    div { class: "sup-rows",
+                        for lot in lot_items.clone() {
+                            {
+                                let row = register_lot_row(&lot);
+                                rsx! {
+                                    div {
+                                        key: "{row.id}",
+                                        class: "sup-row",
+                                        span {
+                                            span { class: "sup-row-title", "{row.title}" }
+                                            span { class: "sup-row-sub", "{row.sub}" }
+                                        }
+                                        span { class: "sup-row-tag", "{row.tag}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !page.counts.is_empty() {
+                    h3 { "Counts" }
+                    if count_items.is_empty() {
+                        p { class: "sup-muted", "No counts match your search." }
+                    }
+                    div { class: "sup-rows",
+                        for count in count_items.clone() {
+                            {
+                                let row = register_count_row(&count, &page.currency);
+                                rsx! {
+                                    div {
+                                        key: "{row.id}",
+                                        class: "sup-row",
+                                        span {
+                                            span { class: "sup-row-title", "{row.title}" }
+                                            span { class: "sup-row-sub", "{row.sub}" }
+                                        }
+                                        span { class: "sup-row-tag", "{row.tag}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if want.is_some() {
+            section { class: "sup-card", aria_label: "Lots for selected stock",
+                h2 { class: "sup-h2", "Lots for selected stock" }
+                if picked_lots.is_empty() {
+                    p { class: "sup-muted", "No tracked lots for this stock position." }
+                }
+                div { class: "sup-rows",
+                    for lot in picked_lots.clone() {
+                        {
+                            let row = register_lot_row(&lot);
+                            rsx! {
+                                div {
+                                    key: "{row.id}",
+                                    class: "sup-row",
+                                    span {
+                                        span { class: "sup-row-title", "{row.title}" }
+                                        span { class: "sup-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "sup-row-tag", "{row.tag}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StockRegisterList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Stock register", &holding_slug)}
+            {StockRegisterJourney(port)}
+        }
+    }
+}
+
 pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let avail = use_resource(move || {
@@ -3842,6 +4142,7 @@ pub fn SupplyHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
                 }
             }
             {StockMovementJourney(port.clone())}
+            {StockRegisterJourney(port.clone())}
             {TransferJourney(port.clone())}
             {TransitJourney(port.clone())}
             {StockCountJourney(port.clone())}
@@ -14141,6 +14442,84 @@ mod tests {
             "prod-1",
             Some(&SupplyError::Unavailable("down".to_owned()))
         ));
+    }
+
+    #[test]
+    fn register_helpers_filter_and_reconcile() {
+        let lot = StockRegisterLot {
+            id: "lot-1".to_owned(),
+            warehouse_id: "warehouse-1".to_owned(),
+            product_id: "product-1".to_owned(),
+            sku: "AB-1".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            warehouse_name: "Main".to_owned(),
+            lot_code: Some("L1".to_owned()),
+            serial_number: None,
+            manufactured_date: None,
+            expiry_date: Some("2027-01-01".to_owned()),
+            status: "active".to_owned(),
+            quantity_milli: 12000,
+            value_minor: 9900,
+            version: 2,
+            quality_hold_milli: 1000,
+            quality_status: None,
+        };
+        let serial = StockRegisterLot {
+            lot_code: None,
+            serial_number: Some("S9".to_owned()),
+            tracking_mode: "serial".to_owned(),
+            id: "lot-2".to_owned(),
+            ..lot.clone()
+        };
+        let count = StockRegisterCount {
+            id: "count-1".to_owned(),
+            number: "CNT-1".to_owned(),
+            status: "posted".to_owned(),
+            version: 3,
+            count_date: "2026-12-01".to_owned(),
+            reason: "Physical count".to_owned(),
+            warehouse_id: "warehouse-1".to_owned(),
+            warehouse_name: "Main".to_owned(),
+            net_value_minor: -500,
+            posted_at: Some(1734300000),
+            journal_id: Some("journal-1".to_owned()),
+            initial_physical_source: false,
+            created_at: 1734200000,
+            updated_at: 1734300000,
+        };
+        let register = StockRegister {
+            stock: Vec::new(),
+            lots: vec![lot.clone(), serial.clone()],
+            counts: vec![count.clone()],
+            totals: crate::port::StockRegisterTotals {
+                tracked_quantity_milli: 12000,
+                tracked_value_minor: 9900,
+                lot_quantity_milli: 24000,
+                lot_value_minor: 19800,
+                consistent: false,
+            },
+            currency: "THB".to_owned(),
+        };
+        assert_eq!(register_lot_row(&lot).title, "L1");
+        assert_eq!(register_lot_row(&lot).tag, "12");
+        assert_eq!(register_lot_row(&serial).title, "S9");
+        assert_eq!(register_count_row(&count, "THB").tag, "-5.00 THB");
+        assert_eq!(register_count_row(&count, "THB").title, "CNT-1");
+        assert_eq!(register_lots_for(&register, "warehouse-1", "product-1").len(), 2);
+        assert!(register_lots_for(&register, "warehouse-9", "product-1").is_empty());
+        assert_eq!(filter_register_lots(&register.lots, "l1").len(), 1);
+        assert_eq!(filter_register_lots(&register.lots, "s9").len(), 1);
+        assert!(filter_register_lots(&register.lots, "missing").is_empty());
+        assert_eq!(filter_register_counts(&register.counts, "cnt-1").len(), 1);
+        assert_eq!(filter_register_counts(&register.counts, "physical").len(), 1);
+        assert!(filter_register_counts(&register.counts, "missing").is_empty());
+        let line = register_totals_line(&register);
+        assert!(line.contains("THB"), "{line}");
+        assert!(line.contains("Does not reconcile"), "{line}");
+        let mut reconciled = register.clone();
+        reconciled.totals.consistent = true;
+        assert!(register_totals_line(&reconciled).contains("Reconciled"));
+        assert!(!register_totals_line(&reconciled).contains("Does not reconcile"));
     }
 
     #[test]

@@ -123,6 +123,62 @@ pub struct AvailabilityPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockRegisterLot {
+    pub id: String,
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub sku: String,
+    pub tracking_mode: String,
+    pub warehouse_name: String,
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub manufactured_date: Option<String>,
+    pub expiry_date: Option<String>,
+    pub status: String,
+    pub quantity_milli: i64,
+    pub value_minor: i64,
+    pub version: i64,
+    pub quality_hold_milli: i64,
+    pub quality_status: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockRegisterCount {
+    pub id: String,
+    pub number: String,
+    pub status: String,
+    pub version: i64,
+    pub count_date: String,
+    pub reason: String,
+    pub warehouse_id: String,
+    pub warehouse_name: String,
+    pub net_value_minor: i64,
+    pub posted_at: Option<i64>,
+    pub journal_id: Option<String>,
+    pub initial_physical_source: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockRegisterTotals {
+    pub tracked_quantity_milli: i64,
+    pub tracked_value_minor: i64,
+    pub lot_quantity_milli: i64,
+    pub lot_value_minor: i64,
+    pub consistent: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockRegister {
+    pub stock: Vec<Availability>,
+    pub lots: Vec<StockRegisterLot>,
+    pub counts: Vec<StockRegisterCount>,
+    pub totals: StockRegisterTotals,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Movement {
     pub id: String,
     pub warehouse_id: String,
@@ -1278,6 +1334,13 @@ pub trait SupplyPort: Send + Sync {
             ))
         })
     }
+    fn list_stock_register<'a>(&'a self) -> Fut<'a, StockRegister> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "stock register is not supported by this port".to_owned(),
+            ))
+        })
+    }
     fn list_movements<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, MovementPage> {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
@@ -2041,6 +2104,230 @@ fn avail_of(row: &Value) -> Option<Availability> {
         return None;
     }
     Some(item)
+}
+
+fn opt_required_text(row: &Value, key: &str, max: usize) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(value)) => {
+            if !value.is_empty() && value.chars().count() <= max {
+                Some(Some(value.clone()))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn register_stock_of(row: &Value) -> Option<Availability> {
+    let item = avail_of(row)?;
+    if item.sku.is_empty()
+        || item.name.is_empty()
+        || !matches!(item.tracking_mode.as_str(), "none" | "lot" | "serial")
+    {
+        return None;
+    }
+    let available = item
+        .quantity_milli
+        .saturating_sub(item.reserved_milli.max(item.quarantined_milli))
+        .max(0);
+    if item.available_milli != available {
+        return None;
+    }
+    Some(item)
+}
+
+fn register_lot_of(row: &Value) -> Option<StockRegisterLot> {
+    let id = req_text(row, "id")?;
+    let warehouse_id = req_text(row, "warehouseId")?;
+    let product_id = req_text(row, "productId")?;
+    let sku = req_text(row, "sku")?;
+    if id.is_empty() || warehouse_id.is_empty() || product_id.is_empty() || sku.is_empty() {
+        return None;
+    }
+    let lot = StockRegisterLot {
+        id,
+        warehouse_id,
+        product_id,
+        sku,
+        tracking_mode: req_text(row, "trackingMode")?,
+        warehouse_name: req_text(row, "warehouseName")?,
+        lot_code: opt_required_text(row, "lotCode", 200)?,
+        serial_number: opt_required_text(row, "serialNumber", 200)?,
+        manufactured_date: opt_required_text(row, "manufacturedDate", 40)?,
+        expiry_date: opt_required_text(row, "expiryDate", 40)?,
+        status: req_text(row, "status")?,
+        quantity_milli: req_minor(row, "quantityMilli")?,
+        value_minor: req_minor(row, "valueMinor")?,
+        version: req_minor(row, "version")?,
+        quality_hold_milli: req_minor(row, "qualityHoldMilli")?,
+        quality_status: opt_required_text(row, "qualityStatus", 40)?,
+    };
+    let identity_ok = match lot.tracking_mode.as_str() {
+        "lot" => lot.serial_number.is_none(),
+        "serial" => lot.lot_code.is_none(),
+        _ => false,
+    };
+    if !identity_ok
+        || !matches!(lot.status.as_str(), "active" | "depleted" | "scrapped" | "returned")
+        || !bounded_at_least_zero(lot.quantity_milli)
+        || !bounded_at_least_zero(lot.value_minor)
+        || !(1..=MAX_SAFE).contains(&lot.version)
+        || !bounded_at_least_zero(lot.quality_hold_milli)
+        || lot.quality_hold_milli > lot.quantity_milli
+    {
+        return None;
+    }
+    Some(lot)
+}
+
+fn register_count_of(row: &Value) -> Option<StockRegisterCount> {
+    let id = req_text(row, "id")?;
+    let number = req_text(row, "number")?;
+    let count_date = req_text(row, "countDate")?;
+    let reason = req_text(row, "reason")?;
+    let warehouse_id = req_text(row, "warehouseId")?;
+    let warehouse_name = req_text(row, "warehouseName")?;
+    if id.is_empty()
+        || number.is_empty()
+        || count_date.is_empty()
+        || reason.is_empty()
+        || warehouse_id.is_empty()
+        || warehouse_name.is_empty()
+    {
+        return None;
+    }
+    let posted_at = match row.get("postedAt") {
+        Some(Value::Null) => None,
+        Some(value) => Some(value.as_i64()?),
+        None => return None,
+    };
+    let count = StockRegisterCount {
+        id,
+        number,
+        status: req_text(row, "status")?,
+        version: req_minor(row, "version")?,
+        count_date,
+        reason,
+        warehouse_id,
+        warehouse_name,
+        net_value_minor: req_minor(row, "netValueMinor")?,
+        posted_at,
+        journal_id: opt_required_text(row, "journalId", 200)?,
+        initial_physical_source: row.get("initialPhysicalSource").and_then(Value::as_bool)?,
+        created_at: req_minor(row, "createdAt")?,
+        updated_at: req_minor(row, "updatedAt")?,
+    };
+    if !matches!(
+        count.status.as_str(),
+        "draft" | "submitted" | "approved" | "rejected" | "posted" | "cancelled"
+    ) || !(1..=MAX_SAFE).contains(&count.version)
+        || !bounded_signed(count.net_value_minor)
+        || count.posted_at.is_some_and(|value| !bounded_at_least_zero(value))
+        || !bounded_at_least_zero(count.created_at)
+        || !bounded_at_least_zero(count.updated_at)
+    {
+        return None;
+    }
+    Some(count)
+}
+
+fn register_of(data: &Value) -> Result<StockRegister, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed stock register".into());
+    let currency = req_text(data, "currency").ok_or_else(bad)?;
+    if currency.chars().count() != 3 || !currency.bytes().all(|value| value.is_ascii_uppercase()) {
+        return Err(bad());
+    }
+    let stock_rows = data
+        .get("stock")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    let lot_rows = data.get("lots").and_then(Value::as_array).ok_or_else(bad)?;
+    let count_rows = data
+        .get("counts")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    if stock_rows.len() > 1000 || lot_rows.len() > 2000 || count_rows.len() > 200 {
+        return Err(bad());
+    }
+    let mut stock = Vec::new();
+    for row in stock_rows {
+        let item = register_stock_of(row).ok_or_else(bad)?;
+        if stock
+            .iter()
+            .any(|seen: &Availability| seen.warehouse_id == item.warehouse_id && seen.product_id == item.product_id)
+        {
+            return Err(bad());
+        }
+        stock.push(item);
+    }
+    let mut lots = Vec::new();
+    for row in lot_rows {
+        let lot = register_lot_of(row).ok_or_else(bad)?;
+        if lots.iter().any(|seen: &StockRegisterLot| seen.id == lot.id) {
+            return Err(bad());
+        }
+        lots.push(lot);
+    }
+    let mut counts = Vec::new();
+    for row in count_rows {
+        let count = register_count_of(row).ok_or_else(bad)?;
+        if counts.iter().any(|seen: &StockRegisterCount| seen.id == count.id) {
+            return Err(bad());
+        }
+        counts.push(count);
+    }
+    let totals_row = data.get("totals").ok_or_else(bad)?;
+    let totals = StockRegisterTotals {
+        tracked_quantity_milli: req_minor(totals_row, "trackedQuantityMilli").ok_or_else(bad)?,
+        tracked_value_minor: req_minor(totals_row, "trackedValueMinor").ok_or_else(bad)?,
+        lot_quantity_milli: req_minor(totals_row, "lotQuantityMilli").ok_or_else(bad)?,
+        lot_value_minor: req_minor(totals_row, "lotValueMinor").ok_or_else(bad)?,
+        consistent: totals_row
+            .get("consistent")
+            .and_then(Value::as_bool)
+            .ok_or_else(bad)?,
+    };
+    if !bounded_at_least_zero(totals.tracked_quantity_milli)
+        || !bounded_at_least_zero(totals.tracked_value_minor)
+        || !bounded_at_least_zero(totals.lot_quantity_milli)
+        || !bounded_at_least_zero(totals.lot_value_minor)
+    {
+        return Err(bad());
+    }
+    let mut tracked_quantity = 0_i64;
+    let mut tracked_value = 0_i64;
+    for item in &stock {
+        if item.tracking_mode != "none" {
+            tracked_quantity = tracked_quantity.saturating_add(item.quantity_milli);
+            tracked_value = tracked_value.saturating_add(item.value_minor);
+        }
+    }
+    let mut lot_quantity = 0_i64;
+    let mut lot_value = 0_i64;
+    for lot in &lots {
+        lot_quantity = lot_quantity.saturating_add(lot.quantity_milli);
+        lot_value = lot_value.saturating_add(lot.value_minor);
+    }
+    if totals.tracked_quantity_milli != tracked_quantity
+        || totals.tracked_value_minor != tracked_value
+        || totals.lot_quantity_milli != lot_quantity
+        || totals.lot_value_minor != lot_value
+    {
+        return Err(bad());
+    }
+    let consistent = tracked_quantity == lot_quantity && tracked_value == lot_value;
+    if totals.consistent != consistent {
+        return Err(bad());
+    }
+    Ok(StockRegister {
+        stock,
+        lots,
+        counts,
+        totals,
+        currency,
+    })
 }
 
 fn movement_of(row: &Value) -> Option<Movement> {
@@ -5930,6 +6217,14 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
         })
     }
 
+    fn list_stock_register<'a>(&'a self) -> Fut<'a, StockRegister> {
+        Box::pin(async move {
+            let reply = self.get("/inventory/stock-register")?;
+            let data = data_of(&reply.body)?;
+            register_of(&data)
+        })
+    }
+
     fn list_movements<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, MovementPage> {
         let cursor = cursor.map(str::to_owned);
         Box::pin(async move {
@@ -7871,6 +8166,73 @@ mod tests {
 
     fn availability_body() -> String {
         "{\"data\":{\"warehouseId\":\"warehouse-1\",\"productId\":\"product-1\",\"sku\":\"AB-1\",\"name\":\"Widget\",\"unit\":\"pcs\",\"trackingMode\":\"lot\",\"warehouseName\":\"Main\",\"quantityMilli\":12000,\"reservedMilli\":2000,\"quarantinedMilli\":0,\"inTransitMilli\":3000,\"valueMinor\":9900,\"version\":4,\"availableMilli\":10000}}".to_owned()
+    }
+
+    fn register_body() -> String {
+        "{\"data\":{\"stock\":[{\"warehouseId\":\"warehouse-1\",\"productId\":\"product-1\",\"sku\":\"AB-1\",\"name\":\"Widget\",\"unit\":\"pcs\",\"trackingMode\":\"lot\",\"warehouseName\":\"Main\",\"quantityMilli\":12000,\"reservedMilli\":2000,\"quarantinedMilli\":0,\"inTransitMilli\":3000,\"valueMinor\":9900,\"version\":4,\"availableMilli\":10000}],\"lots\":[{\"id\":\"lot-1\",\"warehouseId\":\"warehouse-1\",\"productId\":\"product-1\",\"sku\":\"AB-1\",\"trackingMode\":\"lot\",\"warehouseName\":\"Main\",\"lotCode\":\"L1\",\"serialNumber\":null,\"manufacturedDate\":\"2026-01-01\",\"expiryDate\":\"2027-01-01\",\"status\":\"active\",\"quantityMilli\":12000,\"valueMinor\":9900,\"version\":2,\"qualityHoldMilli\":1000,\"qualityStatus\":null}],\"counts\":[{\"id\":\"count-1\",\"number\":\"CNT-1\",\"status\":\"posted\",\"version\":3,\"countDate\":\"2026-12-01\",\"reason\":\"Physical count\",\"warehouseId\":\"warehouse-1\",\"warehouseName\":\"Main\",\"netValueMinor\":-500,\"postedAt\":1734300000,\"journalId\":\"journal-1\",\"initialPhysicalSource\":false,\"createdAt\":1734200000,\"updatedAt\":1734300000}],\"totals\":{\"trackedQuantityMilli\":12000,\"trackedValueMinor\":9900,\"lotQuantityMilli\":12000,\"lotValueMinor\":9900,\"consistent\":true},\"currency\":\"THB\"},\"context\":{}}".to_owned()
+    }
+
+    #[test]
+    fn http_list_stock_register_parse_and_url() {
+        let rec = Rec::new(200, &register_body());
+        let port = http(rec.clone());
+        let register = run(port.list_stock_register()).expect("register");
+        assert_eq!(register.currency, "THB");
+        assert_eq!(register.stock.len(), 1);
+        assert_eq!(register.stock[0].available_milli, 10000);
+        assert_eq!(register.lots.len(), 1);
+        assert_eq!(register.lots[0].lot_code.as_deref(), Some("L1"));
+        assert_eq!(register.lots[0].quality_hold_milli, 1000);
+        assert_eq!(register.counts.len(), 1);
+        assert_eq!(register.counts[0].net_value_minor, -500);
+        assert_eq!(register.counts[0].posted_at, Some(1734300000));
+        assert!(register.totals.consistent);
+        assert_eq!(register.totals.tracked_quantity_milli, 12000);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/inventory/stock-register"), "{}", calls[0].1);
+    }
+
+    #[test]
+    fn http_stock_register_malformed_variants_fail_closed() {
+        let variants = [
+            register_body().replace("\"availableMilli\":10000", "\"availableMilli\":9000"),
+            register_body().replace("\"lotQuantityMilli\":12000", "\"lotQuantityMilli\":11000"),
+            register_body().replace("\"consistent\":true", "\"consistent\":false"),
+            register_body().replace("\"currency\":\"THB\"", "\"currency\":\"thb\""),
+            register_body().replace("\"serialNumber\":null", "\"serialNumber\":\"S1\""),
+            register_body().replace("\"qualityHoldMilli\":1000", "\"qualityHoldMilli\":13000"),
+            register_body().replace("\"status\":\"posted\"", "\"status\":\"unknown\""),
+            register_body().replace("\"status\":\"active\"", "\"status\":\"unknown\""),
+            register_body().replace("\"trackingMode\":\"lot\",\"warehouseName\":\"Main\",\"quantityMilli\":12000", "\"trackingMode\":\"batch\",\"warehouseName\":\"Main\",\"quantityMilli\":12000"),
+        ];
+        for body in variants {
+            let port = http(Rec::new(200, &body));
+            assert!(
+                matches!(run(port.list_stock_register()), Err(SupplyError::Unavailable(_))),
+                "{body}"
+            );
+        }
+        let dup = register_body().replace(
+            "\"lots\":[{\"id\":\"lot-1\"",
+            "\"lots\":[{\"id\":\"lot-1\",\"warehouseId\":\"warehouse-1\",\"productId\":\"product-1\",\"sku\":\"AB-1\",\"trackingMode\":\"lot\",\"warehouseName\":\"Main\",\"lotCode\":\"L2\",\"serialNumber\":null,\"manufacturedDate\":null,\"expiryDate\":null,\"status\":\"active\",\"quantityMilli\":0,\"valueMinor\":0,\"version\":1,\"qualityHoldMilli\":0,\"qualityStatus\":null},{\"id\":\"lot-1\"",
+        );
+        let port = http(Rec::new(200, &dup));
+        assert!(matches!(run(port.list_stock_register()), Err(SupplyError::Unavailable(_))));
+    }
+
+    #[test]
+    fn http_stock_register_denied_and_transport_stay_errors() {
+        let denied = Rec::new(403, "{\"error\":{\"code\":\"INVENTORY_SCOPE_REQUIRED\",\"message\":\"Use inventory.read.\"}}");
+        let port = http(denied);
+        assert_eq!(run(port.list_stock_register()), Err(SupplyError::Forbidden));
+        let unauth = Rec::new(401, "{\"error\":{\"code\":\"UNAUTHORIZED\",\"message\":\"Sign in.\"}}");
+        let port = http(unauth);
+        assert_eq!(run(port.list_stock_register()), Err(SupplyError::Unauthorized));
+        let generic = Rec::new(404, "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}");
+        let port = http(generic);
+        assert_eq!(run(port.list_stock_register()), Err(SupplyError::NotFound));
     }
 
     fn movement_body() -> String {
