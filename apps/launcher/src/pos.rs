@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_pos_product_ui::{
-    CashTicket, HistoryList, HttpPosPort, KitchenList, PosHome, PosPort, SaleList, SaleRecord,
-    ShiftList, ShiftRecord,
+    CashTicket, DayCloseList, HistoryList, HttpPosPort, KitchenList, PosHome, PosPort, SaleList,
+    SaleRecord, SettingsList, ShiftList, ShiftRecord,
 };
 
 #[derive(Clone)]
@@ -25,10 +25,12 @@ enum Screen {
     History,
     Shifts,
     ShiftRecord,
+    DayClose,
+    Settings,
 }
 
 impl Screen {
-    fn all() -> [Screen; 8] {
+    fn all() -> [Screen; 10] {
         [
             Screen::Home,
             Screen::Sales,
@@ -38,6 +40,8 @@ impl Screen {
             Screen::History,
             Screen::Shifts,
             Screen::ShiftRecord,
+            Screen::DayClose,
+            Screen::Settings,
         ]
     }
 
@@ -51,6 +55,8 @@ impl Screen {
             Screen::History => "pos-history",
             Screen::Shifts => "pos-shifts",
             Screen::ShiftRecord => "pos-shift-record",
+            Screen::DayClose => "pos-day-close",
+            Screen::Settings => "pos-settings",
         }
     }
 
@@ -64,8 +70,107 @@ impl Screen {
             Screen::History => "History",
             Screen::Shifts => "Shifts",
             Screen::ShiftRecord => "Shift record",
+            Screen::DayClose => "Day close",
+            Screen::Settings => "Settings",
         }
     }
+}
+
+fn id_ok(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && text.chars().count() <= 100
+        && !text.contains('/')
+        && !text.contains('\\')
+        && !text
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+}
+
+fn clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    id_ok(text).then(|| text.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Ticket(String),
+    Sale(String),
+    Shift(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/pos/") {
+        return Entry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "pos" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "pos" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "ticket" => Entry::Link(Link::Ticket(id.to_owned())),
+        "sale" => Entry::Link(Link::Sale(id.to_owned())),
+        "shift" => Entry::Link(Link::Shift(id.to_owned())),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_POS_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) = crate::select::setting("ERPX_POS_TICKET_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/pos/{slug}/ticket/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_POS_SALE_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/pos/{slug}/sale/{id}"));
+    }
+    crate::select::setting("ERPX_POS_SHIFT_ID")
+        .and_then(|value| clean_id(&value))
+        .map(|id| format!("/pos/{slug}/shift/{id}"))
 }
 
 fn lookup(
@@ -155,6 +260,16 @@ fn ShiftRecordView(port: Port, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn DayCloseView(port: Port, slug: String) -> Element {
+    DayCloseList(port.0, slug)
+}
+
+#[component]
+fn SettingsView(port: Port, slug: String) -> Element {
+    SettingsList(port.0, slug)
+}
+
+#[component]
 pub fn PosStandalone() -> Element {
     let stand = crate::select::stand("POS");
     let mut http = HttpPosPort::new(
@@ -174,19 +289,48 @@ pub fn PosStandalone() -> Element {
         http = http.with_context(context);
     }
     let port: Arc<dyn PosPort> = Arc::new(http);
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
-    let ticket_text = use_signal(String::new);
-    let ticket_id = use_signal(|| None::<String>);
-    let sale_text = use_signal(String::new);
-    let sale_id = use_signal(|| None::<String>);
-    let shift_text = use_signal(String::new);
-    let shift_id = use_signal(|| None::<String>);
+    let linked_screen = match &entry {
+        Entry::Link(Link::Ticket(_)) => Screen::Ticket,
+        Entry::Link(Link::Sale(_)) => Screen::SaleRecord,
+        Entry::Link(Link::Shift(_)) => Screen::ShiftRecord,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    };
+    let linked_ticket = match &entry {
+        Entry::Link(Link::Ticket(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_sale = match &entry {
+        Entry::Link(Link::Sale(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_shift = match &entry {
+        Entry::Link(Link::Shift(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let mut screen = use_signal(|| linked_screen);
+    let ticket_text = use_signal(|| linked_ticket.clone().unwrap_or_default());
+    let ticket_id = use_signal(|| linked_ticket.clone());
+    let sale_text = use_signal(|| linked_sale.clone().unwrap_or_default());
+    let sale_id = use_signal(|| linked_sale.clone());
+    let shift_text = use_signal(|| linked_shift.clone().unwrap_or_default());
+    let shift_id = use_signal(|| linked_shift.clone());
     let active = *screen.read();
     let open_ticket = ticket_id.read().clone();
     let open_sale = sale_id.read().clone();
     let open_shift = shift_id.read().clone();
     let view = Port(port.clone());
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "pos-root",
+                section { class: "pos-card", aria_label: "Point of sale record link unavailable",
+                    h2 { class: "pos-h2", "Record link unavailable" }
+                    p { class: "pos-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div { key: "{slug}-pos-home",
@@ -237,6 +381,16 @@ pub fn PosStandalone() -> Element {
                 }
             }
         },
+        Screen::DayClose => rsx! {
+            div { key: "{slug}-pos-day-close",
+                DayCloseView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Settings => rsx! {
+            div { key: "{slug}-pos-settings",
+                SettingsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { class: "pos-nav", aria_label: "Point of sale screens",
@@ -257,7 +411,7 @@ pub fn PosStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::Screen;
+    use super::{Entry, Link, Screen, clean_id, entry_for, id_ok};
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -270,7 +424,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 10);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -285,5 +439,81 @@ mod tests {
         assert!(!erpx_pos_product_ui::screens::lookup_ready(""));
         assert!(!erpx_pos_product_ui::screens::lookup_ready("   "));
         assert!(!erpx_pos_product_ui::screens::lookup_ready(&"x".repeat(101)));
+    }
+
+    #[test]
+    fn deep_link_id_gate_rejects_path_unsafe_text() {
+        assert!(id_ok("S-1"));
+        assert!(id_ok("  S-1  "));
+        assert!(!id_ok(""));
+        assert!(!id_ok("   "));
+        assert!(!id_ok("S 1"));
+        assert!(!id_ok("S/1"));
+        assert!(!id_ok("S\\1"));
+        assert!(!id_ok(&"x".repeat(101)));
+        assert_eq!(clean_id("  S-1  ").as_deref(), Some("S-1"));
+        assert_eq!(clean_id("S 1"), None);
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/pos/acme/ticket/s-1".to_owned())),
+            Entry::Link(Link::Ticket("s-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/pos/acme/sale/s-1".to_owned())),
+            Entry::Link(Link::Sale("s-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/pos/acme/shift/sh-1".to_owned())),
+            Entry::Link(Link::Shift("sh-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/pos/acme/ticket/s-1?tab=lines".to_owned())),
+            Entry::Link(Link::Ticket("s-1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/pos/acme".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert_eq!(
+            entry_for("acme", Some("/pos/other/ticket/s-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/pos/acme/ticket/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/pos/acme/ticket".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/pos/acme/bogus/record-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/pos//acme/ticket/s-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/pos/acme/ticket/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/pos/acme/sale/{}", "x".repeat(101)))
+            ),
+            Entry::Unavailable
+        );
     }
 }
