@@ -330,6 +330,43 @@ pub struct CreateCostReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectTask {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub creator_user_id: String,
+    pub assignee_user_id: String,
+    pub due_at: Option<i64>,
+    pub project_id: Option<String>,
+    pub state: String,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectTaskPage {
+    pub items: Vec<ProjectTask>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateProjectTask {
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub assignee_user_id: String,
+    pub due_at: Option<String>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateProjectTaskReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffView {
     pub id: String,
     pub project_id: String,
@@ -550,6 +587,26 @@ pub struct UploadStatus {
     pub bindable: bool,
     pub scanned_at: Option<i64>,
     pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentLinkStatus {
+    pub link_id: String,
+    pub set_id: String,
+    pub source_id: Option<String>,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub scan_attempts: i64,
+    pub scan_last_result: Option<String>,
+    pub scan_last_error: Option<String>,
+    pub scan_signature: Option<String>,
+    pub scan_definition_updated_at: Option<i64>,
+    pub scan_scanned_at: Option<i64>,
+    pub preview_available: bool,
+    pub bindable: bool,
+    pub expires_at: i64,
+    pub bound_at: Option<i64>,
+    pub withdrawn_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -933,6 +990,23 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
+    fn list_project_tasks<'a>(&'a self, _project_id: &'a str) -> Fut<'a, ProjectTaskPage> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "project task list is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn create_project_task<'a>(
+        &'a self,
+        _input: &'a CreateProjectTask,
+    ) -> Fut<'a, CreateProjectTaskReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "project task create is unavailable".to_owned(),
+            ))
+        })
+    }
     fn list_handoffs<'a>(&'a self, _project_id: &'a str) -> Fut<'a, HandoffPage> {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
@@ -1029,6 +1103,17 @@ pub trait ProjectsPort: Send + Sync {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "attachment upload status is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn get_attachment_link_status<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _link_id: &'a str,
+    ) -> Fut<'a, AttachmentLinkStatus> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "attachment link status is unavailable".to_owned(),
             ))
         })
     }
@@ -1260,6 +1345,14 @@ impl<T: Transport> HttpProjectsPort<T> {
         )
     }
 
+    fn staff_tasks_url(&self) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/staff-tasks",
+            self.base,
+            escape(&self.slug)
+        )
+    }
+
     fn get_at(&self, url: &str) -> Result<TransportResponse, ProjectsError> {
         if self.slug.is_empty() {
             return Err(ProjectsError::Invalid("holding slug is required".into()));
@@ -1340,6 +1433,55 @@ impl<T: Transport> HttpProjectsPort<T> {
         }
         Err(map_status(reply.status, &reply.body))
     }
+
+    fn post_task(
+        &self,
+        url: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, ProjectsError> {
+        if self.slug.is_empty() {
+            return Err(ProjectsError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("idempotency-key"));
+        if !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("origin"))
+        {
+            if let Some(origin) = origin_of_base(&self.base) {
+                headers.push(("origin".to_owned(), origin));
+            }
+        }
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        let reply = self
+            .transport
+            .post(url, &headers, body)
+            .map_err(ProjectsError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+}
+
+fn origin_of_base(base: &str) -> Option<String> {
+    let (scheme, rest) = base.split_once("://")?;
+    if !matches!(scheme, "http" | "https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}"))
 }
 
 fn map_status(status: u16, body: &str) -> ProjectsError {
@@ -1517,6 +1659,56 @@ fn cost_allocation_of(row: &Value) -> Result<CostAllocation, ProjectsError> {
         account_name: req_text(row, "account_name", "cost allocation")?,
         can_review: req_bool(row, "can_review", "cost allocation")?,
         is_creator: req_bool(row, "is_creator", "cost allocation")?,
+    })
+}
+
+fn project_task_of(row: &Value) -> Result<ProjectTask, ProjectsError> {
+    let state = req_text(row, "state", "project task")?;
+    if !matches!(
+        state.as_str(),
+        "draft"
+            | "start_approval"
+            | "ready"
+            | "in_progress"
+            | "completion_approval"
+            | "rework"
+            | "completed"
+            | "cancelled"
+    ) {
+        return Err(malformed("project task"));
+    }
+    let due_at = match row.get("due_at") {
+        Some(Value::Null) => None,
+        Some(found) => found
+            .as_i64()
+            .filter(|value| *value >= 0)
+            .map(Some)
+            .ok_or_else(|| malformed("project task"))?,
+        None => return Err(malformed("project task")),
+    };
+    let project_id = match row.get("project_id") {
+        Some(Value::Null) => None,
+        Some(Value::String(found)) if !found.is_empty() => Some(found.clone()),
+        _ => return Err(malformed("project task")),
+    };
+    let version = req_num(row, "version", "project task")?;
+    let created_at = req_num(row, "created_at", "project task")?;
+    let updated_at = req_num(row, "updated_at", "project task")?;
+    if version < 1 || created_at < 0 || updated_at < 0 {
+        return Err(malformed("project task"));
+    }
+    Ok(ProjectTask {
+        id: req_nonempty(row, "id", "project task")?,
+        title: req_nonempty(row, "title", "project task")?,
+        description: req_text(row, "description", "project task")?,
+        creator_user_id: req_nonempty(row, "creator_user_id", "project task")?,
+        assignee_user_id: req_nonempty(row, "assignee_user_id", "project task")?,
+        due_at,
+        project_id,
+        state,
+        version,
+        created_at,
+        updated_at,
     })
 }
 
@@ -2828,6 +3020,79 @@ fn create_cost_receipt_of(
     Ok(CreateCostReceipt { id, version, state })
 }
 
+pub fn validate_create_project_task(
+    input: &CreateProjectTask,
+) -> Result<(), ProjectsError> {
+    if !bare_id(&input.project_id) {
+        return Err(ProjectsError::Invalid(
+            "Reload the project and try again.".to_owned(),
+        ));
+    }
+    let title_len = js_trim(&input.title).chars().count();
+    if !(2..=200).contains(&title_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a title of 2 to 200 characters.".to_owned(),
+        ));
+    }
+    if js_trim(&input.description).chars().count() > 10_000 {
+        return Err(ProjectsError::Invalid(
+            "Review the task details.".to_owned(),
+        ));
+    }
+    if input.assignee_user_id.is_empty()
+        || input.assignee_user_id.chars().count() > 160
+        || input.assignee_user_id.chars().any(char::is_control)
+    {
+        return Err(ProjectsError::Invalid(
+            "Choose a current active staff member as the assignee.".to_owned(),
+        ));
+    }
+    if let Some(due_at) = &input.due_at {
+        if due_millis(due_at).is_none() {
+            return Err(ProjectsError::Invalid(
+                "Enter a valid due date.".to_owned(),
+            ));
+        }
+    }
+    if !key_ok(&input.key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the project tasks and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn create_project_task_body(input: &CreateProjectTask) -> String {
+    let mut body = serde_json::json!({
+        "title": js_trim(&input.title),
+        "description": js_trim(&input.description),
+        "assigneeUserId": input.assignee_user_id,
+        "projectId": input.project_id,
+        "startApprovers": [],
+        "completionApprovers": [],
+        "expectedVersion": 1,
+        "reason": "",
+    });
+    body["dueAt"] = match &input.due_at {
+        Some(due_at) => serde_json::json!(due_at),
+        None => serde_json::Value::Null,
+    };
+    body.to_string()
+}
+
+fn create_project_task_receipt_of(
+    data: &Value,
+    input: &CreateProjectTask,
+) -> Result<CreateProjectTaskReceipt, ProjectsError> {
+    let id = req_nonempty(data, "id", "project task create")?;
+    let version = req_num(data, "version", "project task create")?;
+    let state = req_text(data, "state", "project task create")?;
+    if id != format!("task-{}", input.key) || version != 1 || state != "ready" {
+        return Err(malformed("project task create"));
+    }
+    Ok(CreateProjectTaskReceipt { id, version, state })
+}
+
 pub fn handoff_next_state(action: &str) -> Option<&'static str> {
     match action {
         "prepare-handoff" => Some("handoff_pending"),
@@ -3411,6 +3676,53 @@ fn upload_status_of(data: &Value, upload_id: &str) -> Result<UploadStatus, Proje
         bindable,
         scanned_at,
         expires_at,
+    })
+}
+
+fn attachment_link_status_of(
+    data: &Value,
+    link_id: &str,
+) -> Result<AttachmentLinkStatus, ProjectsError> {
+    let kind = "attachment link status";
+    let found_id = req_nonempty(data, "linkId", kind)?;
+    let set_id = req_nonempty(data, "setId", kind)?;
+    let link_state = req_nonempty(data, "linkState", kind)?;
+    let scan = data
+        .get("scan")
+        .and_then(Value::as_object)
+        .ok_or_else(|| malformed(kind))?;
+    let scan_row = Value::Object(scan.clone());
+    let scan_attempts = scan_attempts_of(data, kind)?;
+    let scan_last_result = opt_nonempty(&scan_row, "lastResult", kind)?;
+    let scan_last_error = opt_nonempty(&scan_row, "lastError", kind)?;
+    let scan_signature = opt_nonempty(&scan_row, "signature", kind)?;
+    let scan_definition_updated_at = opt_num(&scan_row, "definitionUpdatedAt", kind)?;
+    let scan_scanned_at = opt_num(&scan_row, "scannedAt", kind)?;
+    let preview_available = req_bool(data, "previewAvailable", kind)?;
+    let bindable = req_bool(data, "bindable", kind)?;
+    let expires_at = req_num(data, "expiresAt", kind)?;
+    let bound_at = opt_num(data, "boundAt", kind)?;
+    let withdrawn_at = opt_num(data, "withdrawnAt", kind)?;
+    if found_id != link_id || expires_at < 0 {
+        return Err(malformed(kind));
+    }
+    Ok(AttachmentLinkStatus {
+        link_id: found_id,
+        set_id,
+        source_id: opt_nonempty(data, "sourceId", kind)?,
+        source_state: opt_nonempty(data, "sourceState", kind)?,
+        link_state,
+        scan_attempts,
+        scan_last_result,
+        scan_last_error,
+        scan_signature,
+        scan_definition_updated_at,
+        scan_scanned_at,
+        preview_available,
+        bindable,
+        expires_at,
+        bound_at,
+        withdrawn_at,
     })
 }
 
@@ -4332,6 +4644,46 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         })
     }
 
+    fn list_project_tasks<'a>(&'a self, project_id: &'a str) -> Fut<'a, ProjectTaskPage> {
+        Box::pin(async move {
+            if project_id.is_empty() {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            }
+            let url = format!(
+                "{}?projectId={}",
+                self.staff_tasks_url(),
+                escape(project_id)
+            );
+            let reply = self.get_at(&url)?;
+            let data = data_of(&reply.body)?;
+            let items = rows_of(&data, "project task")?
+                .iter()
+                .map(project_task_of)
+                .collect::<Result<Vec<ProjectTask>, ProjectsError>>()?;
+            let mut seen = std::collections::BTreeSet::new();
+            if items.iter().any(|found| {
+                found.project_id.as_deref() != Some(project_id)
+                    || !seen.insert(found.id.clone())
+            }) {
+                return Err(malformed("project task"));
+            }
+            Ok(ProjectTaskPage { items })
+        })
+    }
+
+    fn create_project_task<'a>(
+        &'a self,
+        input: &'a CreateProjectTask,
+    ) -> Fut<'a, CreateProjectTaskReceipt> {
+        Box::pin(async move {
+            validate_create_project_task(input)?;
+            let url = self.staff_tasks_url();
+            let reply = self.post_task(&url, &create_project_task_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            create_project_task_receipt_of(&data, input)
+        })
+    }
+
     fn list_handoffs<'a>(&'a self, project_id: &'a str) -> Fut<'a, HandoffPage> {
         Box::pin(async move {
             if project_id.is_empty() {
@@ -4542,6 +4894,28 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             }
             let data = data_of(&reply.body)?;
             upload_status_of(&data, upload_id)
+        })
+    }
+    fn get_attachment_link_status<'a>(
+        &'a self,
+        project_id: &'a str,
+        link_id: &'a str,
+    ) -> Fut<'a, AttachmentLinkStatus> {
+        Box::pin(async move {
+            if !bare_id(project_id) {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            }
+            if !bare_id(link_id) {
+                return Err(ProjectsError::Invalid("attachment link id is required".into()));
+            }
+            let suffix = format!(
+                "/{}/attachment-links/{}/status",
+                escape(project_id),
+                escape(link_id)
+            );
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            attachment_link_status_of(&data, link_id)
         })
     }
 
@@ -4943,7 +5317,7 @@ mod tests {
 
     #[test]
     fn attachment_sets_reads_in_wire_order() {
-        let page = run(http(rec(200, &attachment_page_json())).list_attachment_sets("project-1"))
+        let page = run(http(mk_rec(200, &attachment_page_json())).list_attachment_sets("project-1"))
             .expect("attachment page");
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].id, "set-1");
@@ -4954,7 +5328,7 @@ mod tests {
     #[test]
     fn attachment_sets_rejects_malformed_and_duplicate_rows() {
         let bad = attachment_page_json().replace(r#""state":"draft""#, r#""state":"lost""#);
-        let err = run(http(rec(200, &bad)).list_attachment_sets("project-1"))
+        let err = run(http(mk_rec(200, &bad)).list_attachment_sets("project-1"))
             .expect_err("bad state must fail");
         assert_eq!(
             err,
@@ -4963,7 +5337,7 @@ mod tests {
             )
         );
         let dup = r#"{"data":[{"id":"set-1","targetType":"project","targetId":"project-1","componentKind":"record","componentRef":null,"purposeKey":"handoff","expectedTargetVersion":4,"policyVersion":3,"classification":"internal","requiredCount":1,"maxFiles":10,"state":"draft","createdAt":1,"updatedAt":1,"links":[]},{"id":"set-1","targetType":"project","targetId":"project-1","componentKind":"record","componentRef":null,"purposeKey":"handoff","expectedTargetVersion":4,"policyVersion":3,"classification":"internal","requiredCount":1,"maxFiles":10,"state":"draft","createdAt":1,"updatedAt":1,"links":[]}]}"#.to_owned();
-        let err = run(http(rec(200, &dup)).list_attachment_sets("project-1"))
+        let err = run(http(mk_rec(200, &dup)).list_attachment_sets("project-1"))
             .expect_err("duplicate set must fail");
         assert_eq!(
             err,
@@ -4975,7 +5349,7 @@ mod tests {
 
     #[test]
     fn attachment_sets_denied_never_empty() {
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             403,
             r#"{"error":{"code":"PACKAGE_REQUIRED","message":"No access"}}"#,
         ))
@@ -4986,7 +5360,7 @@ mod tests {
 
     #[test]
     fn bind_attachment_posts_and_reads_receipt() {
-        let rec = rec(200, &bind_receipt_json());
+        let rec = mk_rec(200, &bind_receipt_json());
         let log = rec.log.clone();
         let receipt = run(http(rec).bind_attachment(&sample_bind())).expect("bind receipt");
         assert_eq!(receipt.attachment_set_id, "set-1");
@@ -5000,7 +5374,7 @@ mod tests {
 
     #[test]
     fn bind_attachment_validates_before_any_request() {
-        let rec = rec(200, "{}");
+        let rec = mk_rec(200, "{}");
         let log = rec.log.clone();
         let mut bad = sample_bind();
         bad.expected_target_version = 0;
@@ -5014,7 +5388,7 @@ mod tests {
 
     #[test]
     fn bind_attachment_denied_conflict_and_malformed_never_succeed() {
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             403,
             r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"No file access"}}"#,
         ))
@@ -5024,7 +5398,7 @@ mod tests {
             err,
             ProjectsError::Forbidden("No file access".to_owned())
         );
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             409,
             r#"{"error":{"code":"ATTACHMENT_SET_CHANGED","message":"Changed"}}"#,
         ))
@@ -5032,7 +5406,7 @@ mod tests {
         .expect_err("conflict must fail");
         assert_eq!(err, ProjectsError::Conflict("Changed".to_owned()));
         let stale = bind_receipt_json().replace(r#""version":5"#, r#""version":9"#);
-        let err = run(http(rec(200, &stale)).bind_attachment(&sample_bind()))
+        let err = run(http(mk_rec(200, &stale)).bind_attachment(&sample_bind()))
             .expect_err("stale receipt must fail");
         assert_eq!(
             err,
@@ -5098,7 +5472,7 @@ mod tests {
 
     #[test]
     fn create_attachment_set_posts_and_reads_set() {
-        let rec = rec(201, &create_set_json());
+        let rec = mk_rec(201, &create_set_json());
         let log = rec.log.clone();
         let set = run(http(rec).create_attachment_set(&sample_create_set()))
             .expect("created set");
@@ -5117,7 +5491,7 @@ mod tests {
 
     #[test]
     fn create_attachment_set_validates_before_any_request() {
-        let rec = rec(201, "{}");
+        let rec = mk_rec(201, "{}");
         let log = rec.log.clone();
         let mut bad = sample_create_set();
         bad.purpose_key = "everything".to_owned();
@@ -5140,7 +5514,7 @@ mod tests {
 
     #[test]
     fn create_attachment_set_denied_and_malformed_never_succeed() {
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             403,
             r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"No file access"}}"#,
         ))
@@ -5148,7 +5522,7 @@ mod tests {
         .expect_err("denied must fail");
         assert_eq!(err, ProjectsError::Forbidden("No file access".to_owned()));
         let wrong = create_set_json().replace("project-1", "project-9");
-        let err = run(http(rec(201, &wrong)).create_attachment_set(&sample_create_set()))
+        let err = run(http(mk_rec(201, &wrong)).create_attachment_set(&sample_create_set()))
             .expect_err("wrong target must fail");
         assert_eq!(
             err,
@@ -5157,7 +5531,7 @@ mod tests {
             )
         );
         let bound = create_set_json().replace(r#""state":"draft""#, r#""state":"bound""#);
-        let err = run(http(rec(201, &bound)).create_attachment_set(&sample_create_set()))
+        let err = run(http(mk_rec(201, &bound)).create_attachment_set(&sample_create_set()))
             .expect_err("bound set must fail");
         assert_eq!(
             err,
@@ -5169,7 +5543,7 @@ mod tests {
 
     #[test]
     fn reserve_attachment_file_posts_and_reads_receipt() {
-        let rec = rec(201, &reserve_json());
+        let rec = mk_rec(201, &reserve_json());
         let log = rec.log.clone();
         let receipt = run(http(rec).reserve_attachment_file(&sample_reserve()))
             .expect("reserve receipt");
@@ -5186,7 +5560,7 @@ mod tests {
 
     #[test]
     fn reserve_attachment_file_validates_before_any_request() {
-        let rec = rec(201, "{}");
+        let rec = mk_rec(201, "{}");
         let log = rec.log.clone();
         let mut bad = sample_reserve();
         bad.bytes = 0;
@@ -5209,7 +5583,7 @@ mod tests {
 
     #[test]
     fn reserve_attachment_file_denied_and_malformed_never_succeed() {
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             403,
             r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"No file access"}}"#,
         ))
@@ -5217,7 +5591,7 @@ mod tests {
         .expect_err("denied must fail");
         assert_eq!(err, ProjectsError::Forbidden("No file access".to_owned()));
         let wrong = reserve_json().replace("uploads/upload-1", "uploads/upload-9");
-        let err = run(http(rec(201, &wrong)).reserve_attachment_file(&sample_reserve()))
+        let err = run(http(mk_rec(201, &wrong)).reserve_attachment_file(&sample_reserve()))
             .expect_err("wrong upload url must fail");
         assert_eq!(
             err,
@@ -5236,7 +5610,7 @@ mod tests {
         };
         let log = bytes.log.clone();
         let receipt = run(
-            bytes_http(rec(200, "{}"), bytes).complete_attachment_upload(&sample_complete()),
+            bytes_http(mk_rec(200, "{}"), bytes).complete_attachment_upload(&sample_complete()),
         )
         .expect("complete receipt");
         assert_eq!(receipt.upload_id, "upload-1");
@@ -5254,7 +5628,7 @@ mod tests {
         assert_eq!(calls[0].2, vec![1, 2, 3]);
         let replayed = run(
             bytes_http(
-                rec(200, "{}"),
+                mk_rec(200, "{}"),
                 BytesRec {
                     log: Arc::new(Mutex::new(Vec::new())),
                     status: 202,
@@ -5269,7 +5643,7 @@ mod tests {
 
     #[test]
     fn complete_attachment_upload_without_transport_fails_closed() {
-        let rec = rec(202, &complete_json(false));
+        let rec = mk_rec(202, &complete_json(false));
         let log = rec.log.clone();
         let err = run(http(rec).complete_attachment_upload(&sample_complete()))
             .expect_err("missing transport must fail");
@@ -5291,7 +5665,7 @@ mod tests {
         let mut bad = sample_complete();
         bad.bytes = Vec::new();
         let err = run(
-            bytes_http(rec(200, "{}"), bytes).complete_attachment_upload(&bad),
+            bytes_http(mk_rec(200, "{}"), bytes).complete_attachment_upload(&bad),
         )
         .expect_err("empty bytes must fail");
         assert_eq!(
@@ -5301,7 +5675,7 @@ mod tests {
         assert!(log.lock().expect("log lock").is_empty());
         let denied = run(
             bytes_http(
-                rec(200, "{}"),
+                mk_rec(200, "{}"),
                 BytesRec {
                     log: Arc::new(Mutex::new(Vec::new())),
                     status: 403,
@@ -5316,7 +5690,7 @@ mod tests {
         let wrong = complete_json(false).replace("upload-1", "upload-9");
         let err = run(
             bytes_http(
-                rec(200, "{}"),
+                mk_rec(200, "{}"),
                 BytesRec {
                     log: Arc::new(Mutex::new(Vec::new())),
                     status: 202,
@@ -5336,7 +5710,7 @@ mod tests {
 
     #[test]
     fn attachment_upload_status_reads_scan_state() {
-        let rec = rec(200, &status_json());
+        let rec = mk_rec(200, &status_json());
         let log = rec.log.clone();
         let status = run(http(rec).get_attachment_upload_status("upload-1"))
             .expect("upload status");
@@ -5357,7 +5731,7 @@ mod tests {
 
     #[test]
     fn attachment_upload_status_denied_and_malformed_never_empty() {
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             403,
             r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"No file access"}}"#,
         ))
@@ -5365,7 +5739,7 @@ mod tests {
         .expect_err("denied must fail");
         assert_eq!(err, ProjectsError::Forbidden("No file access".to_owned()));
         let bad = status_json().replace(r#""bindable":true"#, r#""bindable":"yes""#);
-        let err = run(http(rec(200, &bad)).get_attachment_upload_status("upload-1"))
+        let err = run(http(mk_rec(200, &bad)).get_attachment_upload_status("upload-1"))
             .expect_err("malformed bindable must fail");
         assert_eq!(
             err,
@@ -5373,11 +5747,84 @@ mod tests {
                 "malformed attachment upload status row in projects response".to_owned()
             )
         );
-        let err = run(http(rec(200, &status_json())).get_attachment_upload_status(""))
+        let err = run(http(mk_rec(200, &status_json())).get_attachment_upload_status(""))
             .expect_err("missing upload must fail");
         assert_eq!(
             err,
             ProjectsError::Invalid("upload id is required".to_owned())
+        );
+    }
+
+    fn link_status_json() -> String {
+        r#"{"data":{"linkId":"link-1","setId":"set-1","sourceId":"source-1","sourceState":"available","linkState":"bound","scan":{"attempts":2,"lastResult":"clean","lastError":null,"signature":"sig-1","definitionUpdatedAt":1768000000000,"scannedAt":1768435200000},"previewAvailable":true,"bindable":false,"expiresAt":1769299200000,"boundAt":1768435200000,"withdrawnAt":null}}"#.to_owned()
+    }
+
+    #[test]
+    fn attachment_link_status_reads_scan_and_states() {
+        let rec = mk_rec(200, &link_status_json());
+        let log = rec.log.clone();
+        let status = run(http(rec).get_attachment_link_status("project-1", "link-1"))
+            .expect("link status");
+        assert_eq!(status.link_id, "link-1");
+        assert_eq!(status.set_id, "set-1");
+        assert_eq!(status.source_id.as_deref(), Some("source-1"));
+        assert_eq!(status.source_state.as_deref(), Some("available"));
+        assert_eq!(status.link_state, "bound");
+        assert_eq!(status.scan_attempts, 2);
+        assert_eq!(status.scan_last_result.as_deref(), Some("clean"));
+        assert_eq!(status.scan_last_error, None);
+        assert_eq!(status.scan_signature.as_deref(), Some("sig-1"));
+        assert_eq!(status.scan_definition_updated_at, Some(1_768_000_000_000));
+        assert_eq!(status.scan_scanned_at, Some(1_768_435_200_000));
+        assert!(status.preview_available);
+        assert!(!status.bindable);
+        assert_eq!(status.expires_at, 1_769_299_200_000);
+        assert_eq!(status.bound_at, Some(1_768_435_200_000));
+        assert_eq!(status.withdrawn_at, None);
+        let calls = log.lock().expect("log lock");
+        assert_eq!(
+            calls.as_slice(),
+            ["http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/status"]
+        );
+    }
+
+    #[test]
+    fn attachment_link_status_denied_malformed_and_invalid_never_empty() {
+        let err = run(http(mk_rec(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No file read"}}"#,
+        ))
+        .get_attachment_link_status("project-1", "link-1"))
+        .expect_err("denied must fail");
+        assert_eq!(err, ProjectsError::Forbidden("No file read".to_owned()));
+        let wrong = link_status_json().replace(r#""linkId":"link-1""#, r#""linkId":"link-2""#);
+        let err = run(http(mk_rec(200, &wrong)).get_attachment_link_status("project-1", "link-1"))
+            .expect_err("wrong link must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed attachment link status row in projects response".to_owned()
+            )
+        );
+        let bad = link_status_json().replace(r#""previewAvailable":true"#, r#""previewAvailable":"yes""#);
+        let err = run(http(mk_rec(200, &bad)).get_attachment_link_status("project-1", "link-1"))
+            .expect_err("malformed preview flag must fail");
+        assert!(matches!(err, ProjectsError::Unavailable(_)));
+        let rec = mk_rec(200, &link_status_json());
+        let log = rec.log.clone();
+        let err = run(http(rec).get_attachment_link_status("project/1", "link-1"))
+            .expect_err("slash project must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("project id is required".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+        let err = run(http(mk_rec(200, &link_status_json()))
+            .get_attachment_link_status("project-1", ""))
+            .expect_err("missing link must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("attachment link id is required".to_owned())
         );
     }
 
@@ -6464,7 +6911,7 @@ mod tests {
         ProjectsError::Unavailable("malformed cost source row in projects response".to_owned())
     }
 
-    fn rec(status: u16, body: &str) -> Rec {
+    fn mk_rec(status: u16, body: &str) -> Rec {
         Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status,
@@ -6480,7 +6927,7 @@ mod tests {
             .replace(r#""remaining_minor":"9000""#, r#""remaining_minor":"2000""#)
             .replace(r#""remaining":"90""#, r#""remaining":"20""#);
         let body = format!(r#"{{"data":[{SOURCE_JSON},{second}]}}"#);
-        let holder = rec(200, &body);
+        let holder = mk_rec(200, &body);
         let log = holder.log.clone();
         let page = run(http(holder).list_cost_sources("project-1")).expect("source page");
         assert_eq!(page.items.len(), 2);
@@ -6535,11 +6982,11 @@ mod tests {
             ),
         ];
         for body in cases {
-            let err = run(http(rec(200, &body)).list_cost_sources("project-1"))
+            let err = run(http(mk_rec(200, &body)).list_cost_sources("project-1"))
                 .expect_err("must fail");
             assert_eq!(err, bad_source(), "{body}");
         }
-        let err = run(http(rec(200, "{}")).list_cost_sources("")).expect_err("empty id must fail");
+        let err = run(http(mk_rec(200, "{}")).list_cost_sources("")).expect_err("empty id must fail");
         assert_eq!(
             err,
             ProjectsError::Invalid("project id is required".to_owned())
@@ -6548,7 +6995,7 @@ mod tests {
 
     #[test]
     fn list_cost_sources_denied_and_absent_project() {
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             403,
             r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"The finance permission is required for project cost actuals."}}"#,
         ))
@@ -6560,14 +7007,14 @@ mod tests {
                 "The finance permission is required for project cost actuals.".to_owned()
             )
         );
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             404,
             r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
         ))
         .list_cost_sources("gone"))
         .expect_err("absent project must fail");
         assert_eq!(err, ProjectsError::NotFound);
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             404,
             r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
         ))
@@ -6582,7 +7029,7 @@ mod tests {
         let body = format!(
             r#"{{"data":{{"id":"project-cost-{key}","version":1,"state":"draft"}}}}"#
         );
-        let holder = rec(200, &body);
+        let holder = mk_rec(200, &body);
         let log = holder.log.clone();
         let receipt = run(http(holder).create_cost_allocation(&sample_create_cost()))
             .expect("create receipt");
@@ -6618,7 +7065,7 @@ mod tests {
             r#"{"data":{"id":"alloc-9","version":1,"state":"draft"}}"#.to_owned(),
             r#"{"data":{"version":1,"state":"draft"}}"#.to_owned(),
         ] {
-            let err = run(http(rec(200, &body)).create_cost_allocation(&sample_create_cost()))
+            let err = run(http(mk_rec(200, &body)).create_cost_allocation(&sample_create_cost()))
                 .expect_err("malformed must fail");
             assert_eq!(
                 err,
@@ -6628,7 +7075,7 @@ mod tests {
                 "{body}"
             );
         }
-        let denied = run(http(rec(
+        let denied = run(http(mk_rec(
             403,
             r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"The finance permission is required to allocate project costs."}}"#,
         ))
@@ -6640,7 +7087,7 @@ mod tests {
                 "The finance permission is required to allocate project costs.".to_owned()
             )
         );
-        let stale = run(http(rec(
+        let stale = run(http(mk_rec(
             409,
             r#"{"error":{"code":"PROJECT_COST_ALLOCATION_STALE","message":"This expense line changed. Reload and try again."}}"#,
         ))
@@ -6661,7 +7108,7 @@ mod tests {
         input.expected_version = Some(2);
         input.expected_id = Some("alloc-1".to_owned());
         input.key = "proj-cost-revise-0123456789abcdef0123456789abcdef-v2".to_owned();
-        let holder = rec(200, r#"{"data":{"id":"alloc-1","version":3,"state":"draft"}}"#);
+        let holder = mk_rec(200, r#"{"data":{"id":"alloc-1","version":3,"state":"draft"}}"#);
         let log = holder.log.clone();
         let receipt = run(http(holder).create_cost_allocation(&input)).expect("revise receipt");
         assert_eq!(
@@ -6675,7 +7122,7 @@ mod tests {
         let seen = log.lock().expect("log lock").clone();
         assert!(seen[0].contains(r#""expectedVersion":2"#), "{}", seen[0]);
         assert!(seen[0].contains(r#""amount":"45.50""#), "{}", seen[0]);
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             200,
             r#"{"data":{"id":"alloc-1","version":2,"state":"draft"}}"#,
         ))
@@ -6737,7 +7184,7 @@ mod tests {
 
     #[test]
     fn project_graph_reads_strict_detail() {
-        let got = run(http(rec(200, &graph_json())).get_project_graph("project-1"))
+        let got = run(http(mk_rec(200, &graph_json())).get_project_graph("project-1"))
             .expect("graph")
             .expect("some graph");
         assert_eq!(got.project.title, "Alpha");
@@ -6759,7 +7206,7 @@ mod tests {
             r#""totals":{"approvedMinutes":125"#,
             r#""totals":{"approvedMinutes":124"#,
         );
-        let err = run(http(rec(200, &bad)).get_project_graph("project-1"))
+        let err = run(http(mk_rec(200, &bad)).get_project_graph("project-1"))
             .expect_err("totals mismatch must fail");
         assert_eq!(
             err,
@@ -6768,7 +7215,7 @@ mod tests {
             )
         );
         let bad = graph_json().replace(r#""kind":"task""#, r#""kind":"blocks""#);
-        let err = run(http(rec(200, &bad)).get_project_graph("project-1"))
+        let err = run(http(mk_rec(200, &bad)).get_project_graph("project-1"))
             .expect_err("unknown edge kind must fail");
         assert_eq!(
             err,
@@ -6780,7 +7227,7 @@ mod tests {
 
     #[test]
     fn project_graph_denied_and_missing_never_empty() {
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             403,
             r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
         ))
@@ -6788,7 +7235,7 @@ mod tests {
         .expect_err("forbidden must fail");
         assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
         assert_eq!(
-            run(http(rec(
+            run(http(mk_rec(
                 404,
                 r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
             ))
@@ -6796,7 +7243,7 @@ mod tests {
             .expect("specific missing"),
             None
         );
-        let err = run(http(rec(200, &graph_json())).get_project_graph("")).expect_err("empty id");
+        let err = run(http(mk_rec(200, &graph_json())).get_project_graph("")).expect_err("empty id");
         assert_eq!(
             err,
             ProjectsError::Invalid("project id is required".to_owned())
@@ -6878,7 +7325,7 @@ mod tests {
 
     #[test]
     fn worker_startup_reads_view_with_selection_binding() {
-        let rec = rec(200, &worker_view_json());
+        let rec = mk_rec(200, &worker_view_json());
         let log = rec.log.clone();
         let selection = WorkerSelection {
             account_id: Some("account-1".to_owned()),
@@ -6903,7 +7350,7 @@ mod tests {
             account_id: None,
             person_id: Some("person-2".to_owned()),
         };
-        let err = run(http(rec(200, &worker_view_json())).get_worker_startup(&wrong_person))
+        let err = run(http(mk_rec(200, &worker_view_json())).get_worker_startup(&wrong_person))
             .expect_err("person binding");
         assert_eq!(
             err,
@@ -6913,18 +7360,18 @@ mod tests {
         );
         let bad = worker_view_json().replace("link-required", "mystery");
         assert!(matches!(
-            run(http(rec(200, &bad)).get_worker_startup(&WorkerSelection::default()))
+            run(http(mk_rec(200, &bad)).get_worker_startup(&WorkerSelection::default()))
                 .expect_err("readiness"),
             ProjectsError::Unavailable(_)
         ));
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             403,
             r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
         ))
         .get_worker_startup(&WorkerSelection::default()))
         .expect_err("denied");
         assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
-        let rec = rec(200, &worker_view_json());
+        let rec = mk_rec(200, &worker_view_json());
         let log = rec.log.clone();
         let bad_selection = WorkerSelection {
             account_id: Some("bad account".to_owned()),
@@ -6937,28 +7384,28 @@ mod tests {
     #[test]
     fn worker_accounts_and_people_read_pages() {
         let body = r#"{"data":{"companyId":"company-1","accounts":[{"id":"account-1","name":"Ada","email":"ada@example.com"}]}}"#;
-        let rec = rec(200, body);
+        let rec = mk_rec(200, body);
         let log = rec.log.clone();
         let page = run(http(rec).list_worker_accounts(" ada ")).expect("accounts");
         assert_eq!(page.items[0].email, "ada@example.com");
         let calls = log.lock().expect("log lock").clone();
         assert!(calls[0].ends_with("/people/project-worker-startup/accounts?query=ada"), "{calls:?}");
         let body = r#"{"data":{"companyId":"company-1","people":[{"id":"person-1","legalName":"Ada","version":2,"engagementId":"engagement-1","engagementVersion":3}]}}"#;
-        let page = run(http(rec(200, body)).list_worker_people("")).expect("people");
+        let page = run(http(mk_rec(200, body)).list_worker_people("")).expect("people");
         assert_eq!(page.items[0].engagement_version, 3);
         let dup = r#"{"data":{"companyId":"company-1","accounts":[{"id":"account-1","name":"Ada","email":"ada@example.com"},{"id":"account-1","name":"Ada Again","email":"ada2@example.com"}]}}"#;
         assert!(matches!(
-            run(http(rec(200, dup)).list_worker_accounts("")).expect_err("duplicate"),
+            run(http(mk_rec(200, dup)).list_worker_accounts("")).expect_err("duplicate"),
             ProjectsError::Unavailable(_)
         ));
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             403,
             r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
         ))
         .list_worker_people(""))
         .expect_err("denied people");
         assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
-        let rec = rec(200, body);
+        let rec = mk_rec(200, body);
         let log = rec.log.clone();
         let long = "x".repeat(121);
         assert!(run(http(rec).list_worker_accounts(&long)).is_err());
@@ -6969,7 +7416,7 @@ mod tests {
     fn prepare_worker_create_posts_and_replay_same_key() {
         let receipt =
             r#"{"data":{"id":"person-proj-worker-prep-nonce-1","version":1}}"#.to_owned();
-        let rec = rec(201, &receipt);
+        let rec = mk_rec(201, &receipt);
         let log = rec.log.clone();
         let port = http(rec);
         let input = worker_create_w();
@@ -6989,14 +7436,14 @@ mod tests {
         assert!(calls[0].contains("idempotency-key:proj-worker-prep-nonce-1"), "{calls:?}");
         let mut bad = worker_create_w();
         bad.expected_version = 1;
-        let rec = rec(201, &receipt);
+        let rec = mk_rec(201, &receipt);
         let log = rec.log.clone();
         assert!(run(http(rec).prepare_worker(&bad)).is_err());
         assert!(log.lock().expect("log lock").is_empty());
         let mut bad_profile = worker_create_w();
-        bad_profile.input.expect("profile").email = "not-an-email".to_owned();
+        bad_profile.input.as_mut().expect("profile").email = "not-an-email".to_owned();
         assert!(validate_prepare_worker(&bad_profile).is_err());
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             403,
             r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
         ))
@@ -7005,7 +7452,7 @@ mod tests {
         assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
         let wrong = r#"{"data":{"id":"person-other","version":1}}"#;
         assert!(matches!(
-            run(http(rec(201, wrong)).prepare_worker(&worker_create_w())).expect_err("receipt"),
+            run(http(mk_rec(201, wrong)).prepare_worker(&worker_create_w())).expect_err("receipt"),
             ProjectsError::Unavailable(_)
         ));
     }
@@ -7013,7 +7460,7 @@ mod tests {
     #[test]
     fn prepare_worker_link_posts_and_checks_version() {
         let receipt = r#"{"data":{"id":"person-1","version":3}}"#;
-        let rec = rec(201, receipt);
+        let rec = mk_rec(201, receipt);
         let log = rec.log.clone();
         let got = run(http(rec).prepare_worker(&worker_link_w())).expect("link receipt");
         assert_eq!(got.version, 3);
@@ -7022,10 +7469,10 @@ mod tests {
         assert!(calls[0].contains(r#""personId":"person-1""#), "{calls:?}");
         let wrong = r#"{"data":{"id":"person-1","version":2}}"#;
         assert!(matches!(
-            run(http(rec(201, wrong)).prepare_worker(&worker_link_w())).expect_err("version"),
+            run(http(mk_rec(201, wrong)).prepare_worker(&worker_link_w())).expect_err("version"),
             ProjectsError::Unavailable(_)
         ));
-        let conflict = run(http(rec(
+        let conflict = run(http(mk_rec(
             409,
             r#"{"error":{"code":"PROJECT_WORKER_SOURCE_CHANGED","message":"Changed"}}"#,
         ))
@@ -7038,7 +7485,7 @@ mod tests {
     fn worker_placement_preview_submit_and_cancel() {
         let token = "b".repeat(64);
         let preview_body = format!(r#"{{"data":{{"token":"{token}","ready":true,"blockers":[]}}}}"#);
-        let rec = rec(200, &preview_body);
+        let rec = mk_rec(200, &preview_body);
         let log = rec.log.clone();
         let preview = run(http(rec).preview_worker_placement("person-1", &worker_placement_w()))
             .expect("preview");
@@ -7052,7 +7499,7 @@ mod tests {
         submit.token = Some(token.clone());
         let key = placement_submit_key_of(&submit);
         let receipt = format!(r#"{{"data":{{"id":"lifecycle-{key}","version":1,"status":"scheduled"}}}}"#);
-        let rec = rec(201, &receipt);
+        let rec = mk_rec(201, &receipt);
         let log = rec.log.clone();
         let got = run(http(rec).submit_worker_placement("person-1", &submit)).expect("submit");
         assert_eq!(got.id, format!("lifecycle-{key}"));
@@ -7060,18 +7507,18 @@ mod tests {
         let calls = log.lock().expect("log lock").clone();
         assert!(calls[0].contains(&format!("idempotency-key:{key}")), "{calls:?}");
         assert!(calls[0].contains(&format!(r#""token":"{token}""#)), "{calls:?}");
-        let rec = rec(200, &preview_body);
+        let rec = mk_rec(200, &preview_body);
         let log = rec.log.clone();
         assert!(run(http(rec).submit_worker_placement("person-1", &worker_placement_w())).is_err());
         assert!(log.lock().expect("log lock").is_empty());
         let mut bad_preview = worker_placement_w();
         bad_preview.token = Some(token.clone());
-        let rec = rec(200, &preview_body);
+        let rec = mk_rec(200, &preview_body);
         let log = rec.log.clone();
         assert!(run(http(rec).preview_worker_placement("person-1", &bad_preview)).is_err());
         assert!(log.lock().expect("log lock").is_empty());
         let cancel_body = r#"{"data":{"id":"case-1","status":"cancelled"}}"#;
-        let rec = rec(200, cancel_body);
+        let rec = mk_rec(200, cancel_body);
         let log = rec.log.clone();
         let got = run(http(rec).cancel_worker_placement(
             "person-1",
@@ -7084,7 +7531,7 @@ mod tests {
         let calls = log.lock().expect("log lock").clone();
         assert!(calls[0].contains("/person-1/placements/case-1/cancel"), "{calls:?}");
         assert!(calls[0].contains(r#""expectedVersion":2"#), "{calls:?}");
-        let err = run(http(rec(
+        let err = run(http(mk_rec(
             403,
             r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
         ))
@@ -7092,9 +7539,215 @@ mod tests {
         .expect_err("denied cancel");
         assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
         let blocked = format!(r#"{{"data":{{"token":"{token}","ready":false,"blockers":["Assign a manager."]}}}}"#);
-        let preview = run(http(rec(200, &blocked)).preview_worker_placement("person-1", &worker_placement_w()))
+        let preview = run(http(mk_rec(200, &blocked)).preview_worker_placement("person-1", &worker_placement_w()))
             .expect("blocked preview");
         assert!(!preview.ready);
         assert_eq!(preview.blockers, vec!["Assign a manager.".to_owned()]);
+    }
+
+    fn project_task_json(id: &str, state: &str, due_at: &str, project_id: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","company_id":"co1","branch_id":null,"department_id":null,"title":"Pour slab","description":"Site build","creator_user_id":"user-1","assignee_user_id":"user-2","due_at":{due_at},"project_id":{project_id},"source_post_id":null,"start_approvers_json":"[]","completion_approvers_json":"[]","state":"{state}","blocked_reason":null,"revision":1,"version":1,"template_id":null,"template_version":null,"schedule_id":null,"occurrence_at":null,"completion_note":"","active_delegation_id":null,"active_delegate_user_id":null,"active_delegate_name":null,"active_delegate_expires_at":null,"active_delegate_reason":null,"active_delegate_version":null,"created_at":1768435200000,"updated_at":1768435200000}}"#
+        )
+    }
+
+    fn project_task_w() -> CreateProjectTask {
+        CreateProjectTask {
+            project_id: "project-1".to_owned(),
+            title: "Pour slab".to_owned(),
+            description: "Site build".to_owned(),
+            assignee_user_id: "user-2".to_owned(),
+            due_at: Some("2026-01-20T00:00:00Z".to_owned()),
+            key: "proj-task-new-nonce1234".to_owned(),
+        }
+    }
+
+    #[test]
+    fn list_project_tasks_reads_rows_in_wire_order() {
+        let first = project_task_json("task-1", "ready", "1768867200000", "\"project-1\"");
+        let second = project_task_json("task-2", "in_progress", "null", "\"project-1\"");
+        let body = format!(r#"{{"data":[{first},{second}]}}"#);
+        let rec = mk_rec(200, &body);
+        let log = rec.log.clone();
+        let page = run(http(rec).list_project_tasks("project-1")).expect("task page");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].id, "task-1");
+        assert_eq!(page.items[0].title, "Pour slab");
+        assert_eq!(page.items[0].assignee_user_id, "user-2");
+        assert_eq!(page.items[0].creator_user_id, "user-1");
+        assert_eq!(page.items[0].due_at, Some(1_768_867_200_000));
+        assert_eq!(page.items[0].project_id.as_deref(), Some("project-1"));
+        assert_eq!(page.items[0].state, "ready");
+        assert_eq!(page.items[1].id, "task-2");
+        assert_eq!(page.items[1].due_at, None);
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["http://127.0.0.1:4100/api/v1/holdings/acme/staff-tasks?projectId=project-1"]
+        );
+        let empty = run(http(mk_rec(200, r#"{"data":[]}"#)).list_project_tasks("project-1"));
+        assert!(empty.expect("empty page").items.is_empty());
+        let denied = run(http(mk_rec(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+        ))
+        .list_project_tasks("project-1"))
+        .expect_err("denied must fail");
+        assert_eq!(denied, ProjectsError::Forbidden("No access".to_owned()));
+    }
+
+    #[test]
+    fn list_project_tasks_rejects_malformed_rows_before_any_page() {
+        let bad = ProjectsError::Unavailable(
+            "malformed project task row in projects response".to_owned(),
+        );
+        let wrong_project =
+            project_task_json("task-1", "ready", "null", "\"project-2\"");
+        let null_project = project_task_json("task-1", "ready", "null", "null");
+        let bad_state = project_task_json("task-1", "mystery", "null", "\"project-1\"");
+        let bad_due = project_task_json("task-1", "ready", "\"soon\"", "\"project-1\"");
+        let one = project_task_json("task-1", "ready", "null", "\"project-1\"");
+        for body in [
+            format!(r#"{{"data":[{wrong_project}]}}"#),
+            format!(r#"{{"data":[{null_project}]}}"#),
+            format!(r#"{{"data":[{bad_state}]}}"#),
+            format!(r#"{{"data":[{bad_due}]}}"#),
+            format!(r#"{{"data":[{one},{one}]}}"#),
+        ] {
+            let err = run(http(mk_rec(200, &body)).list_project_tasks("project-1"))
+                .expect_err("must fail");
+            assert_eq!(err, bad, "{body}");
+        }
+        let idle = mk_rec(200, "{}");
+        let log = idle.log.clone();
+        let err = run(http(idle).list_project_tasks("")).expect_err("empty id");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("project id is required".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn create_project_task_posts_and_reads_receipt() {
+        let input = project_task_w();
+        let body = format!(
+            r#"{{"data":{{"id":"task-{}","state":"ready","version":1}},"context":{{}}}}"#,
+            input.key
+        );
+        let rec = mk_rec(200, &body);
+        let log = rec.log.clone();
+        let receipt = run(http(rec).create_project_task(&input)).expect("task receipt");
+        assert_eq!(receipt.id, format!("task-{}", input.key));
+        assert_eq!(receipt.version, 1);
+        assert_eq!(receipt.state, "ready");
+        let calls = log.lock().expect("log lock").clone();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].starts_with(
+            "POST http://127.0.0.1:4100/api/v1/holdings/acme/staff-tasks | "
+        ));
+        assert!(calls[0].contains(r#""title":"Pour slab""#), "{}", calls[0]);
+        assert!(calls[0].contains(r#""assigneeUserId":"user-2""#), "{}", calls[0]);
+        assert!(calls[0].contains(r#""projectId":"project-1""#), "{}", calls[0]);
+        assert!(calls[0].contains(r#""dueAt":"2026-01-20T00:00:00Z""#), "{}", calls[0]);
+        assert!(calls[0].contains(r#""expectedVersion":1"#), "{}", calls[0]);
+        assert!(calls[0].contains(r#""startApprovers":[]"#), "{}", calls[0]);
+        assert!(calls[0].contains(r#""completionApprovers":[]"#), "{}", calls[0]);
+        assert_eq!(calls[0].matches("idempotency-key:").count(), 1, "{}", calls[0]);
+        assert_eq!(calls[0].matches("origin:").count(), 1, "{}", calls[0]);
+        assert!(calls[0].contains("origin:http://127.0.0.1:4100"), "{}", calls[0]);
+        assert_eq!(calls[0].matches("content-type:").count(), 1, "{}", calls[0]);
+        let mut no_due = project_task_w();
+        no_due.due_at = None;
+        let rec = mk_rec(200, &body);
+        let log = rec.log.clone();
+        run(http(rec).create_project_task(&no_due)).expect("task receipt without due");
+        let calls = log.lock().expect("log lock").clone();
+        assert!(calls[0].contains(r#""dueAt":null"#), "{}", calls[0]);
+        let headed = HttpProjectsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("origin".to_owned(), "https://acme.jesadakorn.com".to_owned()),
+            ],
+            mk_rec(200, &body),
+        );
+        let rec_log = headed.transport.log.clone();
+        run(headed.create_project_task(&project_task_w())).expect("caller origin receipt");
+        let calls = rec_log.lock().expect("log lock").clone();
+        assert_eq!(calls[0].matches("origin:").count(), 1, "{}", calls[0]);
+        assert!(
+            calls[0].contains("origin:https://acme.jesadakorn.com"),
+            "{}",
+            calls[0]
+        );
+    }
+
+    #[test]
+    fn create_project_task_validates_before_any_request() {
+        for case in 0..6 {
+            let mut input = project_task_w();
+            match case {
+                0 => input.title = "x".to_owned(),
+                1 => input.description = "x".repeat(10_001),
+                2 => input.assignee_user_id = String::new(),
+                3 => input.due_at = Some("2026-02-30T00:00:00Z".to_owned()),
+                4 => input.key = "short".to_owned(),
+                _ => input.project_id = "a/b".to_owned(),
+            }
+            let idle = mk_rec(200, "{}");
+            let log = idle.log.clone();
+            assert!(run(http(idle).create_project_task(&input)).is_err());
+            assert!(log.lock().expect("log lock").is_empty());
+        }
+    }
+
+    #[test]
+    fn create_project_task_denied_conflict_and_malformed_never_succeed() {
+        let input = project_task_w();
+        let denied = run(http(mk_rec(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+        ))
+        .create_project_task(&input))
+        .expect_err("denied must fail");
+        assert_eq!(denied, ProjectsError::Forbidden("No access".to_owned()));
+        let conflict = run(http(mk_rec(
+            409,
+            r#"{"error":{"code":"TASK_VERSION_CHANGED","message":"Changed"}}"#,
+        ))
+        .create_project_task(&input))
+        .expect_err("conflict must fail");
+        assert_eq!(conflict, ProjectsError::Conflict("Changed".to_owned()));
+        let missing = run(http(mk_rec(
+            404,
+            r#"{"error":{"code":"TASK_PROJECT_NOT_FOUND","message":"Project not found."}}"#,
+        ))
+        .create_project_task(&input))
+        .expect_err("missing project must fail");
+        assert_eq!(
+            missing,
+            ProjectsError::Unavailable("Project not found.".to_owned())
+        );
+        for body in [
+            r#"{"data":{"id":"task-other","state":"ready","version":1}}"#.to_owned(),
+            format!(
+                r#"{{"data":{{"id":"task-{}","state":"draft","version":1}}}}"#,
+                input.key
+            ),
+            format!(
+                r#"{{"data":{{"id":"task-{}","state":"ready","version":2}}}}"#,
+                input.key
+            ),
+        ] {
+            let err = run(http(mk_rec(200, &body)).create_project_task(&input))
+                .expect_err("malformed receipt must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Unavailable(
+                    "malformed project task create row in projects response".to_owned()
+                )
+            );
+        }
     }
 }

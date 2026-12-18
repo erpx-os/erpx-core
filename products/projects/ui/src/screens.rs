@@ -3,12 +3,14 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AssignTask, AttachmentLink, AttachmentSet, AttachmentSetPage, BindAttachment,
+    AssignTask, AttachmentLink, AttachmentLinkStatus, AttachmentSet, AttachmentSetPage,
+    BindAttachment,
     CompleteAttachmentUpload, CostAllocation, CostAllocationPage, CostSource, CostSourcePage,
-    CreateAttachmentSet, CreateCost, CreateMilestone, DecideCost, DecideHandoff, DecideWorkLog,
-    GraphActual, GraphPackage, GraphTask, HandoffPage, HandoffView, LinkActual, MemberPage,
-    Milestone, MilestonePage, PlacementPreview, PrepareHandoff, PrepareWorker, Project,
-    ProjectGraph, ProjectMember, ProjectPage, ProjectsError, ProjectsPort, ReserveAttachmentFile,
+    CreateAttachmentSet, CreateCost, CreateMilestone, CreateProjectTask, DecideCost,
+    DecideHandoff, DecideWorkLog, GraphActual, GraphPackage, GraphTask, HandoffPage, HandoffView,
+    LinkActual, MemberPage, Milestone, MilestonePage, PlacementPreview, PrepareHandoff,
+    PrepareWorker, Project, ProjectGraph, ProjectMember, ProjectPage, ProjectTask, ProjectTaskPage,
+    ProjectsError, ProjectsPort, ReserveAttachmentFile,
     ReserveReceipt, ReviseMilestone, SaveProject, SaveWorkLog, TransitionMilestone, UnassignTask,
     UploadStatus, Wbs, WorkLog, WorkLogPage, WorkerAccount, WorkerAccountsPage,
     WorkerPeoplePage, WorkerPersonOption, WorkerPlacement, WorkerProfile, WorkerSelection,
@@ -651,10 +653,24 @@ pub fn pick_handoff(page: &HandoffPage, id: &str) -> Pick {
 
 pub fn handoff_actions(handoff: &HandoffView) -> Vec<&'static str> {
     match handoff.status.as_str() {
-        "pending" => vec!["accept-handoff", "reject-handoff", "cancel-handoff"],
-        "accepted" => vec!["reopen"],
+        "pending" if handoff.is_project_owner => vec!["cancel-handoff"],
+        "pending" => vec!["accept-handoff", "reject-handoff"],
+        "accepted" if !handoff.is_project_owner => vec!["reopen"],
         _ => Vec::new(),
     }
+}
+
+pub fn handoff_recipient_options(owner_id: Option<&str>, members: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for found in members {
+        if Some(found.as_str()) != owner_id
+            && !found.is_empty()
+            && !out.iter().any(|seen| seen == found)
+        {
+            out.push(found.clone());
+        }
+    }
+    out
 }
 
 pub fn handoff_label(action: &str) -> &'static str {
@@ -747,6 +763,103 @@ pub fn decide_handoff_draft(
         expected_version,
         action: action.to_owned(),
         reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
+pub fn project_task_state_label(state: &str) -> &'static str {
+    match state {
+        "draft" => "Draft",
+        "start_approval" => "Start approval",
+        "ready" => "Ready",
+        "in_progress" => "In progress",
+        "completion_approval" => "Completion approval",
+        "rework" => "Rework",
+        "completed" => "Completed",
+        "cancelled" => "Cancelled",
+        _ => "Task",
+    }
+}
+
+pub fn project_task_row(task: &ProjectTask) -> Row {
+    let due = task.due_at.map(day_text).unwrap_or_default();
+    Row {
+        id: task.id.clone(),
+        title: task.title.clone(),
+        sub: join_bits(&[
+            project_task_state_label(&task.state),
+            &task.assignee_user_id,
+            &due,
+        ]),
+    }
+}
+
+pub fn project_task_rows(page: &ProjectTaskPage) -> Vec<Row> {
+    page.items.iter().map(project_task_row).collect()
+}
+
+pub fn find_project_task<'a>(page: &'a ProjectTaskPage, id: &str) -> Option<&'a ProjectTask> {
+    page.items.iter().find(|task| task.id == id)
+}
+
+pub fn pick_project_task(page: &ProjectTaskPage, id: &str) -> Pick {
+    match find_project_task(page, id) {
+        Some(task) => Pick::Show(task.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn create_project_task_key(nonce: &str) -> String {
+    format!("proj-task-new-{nonce}")
+}
+
+pub fn create_project_task_draft(
+    project_id: &str,
+    title: &str,
+    description: &str,
+    assignee_user_id: &str,
+    due_date: &str,
+    key: &str,
+) -> Result<CreateProjectTask, String> {
+    if project_id.is_empty()
+        || project_id.chars().any(char::is_control)
+        || project_id.contains('/')
+    {
+        return Err("Reload the project and try again.".to_owned());
+    }
+    let title_len = js_trim(title).chars().count();
+    if !(2..=200).contains(&title_len) {
+        return Err("Enter a title of 2 to 200 characters.".to_owned());
+    }
+    if js_trim(description).chars().count() > 10_000 {
+        return Err("Review the task details.".to_owned());
+    }
+    if assignee_user_id.is_empty()
+        || assignee_user_id.encode_utf16().count() > 200
+        || assignee_user_id.chars().any(char::is_control)
+    {
+        return Err("Choose an assignee from the project members.".to_owned());
+    }
+    let due_at = if js_trim(due_date).is_empty() {
+        None
+    } else {
+        Some(
+            due_iso(js_trim(due_date))
+                .ok_or_else(|| "Enter a valid due date.".to_owned())?,
+        )
+    };
+    let key_len = key.chars().count();
+    if !(8..=180).contains(&key_len)
+        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+    {
+        return Err("Reload the project tasks and try again.".to_owned());
+    }
+    Ok(CreateProjectTask {
+        project_id: project_id.to_owned(),
+        title: title.to_owned(),
+        description: description.to_owned(),
+        assignee_user_id: assignee_user_id.to_owned(),
+        due_at,
         key: key.to_owned(),
     })
 }
@@ -1171,8 +1284,77 @@ pub fn attachment_link_rows(set: &AttachmentSet) -> Vec<Row> {
     set.links.iter().map(attachment_link_row).collect()
 }
 
+pub fn link_status_row(status: &AttachmentLinkStatus) -> Row {
+    Row {
+        id: status.link_id.clone(),
+        title: status.link_state.clone(),
+        sub: join_bits(&[
+            status.source_state.as_deref().unwrap_or("no source"),
+            if status.preview_available {
+                "Preview ready"
+            } else {
+                "No preview"
+            },
+            &day_text(status.scan_scanned_at.unwrap_or(0)),
+        ]),
+    }
+}
+
+pub fn link_status_openable(status: &AttachmentLinkStatus) -> bool {
+    status.source_id.is_some()
+        && status.source_state.as_deref() == Some("available")
+        && !matches!(status.link_state.as_str(), "withdrawn" | "expired")
+        && status.withdrawn_at.is_none()
+        && status.scan_scanned_at.is_some()
+        && status.scan_definition_updated_at.is_some()
+}
+
+pub fn link_open_hint(status: &AttachmentLinkStatus) -> &'static str {
+    if link_status_openable(status) {
+        "Ready to open."
+    } else if matches!(status.link_state.as_str(), "withdrawn" | "expired")
+        || status.withdrawn_at.is_some()
+    {
+        "This file is no longer available."
+    } else if status.source_state.as_deref() != Some("available") {
+        "The file is still being checked or was rejected."
+    } else {
+        "The file has not finished its safety check."
+    }
+}
+
+pub fn attachment_content_href(
+    slug: &str,
+    project_id: &str,
+    link_id: &str,
+    variant: &str,
+) -> Option<String> {
+    if slug.is_empty()
+        || project_id.is_empty()
+        || link_id.is_empty()
+        || project_id.contains('/')
+        || link_id.contains('/')
+        || !matches!(variant, "original" | "preview")
+    {
+        return None;
+    }
+    Some(format!(
+        "/api/v1/holdings/{}/projects/{}/attachment-links/{}/content?variant={variant}",
+        erpx_client::wire::escape(slug),
+        erpx_client::wire::escape(project_id),
+        erpx_client::wire::escape(link_id),
+    ))
+}
+
 pub fn set_bindable(set: &AttachmentSet) -> bool {
     set.state == "draft" && set.expected_target_version >= 1
+}
+
+pub fn set_project_ready(set: &AttachmentSet, project: &Project) -> bool {
+    set_bindable(set)
+        && project.id == set.target_id
+        && project.state == "active"
+        && project.version == set.expected_target_version
 }
 
 pub fn bind_attachment_key(nonce: &str) -> String {
@@ -1221,6 +1403,9 @@ pub fn create_set_draft(
     key: &str,
 ) -> Result<CreateAttachmentSet, String> {
     if project.id.is_empty() || project.version < 1 {
+        return Err("Reload the project and try again.".to_owned());
+    }
+    if project.state != "active" {
         return Err("Reload the project and try again.".to_owned());
     }
     if !attachment_purposes().contains(&purpose) {
@@ -1350,6 +1535,81 @@ pub fn reserve_file_draft(
         supersedes_link_id: None,
         key: key.to_owned(),
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupersedeOption {
+    pub set: AttachmentSet,
+    pub link: AttachmentLink,
+}
+
+pub fn supersede_options(page: &AttachmentSetPage, set: &AttachmentSet) -> Vec<SupersedeOption> {
+    let mut out = Vec::new();
+    for found in &page.items {
+        if found.state != "bound"
+            || found.target_type != "project"
+            || found.target_id != set.target_id
+            || found.purpose_key != set.purpose_key
+        {
+            continue;
+        }
+        for link in &found.links {
+            if link.link_state == "bound" {
+                out.push(SupersedeOption {
+                    set: found.clone(),
+                    link: link.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
+pub fn supersede_option_row(option: &SupersedeOption) -> Row {
+    Row {
+        id: option.link.id.clone(),
+        title: option.link.filename.clone(),
+        sub: join_bits(&[
+            purpose_label(&option.set.purpose_key),
+            &option.link.media_type,
+            &day_text(option.link.bound_at.unwrap_or(option.link.created_at)),
+        ]),
+    }
+}
+
+pub fn find_supersede_option<'a>(
+    options: &'a [SupersedeOption],
+    link_id: &str,
+) -> Option<&'a SupersedeOption> {
+    options.iter().find(|option| option.link.id == link_id)
+}
+
+pub fn reserve_supersede_draft(
+    set: &AttachmentSet,
+    file: &UploadFile,
+    caption: &str,
+    superseded_set: &AttachmentSet,
+    superseded: &AttachmentLink,
+    key: &str,
+) -> Result<ReserveAttachmentFile, String> {
+    let mut draft = reserve_file_draft(set, file, caption, key)?;
+    let replaceable = superseded_set.state == "bound"
+        && superseded_set.target_type == "project"
+        && superseded_set.target_id == set.target_id
+        && superseded_set.purpose_key == set.purpose_key
+        && superseded.link_state == "bound"
+        && !superseded.id.is_empty()
+        && superseded_set
+            .links
+            .iter()
+            .any(|link| link.id == superseded.id);
+    if !replaceable {
+        return Err(
+            "Choose a bound file from this project and purpose to replace.".to_owned(),
+        );
+    }
+    draft.supersedes_link_id = Some(superseded.id.clone());
+    Ok(draft)
 }
 
 pub fn complete_upload_draft(
@@ -2043,6 +2303,25 @@ fn milestone_detail(milestone: &Milestone) -> Element {
             div { class: "proj-field", dt { "Owner" } dd { "{milestone.owner}" } }
             div { class: "proj-field", dt { "Depends on" } dd { "{depends}" } }
             div { class: "proj-field", dt { "Blocked by" } dd { "{blocked}" } }
+        }
+    }
+}
+
+fn project_task_detail(task: &ProjectTask) -> Element {
+    let due = task
+        .due_at
+        .map(day_text)
+        .unwrap_or_else(|| "No due date".to_owned());
+    rsx! {
+        dl { class: "proj-fields",
+            div { class: "proj-field", dt { "Title" } dd { "{task.title}" } }
+            div { class: "proj-field", dt { "Description" } dd { "{task.description}" } }
+            div { class: "proj-field", dt { "State" } dd { "{project_task_state_label(&task.state)}" } }
+            div { class: "proj-field", dt { "Assignee" } dd { "{task.assignee_user_id}" } }
+            div { class: "proj-field", dt { "Creator" } dd { "{task.creator_user_id}" } }
+            div { class: "proj-field", dt { "Due" } dd { "{due}" } }
+            div { class: "proj-field", dt { "Version" } dd { "{task.version}" } }
+            div { class: "proj-field", dt { "Updated" } dd { "{day_text(task.updated_at)}" } }
         }
     }
 }
@@ -4212,6 +4491,207 @@ fn WorkLogRevise(
 }
 
 #[component]
+fn ProjectTaskCreatePanel(
+    port: EditorPort,
+    project_id: String,
+    project_state: Option<String>,
+    owner_id: Option<String>,
+    members: Vec<String>,
+    members_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    ProjectTaskCreate(
+        port.0,
+        project_id,
+        project_state,
+        owner_id,
+        members,
+        members_ready,
+        on_saved,
+    )
+}
+
+#[allow(non_snake_case)]
+fn ProjectTaskCreate(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    project_state: Option<String>,
+    owner_id: Option<String>,
+    members: Vec<String>,
+    members_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    let options = owner_options(owner_id.as_deref(), &members);
+    let seed_assignee = options.first().cloned().unwrap_or_default();
+    let mut title = use_signal(String::new);
+    let mut description = use_signal(String::new);
+    let mut due_date = use_signal(String::new);
+    let mut assignee = use_signal(|| seed_assignee.clone());
+    let mut intent = use_signal(|| None::<CreateProjectTask>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.create_project_task(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let title_now = title.read().clone();
+    let description_now = description.read().clone();
+    let due_now = due_date.read().clone();
+    let assignee_now = assignee.read().clone();
+    let validation_now = validation.read().clone();
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let fields_blocked =
+        submitting || held || receipt.is_some() || !members_ready || options.is_empty() || frozen;
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_project = project_id.clone();
+    let draft_options = options.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Create a task",
+            h3 { class: "proj-h3", "Create a task" }
+            p { class: "proj-muted", "Assign work within this Project. The task keeps this Project as its source. The server re-checks sign-in, write permission, active staff for you and the assignee, and the project." }
+            if !members_ready {
+                p { class: "proj-muted", role: "status", "Creating a task is available once the member list has loaded." }
+            }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. New tasks are unavailable for this Project." }
+            }
+            if members_ready && options.is_empty() {
+                p { class: "proj-muted", role: "status", "No member can own this task yet. Add project members first." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Task created" }
+                    p { class: "proj-muted", "Task {done.id} was created ({done.state}, version {done.version}). Reload to review project tasks." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload project tasks"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload project tasks"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "task-new-title-{project_id}", "Title" }
+                input {
+                    id: "task-new-title-{project_id}",
+                    class: "proj-input",
+                    value: "{title_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| title.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "task-new-desc-{project_id}", "Description" }
+                textarea {
+                    id: "task-new-desc-{project_id}",
+                    class: "proj-input",
+                    value: "{description_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| description.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "task-new-due-{project_id}", "Due date (optional)" }
+                input {
+                    id: "task-new-due-{project_id}",
+                    r#type: "date",
+                    class: "proj-input",
+                    value: "{due_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| due_date.set(event.value()),
+                }
+                span { class: "proj-label", "Assignee" }
+                div { class: "proj-tabs", role: "group", aria_label: "Task assignees",
+                    for opt in options.clone() {
+                        button {
+                            key: "{opt}",
+                            class: if assignee_now == opt { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if assignee_now == opt { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| assignee.set(opt.to_owned()),
+                            "{opt}"
+                        }
+                    }
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        if !draft_options.iter().any(|seen| seen == &assignee.read().clone()) {
+                            validation.set(Some("Choose an assignee from the project members.".to_owned()));
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = create_project_task_key(&nonce);
+                                match create_project_task_draft(
+                                    &draft_project,
+                                    &title.read().clone(),
+                                    &description.read().clone(),
+                                    &assignee.read().clone(),
+                                    &due_date.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Creating…" } else { "Create task" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn HandoffPreparePanel(
     port: EditorPort,
     project_id: String,
@@ -4245,7 +4725,7 @@ fn HandoffPrepare(
     members_ready: bool,
     on_saved: Callback<()>,
 ) -> Element {
-    let options = owner_options(owner_id.as_deref(), &members);
+    let options = handoff_recipient_options(owner_id.as_deref(), &members);
     let seed_recipient = options.first().cloned().unwrap_or_default();
     let mut recipient = use_signal(|| seed_recipient.clone());
     let mut evidence = use_signal(String::new);
@@ -5121,18 +5601,22 @@ fn LinkActual(
 fn AttachmentBindPanel(
     port: EditorPort,
     set: AttachmentSet,
+    project: Option<Project>,
     on_saved: Callback<()>,
 ) -> Element {
-    AttachmentBind(port.0, set, on_saved)
+    AttachmentBind(port.0, set, project, on_saved)
 }
 
 #[allow(non_snake_case)]
 fn AttachmentBind(
     port: Arc<dyn ProjectsPort>,
     set: AttachmentSet,
+    project: Option<Project>,
     on_saved: Callback<()>,
 ) -> Element {
-    let bindable = set_bindable(&set);
+    let bindable = project
+        .as_ref()
+        .is_some_and(|found| set_project_ready(&set, found));
     let mut intent = use_signal(|| None::<BindAttachment>);
     let mut validation = use_signal(|| None::<String>);
     let submit_port = port.clone();
@@ -5171,8 +5655,11 @@ fn AttachmentBind(
         div { class: "proj-editor", aria_label: "Bind files",
             h3 { class: "proj-h3", "Bind files" }
             p { class: "proj-muted", "Binding attaches every scanned file in this set to the project and advances the project version. The server re-checks your access, the set state and the expected version." }
-            if !bindable {
+            if !bindable && !set_bindable(&set) {
                 p { class: "proj-muted", role: "status", "This file set is already bound. Its files are attached to the project." }
+            }
+            if !bindable && set_bindable(&set) {
+                p { class: "proj-muted", role: "status", "Binding is available once this set matches the active project at its current version. Reload the sets." }
             }
             if let Some(done) = &receipt {
                 div { class: "proj-empty", role: "status",
@@ -5235,6 +5722,107 @@ fn AttachmentBind(
     }
 }
 
+fn link_status_detail(status: &AttachmentLinkStatus) -> Element {
+    let source_state = status.source_state.as_deref().unwrap_or("none");
+    let scan_result = status.scan_last_result.as_deref().unwrap_or("Not scanned");
+    rsx! {
+        dl { class: "proj-fields",
+            div { class: "proj-field", dt { "Link state" } dd { "{status.link_state}" } }
+            div { class: "proj-field", dt { "Source state" } dd { "{source_state}" } }
+            div { class: "proj-field", dt { "Scan" } dd { "{scan_result}" } }
+            div { class: "proj-field", dt { "Scanned" } dd { "{day_text(status.scan_scanned_at.unwrap_or(0))}" } }
+            div { class: "proj-field", dt { "Preview" } dd { if status.preview_available { "Ready" } else { "Not available" } } }
+            div { class: "proj-field", dt { "Expires" } dd { "{day_text(status.expires_at)}" } }
+        }
+    }
+}
+
+#[component]
+fn AttachmentOpenPanel(
+    port: EditorPort,
+    holding_slug: String,
+    project_id: String,
+    link: AttachmentLink,
+) -> Element {
+    AttachmentOpen(port.0, holding_slug, project_id, link)
+}
+
+#[allow(non_snake_case)]
+fn AttachmentOpen(
+    port: Arc<dyn ProjectsPort>,
+    holding_slug: String,
+    project_id: String,
+    link: AttachmentLink,
+) -> Element {
+    let mut want = use_signal(|| None::<String>);
+    let check_port = port.clone();
+    let check_project = project_id.clone();
+    let checked_link = link.id.clone();
+    let status = use_resource(move || {
+        let p = check_port.clone();
+        let pid = check_project.clone();
+        async move {
+            match want.read().clone() {
+                Some(wanted) => p.get_attachment_link_status(&pid, &wanted).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got = status.read();
+    let (checked, check_error) = match ((*got).as_ref(), want.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) if done.link_id == checked_link => {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let checking = want.read().is_some() && checked.is_none() && check_error.is_none();
+    let check_link_id = link.id.clone();
+    let retry_check = Callback::new(move |_: ()| {
+        let mut r = status;
+        r.restart();
+    });
+    let open_href = checked
+        .as_ref()
+        .filter(|seen| link_status_openable(seen))
+        .and_then(|_| attachment_content_href(&holding_slug, &project_id, &link.id, "original"));
+    let preview_href = checked
+        .as_ref()
+        .filter(|seen| link_status_openable(seen) && seen.preview_available)
+        .and_then(|_| attachment_content_href(&holding_slug, &project_id, &link.id, "preview"));
+    rsx! {
+        div { class: "proj-row",
+            span {
+                span { class: "proj-row-title", "{link.filename}" }
+                span { class: "proj-row-sub", "{link.media_type} · {link.link_state}" }
+            }
+            button {
+                class: "proj-btn",
+                disabled: checking,
+                onclick: move |_| {
+                    want.set(Some(check_link_id.clone()));
+                    let mut r = status;
+                    r.restart();
+                },
+                if checking { "Checking…" } else if checked.is_some() { "Check again" } else { "Check file" }
+            }
+            if let Some(error) = &check_error {
+                {fail_block(error, retry_check)}
+            }
+            if let Some(seen) = &checked {
+                {link_status_detail(seen)}
+                if let Some(href) = &open_href {
+                    a { class: "proj-btn", href: "{href}", download: "{link.filename}", "Open original" }
+                }
+                if let Some(href) = &preview_href {
+                    a { class: "proj-btn", href: "{href}", target: "_blank", rel: "noopener noreferrer", "Preview file" }
+                }
+                p { class: "proj-muted", role: "status", "{link_open_hint(seen)}" }
+            }
+        }
+    }
+}
+
 fn upload_status_detail(status: &UploadStatus) -> Element {
     let row = upload_status_row(status);
     rsx! {
@@ -5289,7 +5877,8 @@ fn AttachmentSetCreate(
     let validation_now = validation.read().clone();
     let purpose_now = purpose.read().clone();
     let context_now = context_text.read().clone();
-    let fields_blocked = submitting || held || receipt.is_some();
+    let frozen = project_frozen(&project.state);
+    let fields_blocked = submitting || held || receipt.is_some() || frozen;
     let draft_project = project.clone();
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
@@ -5306,6 +5895,9 @@ fn AttachmentSetCreate(
         div { class: "proj-editor", aria_label: "Create file set",
             h3 { class: "proj-h3", "Create file set" }
             p { class: "proj-muted", "A file set stages uploads for this project at its current version. The server re-checks your access and the expected version before creating it." }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. File sets can only be created for an active project." }
+            }
             if let Some(done) = &receipt {
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "File set created" }
@@ -5393,22 +5985,29 @@ fn AttachmentSetCreate(
 fn AttachmentStagePanel(
     port: EditorPort,
     set: AttachmentSet,
+    project: Option<Project>,
+    supersedes: Vec<SupersedeOption>,
     on_saved: Callback<()>,
 ) -> Element {
-    AttachmentStage(port.0, set, on_saved)
+    AttachmentStage(port.0, set, project, supersedes, on_saved)
 }
 
 #[allow(non_snake_case)]
 fn AttachmentStage(
     port: Arc<dyn ProjectsPort>,
     set: AttachmentSet,
+    project: Option<Project>,
+    supersedes: Vec<SupersedeOption>,
     on_saved: Callback<()>,
 ) -> Element {
-    let stageable = set_bindable(&set);
+    let stageable = project
+        .as_ref()
+        .is_some_and(|found| set_project_ready(&set, found));
     let mut picked_file = use_signal(|| None::<dioxus::html::FileData>);
     let upload_file = use_signal(|| None::<UploadFile>);
     let pick_failed = use_signal(|| None::<String>);
     let mut caption = use_signal(String::new);
+    let mut supersede_pick = use_signal(|| None::<String>);
     let mut reserve_intent = use_signal(|| None::<ReserveAttachmentFile>);
     let mut complete_intent = use_signal(|| None::<CompleteAttachmentUpload>);
     let mut status_want = use_signal(|| None::<String>);
@@ -5540,10 +6139,17 @@ fn AttachmentStage(
         let mut s = status;
         s.restart();
     });
+    let supersede_now = supersede_pick.read().clone();
+    let replaced = supersede_now
+        .as_ref()
+        .and_then(|id| find_supersede_option(&supersedes, id))
+        .cloned();
+    let draft_supersedes = supersedes.clone();
     let reload = Callback::new(move |_: ()| {
         reserve_intent.set(None);
         complete_intent.set(None);
         status_want.set(None);
+        supersede_pick.set(None);
         validation.set(None);
         let mut r = reserve;
         r.restart();
@@ -5557,8 +6163,11 @@ fn AttachmentStage(
         div { class: "proj-editor", aria_label: "Stage file",
             h3 { class: "proj-h3", "Stage file" }
             p { class: "proj-muted", "Reserve an upload slot, send the file bytes, then check its security scan. Only scanned files can be bound." }
-            if !stageable {
+            if !stageable && !set_bindable(&set) {
                 p { class: "proj-muted", role: "status", "This file set is already bound. Its files are attached to the project." }
+            }
+            if !stageable && set_bindable(&set) {
+                p { class: "proj-muted", role: "status", "Staging is available once this set matches the active project at its current version. Reload the sets." }
             }
             if let Some(done) = &completed {
                 div { class: "proj-empty", role: "status",
@@ -5629,6 +6238,35 @@ fn AttachmentStage(
                     disabled: fields_blocked,
                     oninput: move |event| caption.set(event.value()),
                 }
+                if stageable && !supersedes.is_empty() {
+                    span { class: "proj-label", "Replace a bound file (optional)" }
+                    p { class: "proj-muted", "A replacement corrects bound evidence with a new file in this set. The bound file stays in its set history; only the new file is staged here." }
+                    div { class: "proj-tabs", role: "group", aria_label: "Bound file to replace",
+                        button {
+                            key: "supersede-none",
+                            class: if supersede_now.is_none() { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if supersede_now.is_none() { "true" } else { "false" },
+                            type: "button",
+                            disabled: fields_blocked,
+                            onclick: move |_| supersede_pick.set(None),
+                            "New file only"
+                        }
+                        for option in supersedes.clone() {
+                            button {
+                                key: "supersede-{option.link.id}",
+                                class: if supersede_now.as_ref() == Some(&option.link.id) { "proj-tab proj-tab-active" } else { "proj-tab" },
+                                aria_pressed: if supersede_now.as_ref() == Some(&option.link.id) { "true" } else { "false" },
+                                type: "button",
+                                disabled: fields_blocked,
+                                onclick: move |_| supersede_pick.set(Some(option.link.id.clone())),
+                                "{option.link.filename}"
+                            }
+                        }
+                    }
+                    if let Some(option) = &replaced {
+                        p { class: "proj-muted", role: "status", "This upload replaces bound file {option.link.filename}." }
+                    }
+                }
                 button {
                     class: "proj-btn",
                     type: "button",
@@ -5643,9 +6281,30 @@ fn AttachmentStage(
                             Some(nonce) => {
                                 let key = reserve_file_key(&nonce);
                                 let picked = upload_file.read().clone();
+                                let replace = supersede_pick
+                                    .read()
+                                    .clone()
+                                    .and_then(|id| find_supersede_option(&draft_supersedes, &id).cloned());
                                 match picked {
                                     Some(file) => {
-                                        match reserve_file_draft(&draft_set, &file, &caption_now, &key) {
+                                        let drafted = match &replace {
+                                            Some(option) => reserve_supersede_draft(
+                                                &draft_set,
+                                                &file,
+                                                &caption_now,
+                                                &option.set,
+                                                &option.link,
+                                                &key,
+                                            ),
+                                            None => {
+                                                if supersede_pick.read().is_some() {
+                                                    Err("Reload the bound files and try again.".to_owned())
+                                                } else {
+                                                    reserve_file_draft(&draft_set, &file, &caption_now, &key)
+                                                }
+                                            }
+                                        };
+                                        match drafted {
                                             Ok(draft) => {
                                                 validation.set(None);
                                                 reserve_intent.set(Some(draft));
@@ -8213,6 +8872,182 @@ pub fn ProjectHandoffs(
 
 
 #[allow(non_snake_case)]
+pub fn ProjectTasks(
+    port: Arc<dyn ProjectsPort>,
+    holding_slug: String,
+    project_id: String,
+) -> Element {
+    let first = port.clone();
+    let want_list = project_id.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        let want_list = want_list.clone();
+        async move {
+            if want_list.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.list_project_tasks(&want_list).await
+            }
+        }
+    });
+    let second = port.clone();
+    let want_members = project_id.clone();
+    let members = use_resource(move || {
+        let p = second.clone();
+        let want_members = want_members.clone();
+        async move {
+            if want_members.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.list_members(&want_members).await
+            }
+        }
+    });
+    let third = port.clone();
+    let want_record = project_id.clone();
+    let record = use_resource(move || {
+        let p = third.clone();
+        let want_record = want_record.clone();
+        async move {
+            if want_record.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.get_project(&want_record).await
+            }
+        }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let got = list.read();
+    let (page, rows, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), project_task_rows(page), None),
+        View::Fail(error) => (None, Vec::new(), Some(error.clone())),
+        View::Wait => (None, Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let picked_task = page
+        .as_ref()
+        .zip(want.as_ref())
+        .and_then(|(page, id)| find_project_task(page, id).cloned());
+    let reload_tasks = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+        let mut m = members;
+        m.restart();
+        let mut p = record;
+        p.restart();
+    });
+    let got_members = members.read();
+    let got_record = record.read();
+    let (roster_ids, roster_ready) = match (*got_members).as_ref() {
+        Some(Ok(page)) => (
+            page.items
+                .iter()
+                .map(|member| member.user_id.clone())
+                .collect::<Vec<String>>(),
+            true,
+        ),
+        _ => (Vec::new(), false),
+    };
+    let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
+    let (owner_id, project_state, project_version) = match (*got_record).as_ref() {
+        Some(Ok(Some(project))) => (
+            Some(project.owner.clone()),
+            Some(project.state.clone()),
+            project.version,
+        ),
+        _ => (None, None, 0),
+    };
+    let members_error = match (*got_members).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let record_error = match (*got_record).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let retry_members = Callback::new(move |_: ()| {
+        let mut r = members;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Project tasks", &holding_slug)}
+            section { class: "proj-card", aria_label: "Project tasks",
+                h2 { class: "proj-h2", "Project tasks" }
+                if waiting {
+                    p { class: "proj-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "proj-empty",
+                        p { class: "proj-empty-title", "No tasks yet" }
+                        p { class: "proj-muted", "Tasks assigned to this project will appear here as soon as they are created." }
+                    }
+                }
+                div { class: "proj-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "proj-row proj-row-active" } else { "proj-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "proj-row-title", "{row.title}" }
+                                span { class: "proj-row-sub", "{row.sub}" }
+                            }
+                        }
+                    }
+                }
+            }
+            section { class: "proj-card", aria_label: "Create a task",
+                h2 { class: "proj-h2", "Create a task" }
+                if let Some(error) = &members_error {
+                    {fail_block(error, retry_members)}
+                }
+                if let Some(error) = &record_error {
+                    {fail_block(error, retry_record)}
+                }
+                ProjectTaskCreatePanel {
+                    key: "task-new-{project_id}-{roster_key}-v{project_version}-{project_state.clone().unwrap_or_default()}",
+                    port: EditorPort(port.clone()),
+                    project_id: project_id.clone(),
+                    project_state: project_state.clone(),
+                    owner_id: owner_id.clone(),
+                    members: roster_ids.clone(),
+                    members_ready: roster_ready,
+                    on_saved: reload_tasks,
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "proj-card", aria_label: "Project task record",
+                    h2 { class: "proj-h2", "Task {id}" }
+                    match &picked_task {
+                        Some(task) => rsx! {
+                            div { key: "task-{task.id}-v{task.version}-{task.state}",
+                                {project_task_detail(task)}
+                            }
+                        },
+                        None => not_found("Task not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn ProjectStructure(
     port: Arc<dyn ProjectsPort>,
     holding_slug: String,
@@ -8502,6 +9337,15 @@ pub fn ProjectAttachments(
         let mut p = record;
         p.restart();
     });
+    let supersedes_now = match (&page, &picked_set) {
+        (Some(found), Some(set)) => supersede_options(found, set),
+        _ => Vec::new(),
+    };
+    let supersede_key = supersedes_now
+        .iter()
+        .map(|option| option.link.id.clone())
+        .collect::<Vec<String>>()
+        .join(",");
     rsx! {
         div { class: "proj-root",
             style { "{CSS}" }
@@ -8554,26 +9398,28 @@ pub fn ProjectAttachments(
                             div { key: "attach-{set.id}-v{set.expected_target_version}-{set.state}",
                                 {attachment_set_detail(set)}
                                 div { class: "proj-rows",
-                                    for row in attachment_link_rows(set) {
-                                        div {
-                                            key: "{row.id}",
-                                            class: "proj-row",
-                                            span {
-                                                span { class: "proj-row-title", "{row.title}" }
-                                                span { class: "proj-row-sub", "{row.sub}" }
-                                            }
+                                    for link in set.links.clone() {
+                                        AttachmentOpenPanel {
+                                            key: "attach-open-{link.id}-{link.link_state}-{link.source_state.as_deref().unwrap_or_default()}",
+                                            port: EditorPort(port.clone()),
+                                            holding_slug: holding_slug.clone(),
+                                            project_id: project_id.clone(),
+                                            link: link.clone(),
                                         }
                                     }
                                 }
                                 AttachmentStagePanel {
-                                    key: "attach-stage-{set.id}-v{set.expected_target_version}-{set.state}-{set.links.len()}",
+                                    key: "attach-stage-{set.id}-v{set.expected_target_version}-{set.state}-{set.links.len()}-{supersede_key}",
                                     port: EditorPort(port.clone()),
                                     set: set.clone(),
+                                    project: project_now.clone(),
+                                    supersedes: supersedes_now.clone(),
                                     on_saved: reload_sets,
                                 }
                                 AttachmentBindPanel {
                                     port: EditorPort(port.clone()),
                                     set: set.clone(),
+                                    project: project_now.clone(),
                                     on_saved: reload_sets,
                                 }
                             }
@@ -9028,6 +9874,320 @@ mod tests {
         assert!(milestone_actions("cancelled").is_empty());
         assert!(milestone_actions("unknown").is_empty());
         assert_eq!(action_label("reopen"), "Reopen");
+    }
+
+    fn hoff(status: &str, owner: bool) -> HandoffView {
+        HandoffView {
+            id: "handoff-1".to_owned(),
+            project_id: "project-1".to_owned(),
+            source_project_version: 5,
+            recipient_id: "user-2".to_owned(),
+            status: status.to_owned(),
+            version: 1,
+            snapshot_sha256: "a".repeat(64),
+            evidence: "Evidence retained".to_owned(),
+            prepared_by: "user-1".to_owned(),
+            prepared_at: 1,
+            decided_by: String::new(),
+            decided_at: None,
+            decision_reason: String::new(),
+            approved_minutes: 0,
+            can_read_costs: false,
+            is_project_owner: owner,
+        }
+    }
+
+    #[test]
+    fn handoff_actions_split_preparer_and_recipient_sides() {
+        assert_eq!(handoff_actions(&hoff("pending", true)), vec!["cancel-handoff"]);
+        assert_eq!(
+            handoff_actions(&hoff("pending", false)),
+            vec!["accept-handoff", "reject-handoff"]
+        );
+        assert_eq!(handoff_actions(&hoff("accepted", false)), vec!["reopen"]);
+        assert!(handoff_actions(&hoff("accepted", true)).is_empty());
+        assert!(handoff_actions(&hoff("cancelled", true)).is_empty());
+        assert!(handoff_actions(&hoff("cancelled", false)).is_empty());
+    }
+
+    #[test]
+    fn handoff_recipient_options_exclude_project_owner() {
+        let members = vec![
+            "user-1".to_owned(),
+            "user-2".to_owned(),
+            "user-2".to_owned(),
+            String::new(),
+        ];
+        assert_eq!(
+            handoff_recipient_options(Some("user-1"), &members),
+            vec!["user-2".to_owned()]
+        );
+        assert_eq!(
+            handoff_recipient_options(None, &members),
+            vec!["user-1".to_owned(), "user-2".to_owned()]
+        );
+    }
+
+    fn proj(state: &str, version: i64) -> Project {
+        Project {
+            id: "project-1".to_owned(),
+            title: "Alpha".to_owned(),
+            description: String::new(),
+            owner: "user-1".to_owned(),
+            state: state.to_owned(),
+            version,
+            updated_at: 1,
+        }
+    }
+
+    fn aset(state: &str, version: i64) -> AttachmentSet {
+        AttachmentSet {
+            id: "set-1".to_owned(),
+            target_type: "project".to_owned(),
+            target_id: "project-1".to_owned(),
+            component_kind: "record".to_owned(),
+            component_ref: None,
+            purpose_key: "handoff".to_owned(),
+            expected_target_version: version,
+            policy_version: 3,
+            classification: "internal".to_owned(),
+            required_count: 1,
+            max_files: 10,
+            state: state.to_owned(),
+            created_at: 1,
+            updated_at: 1,
+            links: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn set_project_ready_requires_active_exact_version_draft() {
+        assert!(set_project_ready(&aset("draft", 4), &proj("active", 4)));
+        assert!(!set_project_ready(&aset("draft", 4), &proj("active", 5)));
+        assert!(!set_project_ready(&aset("draft", 4), &proj("completed", 4)));
+        assert!(!set_project_ready(&aset("bound", 4), &proj("active", 4)));
+        assert!(!set_project_ready(&aset("draft", 0), &proj("active", 0)));
+    }
+
+    fn alink(id: &str, state: &str) -> AttachmentLink {
+        AttachmentLink {
+            id: id.to_owned(),
+            source_id: Some("source-1".to_owned()),
+            filename: "scan.pdf".to_owned(),
+            media_type: "application/pdf".to_owned(),
+            bytes: Some(4),
+            source_state: Some("available".to_owned()),
+            link_state: state.to_owned(),
+            caption: None,
+            preview_available: true,
+            created_at: 1,
+            expires_at: 9,
+            bound_at: Some(2),
+        }
+    }
+
+    fn lstat() -> AttachmentLinkStatus {
+        AttachmentLinkStatus {
+            link_id: "link-1".to_owned(),
+            set_id: "set-1".to_owned(),
+            source_id: Some("source-1".to_owned()),
+            source_state: Some("available".to_owned()),
+            link_state: "bound".to_owned(),
+            scan_attempts: 2,
+            scan_last_result: Some("clean".to_owned()),
+            scan_last_error: None,
+            scan_signature: Some("sig-1".to_owned()),
+            scan_definition_updated_at: Some(3),
+            scan_scanned_at: Some(4),
+            preview_available: true,
+            bindable: false,
+            expires_at: 9,
+            bound_at: Some(2),
+            withdrawn_at: None,
+        }
+    }
+
+    #[test]
+    fn link_status_openable_and_hints_follow_server_content_gates() {
+        let ready = lstat();
+        assert!(link_status_openable(&ready));
+        assert_eq!(link_open_hint(&ready), "Ready to open.");
+        let row = link_status_row(&ready);
+        assert_eq!(row.id, "link-1");
+        assert_eq!(row.title, "bound");
+        assert!(row.sub.contains("available"), "{row:?}");
+        assert!(row.sub.contains("Preview ready"), "{row:?}");
+        let mut withdrawn = lstat();
+        withdrawn.link_state = "withdrawn".to_owned();
+        withdrawn.withdrawn_at = Some(5);
+        assert!(!link_status_openable(&withdrawn));
+        assert_eq!(link_open_hint(&withdrawn), "This file is no longer available.");
+        let mut expired = lstat();
+        expired.link_state = "expired".to_owned();
+        assert!(!link_status_openable(&expired));
+        assert_eq!(link_open_hint(&expired), "This file is no longer available.");
+        let mut quarantined = lstat();
+        quarantined.source_state = Some("quarantined".to_owned());
+        assert!(!link_status_openable(&quarantined));
+        assert_eq!(
+            link_open_hint(&quarantined),
+            "The file is still being checked or was rejected."
+        );
+        let mut unscanned = lstat();
+        unscanned.scan_scanned_at = None;
+        unscanned.scan_definition_updated_at = None;
+        assert!(!link_status_openable(&unscanned));
+        assert_eq!(
+            link_open_hint(&unscanned),
+            "The file has not finished its safety check."
+        );
+        let mut sourceless = lstat();
+        sourceless.source_id = None;
+        sourceless.source_state = None;
+        assert!(!link_status_openable(&sourceless));
+    }
+
+    #[test]
+    fn attachment_content_href_escapes_and_rejects_bad_variant() {
+        assert_eq!(
+            attachment_content_href("acme", "project-1", "link-1", "original").as_deref(),
+            Some("/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/content?variant=original")
+        );
+        assert_eq!(
+            attachment_content_href("acme", "project-1", "link-1", "preview").as_deref(),
+            Some("/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/content?variant=preview")
+        );
+        assert_eq!(
+            attachment_content_href("a/b c", "project-1", "x/y", "preview"),
+            None
+        );
+        assert_eq!(
+            attachment_content_href("acme", "project-1", "link-1", "other"),
+            None
+        );
+        assert_eq!(attachment_content_href("", "project-1", "link-1", "original"), None);
+        assert_eq!(attachment_content_href("acme", "", "link-1", "original"), None);
+        assert!(attachment_content_href("a b", "project-1", "link-1", "preview")
+            .is_some_and(|href| href.contains("a%20b")));
+    }
+
+    fn supersede_page() -> (AttachmentSet, AttachmentSet) {
+        let mut old = aset("bound", 3);
+        old.id = "set-old".to_owned();
+        old.links = vec![
+            alink("link-old", "bound"),
+            alink("link-draft", "draft"),
+            alink("link-gone", "withdrawn"),
+        ];
+        (aset("draft", 4), old)
+    }
+
+    #[test]
+    fn supersede_options_only_bound_same_project_and_purpose() {
+        let (draft, old) = supersede_page();
+        let mut other_purpose = aset("bound", 3);
+        other_purpose.id = "set-other".to_owned();
+        other_purpose.purpose_key = "deliverable".to_owned();
+        other_purpose.links = vec![alink("link-other", "bound")];
+        let mut other_project = aset("bound", 3);
+        other_project.id = "set-far".to_owned();
+        other_project.target_id = "project-2".to_owned();
+        other_project.links = vec![alink("link-far", "bound")];
+        let mut own_draft = aset("draft", 3);
+        own_draft.id = "set-own".to_owned();
+        own_draft.links = vec![alink("link-own", "bound")];
+        let page = AttachmentSetPage {
+            items: vec![old.clone(), other_purpose, other_project, own_draft],
+        };
+        let options = supersede_options(&page, &draft);
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].link.id, "link-old");
+        assert_eq!(options[0].set.id, "set-old");
+        assert!(find_supersede_option(&options, "link-old").is_some());
+        assert!(find_supersede_option(&options, "link-draft").is_none());
+        let row = supersede_option_row(&options[0]);
+        assert_eq!(row.id, "link-old");
+        assert_eq!(row.title, "scan.pdf");
+        assert!(row.sub.contains("Handoff"));
+    }
+
+    #[test]
+    fn reserve_supersede_draft_builds_and_rejects_locally() {
+        let (draft, old) = supersede_page();
+        let file = UploadFile {
+            name: "scan.pdf".to_owned(),
+            media_type: "application/pdf".to_owned(),
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+        };
+        let key = reserve_file_key("0123456789abcdef0123456789abcdef");
+        let link = find_supersede_option(
+            &supersede_options(
+                &AttachmentSetPage {
+                    items: vec![old.clone()],
+                },
+                &draft,
+            ),
+            "link-old",
+        )
+        .expect("candidate")
+        .link
+        .clone();
+        let made = reserve_supersede_draft(&draft, &file, " Corrected scan ", &old, &link, &key)
+            .expect("supersede draft");
+        assert_eq!(made.set_id, "set-1");
+        assert_eq!(made.supersedes_link_id.as_deref(), Some("link-old"));
+        assert_eq!(made.caption.as_deref(), Some("Corrected scan"));
+        assert_eq!(made.key, key);
+        let plain = reserve_file_draft(&draft, &file, "", &key).expect("plain draft");
+        assert_eq!(plain.supersedes_link_id, None);
+        let reject = "Choose a bound file from this project and purpose to replace.";
+        assert_eq!(
+            reserve_supersede_draft(&draft, &file, "", &old, &alink("link-draft", "draft"), &key)
+                .expect_err("draft link"),
+            reject
+        );
+        let mut not_bound = old.clone();
+        not_bound.state = "draft".to_owned();
+        assert_eq!(
+            reserve_supersede_draft(&draft, &file, "", &not_bound, &link, &key)
+                .expect_err("draft set"),
+            reject
+        );
+        let mut wrong_purpose = old.clone();
+        wrong_purpose.purpose_key = "deliverable".to_owned();
+        assert_eq!(
+            reserve_supersede_draft(&draft, &file, "", &wrong_purpose, &link, &key)
+                .expect_err("wrong purpose"),
+            reject
+        );
+        let mut wrong_target = old.clone();
+        wrong_target.target_id = "project-2".to_owned();
+        assert_eq!(
+            reserve_supersede_draft(&draft, &file, "", &wrong_target, &link, &key)
+                .expect_err("wrong target"),
+            reject
+        );
+        assert_eq!(
+            reserve_supersede_draft(&draft, &file, "", &old, &alink("link-missing", "bound"), &key)
+                .expect_err("link outside set"),
+            reject
+        );
+        assert_eq!(
+            reserve_supersede_draft(&aset("bound", 4), &file, "", &old, &link, &key)
+                .expect_err("bound staging set"),
+            "Reload the attachment sets and try again."
+        );
+    }
+
+    #[test]
+    fn create_set_draft_requires_active_project() {
+        let key = create_set_key("0123456789abcdef0123456789abcdef");
+        assert!(create_set_draft(&proj("active", 2), "handoff", "", &key).is_ok());
+        assert_eq!(
+            create_set_draft(&proj("completed", 2), "handoff", "", &key)
+                .expect_err("frozen project"),
+            "Reload the project and try again."
+        );
     }
 
     #[test]
@@ -9838,5 +10998,114 @@ mod tests {
         let mut no_placement = worker_view();
         no_placement.placement = None;
         assert!(cancel_worker_draft(&no_placement, &cancel_key).is_err());
+    }
+
+    fn project_task(id: &str, state: &str, due_at: Option<i64>) -> ProjectTask {
+        ProjectTask {
+            id: id.to_owned(),
+            title: "Pour slab".to_owned(),
+            description: "Site build".to_owned(),
+            creator_user_id: "user-1".to_owned(),
+            assignee_user_id: "user-2".to_owned(),
+            due_at,
+            project_id: Some("project-1".to_owned()),
+            state: state.to_owned(),
+            version: 1,
+            created_at: 1_768_435_200_000,
+            updated_at: 1_768_435_200_000,
+        }
+    }
+
+    #[test]
+    fn project_task_rows_labels_and_pick() {
+        let page = ProjectTaskPage {
+            items: vec![
+                project_task("task-1", "ready", Some(1_768_867_200_000)),
+                project_task("task-2", "in_progress", None),
+            ],
+        };
+        let rows = project_task_rows(&page);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "task-1");
+        assert_eq!(rows[0].title, "Pour slab");
+        assert_eq!(rows[0].sub, "Ready · user-2 · 2026-01-20");
+        assert_eq!(rows[1].sub, "In progress · user-2");
+        assert_eq!(pick_project_task(&page, "task-2"), Pick::Show("task-2".to_owned()));
+        assert_eq!(pick_project_task(&page, "gone"), Pick::Missing("gone".to_owned()));
+        assert!(find_project_task(&page, "task-1").is_some());
+        assert!(find_project_task(&page, "gone").is_none());
+        let empty = ProjectTaskPage { items: Vec::new() };
+        assert!(project_task_rows(&empty).is_empty());
+        assert_eq!(pick_project_task(&empty, "task-1"), Pick::Missing("task-1".to_owned()));
+        assert_eq!(project_task_state_label("start_approval"), "Start approval");
+        assert_eq!(project_task_state_label("completion_approval"), "Completion approval");
+        assert_eq!(project_task_state_label("cancelled"), "Cancelled");
+        assert_eq!(project_task_state_label("mystery"), "Task");
+    }
+
+    #[test]
+    fn create_project_task_draft_builds_and_rejects_locally() {
+        let key = create_project_task_key("0123456789abcdef0123456789abcdef");
+        assert_eq!(key, "proj-task-new-0123456789abcdef0123456789abcdef");
+        let draft = create_project_task_draft(
+            "project-1",
+            "  Pour slab ",
+            " Site build ",
+            "user-2",
+            "2026-01-20",
+            &key,
+        )
+        .expect("draft");
+        assert_eq!(draft.project_id, "project-1");
+        assert_eq!(draft.assignee_user_id, "user-2");
+        assert_eq!(draft.due_at.as_deref(), Some("2026-01-20T00:00:00Z"));
+        assert_eq!(draft.key, key);
+        let no_due = create_project_task_draft(
+            "project-1",
+            "Pour slab",
+            "",
+            "user-2",
+            "  ",
+            &key,
+        )
+        .expect("due optional");
+        assert_eq!(no_due.due_at, None);
+        assert_eq!(
+            create_project_task_draft("project-1", " x ", "", "user-2", "", &key)
+                .expect_err("short title"),
+            "Enter a title of 2 to 200 characters."
+        );
+        assert_eq!(
+            create_project_task_draft("project-1", "Pour slab", "", "", "", &key)
+                .expect_err("missing assignee"),
+            "Choose an assignee from the project members."
+        );
+        assert_eq!(
+            create_project_task_draft("project-1", "Pour slab", "", "user-2", "2026-02-30", &key)
+                .expect_err("bad due"),
+            "Enter a valid due date."
+        );
+        assert_eq!(
+            create_project_task_draft("", "Pour slab", "", "user-2", "", &key)
+                .expect_err("missing project"),
+            "Reload the project and try again."
+        );
+        assert_eq!(
+            create_project_task_draft("project-1", "Pour slab", "", "user-2", "", "short")
+                .expect_err("bad key"),
+            "Reload the project tasks and try again."
+        );
+        assert_eq!(
+            create_project_task_draft(
+                "project-1",
+                "Pour slab",
+                &"x".repeat(10_001),
+                "user-2",
+                "",
+                &key,
+            )
+            .expect_err("long description"),
+            "Review the task details."
+        );
     }
 }
