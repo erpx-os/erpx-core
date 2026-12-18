@@ -10,6 +10,7 @@ pub(crate) mod native_command_sql;
 pub(crate) mod owned_process;
 pub(crate) mod postgres;
 pub(crate) mod read_tail;
+pub(crate) mod receipt_lookup;
 
 pub(crate) mod business_readiness;
 pub(crate) mod executive_access;

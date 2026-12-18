@@ -1,16 +1,18 @@
 use erpx_agent_server::public::supplementary_menu::{
-    MENU_PUBLISHED_MAX_BATCHES, MENU_PUBLISHED_PAGE_SIZE, MENU_PUBLISHED_RAW_BATCH, MenuPublishGate,
-    MenuPublishedSummary, PgSupplementaryMenu, SupplementaryMenuError, SupplementaryMenuPorts,
-    ValidatedMenuSubmission, encode_menu_cursor,
+    MENU_PUBLISHED_MAX_BATCHES, MENU_PUBLISHED_PAGE_SIZE, MENU_PUBLISHED_RAW_BATCH, MenuDefinitionState,
+    MenuPublishGate, MenuPublishedSummary, PgSupplementaryMenu, SupplementaryMenuError,
+    SupplementaryMenuPorts, ValidatedMenuSubmission, VisibleMenuSubmission, encode_menu_cursor,
 };
 use erpx_agent_server::public::supplementary_menu_http::{
-    MenuPublishContext, MenuPublishedListPage, MenuSubmissionContext, SupplementaryMenuHttpBackend,
-    SupplementaryMenuHttpFuture, SupplementaryMenuHttpTarget,
+    MenuPublishContext, MenuPublishedListPage, MenuReadContext, MenuSubmissionContext,
+    SupplementaryMenuHttpBackend, SupplementaryMenuHttpFuture, SupplementaryMenuHttpTarget,
     SupplementaryMenuPendingReviewHttpRequest, SupplementaryMenuPublishHttpRequest,
     SupplementaryMenuPublishedHttpRequest, SupplementaryMenuPublishedListHttpRequest,
     SupplementaryMenuReviewDecisionHttpRequest, SupplementaryMenuSubmissionHttpRequest,
-    list_published_http, pending_review_http, publish_http, publish_initial_http, published_http,
-    review_decision_http, submit_menu_http, supplementary_menu_http_router,
+    SupplementaryMenuSubmissionReadHttpRequest, export_menu_submissions_http, list_published_http,
+    pending_review_http, publish_http, publish_initial_http, published_http,
+    read_menu_submissions_http, review_decision_http, submit_menu_http,
+    supplementary_menu_http_router,
 };
 use erpx_agent_server::public::supplementary_menu::{
     MenuDefinition, validate_menu_definition,
@@ -32,6 +34,11 @@ pub(crate) const CONTEXT_PERMISSIONS: HeaderName =
 pub(crate) const CONTEXT_ROLES: HeaderName =
     HeaderName::from_static("x-erpx-context-roles");
 pub(crate) const MENU_PUBLISH_PERMISSION: &str = "agent.menu.publish";
+pub(crate) const MENU_VISIBLE_PREFIX: &str = "agent.menu.visible:";
+pub(crate) const MENU_RECORDS_READ_ALL_PERMISSION: &str = "agent.menu.records.read_all";
+pub(crate) const MENU_MONEY_READ_PERMISSION: &str = "agent.menu.money.read";
+pub(crate) const MENU_MONEY_EXPORT_PERMISSION: &str = "agent.menu.money.export";
+const MAX_VISIBLE_GRANTS: usize = 512;
 
 fn unavailable() -> BusinessError {
     BusinessError::new(
@@ -143,6 +150,118 @@ fn parse_roles(value: Option<String>) -> Result<BTreeSet<String>, BusinessError>
     Ok(roles)
 }
 
+fn parse_permissions(value: Option<String>) -> BTreeSet<String> {
+    value
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|permission| !permission.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn permission_set(headers: &HeaderMap) -> Result<BTreeSet<String>, BusinessError> {
+    Ok(parse_permissions(single_header(headers, CONTEXT_PERMISSIONS)?))
+}
+
+fn bounded_menu_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 180
+        && !value.chars().any(char::is_control)
+        && !value.chars().any(char::is_whitespace)
+}
+
+fn visible_grants(permissions: &BTreeSet<String>) -> BTreeSet<String> {
+    let grants: BTreeSet<String> = permissions
+        .iter()
+        .filter_map(|permission| permission.strip_prefix(MENU_VISIBLE_PREFIX))
+        .filter(|menu_id| bounded_menu_id(menu_id))
+        .map(str::to_owned)
+        .collect();
+    if grants.len() > MAX_VISIBLE_GRANTS {
+        return BTreeSet::new();
+    }
+    grants
+}
+
+fn read_fields(
+    definition: &MenuDefinition,
+    roles: &BTreeSet<String>,
+    export: bool,
+) -> BTreeSet<String> {
+    definition
+        .fields
+        .iter()
+        .filter(|field| {
+            if export {
+                field.export_permitted(roles)
+            } else {
+                field.read_permitted(roles)
+            }
+        })
+        .map(|field| field.name.clone())
+        .collect()
+}
+
+fn read_context(
+    base: &MenuPublishContext,
+    permissions: &BTreeSet<String>,
+    roles: &BTreeSet<String>,
+    definition: Option<&MenuDefinition>,
+    menu_id: &str,
+    export: bool,
+) -> MenuReadContext {
+    let mut visible_menu_ids = base.visible_menu_ids.clone();
+    let mut read_authorized_fields = BTreeSet::new();
+    let mut export_authorized_fields = BTreeSet::new();
+    if let Some(definition) = definition {
+        if definition.id == menu_id && definition.company_id == base.company_id {
+            let authorized = read_fields(definition, roles, export);
+            if !authorized.is_empty() {
+                visible_menu_ids.insert(menu_id.to_owned());
+            }
+            if export {
+                export_authorized_fields = authorized;
+            } else {
+                read_authorized_fields = authorized;
+            }
+        }
+    }
+    MenuReadContext {
+        actor_id: base.actor_id.clone(),
+        company_id: base.company_id.clone(),
+        visible_menu_ids,
+        read_all_records: permissions.contains(MENU_RECORDS_READ_ALL_PERMISSION),
+        approved_extension_fields: base.approved_extension_fields.clone(),
+        actor_roles: roles.clone(),
+        read_authorized_fields,
+        export_authorized_fields,
+        money_read: permissions.contains(MENU_MONEY_READ_PERMISSION),
+        money_export: permissions.contains(MENU_MONEY_EXPORT_PERMISSION),
+    }
+}
+
+async fn run_submission_read<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    base: &MenuPublishContext,
+    permissions: &BTreeSet<String>,
+    roles: &BTreeSet<String>,
+    menu_id: &str,
+    expected_version: i64,
+    export: bool,
+) -> Result<Vec<VisibleMenuSubmission>, P::Error> {
+    let definition = ports.published(menu_id, &base.company_id).await?;
+    let context = read_context(base, permissions, roles, definition.as_ref(), menu_id, export);
+    if export {
+        export_menu_submissions_http(ports, &context, menu_id, expected_version).await
+    } else {
+        read_menu_submissions_http(ports, &context, menu_id, expected_version).await
+    }
+}
+
 fn require_approved(
     definition: &MenuDefinition,
     approved: &BTreeSet<String>,
@@ -196,6 +315,36 @@ async fn collect_published_page<P: SupplementaryMenuPorts>(
     roles: &BTreeSet<String>,
     after_id: Option<String>,
 ) -> Result<MenuPublishedListPage, P::Error> {
+    let mut derived = context.clone();
+    let mut scan_after = after_id.as_deref().map(str::to_owned);
+    let mut scanned = 0usize;
+    while scanned < MENU_PUBLISHED_MAX_BATCHES {
+        scanned += 1;
+        let batch = ports
+            .list_published(
+                &context.company_id,
+                scan_after.as_deref(),
+                MENU_PUBLISHED_RAW_BATCH,
+            )
+            .await?;
+        if batch.is_empty() {
+            break;
+        }
+        let fetched = batch.len();
+        let last_raw = batch.last().map(|definition| definition.id.clone()).unwrap_or_default();
+        for definition in &batch {
+            if definition.company_id == context.company_id
+                && definition.state == MenuDefinitionState::Published
+                && !permitted_fields(definition, roles).is_empty()
+            {
+                derived.visible_menu_ids.insert(definition.id.clone());
+            }
+        }
+        scan_after = Some(last_raw);
+        if fetched < MENU_PUBLISHED_RAW_BATCH {
+            break;
+        }
+    }
     let mut items: Vec<MenuPublishedSummary> = Vec::new();
     let mut internal_after = after_id;
     let mut exhausted = false;
@@ -207,7 +356,7 @@ async fn collect_published_page<P: SupplementaryMenuPorts>(
         batches += 1;
         let batch = list_published_http(
             ports,
-            context,
+            &derived,
             internal_after.as_deref(),
             MENU_PUBLISHED_RAW_BATCH,
         )
@@ -292,6 +441,7 @@ impl SupplementaryMenuBackend {
         holding_slug: &str,
     ) -> Result<MenuPublishContext, BusinessError> {
         let company_id = single_header(headers, CONTEXT_COMPANY)?.unwrap_or_default();
+        let permissions = permission_set(headers)?;
         Ok(MenuPublishContext {
             actor_id: single_header(headers, CONTEXT_USER)?,
             approved_extension_fields: approved_for(
@@ -300,13 +450,8 @@ impl SupplementaryMenuBackend {
                 &company_id,
             ),
             company_id,
-            has_publish_permission: single_header(headers, CONTEXT_PERMISSIONS)?
-                .map(|value| {
-                    value
-                        .split(',')
-                        .any(|permission| permission == MENU_PUBLISH_PERMISSION)
-                })
-                .unwrap_or(false),
+            has_publish_permission: permissions.contains(MENU_PUBLISH_PERMISSION),
+            visible_menu_ids: visible_grants(&permissions),
         })
     }
 
@@ -449,7 +594,18 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                     let menu_id = menu_id.clone();
                     Box::pin(async move {
                         let mut ports = PgSupplementaryMenu::new(&mut *connection);
-                        let definition = published_http(&mut ports, &context, &menu_id).await?;
+                        let mut derived = context.clone();
+                        match ports.published(&menu_id, &context.company_id).await {
+                            Ok(Some(definition))
+                                if definition.id == menu_id
+                                    && definition.company_id == context.company_id
+                                    && !permitted_fields(&definition, &roles).is_empty() =>
+                            {
+                                derived.visible_menu_ids.insert(menu_id.clone());
+                            }
+                            _ => {}
+                        }
+                        let definition = published_http(&mut ports, &derived, &menu_id).await?;
                         Ok(definition.and_then(|definition| {
                             redact_published(definition, &menu_id, &context.company_id, &roles)
                         }))
@@ -565,6 +721,86 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                 .map_err(business)
         })
     }
+
+    fn list_submissions<'a>(
+        &'a self,
+        request: SupplementaryMenuSubmissionReadHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, Vec<VisibleMenuSubmission>> {
+        Box::pin(async move {
+            let pool = self
+                .holdings
+                .get(request.holding_slug)
+                .ok_or_else(unavailable)?
+                .clone();
+            let base = self.context(request.headers, request.holding_slug)?;
+            let permissions = permission_set(request.headers)?;
+            let roles = parse_roles(single_header(request.headers, CONTEXT_ROLES)?)?;
+            let menu_id = request.menu_id.to_owned();
+            let expected_version = request.expected_version;
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let base = base.clone();
+                    let permissions = permissions.clone();
+                    let roles = roles.clone();
+                    let menu_id = menu_id.clone();
+                    Box::pin(async move {
+                        let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                        run_submission_read(
+                            &mut ports,
+                            &base,
+                            &permissions,
+                            &roles,
+                            &menu_id,
+                            expected_version,
+                            false,
+                        )
+                        .await
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn export_submissions<'a>(
+        &'a self,
+        request: SupplementaryMenuSubmissionReadHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, Vec<VisibleMenuSubmission>> {
+        Box::pin(async move {
+            let pool = self
+                .holdings
+                .get(request.holding_slug)
+                .ok_or_else(unavailable)?
+                .clone();
+            let base = self.context(request.headers, request.holding_slug)?;
+            let permissions = permission_set(request.headers)?;
+            let roles = parse_roles(single_header(request.headers, CONTEXT_ROLES)?)?;
+            let menu_id = request.menu_id.to_owned();
+            let expected_version = request.expected_version;
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let base = base.clone();
+                    let permissions = permissions.clone();
+                    let roles = roles.clone();
+                    let menu_id = menu_id.clone();
+                    Box::pin(async move {
+                        let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                        run_submission_read(
+                            &mut ports,
+                            &base,
+                            &permissions,
+                            &roles,
+                            &menu_id,
+                            expected_version,
+                            true,
+                        )
+                        .await
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
 }
 
 pub fn supplementary_menu_router(
@@ -589,7 +825,8 @@ pub fn supplementary_menu_router(
 mod submission_context_tests {
     use super::{
         MenuPublishContext, SupplementaryMenuBackend, authorized_fields, collect_published_page,
-        parse_roles, pending_hidden, permitted_fields, redact_published, require_approved,
+        parse_permissions, parse_roles, pending_hidden, permitted_fields, read_context,
+        redact_published, require_approved, visible_grants,
     };
     use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue};
     use erpx_agent_server::public::supplementary_menu::{
@@ -607,6 +844,8 @@ mod submission_context_tests {
             validation: None,
             default: None,
             audience: audience.iter().map(|tag| (*tag).to_owned()).collect(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
             extension_field: format!("menu.{name}"),
         }
     }
@@ -806,6 +1045,7 @@ mod submission_context_tests {
                 actor_id: actor_id.map(str::to_owned),
                 company_id: company_id.to_owned(),
                 has_publish_permission,
+                visible_menu_ids: BTreeSet::new(),
                 approved_extension_fields: BTreeSet::new(),
             }
         }
@@ -946,6 +1186,7 @@ mod submission_context_tests {
             actor_id: Some("u-1".to_owned()),
             company_id: "co-1".to_owned(),
             has_publish_permission: false,
+            visible_menu_ids: BTreeSet::new(),
             approved_extension_fields: set(&["menu.note", "menu.hours", "menu.audit"]),
         }
     }
@@ -1021,5 +1262,150 @@ mod submission_context_tests {
                 .await
                 .unwrap_err();
         assert_eq!(error.code, "MENU_PUBLISH_UNAUTHENTICATED");
+    }
+
+    fn context_headers(permissions: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-user"),
+            HeaderValue::from_static("u-1"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("co-1"),
+        );
+        if let Some(permissions) = permissions {
+            headers.insert(
+                HeaderName::from_static("x-erpx-context-permissions"),
+                HeaderValue::from_str(permissions).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn context_derives_visible_grants_from_permissions() {
+        let backend = SupplementaryMenuBackend::new([], std::collections::BTreeMap::new());
+        let headers = context_headers(Some(
+            "agent.menu.publish,agent.menu.visible:menu-1, agent.menu.visible:menu-2,other.read",
+        ));
+        let context = backend.context(&headers, "acme").unwrap();
+        assert!(context.has_publish_permission);
+        assert_eq!(context.visible_menu_ids, set(&["menu-1", "menu-2"]));
+    }
+
+    #[test]
+    fn context_visible_grants_fail_closed_when_unknown() {
+        let backend = SupplementaryMenuBackend::new([], std::collections::BTreeMap::new());
+        let absent = backend.context(&context_headers(None), "acme").unwrap();
+        assert!(!absent.has_publish_permission);
+        assert_eq!(absent.visible_menu_ids, BTreeSet::new());
+        let unknown = backend
+            .context(&context_headers(Some("agent.menu.publish")), "acme")
+            .unwrap();
+        assert!(unknown.has_publish_permission);
+        assert_eq!(unknown.visible_menu_ids, BTreeSet::new());
+    }
+
+    #[test]
+    fn visible_grants_skip_malformed_ids() {
+        let permissions = parse_permissions(Some(
+            "agent.menu.visible:,agent.menu.visible:has space,agent.menu.visible:ok-1".to_owned(),
+        ));
+        assert_eq!(visible_grants(&permissions), set(&["ok-1"]));
+        let long = format!("agent.menu.visible:{}", "x".repeat(181));
+        assert_eq!(
+            visible_grants(&parse_permissions(Some(long))),
+            BTreeSet::new()
+        );
+    }
+
+    #[test]
+    fn visible_grants_oversize_fails_closed() {
+        let permissions: BTreeSet<String> = (0..513)
+            .map(|index| format!("agent.menu.visible:menu-{index}"))
+            .collect();
+        assert_eq!(visible_grants(&permissions), BTreeSet::new());
+        let at_limit: BTreeSet<String> = (0..512)
+            .map(|index| format!("agent.menu.visible:menu-{index}"))
+            .collect();
+        assert_eq!(visible_grants(&at_limit).len(), 512);
+    }
+
+    #[test]
+    fn read_context_derives_visible_records_and_money_from_permissions() {
+        let base = list_context();
+        let mut definition = definition();
+        definition.fields[1].read_audience = vec!["auditors".to_owned()];
+        definition.fields[1].export_audience = vec!["directors".to_owned()];
+        let permissions = parse_permissions(Some(
+            "agent.menu.records.read_all,agent.menu.money.read".to_owned(),
+        ));
+        let read = read_context(
+            &base,
+            &permissions,
+            &set(&["auditors"]),
+            Some(&definition),
+            "menu-1",
+            false,
+        );
+        assert_eq!(read.visible_menu_ids, set(&["menu-1"]));
+        assert_eq!(read.read_authorized_fields, set(&["audit", "hours", "note"]));
+        assert_eq!(read.export_authorized_fields, BTreeSet::new());
+        assert!(read.read_all_records);
+        assert!(read.money_read);
+        assert!(!read.money_export);
+        let export = read_context(
+            &base,
+            &permissions,
+            &set(&["directors"]),
+            Some(&definition),
+            "menu-1",
+            true,
+        );
+        assert_eq!(export.export_authorized_fields, set(&["hours", "note"]));
+        assert_eq!(export.read_authorized_fields, BTreeSet::new());
+    }
+
+    #[test]
+    fn read_context_fails_closed_without_definition_or_audience() {
+        let base = list_context();
+        let permissions = BTreeSet::new();
+        let missing = read_context(&base, &permissions, &set(&["managers"]), None, "menu-1", false);
+        assert_eq!(missing.visible_menu_ids, BTreeSet::new());
+        assert_eq!(missing.read_authorized_fields, BTreeSet::new());
+        assert!(!missing.read_all_records);
+        assert!(!missing.money_read);
+        assert!(!missing.money_export);
+        let mut restricted = definition();
+        for field in &mut restricted.fields {
+            field.audience = vec!["managers".to_owned()];
+            field.read_audience = vec!["managers".to_owned()];
+            field.export_audience = vec!["managers".to_owned()];
+        }
+        let denied = read_context(
+            &base,
+            &permissions,
+            &set(&["auditors"]),
+            Some(&restricted),
+            "menu-1",
+            false,
+        );
+        assert_eq!(denied.visible_menu_ids, BTreeSet::new());
+        assert_eq!(denied.read_authorized_fields, BTreeSet::new());
+        let granted_base = MenuPublishContext {
+            visible_menu_ids: set(&["menu-1"]),
+            ..list_context()
+        };
+        let granted = read_context(
+            &granted_base,
+            &permissions,
+            &set(&["auditors"]),
+            Some(&restricted),
+            "menu-1",
+            false,
+        );
+        assert_eq!(granted.visible_menu_ids, set(&["menu-1"]));
+        assert_eq!(granted.read_authorized_fields, BTreeSet::new());
     }
 }

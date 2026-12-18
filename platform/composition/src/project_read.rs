@@ -289,9 +289,9 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
             let (company, user) = self.verified_actor(&request).await?;
             self.require_wbs_history(&company).await?;
             let repository = PgProjectRead::new(self.pool.clone());
-            let _first = read_visible_projects(&company, &user, &repository).await?;
+            let _first = read_visible_projects(&company, &user, false, &repository).await?;
             self.recheck(&request, &company, &user).await?;
-            let rows = read_visible_projects(&company, &user, &repository).await?;
+            let rows = read_visible_projects(&company, &user, false, &repository).await?;
             Ok(rows)
         })
     }
@@ -325,7 +325,9 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
             self.require_wbs_history(&company).await?;
             let scope = Self::scope(&company, &user, request.project_id.unwrap_or_default())?;
             let repository = PgProjectRead::new(self.pool.clone());
-            let rows = read_project_milestones(&scope, &repository, self.clock.now()).await?;
+            let rows = read_project_milestones(&scope, &repository, self.clock.now())
+                .await?
+                .milestones;
             self.recheck(&request, &company, &user).await?;
             if read_visible_project(&scope, &repository).await?.is_none() {
                 return Err(not_found());

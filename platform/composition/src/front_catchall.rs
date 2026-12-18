@@ -579,7 +579,7 @@ async fn front_icon(
         _ => return front_asset_404(),
     };
     if !front_app_valid(&app)
-        || !front_brand_known(&state.backend, &holding_slug, &company_slug).await
+        || !front_brand_known(&*state.backend, &holding_slug, &company_slug).await
     {
         return front_asset_404();
     }
@@ -591,7 +591,7 @@ async fn front_apple_icon(
     Path((holding_slug, company_slug, app)): Path<(String, String, String)>,
 ) -> Response {
     if !front_app_valid(&app)
-        || !front_brand_known(&state.backend, &holding_slug, &company_slug).await
+        || !front_brand_known(&*state.backend, &holding_slug, &company_slug).await
     {
         return front_asset_404();
     }
@@ -607,7 +607,7 @@ async fn front_logo(
     State(state): State<Arc<FrontBrandAssetsState>>,
     Path((holding_slug, company_slug, _app)): Path<(String, String, String)>,
 ) -> Response {
-    if !front_brand_known(&state.backend, &holding_slug, &company_slug).await {
+    if !front_brand_known(&*state.backend, &holding_slug, &company_slug).await {
         return front_asset_404();
     }
     front_asset(
@@ -623,7 +623,7 @@ async fn front_manifest(
     Path((holding_slug, company_slug, app)): Path<(String, String, String)>,
 ) -> Response {
     if !front_app_valid(&app)
-        || !front_brand_known(&state.backend, &holding_slug, &company_slug).await
+        || !front_brand_known(&*state.backend, &holding_slug, &company_slug).await
     {
         return front_asset_404();
     }

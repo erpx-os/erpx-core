@@ -176,12 +176,12 @@ pub fn verify_masked_envelope(
     Ok(())
 }
 
-fn registry_entry(
-    registry: &PublicationRegistry,
+fn registry_entry<'a>(
+    registry: &'a PublicationRegistry,
     key: &FieldSharingKey,
     purpose: &str,
     now: i64,
-) -> Result<&PublishedField, BusinessError> {
+) -> Result<&'a PublishedField, BusinessError> {
     let mut matched: Option<&PublishedField> = None;
     for entry in &registry.fields {
         if entry.key == *key {

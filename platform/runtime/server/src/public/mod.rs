@@ -25,6 +25,7 @@ pub use crate::domain::migration::MigrationReadiness;
 pub mod owned_process;
 pub mod postgres;
 pub mod read_tail;
+pub mod receipt_lookup;
 
 pub mod http_support;
 
