@@ -4,9 +4,10 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_account_product_ui::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, DeviceAccount,
-    DeviceAccounts, DeviceSelection, EmergencyAccessRow, EmergencyActivated, EmergencyInput,
-    EmergencyRevoked, EmergencyStatus, FirstAdminInput, HttpAccountPort, Invitation, ListedSession,
-    MfaEnrollment, MfaVerified, Profile, ProfileSave, ProviderChoice, ProviderContext, QuickAccess,
+    DeviceAccounts, DeviceInitializeInput, DeviceSelection, EmergencyAccessRow, EmergencyActivated,
+    EmergencyInput, EmergencyRevoked, EmergencyStatus, FirstAdminInput, HttpAccountPort, Invitation,
+    ListedSession, MfaEnrollInput, MfaEnrollment, MfaVerified, MfaVerifyInput, Profile, ProfileSave,
+    ProviderChoice, ProviderContext, QuickAccess,
     QuickArea, QuickSave, RevokeInput, RevokeScope, Revoked, RoleSelected, RoleSelection,
     RoleVersion, SessionReceipt, SessionRevoke, SwitcherContext, SwitcherRole, SwitcherUser,
     SwitcherWorkspace, TimePreference, TimePreferenceSave, quick_from_ok,
@@ -363,7 +364,7 @@ fn holding_port(rec: Rec) -> HttpAccountPort<Rec> {
     HttpAccountPort::with_holding("https://account.example.test", stale_headers(), rec, "acme")
 }
 
-const ASSIGNMENTS_BODY: &str = r#"{"data":{"assignments":[{"id":"assignment-1","company":"Acme · Acme HQ","role":"Finance","scope":"Company","expiresAt":1800000000000,"active":true,"identity":"local","decisions":[{"result":"allowed","permission":"finance.read","role":"finance","revision":3,"assignmentId":"assignment-1","scope":"company","reasons":["Granted by the selected role."],"conditions":[]},{"result":"unavailable","permission":"people.read","role":"finance","revision":3,"assignmentId":"assignment-1","scope":"company","reasons":["This capability is unavailable."],"conditions":[]}]}],"context":{"userId":"user-1"}}}"#;
+const ASSIGNMENTS_BODY: &str = r#"{"data":{"assignments":[{"id":"assignment-1","company":"Acme · Acme HQ","role":"Finance","scope":"Company","expiresAt":1800000000000,"active":true,"identity":"local","holdingId":"holding-1","companyId":"company-1","decisions":[{"result":"allowed","permission":"finance.read","role":"finance","revision":3,"assignmentId":"assignment-1","scope":"company","reasons":["Granted by the selected role."],"conditions":[]},{"result":"unavailable","permission":"people.read","role":"finance","revision":3,"assignmentId":"assignment-1","scope":"company","reasons":["This capability is unavailable."],"conditions":[]}]}],"context":{"userId":"user-1"}}}"#;
 
 fn sample_read_assignment() -> Assignment {
     Assignment {
@@ -374,6 +375,8 @@ fn sample_read_assignment() -> Assignment {
         expires_at: 1_800_000_000_000,
         active: true,
         identity: "local".to_owned(),
+        holding_id: Some("holding-1".to_owned()),
+        company_id: Some("company-1".to_owned()),
         decisions: vec![
             Decision {
                 permission: "finance.read".to_owned(),
@@ -565,6 +568,8 @@ fn sample_assignment() -> Assignment {
         expires_at: 1_800_000_000_000,
         active: true,
         identity: "user-1".to_owned(),
+        holding_id: None,
+        company_id: None,
         decisions: vec![
             Decision {
                 permission: "finance.read".to_owned(),
@@ -971,6 +976,9 @@ fn revoke_visibility_and_notice_follow_server_seed() {
     let rec = Rec::new(200, &security_body());
     let mut security = run(port(rec).get_security()).expect("security");
     assert!(can_revoke(&security));
+    security.mfa_fresh_until = None;
+    assert!(!can_revoke(&security));
+    security.mfa_fresh_until = Some(1_800_000_300_000);
     security.mfa_enabled = false;
     assert!(!can_revoke(&security));
     assert_eq!(
@@ -2184,11 +2192,26 @@ fn enrollment_body(secret: &str, uri: &str) -> String {
     format!(r#"{{"data":{{"secret":"{secret}","uri":"{uri}"}}}}"#)
 }
 
+fn mfa_key() -> String {
+    "erpx-v1-0123456789abcdef0123456789abcdef".to_owned()
+}
+
+fn enroll_input() -> MfaEnrollInput {
+    MfaEnrollInput { key: mfa_key() }
+}
+
+fn verify_input(code: &str) -> MfaVerifyInput {
+    MfaVerifyInput {
+        code: code.to_owned(),
+        key: mfa_key(),
+    }
+}
+
 #[test]
 fn enroll_posts_empty_body_and_parses_strict_receipt() {
     let uri = enrollment_uri(MFA_SECRET);
     let rec = Rec::new(200, &enrollment_body(MFA_SECRET, &uri));
-    let got = run(port(rec.clone()).enroll_mfa());
+    let got = run(port(rec.clone()).enroll_mfa(&enroll_input()));
     assert_eq!(
         got,
         Ok(MfaEnrollment {
@@ -2207,7 +2230,14 @@ fn enroll_posts_empty_body_and_parses_strict_receipt() {
         header(&calls[0].2, "content-type"),
         Some("application/json")
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(mfa_key().as_str())
+    );
+    assert_eq!(
+        header(&calls[0].2, "origin"),
+        Some("https://account.example.test")
+    );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
 }
 
@@ -2233,7 +2263,7 @@ fn enroll_rejects_malformed_receipts_without_fabricating_setup() {
         let rec = Rec::new(200, &body);
         assert!(
             matches!(
-                run(port(rec).enroll_mfa()),
+                run(port(rec).enroll_mfa(&enroll_input())),
                 Err(AccountError::Unavailable(_))
             ),
             "{body}"
@@ -2249,7 +2279,7 @@ fn enroll_preserves_denied_not_found_conflict_and_transport() {
             r#"{"error":{"code":"REAUTHENTICATION_REQUIRED","message":"Sign in again."}}"#,
         );
         assert_eq!(
-            run(port(denied).enroll_mfa()),
+            run(port(denied).enroll_mfa(&enroll_input())),
             Err(AccountError::Unauthorized)
         );
     }
@@ -2257,28 +2287,60 @@ fn enroll_preserves_denied_not_found_conflict_and_transport() {
         404,
         r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
     );
-    assert_eq!(run(port(missing).enroll_mfa()), Err(AccountError::NotFound));
+    assert_eq!(
+        run(port(missing).enroll_mfa(&enroll_input())),
+        Err(AccountError::NotFound)
+    );
     let conflict = Rec::new(
         409,
         r#"{"error":{"code":"MFA_ALREADY_ENABLED","message":"Authenticator is already enabled."}}"#,
     );
     assert_eq!(
-        run(port(conflict).enroll_mfa()),
+        run(port(conflict).enroll_mfa(&enroll_input())),
         Err(AccountError::Conflict(
             "Authenticator is already enabled.".to_owned()
         ))
     );
     let down = Rec::down("connection refused");
     assert_eq!(
-        run(port(down).enroll_mfa()),
+        run(port(down).enroll_mfa(&enroll_input())),
         Err(AccountError::Unavailable("connection refused".to_owned()))
     );
 }
 
 #[test]
+fn enroll_same_key_reused_verbatim_on_retry() {
+    let uri = enrollment_uri(MFA_SECRET);
+    let rec = Rec::new(200, &enrollment_body(MFA_SECRET, &uri));
+    let http = port(rec.clone());
+    let input = enroll_input();
+    let first = run(http.enroll_mfa(&input)).expect("first enroll");
+    let second = run(http.enroll_mfa(&input)).expect("replay enroll");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some(mfa_key().as_str())
+    );
+}
+
+#[test]
+fn enroll_rejects_bad_key_without_transport() {
+    let uri = enrollment_uri(MFA_SECRET);
+    let rec = Rec::new(200, &enrollment_body(MFA_SECRET, &uri));
+    let got = run(port(rec.clone()).enroll_mfa(&MfaEnrollInput {
+        key: "x".to_owned(),
+    }));
+    assert!(matches!(got, Err(AccountError::Invalid(_))));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
 fn verify_posts_exact_code_and_parses_receipt() {
     let rec = Rec::new(200, r#"{"data":{"verifiedUntil":1800000300000}}"#);
-    let got = run(port(rec.clone()).verify_mfa("123456"));
+    let got = run(port(rec.clone()).verify_mfa(&verify_input("123456")));
     assert_eq!(
         got,
         Ok(MfaVerified {
@@ -2296,13 +2358,21 @@ fn verify_posts_exact_code_and_parses_receipt() {
         header(&calls[0].2, "content-type"),
         Some("application/json")
     );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(mfa_key().as_str())
+    );
+    assert_eq!(
+        header(&calls[0].2, "origin"),
+        Some("https://account.example.test")
+    );
 }
 
 #[test]
 fn verify_rejects_unusable_codes_without_a_transport_call() {
     for code in ["", "12345", "1234567", "12345a", " 12345", "123 56"] {
         let rec = Rec::new(200, r#"{"data":{"verifiedUntil":1}}"#);
-        let got = run(port(rec.clone()).verify_mfa(code));
+        let got = run(port(rec.clone()).verify_mfa(&verify_input(code)));
         assert!(
             matches!(got, Err(AccountError::Invalid(_))),
             "{code:?}: {got:?}"
@@ -2318,7 +2388,7 @@ fn verify_preserves_forbidden_conflict_and_malformed() {
         r#"{"error":{"code":"FRESH_MFA_REQUIRED","message":"Verify your authenticator."}}"#,
     );
     assert_eq!(
-        run(port(forbidden).verify_mfa("123456")),
+        run(port(forbidden).verify_mfa(&verify_input("123456"))),
         Err(AccountError::Unauthorized)
     );
     let conflict = Rec::new(
@@ -2326,7 +2396,7 @@ fn verify_preserves_forbidden_conflict_and_malformed() {
         r#"{"error":{"code":"MFA_CODE_REJECTED","message":"That code did not match."}}"#,
     );
     assert_eq!(
-        run(port(conflict).verify_mfa("123456")),
+        run(port(conflict).verify_mfa(&verify_input("123456"))),
         Err(AccountError::Conflict(
             "That code did not match.".to_owned()
         ))
@@ -2340,12 +2410,40 @@ fn verify_preserves_forbidden_conflict_and_malformed() {
         let rec = Rec::new(200, body);
         assert!(
             matches!(
-                run(port(rec).verify_mfa("123456")),
+                run(port(rec).verify_mfa(&verify_input("123456"))),
                 Err(AccountError::Unavailable(_))
             ),
             "{body}"
         );
     }
+}
+
+#[test]
+fn verify_same_key_reused_verbatim_on_retry() {
+    let rec = Rec::new(200, r#"{"data":{"verifiedUntil":1800000300000}}"#);
+    let http = port(rec.clone());
+    let input = verify_input("123456");
+    let first = run(http.verify_mfa(&input)).expect("first verify");
+    let second = run(http.verify_mfa(&input)).expect("replay verify");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some(mfa_key().as_str())
+    );
+}
+
+#[test]
+fn verify_rejects_bad_key_without_transport() {
+    let rec = Rec::new(200, r#"{"data":{"verifiedUntil":1800000300000}}"#);
+    let got = run(port(rec.clone()).verify_mfa(&MfaVerifyInput {
+        code: "123456".to_owned(),
+        key: "x".to_owned(),
+    }));
+    assert!(matches!(got, Err(AccountError::Invalid(_))));
+    assert!(rec.calls().is_empty());
 }
 
 const EMERGENCY_ACTIVE_BODY: &str = r#"{"data":{"access":[{"companyId":"co-1","holdingSlug":"acme","scopeLabel":"Acme · co-1","reason":"Reviewed outage response drill","expiresAt":1800003600000},{"companyId":"platform","holdingSlug":null,"scopeLabel":"Platform administration","reason":"Reviewed platform recovery","expiresAt":1800003600000}],"unavailableScopes":["Missing · co-9"]}}"#;
@@ -2595,6 +2693,13 @@ fn revoke_emergency_posts_exact_route_and_parses_receipt() {
     assert_eq!(
         header(&calls[0].2, "idempotency-key"),
         Some("emergency-test-key-1")
+    );
+    assert!(
+        calls[0]
+            .0
+            .contains("\"reason\":\"Reviewed outage response drill\""),
+        "{}",
+        calls[0].0
     );
 }
 
@@ -3070,7 +3175,10 @@ fn devices_reject_malformed_bodies_without_fabricating_accounts() {
 #[test]
 fn initialize_posts_observed_revision_and_parses_snapshot() {
     let rec = Rec::new(200, &devices_populated_body());
-    let got = run(port(rec.clone()).initialize_device_accounts(Some(7)));
+    let got = run(port(rec.clone()).initialize_device_accounts(&DeviceInitializeInput {
+        revision: Some(7),
+        key: mfa_key(),
+    }));
     assert_eq!(got, Ok(sample_device_accounts()));
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
@@ -3083,13 +3191,23 @@ fn initialize_posts_observed_revision_and_parses_snapshot() {
         header(&calls[0].2, "content-type"),
         Some("application/json")
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(mfa_key().as_str())
+    );
+    assert_eq!(
+        header(&calls[0].2, "origin"),
+        Some("https://account.example.test")
+    );
 }
 
 #[test]
 fn initialize_without_revision_posts_empty_body() {
     let rec = Rec::new(200, &devices_populated_body());
-    let got = run(port(rec.clone()).initialize_device_accounts(None));
+    let got = run(port(rec.clone()).initialize_device_accounts(&DeviceInitializeInput {
+        revision: None,
+        key: mfa_key(),
+    }));
     assert_eq!(got, Ok(sample_device_accounts()));
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
@@ -3100,7 +3218,12 @@ fn initialize_without_revision_posts_empty_body() {
 fn initialize_and_select_reject_unusable_inputs_without_transport() {
     for revision in [-1, 9_007_199_254_740_992] {
         let rec = Rec::new(200, &devices_populated_body());
-        let got = run(port(rec.clone()).initialize_device_accounts(Some(revision)));
+        let got = run(
+            port(rec.clone()).initialize_device_accounts(&DeviceInitializeInput {
+                revision: Some(revision),
+                key: mfa_key(),
+            }),
+        );
         assert!(
             matches!(got, Err(AccountError::Invalid(_))),
             "initialize {revision}: {got:?}"
@@ -3110,6 +3233,7 @@ fn initialize_and_select_reject_unusable_inputs_without_transport() {
         let got = run(port(rec.clone()).set_active_device(&DeviceSelection {
             handle: DEVICE_HANDLE_B.to_owned(),
             revision,
+            key: mfa_key(),
         }));
         assert!(
             matches!(got, Err(AccountError::Invalid(_))),
@@ -3129,6 +3253,7 @@ fn initialize_and_select_reject_unusable_inputs_without_transport() {
         let got = run(port(rec.clone()).set_active_device(&DeviceSelection {
             handle: handle.to_owned(),
             revision: 7,
+            key: mfa_key(),
         }));
         assert!(
             matches!(got, Err(AccountError::Invalid(_))),
@@ -3136,6 +3261,23 @@ fn initialize_and_select_reject_unusable_inputs_without_transport() {
         );
         assert_eq!(rec.calls().len(), 0, "handle {handle:?}");
     }
+    let rec = Rec::new(200, &devices_populated_body());
+    let got = run(
+        port(rec.clone()).initialize_device_accounts(&DeviceInitializeInput {
+            revision: Some(7),
+            key: "x".to_owned(),
+        }),
+    );
+    assert!(matches!(got, Err(AccountError::Invalid(_))));
+    assert!(rec.calls().is_empty());
+    let rec = Rec::new(200, &devices_populated_body());
+    let got = run(port(rec.clone()).set_active_device(&DeviceSelection {
+        handle: DEVICE_HANDLE_B.to_owned(),
+        revision: 7,
+        key: "x".to_owned(),
+    }));
+    assert!(matches!(got, Err(AccountError::Invalid(_))));
+    assert!(rec.calls().is_empty());
 }
 
 #[test]
@@ -3165,6 +3307,7 @@ fn select_posts_handle_and_revision_and_parses_reply() {
     let input = DeviceSelection {
         handle: DEVICE_HANDLE_B.to_owned(),
         revision: 7,
+        key: mfa_key(),
     };
     let got = run(port(rec.clone()).set_active_device(&input));
     let mut expected = sample_device_accounts();
@@ -3186,7 +3329,14 @@ fn select_posts_handle_and_revision_and_parses_reply() {
         header(&calls[0].2, "content-type"),
         Some("application/json")
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(mfa_key().as_str())
+    );
+    assert_eq!(
+        header(&calls[0].2, "origin"),
+        Some("https://account.example.test")
+    );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
 }
 
@@ -3195,6 +3345,7 @@ fn select_preserves_conflict_denied_and_malformed() {
     let input = DeviceSelection {
         handle: DEVICE_HANDLE_B.to_owned(),
         revision: 7,
+        key: mfa_key(),
     };
     let conflict = Rec::new(
         409,
@@ -3227,6 +3378,47 @@ fn select_preserves_conflict_denied_and_malformed() {
 }
 
 #[test]
+fn initialize_same_key_reused_verbatim_on_retry() {
+    let rec = Rec::new(200, &devices_populated_body());
+    let http = port(rec.clone());
+    let input = DeviceInitializeInput {
+        revision: Some(7),
+        key: mfa_key(),
+    };
+    let first = run(http.initialize_device_accounts(&input)).expect("first initialize");
+    let second = run(http.initialize_device_accounts(&input)).expect("replay initialize");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some(mfa_key().as_str())
+    );
+}
+
+#[test]
+fn select_same_key_reused_verbatim_on_retry() {
+    let rec = Rec::new(200, &devices_populated_body());
+    let http = port(rec.clone());
+    let input = DeviceSelection {
+        handle: DEVICE_HANDLE_B.to_owned(),
+        revision: 7,
+        key: mfa_key(),
+    };
+    let first = run(http.set_active_device(&input)).expect("first select");
+    let second = run(http.set_active_device(&input)).expect("replay select");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some(mfa_key().as_str())
+    );
+}
+
+#[test]
 fn device_screen_helpers_follow_server_rules() {
     let devices = sample_device_accounts();
     let rows = device_rows(&devices);
@@ -3239,10 +3431,11 @@ fn device_screen_helpers_follow_server_rules() {
     assert!(!can_select_device(&devices.accounts[0]));
     assert!(can_select_device(&devices.accounts[1]));
     assert_eq!(
-        device_selection(&devices.accounts[1], devices.revision),
+        device_selection(&devices.accounts[1], devices.revision, "device-test-key-1"),
         DeviceSelection {
             handle: DEVICE_HANDLE_B.to_owned(),
             revision: 7,
+            key: "device-test-key-1".to_owned(),
         }
     );
     assert_eq!(

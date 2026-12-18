@@ -30,5 +30,12 @@
 .acc-tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
 .acc-label{display:block;font-size:14px;font-weight:600;color:var(--ui-ink-strong,#17202b);margin:12px 0 6px}
 .acc-input{display:block;width:100%;box-sizing:border-box;min-height:var(--ui-control-height,44px);padding:10px 12px;font:inherit;font-size:14px;color:var(--ui-ink-strong,#17202b);background:var(--ui-card,#fff);border:1px solid var(--ui-line-strong,#b9c4d1);border-radius:var(--ui-radius-md,8px)}
+.acc-shell-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;max-width:1100px;margin:0 auto;padding:16px 16px 0;font-family:var(--ui-font-sans,system-ui,sans-serif)}
+.acc-shell-brand{color:var(--ui-ink-strong,#17202b);text-decoration:none;font-size:18px}
+.acc-shell-nav{display:flex;flex-wrap:wrap;gap:8px 16px}
+.acc-shell-nav a{color:var(--ui-brand,#1d5fb8);text-decoration:none;font-size:14px;font-weight:600;padding:8px 4px}
+.acc-shell-nav a[aria-current="page"]{color:var(--ui-ink-strong,#17202b);text-decoration:underline;text-underline-offset:4px}
+.acc-shell-nav a:focus-visible{outline:3px solid var(--ui-brand,#1d5fb8);outline-offset:2px}
+.acc-root select:focus-visible{outline:3px solid var(--ui-brand,#1d5fb8);outline-offset:2px}
 .acc-root button:focus-visible,.acc-root input:focus-visible,.acc-root textarea:focus-visible{outline:3px solid var(--ui-brand,#1d5fb8);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){.acc-root,.acc-root *{transition:none!important;animation:none!important}.acc-btn:active{transform:none}}

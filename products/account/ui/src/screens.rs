@@ -3,17 +3,19 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, DeviceAccount,
-    DirectorySignInInput,
-    DeviceAccounts, DeviceSelection, EmergencyAccessRow, EmergencyActivated, EmergencyInput,
-    EmergencyRevoked, EmergencyStatus, Family, Invitation, JoinInput, ListedSession, MfaEnrollment,
-    MfaVerified, PasswordChangeInput, PasswordResetInput, PasswordResetRequest, Profile,
-    ProfileImageUpdate, ProfileSave, ProviderChoice, ProviderContext, QuickAccess, QuickArea,
-    QuickSave, RevokeInput,
-    RevokeScope, Revoked, RoleSelected, RoleSelection, RoleVersion, Security, SessionReceipt,
-    SessionInfo, SessionRevoke, SignInInput, SignUpInput, SignedUser, SwitcherRole,
-    SwitcherWorkspace, TimePreference, TimePreferenceSave, VerificationRequestInput,
-    VerifyEmailTokenInput, VerifyPasswordInput, quick_from_ok, reason_chars, valid_return_path,
+    AccessReceipt, AccountError, AccountPort, Assignment, BUSINESS_ROLES, CreatedFirstAdmin,
+    Decision, DeviceAccount, DirectorySignInInput, DeviceAccounts, DeviceInitializeInput,
+    DeviceSelection,
+    EmergencyAccessRow, EmergencyActivated, EmergencyInput, EmergencyRevoked, EmergencyStatus,
+    Family, Invitation, InvitationActionInput, InvitationListItem, InvitationListScope, JoinInput,
+    ListedSession, MfaEnrollInput, MfaEnrollment, MfaVerified, MfaVerifyInput, PasswordChangeInput,
+    PasswordResetInput, PasswordResetRequest, Profile, ProfileImageUpdate, ProfileSave,
+    ProviderChoice, ProviderContext, QuickAccess, QuickArea, QuickSave, RevokeInput, RevokeScope,
+    Revoked, RoleSelected, RoleSelection, RoleVersion, Security, SessionReceipt, SessionInfo,
+    SessionRevoke, SignInInput, SignUpInput, SignedUser, SwitcherRole, SwitcherWorkspace,
+    TimePreference, TimePreferenceSave, VerificationRequestInput, VerifyEmailTokenInput,
+    VerifyPasswordInput, WorkAssignment, WorkChoice, WorkContext, WorkContextQuery, WorkCurrent,
+    quick_from_ok, reason_chars, valid_return_path, work_from_ok,
 };
 
 const CSS: &str = include_str!("account.css");
@@ -111,7 +113,7 @@ pub fn profile_saved_line(profile: &Profile) -> String {
 }
 
 pub fn can_revoke(security: &Security) -> bool {
-    security.mfa_enabled
+    security.mfa_enabled && security.mfa_fresh_until.is_some()
 }
 
 pub fn code_issue(code: &str) -> Option<String> {
@@ -247,10 +249,11 @@ pub fn can_select_device(account: &DeviceAccount) -> bool {
     !account.current
 }
 
-pub fn device_selection(account: &DeviceAccount, revision: i64) -> DeviceSelection {
+pub fn device_selection(account: &DeviceAccount, revision: i64, key: &str) -> DeviceSelection {
     DeviceSelection {
         handle: account.handle.clone(),
         revision,
+        key: key.to_owned(),
     }
 }
 
@@ -394,6 +397,219 @@ pub fn assignment_id_issue(id: &str) -> Option<String> {
 
 pub fn assignment_absent_line() -> String {
     "That assignment was not found.".to_owned()
+}
+
+pub fn invitation_list_scope(assignments: &[Assignment]) -> Option<InvitationListScope> {
+    assignments
+        .iter()
+        .find(|assignment| assignment.active && assignment.role == "holding_owner")
+        .and_then(|assignment| {
+            let holding_id = assignment.holding_id.as_deref()?;
+            let company_id = assignment.company_id.as_deref()?;
+            if assignment_id_issue(holding_id).is_some()
+                || assignment_id_issue(company_id).is_some()
+            {
+                return None;
+            }
+            Some(InvitationListScope {
+                holding_id: holding_id.to_owned(),
+                company_id: company_id.to_owned(),
+                branch_id: None,
+            })
+        })
+}
+
+pub fn invitation_list_unavailable_line() -> String {
+    "Activation invitations are available to the holding owner.".to_owned()
+}
+
+pub fn invitation_delivery_label(state: Option<&str>) -> String {
+    match state {
+        None => "Legacy invitation — no delivery job".to_owned(),
+        Some("awaiting_approval") => "Waiting for independent approval".to_owned(),
+        Some("queued") => "Queued for email delivery".to_owned(),
+        Some("running") => "Sending email".to_owned(),
+        Some("sent") => "Email sent".to_owned(),
+        Some("failed") => "Email delivery failed".to_owned(),
+        Some("cancelled") => "Delivery cancelled".to_owned(),
+        Some(other) => other.to_owned(),
+    }
+}
+
+pub fn invitation_row(item: &InvitationListItem) -> Row {
+    let mut sub = invitation_delivery_label(item.delivery_state.as_deref());
+    if let Some(attempts) = item.attempts {
+        if attempts > 0 {
+            sub = format!(
+                "{sub} · {attempts} attempt{}",
+                if attempts == 1 { "" } else { "s" }
+            );
+        }
+    }
+    if let Some(sent_at) = item.sent_at {
+        if sent_at > 0 {
+            sub = format!("{sub} · {sent_at}");
+        }
+    }
+    if let Some(error) = &item.error {
+        sub = format!("{sub} · {}", error.replace('_', " "));
+    }
+    Row {
+        id: item.id.clone(),
+        title: item.email.clone(),
+        sub,
+        amount: item.status.clone(),
+    }
+}
+
+pub fn invitation_rows(items: &[InvitationListItem]) -> Vec<Row> {
+    items.iter().map(invitation_row).collect()
+}
+
+pub fn work_context_issue(from: &str, company_id: Option<&str>) -> Option<String> {
+    let company_ok = company_id
+        .is_none_or(|company| (1..=128).contains(&company.encode_utf16().count()));
+    if work_from_ok(from) && company_ok {
+        None
+    } else {
+        Some("Use the current workspace page.".to_owned())
+    }
+}
+
+pub fn work_status_line(context: &WorkContext) -> String {
+    match context.status.as_str() {
+        "ready" => "This workspace is ready to use.".to_owned(),
+        "role-required" => "Choose a role for this workspace.".to_owned(),
+        "workspace-required" => "Choose a workspace to continue.".to_owned(),
+        "forbidden" => "This workspace is not available to your account.".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn work_current_line(context: &WorkContext) -> Option<String> {
+    match &context.current {
+        None => None,
+        Some(WorkCurrent::Platform) => Some("Platform workspace".to_owned()),
+        Some(WorkCurrent::Holding {
+            holding_slug,
+            company_id,
+        }) => Some(format!("{holding_slug} · company {company_id}")),
+        Some(WorkCurrent::Branch {
+            holding_slug,
+            company_id,
+            branch_id,
+        }) => Some(format!(
+            "{holding_slug} · company {company_id} · branch {branch_id}"
+        )),
+        Some(WorkCurrent::Department {
+            holding_slug,
+            company_id,
+            branch_id,
+            department_id,
+        }) => Some(match branch_id {
+            Some(branch) => format!(
+                "{holding_slug} · company {company_id} · branch {branch} · department {department_id}"
+            ),
+            None => format!(
+                "{holding_slug} · company {company_id} · department {department_id}"
+            ),
+        }),
+    }
+}
+
+pub fn work_selected_line(context: &WorkContext) -> String {
+    match &context.assignment_id {
+        Some(id) => format!("Selected role {id} · revision {}.", context.revision),
+        None => "No role is selected for this workspace yet.".to_owned(),
+    }
+}
+
+pub fn work_role_href(from: &str) -> Option<String> {
+    quick_from_ok(QuickArea::WorkRole, Some(from))
+        .then(|| format!("/work-role?from={}", erpx_client::wire::escape(from)))
+}
+
+pub fn work_role_link(context: &WorkContext) -> Option<String> {
+    if context.status == "forbidden" {
+        return None;
+    }
+    let required = context.status == "role-required"
+        || context
+            .problem
+            .as_ref()
+            .is_some_and(|problem| problem.code == "WORK_ROLE_REQUIRED");
+    if required {
+        work_role_href(&context.from)
+    } else {
+        None
+    }
+}
+
+pub fn work_assignment_row(assignment: &WorkAssignment) -> Row {
+    Row {
+        id: assignment.id.clone(),
+        title: assignment.role.clone(),
+        sub: join_bits(&[
+            assignment.company_id.as_deref().unwrap_or("Platform"),
+            &assignment.scope_kind,
+            assignment.scope_node_id.as_deref().unwrap_or(""),
+        ]),
+        amount: assignment.id.clone(),
+    }
+}
+
+pub fn work_assignment_rows(assignments: &[WorkAssignment]) -> Vec<Row> {
+    assignments.iter().map(work_assignment_row).collect()
+}
+
+pub fn work_choice_rows(choices: &[WorkChoice]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for choice in choices {
+        match choice {
+            WorkChoice::Platform {
+                label,
+                destination,
+            } => rows.push(Row {
+                id: destination.clone(),
+                title: label.clone(),
+                sub: "Platform".to_owned(),
+                amount: destination.clone(),
+            }),
+            WorkChoice::Holding {
+                holding_slug,
+                label,
+                companies,
+            } => {
+                if companies.is_empty() {
+                    rows.push(Row {
+                        id: holding_slug.clone(),
+                        title: label.clone(),
+                        sub: holding_slug.clone(),
+                        amount: "0 companies".to_owned(),
+                    });
+                }
+                for company in companies {
+                    let mut parts = vec![holding_slug.as_str()];
+                    for branch in &company.branches {
+                        parts.push(&branch.label);
+                    }
+                    for department in &company.departments {
+                        parts.push(&department.label);
+                    }
+                    rows.push(Row {
+                        id: format!("{holding_slug}:{}", company.id),
+                        title: format!("{label} — {}", company.label),
+                        sub: parts.join(" · "),
+                        amount: company
+                            .destination
+                            .clone()
+                            .unwrap_or_else(|| holding_slug.clone()),
+                    });
+                }
+            }
+        }
+    }
+    rows
 }
 
 pub fn visible_decisions(assignment: &Assignment) -> Vec<&Decision> {
@@ -961,6 +1177,29 @@ pub fn sso_authorize_href(transaction: &str, state: &str, challenge: &str) -> Op
     }
 }
 
+pub fn sso_login_href(transaction: &str, state: &str, challenge: &str) -> Option<String> {
+    sso_authorize_href(transaction, state, challenge)?;
+    Some(format!(
+        "/login?sso={transaction}&state={state}&challenge={challenge}"
+    ))
+}
+
+pub fn sso_expired_line() -> String {
+    "This sign-in link expired or could not be verified. Start again from your Holding."
+        .to_owned()
+}
+
+pub fn sso_sign_in_line() -> String {
+    "Sign in with your Account, then continue to your workspace.".to_owned()
+}
+
+pub fn sso_continue_line(info: &SessionInfo) -> String {
+    format!(
+        "Signed in as {} ({}). Continue to open your workspace.",
+        info.name, info.email
+    )
+}
+
 pub fn verify_link_error_line(error: &AccountError) -> String {
     match error {
         AccountError::Unauthorized => {
@@ -1024,11 +1263,21 @@ struct ProfileSaveAttempt {
 }
 
 #[allow(non_snake_case)]
-pub fn ProfileRecord(port: Arc<dyn AccountPort>, account_key: String) -> Element {
+pub fn ProfileRecord(port: Arc<dyn AccountPort>) -> Element {
     let first = port.clone();
     let profile = use_resource(move || {
         let p = first.clone();
         async move { p.get_profile().await }
+    });
+    let security_port = port.clone();
+    let security_res = use_resource(move || {
+        let p = security_port.clone();
+        async move { p.get_security().await }
+    });
+    let session_port = port.clone();
+    let session_res = use_resource(move || {
+        let p = session_port.clone();
+        async move { p.get_current_session().await }
     });
     let attempt = use_signal(|| None::<ProfileSaveAttempt>);
     let failed = use_signal(|| None::<AccountError>);
@@ -1124,6 +1373,26 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>, account_key: String) -> Element
         r.restart();
     });
     let locked = busy || held;
+    let security_now = (*security_res.read()).clone();
+    let session_now = (*session_res.read()).clone();
+    let account_key_now = match (&security_now, &session_now) {
+        (Some(Ok(security)), Some(Ok(Some(_))))
+            if security.account_key.len() == 64
+                && security
+                    .account_key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) =>
+        {
+            Some(security.account_key.clone())
+        }
+        _ => None,
+    };
+    let key_blocked_line = match (&security_now, &session_now) {
+        (Some(Err(error)), _) => Some(error_line(error)),
+        (_, Some(Err(error))) => Some(error_line(error)),
+        (_, Some(Ok(None))) => Some(SIGN_IN_TEXT.to_owned()),
+        _ => None,
+    };
     rsx! {
         div { class: "acc-root",
             style { "{CSS}" }
@@ -1152,13 +1421,18 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>, account_key: String) -> Element
                             current.appearance.clone()
                         };
                         let submit = {
-                            let account_key = account_key.clone();
+                            let account_key = account_key_now.clone();
                             let submit_language = eff_language.clone();
                             let submit_appearance = eff_appearance.clone();
                             Callback::new(move |_: ()| {
                                 if attempt.read().is_some() {
                                     return;
                                 }
+                                let Some(account_key) = account_key.clone() else {
+                                    let mut f = failed;
+                                    f.set(Some(AccountError::Unauthorized));
+                                    return;
+                                };
                                 let name = if dirty.read().clone() {
                                     draft_name.read().clone()
                                 } else {
@@ -1283,7 +1557,7 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>, account_key: String) -> Element
                             div { class: "acc-tools",
                                 button {
                                     class: "acc-btn",
-                                    disabled: locked || !dirty_now,
+                                    disabled: locked || !dirty_now || account_key_now.is_none(),
                                     onclick: move |_| submit.call(()),
                                     "Save profile"
                                 }
@@ -1294,6 +1568,9 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>, account_key: String) -> Element
                                         "Retry original profile save"
                                     }
                                 }
+                            }
+                            if let Some(line) = &key_blocked_line {
+                                p { class: "acc-error", role: "alert", "{line}" }
                             }
                             if busy {
                                 p { class: "acc-muted", role: "status", "Working…" }
@@ -1679,11 +1956,13 @@ fn revoke_cb(
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MfaEnrollAttempt {
     seq: u32,
+    key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MfaVerifyAttempt {
     code: String,
+    key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1824,7 +2103,12 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
         async move {
             let current = enroll_attempt.read().clone();
             match current {
-                Some(current) => Some((current.seq, p.enroll_mfa().await)),
+                Some(current) => {
+                    let input = MfaEnrollInput {
+                        key: current.key.clone(),
+                    };
+                    Some((current.seq, p.enroll_mfa(&input).await))
+                }
                 None => None,
             }
         }
@@ -1871,7 +2155,13 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
         async move {
             let current = verify_attempt.read().clone();
             match current {
-                Some(current) => Some((current.code.clone(), p.verify_mfa(&current.code).await)),
+                Some(current) => {
+                    let input = MfaVerifyInput {
+                        code: current.code.clone(),
+                        key: current.key.clone(),
+                    };
+                    Some((current.key.clone(), p.verify_mfa(&input).await))
+                }
                 None => None,
             }
         }
@@ -1881,10 +2171,10 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
             return;
         };
         let outcome = (*verify_write.read()).clone();
-        let Some(Some((came_code, result))) = outcome else {
+        let Some(Some((came_key, result))) = outcome else {
             return;
         };
-        if came_code != current.code {
+        if came_key != current.key {
             return;
         }
         match result {
@@ -2042,11 +2332,16 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
         if enroll_attempt.read().is_some() {
             return;
         }
+        let Some(key) = mint_key("account-mfa-enroll", &[]) else {
+            let mut f = enroll_failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
         let seq = enroll_seq.read().clone() + 1;
         let mut s = enroll_seq;
         s.set(seq);
         let mut a = enroll_attempt;
-        a.set(Some(MfaEnrollAttempt { seq }));
+        a.set(Some(MfaEnrollAttempt { seq, key }));
         let mut f = enroll_failed;
         f.set(None);
         let mut n = enroll_notice;
@@ -2062,8 +2357,13 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
             f.set(Some(AccountError::Invalid(message)));
             return;
         }
+        let Some(key) = mint_key("account-mfa-verify", &[&text]) else {
+            let mut f = verify_failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
         let mut a = verify_attempt;
-        a.set(Some(MfaVerifyAttempt { code: text }));
+        a.set(Some(MfaVerifyAttempt { code: text, key }));
         let mut f = verify_failed;
         f.set(None);
         let mut n = verify_notice;
@@ -2081,13 +2381,14 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                     View::Ready(security) => {
                         let mfa = if security.mfa_enabled { "Enabled" } else { "Disabled" };
                         let legacy = security.legacy_sessions.to_string();
-                        let actions: Vec<(Row, Callback<()>)> = security
+                        let actions: Vec<(Row, String, Callback<()>)> = security
                             .families
                             .iter()
                             .zip(security_rows(security))
                             .map(|(family, row)| {
                                 (
                                     row,
+                                    family_audiences_line(family),
                                     revoke_cb(
                                         attempt,
                                         failed,
@@ -2099,6 +2400,7 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                                 )
                             })
                             .collect();
+                        let legacy_line = legacy_sessions_line(security.legacy_sessions);
                         let revoke_all =
                             revoke_cb(attempt, failed, notice, reason, security, None);
                         let em_view = view((*em_got).as_ref());
@@ -2115,7 +2417,7 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                                             em_notice,
                                             row.holding_slug.clone(),
                                             row.company_id.clone(),
-                                            "Temporary access is no longer required.".to_owned(),
+                                            em_reason_now.clone(),
                                             false,
                                         ),
                                     )
@@ -2140,6 +2442,9 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                             dl { class: "acc-fields",
                                 {field("Authenticator", mfa)}
                                 {field("Legacy sessions", &legacy)}
+                            }
+                            if let Some(line) = &legacy_line {
+                                p { class: "acc-muted", "{line}" }
                             }
                             if !can {
                                 p { class: "acc-muted", "Verify an authenticator code before revoking sessions." }
@@ -2215,10 +2520,11 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                                 p { class: "acc-muted", role: "status", "{message}" }
                             }
                             div { class: "acc-rows",
-                                for (row, on_sign_out) in actions {
+                                for (row, audiences, on_sign_out) in actions {
                                     div { class: "acc-row", key: "{row.id}",
                                         span { class: "acc-row-title", "{row.title}" }
                                         span { class: "acc-row-sub", "{row.sub}" }
+                                        span { class: "acc-row-sub", "{audiences}" }
                                         span { class: "acc-row-amount", "{row.amount}" }
                                         div { class: "acc-tools",
                                             button {
@@ -2278,6 +2584,9 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                             }
                             h2 { class: "acc-h", "Temporary emergency access" }
                             p { class: "acc-muted", "Only independently designated local recovery administrators can activate access. Every activation and revocation is audited and expires within one hour." }
+                            if !can_revoke(security) {
+                                p { class: "acc-muted", "Verify an authenticator code before activating temporary access." }
+                            }
                             match em_view {
                                 View::Wait => rsx! { p { class: "acc-muted", role: "status", "Checking temporary access…" } },
                                 View::Fail(error) => rsx! {
@@ -2305,7 +2614,9 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                                                 div { class: "acc-tools",
                                                     button {
                                                         class: "acc-btn acc-btn-ghost",
-                                                        disabled: em_locked,
+                                                        disabled: em_locked
+                                                            || !(10..=1000)
+                                                                .contains(&reason_chars(&em_reason_now)),
                                                         aria_label: "Deactivate for this session",
                                                         onclick: move |_| on_deactivate.call(()),
                                                         "Deactivate for this session"
@@ -2381,7 +2692,7 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                             div { class: "acc-tools",
                                 button {
                                     class: "acc-btn",
-                                    disabled: em_locked || em_issue.is_some(),
+                                    disabled: em_locked || em_issue.is_some() || !can_revoke(security),
                                     onclick: move |_| activate_cb.call(()),
                                     "Activate temporary access"
                                 }
@@ -2539,6 +2850,329 @@ pub fn AssignmentDetailRecord(port: Arc<dyn AccountPort>, assignment_id: String)
     }
 }
 
+#[allow(non_snake_case)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InvitationActionAttempt {
+    input: InvitationActionInput,
+}
+
+fn invitation_action_cb(
+    attempt: Signal<Option<InvitationActionAttempt>>,
+    failed: Signal<Option<AccountError>>,
+    notice: Signal<Option<String>>,
+    person_id: String,
+    invitation_id: String,
+    retry: bool,
+) -> Callback<()> {
+    Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(key) = mint_key(
+            "account-invitation-action",
+            &[&person_id, &invitation_id, if retry { "retry" } else { "revoke" }],
+        ) else {
+            let mut f = failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = attempt;
+        a.set(Some(InvitationActionAttempt {
+            input: InvitationActionInput {
+                person_id: person_id.clone(),
+                invitation_id: invitation_id.clone(),
+                retry,
+                key,
+            },
+        }));
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    })
+}
+
+#[allow(non_snake_case)]
+pub fn InvitationListRecord(port: Arc<dyn AccountPort>) -> Element {
+    let first = port.clone();
+    let invitations = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let assignments = p.list_assignments().await?;
+            let scope = invitation_list_scope(&assignments).ok_or_else(|| {
+                AccountError::Invalid(invitation_list_unavailable_line())
+            })?;
+            p.list_invitations(&scope).await
+        }
+    });
+    let attempt = use_signal(|| None::<InvitationActionAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let notice = use_signal(|| None::<String>);
+    let write_port = port.clone();
+    let write = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let current = attempt.read().clone();
+            match current {
+                Some(current) => Some((
+                    current.input.key.clone(),
+                    p.invitation_action(&current.input).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*write.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.input.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let was_retry = current.input.retry;
+                let mut a = attempt;
+                a.set(None);
+                let mut n = notice;
+                n.set(Some(invitation_action_line(&receipt, was_retry)));
+                let mut f = failed;
+                f.set(None);
+                let mut r = invitations;
+                r.restart();
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let got = invitations.read();
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let notice_now = notice.read().clone();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = invitations;
+        r.restart();
+    });
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = write;
+        w.restart();
+    });
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Activation invitations")}
+            section { class: "acc-card", aria_label: "Activation invitations",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(items) => {
+                        if items.is_empty() {
+                            rsx! {
+                                div { class: "acc-empty",
+                                    p { class: "acc-empty-title", "No activation invitations yet." }
+                                }
+                            }
+                        } else {
+                            let actions: Vec<(Row, Option<Callback<()>>, Option<Callback<()>>)> = items
+                                .iter()
+                                .map(|item| {
+                                    let retry_cb = if invitation_retryable(item) {
+                                        Some(invitation_action_cb(
+                                            attempt,
+                                            failed,
+                                            notice,
+                                            item.person_id.clone(),
+                                            item.id.clone(),
+                                            true,
+                                        ))
+                                    } else {
+                                        None
+                                    };
+                                    let revoke_cb = if invitation_revocable(item) {
+                                        Some(invitation_action_cb(
+                                            attempt,
+                                            failed,
+                                            notice,
+                                            item.person_id.clone(),
+                                            item.id.clone(),
+                                            false,
+                                        ))
+                                    } else {
+                                        None
+                                    };
+                                    (invitation_row(item), retry_cb, revoke_cb)
+                                })
+                                .collect();
+                            rsx! {
+                                div { class: "acc-rows",
+                                    for (row, on_retry, on_revoke) in actions {
+                                        div { class: "acc-row", key: "{row.id}",
+                                            span { class: "acc-row-title", "{row.title}" }
+                                            span { class: "acc-row-sub", "{row.sub}" }
+                                            span { class: "acc-row-amount", "{row.amount}" }
+                                            div { class: "acc-tools",
+                                                if let Some(retry_cb) = on_retry {
+                                                    button {
+                                                        class: "acc-btn acc-btn-ghost",
+                                                        disabled: busy || held,
+                                                        aria_label: "Retry delivery",
+                                                        onclick: move |_| retry_cb.call(()),
+                                                        "Retry delivery"
+                                                    }
+                                                }
+                                                if let Some(revoke_cb) = on_revoke {
+                                                    button {
+                                                        class: "acc-btn acc-btn-ghost",
+                                                        disabled: busy || held,
+                                                        aria_label: "Revoke invitation",
+                                                        onclick: move |_| revoke_cb.call(()),
+                                                        "Revoke invitation"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if busy {
+                                    p { class: "acc-muted", role: "status", "Working…" }
+                                }
+                                if held {
+                                    div { class: "acc-tools",
+                                        button {
+                                            class: "acc-btn",
+                                            onclick: move |_| retry_write.call(()),
+                                            "Retry original invitation request"
+                                        }
+                                    }
+                                }
+                                if let Some(error) = &failed_now {
+                                    p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                                }
+                                if let Some(message) = &notice_now {
+                                    p { class: "acc-muted", role: "status", "{message}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn WorkContextRecord(
+    port: Arc<dyn AccountPort>,
+    from: String,
+    company_id: Option<String>,
+) -> Element {
+    let issue = work_context_issue(&from, company_id.as_deref());
+    let query = if issue.is_none() {
+        Some(WorkContextQuery {
+            from: from.clone(),
+            company_id: company_id.clone(),
+        })
+    } else {
+        None
+    };
+    let first = port.clone();
+    let want = query.clone();
+    let context = use_resource(move || {
+        let p = first.clone();
+        let query = want.clone();
+        async move {
+            match query {
+                Some(query) => p.get_work_context(&query).await,
+                None => Err(AccountError::Invalid(
+                    "Use the current workspace page.".to_owned(),
+                )),
+            }
+        }
+    });
+    let got = context.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = context;
+        r.restart();
+    });
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Current workspace")}
+            section { class: "acc-card", aria_label: "Current workspace",
+                if let Some(line) = &issue {
+                    p { class: "acc-muted", "{line}" }
+                } else {
+                    match view((*got).as_ref()) {
+                        View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry),
+                        View::Ready(data) => {
+                            let status = work_status_line(data);
+                            let current = work_current_line(data);
+                            let selected = work_selected_line(data);
+                            let choices = work_choice_rows(&data.choices);
+                            let roles = work_assignment_rows(&data.assignments);
+                            rsx! {
+                                p { class: "acc-muted", "{data.user.name} · {data.user.email}" }
+                                p { "{status}" }
+                                if let Some(line) = &current {
+                                    p { class: "acc-muted", "Current: {line}" }
+                                }
+                                if let Some(problem) = &data.problem {
+                                    p { class: "acc-error", role: "alert", "{problem.message}" }
+                                }
+                                if let Some(href) = work_role_link(data) {
+                                    div { class: "acc-tools",
+                                        a { class: "acc-btn", href: "{href}", "Choose a role" }
+                                    }
+                                }
+                                p { class: "acc-muted", "{selected}" }
+                                if choices.is_empty() {
+                                    div { class: "acc-empty",
+                                        p { class: "acc-empty-title", "No workspace choices." }
+                                    }
+                                } else {
+                                    div { class: "acc-rows",
+                                        for row in choices.iter() {
+                                            div { class: "acc-row", key: "{row.id}",
+                                                span { class: "acc-row-title", "{row.title}" }
+                                                span { class: "acc-row-sub", "{row.sub}" }
+                                                span { class: "acc-row-amount", "{row.amount}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !roles.is_empty() {
+                                    p { class: "acc-label", "Your roles" }
+                                    div { class: "acc-rows",
+                                        for row in roles.iter() {
+                                            div { class: "acc-row", key: "{row.id}",
+                                                span { class: "acc-row-title", "{row.title}" }
+                                                span { class: "acc-row-sub", "{row.sub}" }
+                                                span { class: "acc-row-amount", "{row.amount}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ActivateAttempt {
     password: String,
@@ -2679,6 +3313,9 @@ pub fn ActivateRecord(port: Arc<dyn AccountPort>, token: String) -> Element {
                             {invitation_block(invitation)}
                             if done_now {
                                 p { class: "acc-muted", role: "status", "Account activated. Sign in to continue." }
+                                div { class: "acc-tools",
+                                    a { class: "acc-btn", href: "/login", "Sign in" }
+                                }
                             } else {
                                 label { class: "acc-label", r#for: "acc-password", "{password_label}" }
                                 input {
@@ -3358,15 +3995,28 @@ fn device_select_cb(
     attempt: Signal<Option<DeviceSelectAttempt>>,
     failed: Signal<Option<AccountError>>,
     notice: Signal<Option<String>>,
-    input: DeviceSelection,
+    handle: String,
+    revision: i64,
 ) -> Callback<()> {
     Callback::new(move |_: ()| {
         if attempt.read().is_some() {
             return;
         }
+        let Some(key) = mint_key(
+            "account-device-active",
+            &[&handle, &revision.to_string()],
+        ) else {
+            let mut f = failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
         let mut a = attempt;
         a.set(Some(DeviceSelectAttempt {
-            input: input.clone(),
+            input: DeviceSelection {
+                handle: handle.clone(),
+                revision,
+                key,
+            },
         }));
         let mut f = failed;
         f.set(None);
@@ -3384,7 +4034,7 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
     });
     let snapshot = use_signal(|| None::<DeviceAccounts>);
     let init_tried = use_signal(|| None::<i64>);
-    let init_attempt = use_signal(|| None::<i64>);
+    let init_attempt = use_signal(|| None::<DeviceInitializeInput>);
     let init_failed = use_signal(|| None::<AccountError>);
     let init_port = port.clone();
     let init_write = use_resource(move || {
@@ -3392,8 +4042,8 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
         async move {
             let current = init_attempt.read().clone();
             match current {
-                Some(revision) => {
-                    Some((revision, p.initialize_device_accounts(Some(revision)).await))
+                Some(current) => {
+                    Some((current.clone(), p.initialize_device_accounts(&current).await))
                 }
                 None => None,
             }
@@ -3409,8 +4059,19 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
                 let revision = current.revision;
                 let mut t = init_tried;
                 t.set(Some(revision));
+                let Some(key) = mint_key(
+                    "account-device-initialize",
+                    &[&revision.to_string()],
+                ) else {
+                    let mut f = init_failed;
+                    f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+                    return;
+                };
                 let mut a = init_attempt;
-                a.set(Some(revision));
+                a.set(Some(DeviceInitializeInput {
+                    revision: Some(revision),
+                    key,
+                }));
                 let mut f = init_failed;
                 f.set(None);
             }
@@ -3665,7 +4326,8 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
                                         attempt,
                                         failed,
                                         notice,
-                                        device_selection(account, current.revision),
+                                        account.handle.clone(),
+                                        current.revision,
                                     ),
                                     account.current,
                                 )
@@ -5096,6 +5758,9 @@ pub fn JoinRecord(port: Arc<dyn AccountPort>, holding: String, token: String) ->
                     }
                 } else if done_now {
                     p { class: "acc-muted", role: "status", "{joined_line()}" }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn", href: "/", "Continue to your account" }
+                    }
                 } else {
                     p { class: "acc-muted",
                         "Use the verified email that received this invitation to join this company."
@@ -6328,13 +6993,471 @@ pub fn VerifyEmailTokenRecord(
     }
 }
 
+#[allow(non_snake_case)]
+pub fn SsoAuthorizeRecord(
+    port: Arc<dyn AccountPort>,
+    transaction: String,
+    state: String,
+    challenge: String,
+) -> Element {
+    let authorize_href = sso_authorize_href(&transaction, &state, &challenge);
+    let login_href = sso_login_href(&transaction, &state, &challenge);
+    let first = port.clone();
+    let want = authorize_href.is_some();
+    let load = use_resource(move || {
+        let p = first.clone();
+        async move {
+            if want {
+                p.get_current_session().await
+            } else {
+                Ok(None)
+            }
+        }
+    });
+    let got = load.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Continue to your workspace")}
+            section { class: "acc-card", aria_label: "Continue to your workspace",
+                if authorize_href.is_none() {
+                    p { class: "acc-muted", "{sso_expired_line()}" }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn acc-btn-ghost", href: "/login", "Sign in" }
+                    }
+                } else {
+                    match view((*got).as_ref()) {
+                        View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                        View::Fail(error) => {
+                            if matches!(error, AccountError::Unauthorized) {
+                                rsx! {
+                                    p { class: "acc-muted", "{sso_sign_in_line()}" }
+                                    if let Some(href) = &login_href {
+                                        div { class: "acc-tools",
+                                            a { class: "acc-btn", href: "{href}", "Sign in to continue" }
+                                        }
+                                    }
+                                }
+                            } else {
+                                fail_block(error, retry)
+                            }
+                        }
+                        View::Ready(info) => {
+                            match info {
+                                Some(info) => {
+                                    let line = sso_continue_line(info);
+                                    rsx! {
+                                        p { class: "acc-muted", role: "status", "{line}" }
+                                        if let Some(href) = &authorize_href {
+                                            div { class: "acc-tools",
+                                                a { class: "acc-btn", href: "{href}", "Continue to your workspace" }
+                                            }
+                                        }
+                                    }
+                                }
+                                None => {
+                                    rsx! {
+                                        p { class: "acc-muted", "{sso_sign_in_line()}" }
+                                        if let Some(href) = &login_href {
+                                            div { class: "acc-tools",
+                                                a { class: "acc-btn", href: "{href}", "Sign in to continue" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn family_audiences_line(family: &Family) -> String {
+    if family.audiences.is_empty() {
+        "Products: Account only".to_owned()
+    } else {
+        format!("Products: {}", family.audiences.join(", "))
+    }
+}
+
+pub fn legacy_sessions_line(count: i64) -> Option<String> {
+    if count > 0 {
+        Some(format!(
+            "{count} other account session{} can also be ended by signing out all devices.",
+            if count == 1 { "" } else { "s" }
+        ))
+    } else {
+        None
+    }
+}
+
+pub fn business_role_label(role: &str) -> String {
+    if role == "it_admin" {
+        "IT administrator".to_owned()
+    } else {
+        role.replace('_', " ")
+    }
+}
+
+pub fn access_grant_issue(role: &str, scope: &str, expires_at: &str) -> Option<String> {
+    let date_ok = expires_at.len() == 10
+        && expires_at.as_bytes().get(4) == Some(&b'-')
+        && expires_at.as_bytes().get(7) == Some(&b'-')
+        && expires_at
+            .bytes()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit());
+    if !BUSINESS_ROLES.contains(&role)
+        || !matches!(scope, "holding" | "branch" | "department")
+        || !date_ok
+        || (role == "it_admin" && scope != "holding")
+    {
+        return Some("Review the role, scope and expiry date.".to_owned());
+    }
+    None
+}
+
+pub fn access_receipt_line(receipt: &AccessReceipt, fallback: &str) -> String {
+    receipt.message.clone().unwrap_or_else(|| fallback.to_owned())
+}
+
+pub fn company_revoke_line() -> String {
+    "Company access revoked. The employee record and history remain; reactivation does not restore revoked roles.".to_owned()
+}
+
+pub fn invitation_retryable(item: &InvitationListItem) -> bool {
+    item.status == "pending" && item.delivery_state.as_deref() == Some("failed")
+}
+
+pub fn invitation_revocable(item: &InvitationListItem) -> bool {
+    item.status == "pending"
+}
+
+pub fn invitation_action_line(receipt: &AccessReceipt, retry: bool) -> String {
+    access_receipt_line(
+        receipt,
+        if retry {
+            "Invitation delivery retry queued."
+        } else {
+            "Invitation revoked."
+        },
+    )
+}
+
+pub fn legal_enroll_href(base: &str, token: &str) -> Option<String> {
+    let base = base.trim_end_matches('/');
+    if base.is_empty() || token.is_empty() || token.chars().count() > 512 {
+        return None;
+    }
+    Some(format!(
+        "{base}#token={}",
+        erpx_client::wire::escape(token)
+    ))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellCurrent {
+    Profile,
+    Access,
+    Security,
+}
+
+pub fn shell_labels(language: &str) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
+    if language == "th" {
+        (
+            "บัญชีส่วนตัว",
+            "โปรไฟล์ของฉัน",
+            "สิทธิ์ของฉัน",
+            "ความปลอดภัย",
+            "เปลี่ยนบัญชี",
+        )
+    } else {
+        (
+            "Personal account",
+            "My profile",
+            "My access",
+            "Security",
+            "Switch account",
+        )
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AccountShell(current: ShellCurrent, language: String, apps_href: String) -> Element {
+    let (nav_label, profile_label, access_label, security_label, switch_label) =
+        shell_labels(&language);
+    let profile_mark = if current == ShellCurrent::Profile {
+        "page"
+    } else {
+        "false"
+    };
+    let access_mark = if current == ShellCurrent::Access {
+        "page"
+    } else {
+        "false"
+    };
+    let security_mark = if current == ShellCurrent::Security {
+        "page"
+    } else {
+        "false"
+    };
+    rsx! {
+        header { class: "acc-shell-head",
+            a { class: "acc-shell-brand", href: "/",
+                strong { "ERPX Account" }
+            }
+            nav { class: "acc-shell-nav", aria_label: "{nav_label}",
+                a { href: "/my-profile", aria_current: "{profile_mark}", "{profile_label}" }
+                a { href: "/my-access", aria_current: "{access_mark}", "{access_label}" }
+                a { href: "/security", aria_current: "{security_mark}", "{security_label}" }
+                a { href: "{apps_href}", "Apps" }
+                a { href: "/login?next=%2F", "{switch_label}" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn NotFoundRecord(_port: Arc<dyn AccountPort>) -> Element {
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Page not found")}
+            section { class: "acc-card", aria_label: "Page not found",
+                p { class: "acc-muted", role: "alert",
+                    "That page was not found. Open your account pages from the navigation instead."
+                }
+                div { class: "acc-tools",
+                    a { class: "acc-btn acc-btn-ghost", href: "/my-profile", "My profile" }
+                    a { class: "acc-btn acc-btn-ghost", href: "/my-access", "My access" }
+                    a { class: "acc-btn acc-btn-ghost", href: "/security", "Security" }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LaunchRecord(port: Arc<dyn AccountPort>, next: Option<String>) -> Element {
+    let target = crate::routes::account_workspace_target(next.as_deref());
+    let want = target.is_some();
+    let first = port.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        async move {
+            if want {
+                p.get_current_session().await
+            } else {
+                Ok(None)
+            }
+        }
+    });
+    let got = load.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Open your account page")}
+            section { class: "acc-card", aria_label: "Account launch",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(info) => {
+                        match crate::routes::launch_outcome(target.as_deref(), info.is_some()) {
+                            crate::routes::LaunchOutcome::Go(href) => rsx! {
+                                p { class: "acc-muted", role: "status", "Your sign-in is ready. Continue to your page." }
+                                div { class: "acc-tools",
+                                    a { class: "acc-btn", href: "{href}", "Continue" }
+                                }
+                            },
+                            crate::routes::LaunchOutcome::Login(href) => rsx! {
+                                p { class: "acc-muted", role: "status", "Sign in to continue to your page." }
+                                div { class: "acc-tools",
+                                    a { class: "acc-btn", href: "{href}", "Sign in to continue" }
+                                }
+                            },
+                            crate::routes::LaunchOutcome::Invalid => rsx! {
+                                p { class: "acc-error", role: "alert", "Invalid account destination." }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LegalEnrollRecord(
+    _port: Arc<dyn AccountPort>,
+    legal_base: String,
+    token: String,
+) -> Element {
+    let href = legal_enroll_href(&legal_base, &token);
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Legal Portal enrollment")}
+            section { class: "acc-card", aria_label: "Legal Portal enrollment",
+                match &href {
+                    Some(href) => rsx! {
+                        p { class: "acc-muted",
+                            "Continue to the Legal Portal to finish enrollment with your verified invitation."
+                        }
+                        div { class: "acc-tools",
+                            a { class: "acc-btn", href: "{href}", "Continue to Legal Portal" }
+                        }
+                    },
+                    None => rsx! {
+                        p { class: "acc-error", role: "alert",
+                            "This enrollment link is unavailable. Ask the sender for a new invitation."
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn legal_continue_href(holding: &str, share: &str) -> Option<String> {
+    let valid = |value: &str, max: usize| {
+        !value.is_empty()
+            && value.chars().count() <= max
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    };
+    if valid(holding, 100) && valid(share, 200) {
+        Some(format!(
+            "/legal-portal/continue?holding={}&share={}",
+            erpx_client::wire::escape(holding),
+            erpx_client::wire::escape(share)
+        ))
+    } else {
+        None
+    }
+}
+
+pub fn legal_login_href(holding: &str, share: &str) -> Option<String> {
+    let href = legal_continue_href(holding, share)?;
+    Some(format!(
+        "/login?next={}",
+        erpx_client::wire::escape(&href)
+    ))
+}
+
+pub fn legal_sign_in_line() -> String {
+    "Sign in with your Account, then continue to the Legal Portal share.".to_owned()
+}
+
+pub fn legal_open_line(info: &SessionInfo) -> String {
+    format!(
+        "Signed in as {} ({}). Continue to verify this invitation against your account and open the Legal Portal share.",
+        info.name, info.email
+    )
+}
+
+#[allow(non_snake_case)]
+pub fn LegalContinueRecord(
+    port: Arc<dyn AccountPort>,
+    holding: String,
+    share: String,
+) -> Element {
+    let href = legal_continue_href(&holding, &share);
+    let login_href = legal_login_href(&holding, &share);
+    let first = port.clone();
+    let want = href.is_some();
+    let load = use_resource(move || {
+        let p = first.clone();
+        async move {
+            if want {
+                p.get_current_session().await
+            } else {
+                Ok(None)
+            }
+        }
+    });
+    let got = load.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Continue to Legal Portal")}
+            section { class: "acc-card", aria_label: "Legal Portal continuation",
+                match &href {
+                    None => rsx! {
+                        p { class: "acc-error", role: "alert",
+                            "Invalid invitation return. Ask the sender for a new invitation."
+                        }
+                    },
+                    Some(href) => rsx! {
+                        match view((*got).as_ref()) {
+                            View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                            View::Fail(error) => {
+                                if matches!(error, AccountError::Unauthorized) {
+                                    rsx! {
+                                        p { class: "acc-muted", "{legal_sign_in_line()}" }
+                                        if let Some(login) = &login_href {
+                                            div { class: "acc-tools",
+                                                a { class: "acc-btn", href: "{login}", "Sign in to continue" }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    fail_block(error, retry)
+                                }
+                            },
+                            View::Ready(info) => {
+                                match info {
+                                    Some(info) => {
+                                        let line = legal_open_line(info);
+                                        rsx! {
+                                            p { class: "acc-muted", role: "status", "{line}" }
+                                            div { class: "acc-tools",
+                                                a { class: "acc-btn", href: "{href}", "Continue" }
+                                            }
+                                        }
+                                    },
+                                    None => rsx! {
+                                        p { class: "acc-muted", "{legal_sign_in_line()}" }
+                                        if let Some(login) = &login_href {
+                                            div { class: "acc-tools",
+                                                a { class: "acc-btn", href: "{login}", "Sign in to continue" }
+                                            }
+                                        }
+                                    },
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::port::Fut;
+    use crate::port::{
+        Fut, WorkChoiceBranch, WorkChoiceCompany, WorkChoiceDepartment, WorkContextRef,
+        WorkContextUser, WorkProblem,
+    };
     use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
     use dioxus::prelude::VirtualDom;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     struct Stub;
 
@@ -6354,6 +7477,45 @@ mod tests {
         fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
             Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
         }
+    }
+
+    struct ProfilePageStub;
+
+    impl AccountPort for ProfilePageStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+            Box::pin(async move { Ok(Some(sample_session_info(None))) })
+        }
+
+        fn get_time_preference<'a>(&'a self, _user_id: &'a str) -> Fut<'a, TimePreference> {
+            Box::pin(async move {
+                Ok(TimePreference {
+                    mode: "manual".to_owned(),
+                    time_zone: Some("Asia/Bangkok".to_owned()),
+                    hour_cycle: "h12".to_owned(),
+                    version: 4,
+                })
+            })
+        }
+    }
+
+    fn profile_page_port() -> Arc<dyn AccountPort> {
+        Arc::new(ProfilePageStub)
     }
 
     struct DeviceStub {
@@ -6443,6 +7605,122 @@ mod tests {
         })
     }
 
+    struct InvitationListStub {
+        items: Vec<InvitationListItem>,
+        assignments: Vec<Assignment>,
+        error: Option<AccountError>,
+        calls: Arc<Mutex<Vec<InvitationListScope>>>,
+    }
+
+    impl AccountPort for InvitationListStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> Fut<'a, Vec<Assignment>> {
+            let assignments = self.assignments.clone();
+            Box::pin(async move { Ok(assignments) })
+        }
+
+        fn list_invitations<'a>(
+            &'a self,
+            scope: &'a InvitationListScope,
+        ) -> Fut<'a, Vec<InvitationListItem>> {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .push(scope.clone());
+            let items = self.items.clone();
+            let error = self.error.clone();
+            Box::pin(async move {
+                match error {
+                    Some(error) => Err(error),
+                    None => Ok(items),
+                }
+            })
+        }
+    }
+
+    fn owner_assignment() -> Assignment {
+        Assignment {
+            role: "holding_owner".to_owned(),
+            ..sample_assignment()
+        }
+    }
+
+    fn invitation_list_port(
+        items: Vec<InvitationListItem>,
+    ) -> (Arc<dyn AccountPort>, Arc<Mutex<Vec<InvitationListScope>>>) {
+        invitation_list_port_with_assignments(items, vec![owner_assignment()])
+    }
+
+    fn invitation_list_port_with_assignments(
+        items: Vec<InvitationListItem>,
+        assignments: Vec<Assignment>,
+    ) -> (Arc<dyn AccountPort>, Arc<Mutex<Vec<InvitationListScope>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let port = Arc::new(InvitationListStub {
+            items,
+            assignments,
+            error: None,
+            calls: calls.clone(),
+        });
+        (port, calls)
+    }
+
+    fn invitation_list_denied_port() -> (
+        Arc<dyn AccountPort>,
+        Arc<Mutex<Vec<InvitationListScope>>>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let port = Arc::new(InvitationListStub {
+            items: Vec::new(),
+            assignments: vec![owner_assignment()],
+            error: Some(AccountError::Unauthorized),
+            calls: calls.clone(),
+        });
+        (port, calls)
+    }
+
+    fn sample_invitation_items() -> Vec<InvitationListItem> {
+        vec![
+            InvitationListItem {
+                id: "inv-1".to_owned(),
+                person_id: "person-1".to_owned(),
+                email: "ada@example.test".to_owned(),
+                status: "pending".to_owned(),
+                expires_at: 1_800_000_000_000,
+                delivery_state: Some("sent".to_owned()),
+                attempts: Some(2),
+                error: None,
+                sent_at: Some(1_790_000_000_000),
+            },
+            InvitationListItem {
+                id: "inv-2".to_owned(),
+                person_id: "person-2".to_owned(),
+                email: "grace@example.test".to_owned(),
+                status: "expired".to_owned(),
+                expires_at: 1_800_000_000_000,
+                delivery_state: None,
+                attempts: None,
+                error: Some("delivery_failed".to_owned()),
+                sent_at: None,
+            },
+        ]
+    }
+
     struct ProfileImageStub {
         info: Option<SessionInfo>,
     }
@@ -6504,6 +7782,8 @@ mod tests {
             expires_at: 1800000000000,
             active: true,
             identity: "local".to_owned(),
+            holding_id: Some("holding-1".to_owned()),
+            company_id: Some("company-1".to_owned()),
             decisions: vec![
                 Decision {
                     permission: "finance.read".to_owned(),
@@ -6617,6 +7897,19 @@ mod tests {
 
     fn assignment_detail(p: AssignmentP) -> Element {
         AssignmentDetailRecord(p.port, p.assignment_id)
+    }
+
+    #[derive(Clone)]
+    struct InvitationListP {
+        port: Arc<dyn AccountPort>,
+    }
+
+    fn invitation_list(p: InvitationListP) -> Element {
+        InvitationListRecord(p.port)
+    }
+
+    fn owner_invitation_props(port: Arc<dyn AccountPort>) -> InvitationListP {
+        InvitationListP { port }
     }
 
     fn stub_port() -> Arc<dyn AccountPort> {
@@ -7540,5 +8833,873 @@ mod tests {
             None
         );
         assert_eq!(sso_authorize_href("short", &state, &challenge), None);
+    }
+
+    #[test]
+    fn invitation_helpers_follow_server_scope_and_delivery_rules() {
+        assert_eq!(
+            invitation_list_scope(&[owner_assignment()]),
+            Some(InvitationListScope {
+                holding_id: "holding-1".to_owned(),
+                company_id: "company-1".to_owned(),
+                branch_id: None,
+            })
+        );
+        assert_eq!(invitation_list_scope(&[]), None);
+        let mut finance = owner_assignment();
+        finance.role = "finance".to_owned();
+        assert_eq!(invitation_list_scope(&[finance]), None);
+        let mut cased = owner_assignment();
+        cased.role = "Holding_owner".to_owned();
+        assert_eq!(invitation_list_scope(&[cased]), None);
+        let mut inactive = owner_assignment();
+        inactive.active = false;
+        assert_eq!(invitation_list_scope(&[inactive]), None);
+        let mut no_holding = owner_assignment();
+        no_holding.holding_id = None;
+        assert_eq!(invitation_list_scope(&[no_holding]), None);
+        let mut bad_holding = owner_assignment();
+        bad_holding.holding_id = Some("bad holding".to_owned());
+        assert_eq!(invitation_list_scope(&[bad_holding]), None);
+        let mut bad_company = owner_assignment();
+        bad_company.company_id = Some("co/1".to_owned());
+        assert_eq!(invitation_list_scope(&[bad_company]), None);
+        let mut no_company = owner_assignment();
+        no_company.company_id = None;
+        assert_eq!(invitation_list_scope(&[no_company]), None);
+        assert_eq!(
+            invitation_list_unavailable_line(),
+            "Activation invitations are available to the holding owner."
+        );
+        for (state, label) in [
+            ("awaiting_approval", "Waiting for independent approval"),
+            ("queued", "Queued for email delivery"),
+            ("running", "Sending email"),
+            ("sent", "Email sent"),
+            ("failed", "Email delivery failed"),
+            ("cancelled", "Delivery cancelled"),
+            ("custom_state", "custom_state"),
+        ] {
+            assert_eq!(invitation_delivery_label(Some(state)), label, "{state}");
+        }
+        assert_eq!(
+            invitation_delivery_label(None),
+            "Legacy invitation — no delivery job"
+        );
+        let items = sample_invitation_items();
+        let first = invitation_row(&items[0]);
+        assert_eq!(first.id, "inv-1");
+        assert_eq!(first.title, "ada@example.test");
+        assert_eq!(first.sub, "Email sent · 2 attempts · 1790000000000");
+        assert_eq!(first.amount, "pending");
+        let second = invitation_row(&items[1]);
+        assert_eq!(
+            second.sub,
+            "Legacy invitation — no delivery job · delivery failed"
+        );
+        assert_eq!(second.amount, "expired");
+    }
+
+    #[test]
+    fn invitation_list_shows_rows_for_holding_owner() {
+        let (port, calls) = invitation_list_port(sample_invitation_items());
+        let rendered = render(invitation_list, owner_invitation_props(port));
+        assert_has(&rendered, "Activation invitations");
+        assert_has(&rendered, "ada@example.test");
+        assert_has(&rendered, "Email sent");
+        assert_has(&rendered, "2 attempts");
+        assert_has(&rendered, "pending");
+        assert_has(&rendered, "grace@example.test");
+        assert_has(&rendered, "Legacy invitation — no delivery job");
+        assert_has(&rendered, "delivery failed");
+        assert_has(&rendered, "expired");
+        assert_lacks(&rendered, "No activation invitations yet.");
+        assert_eq!(
+            calls.lock().expect("calls lock").clone(),
+            vec![InvitationListScope {
+                holding_id: "holding-1".to_owned(),
+                company_id: "company-1".to_owned(),
+                branch_id: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn invitation_list_empty_shows_empty_line() {
+        let (port, calls) = invitation_list_port(Vec::new());
+        let rendered = render(invitation_list, owner_invitation_props(port));
+        assert_has(&rendered, "Activation invitations");
+        assert_has(&rendered, "No activation invitations yet.");
+        assert_lacks(&rendered, "ada@example.test");
+        assert_eq!(calls.lock().expect("calls lock").len(), 1);
+    }
+
+    #[test]
+    fn invitation_list_without_owner_role_shows_unavailable_without_call() {
+        let mut finance = owner_assignment();
+        finance.role = "finance".to_owned();
+        let (port, calls) =
+            invitation_list_port_with_assignments(sample_invitation_items(), vec![finance]);
+        let rendered = render(invitation_list, owner_invitation_props(port));
+        assert_has(&rendered, "Activation invitations");
+        assert_has(
+            &rendered,
+            "Activation invitations are available to the holding owner.",
+        );
+        assert_lacks(&rendered, "ada@example.test");
+        assert!(calls.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn invitation_list_bad_scope_shows_unavailable_without_call() {
+        let mut unscoped = owner_assignment();
+        unscoped.holding_id = None;
+        let (port, calls) =
+            invitation_list_port_with_assignments(sample_invitation_items(), vec![unscoped]);
+        let rendered = render(invitation_list, owner_invitation_props(port));
+        assert_has(
+            &rendered,
+            "Activation invitations are available to the holding owner.",
+        );
+        assert_lacks(&rendered, "ada@example.test");
+        assert!(calls.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn invitation_list_denied_shows_sign_in_required_without_data() {
+        let (port, calls) = invitation_list_denied_port();
+        let rendered = render(invitation_list, owner_invitation_props(port));
+        assert_has(
+            &rendered,
+            "Sign-in required — your session has expired. Sign in again, then try again.",
+        );
+        assert_lacks(&rendered, "ada@example.test");
+        assert_eq!(calls.lock().expect("calls lock").len(), 1);
+    }
+
+    struct WorkContextStub {
+        data: Option<WorkContext>,
+        error: Option<AccountError>,
+        calls: Arc<Mutex<Vec<WorkContextQuery>>>,
+    }
+
+    impl AccountPort for WorkContextStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_work_context<'a>(&'a self, query: &'a WorkContextQuery) -> Fut<'a, WorkContext> {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .push(query.clone());
+            let data = self.data.clone();
+            let error = self.error.clone();
+            Box::pin(async move {
+                match error {
+                    Some(error) => Err(error),
+                    None => match data {
+                        Some(data) => Ok(data),
+                        None => Err(AccountError::Unavailable("stub".to_owned())),
+                    },
+                }
+            })
+        }
+    }
+
+    fn work_context_port(
+        data: WorkContext,
+    ) -> (Arc<dyn AccountPort>, Arc<Mutex<Vec<WorkContextQuery>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let port = Arc::new(WorkContextStub {
+            data: Some(data),
+            error: None,
+            calls: calls.clone(),
+        });
+        (port, calls)
+    }
+
+    fn work_context_denied_port() -> (
+        Arc<dyn AccountPort>,
+        Arc<Mutex<Vec<WorkContextQuery>>>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let port = Arc::new(WorkContextStub {
+            data: None,
+            error: Some(AccountError::Unauthorized),
+            calls: calls.clone(),
+        });
+        (port, calls)
+    }
+
+    fn sample_work_ready() -> WorkContext {
+        WorkContext {
+            user: WorkContextUser {
+                id: "user-1".to_owned(),
+                name: "Ada Lovelace".to_owned(),
+                email: "ada@example.test".to_owned(),
+            },
+            from: "/holdings/acme/front".to_owned(),
+            status: "ready".to_owned(),
+            same_workspace: true,
+            can_use_workspace: true,
+            requires_workspace_selection: false,
+            current: Some(WorkCurrent::Branch {
+                holding_slug: "acme".to_owned(),
+                company_id: "co-1".to_owned(),
+                branch_id: "br-1".to_owned(),
+            }),
+            can_manage_erpx: false,
+            assignments: vec![WorkAssignment {
+                id: "asg-1".to_owned(),
+                role: "finance".to_owned(),
+                scope_kind: "branch".to_owned(),
+                company_id: Some("co-1".to_owned()),
+                scope_node_id: Some("br-1".to_owned()),
+            }],
+            assignment_id: Some("asg-1".to_owned()),
+            revision: 7,
+            context: Some(WorkContextRef {
+                user_id: "user-1".to_owned(),
+                company_id: "co-1".to_owned(),
+                assignment_id: "asg-1".to_owned(),
+                revision: 7,
+            }),
+            problem: None,
+            choices: vec![WorkChoice::Holding {
+                holding_slug: "acme".to_owned(),
+                label: "Acme Group".to_owned(),
+                companies: vec![WorkChoiceCompany {
+                    id: "co-1".to_owned(),
+                    label: "Acme Ltd".to_owned(),
+                    destination: Some("/holdings/acme".to_owned()),
+                    branches: vec![WorkChoiceBranch {
+                        id: "br-1".to_owned(),
+                        label: "Bangkok".to_owned(),
+                        destination: Some("/holdings/acme/branches/bangkok".to_owned()),
+                        departments: vec![WorkChoiceDepartment {
+                            id: "dept-1".to_owned(),
+                            label: "Sales".to_owned(),
+                            destination:
+                                "/holdings/acme/branches/bangkok/departments/sales".to_owned(),
+                        }],
+                    }],
+                    departments: Vec::new(),
+                }],
+            }],
+        }
+    }
+
+    fn sample_work_role_required() -> WorkContext {
+        let mut data = sample_work_ready();
+        data.status = "role-required".to_owned();
+        data.same_workspace = false;
+        data.can_use_workspace = false;
+        data.current = Some(WorkCurrent::Holding {
+            holding_slug: "acme".to_owned(),
+            company_id: "co-1".to_owned(),
+        });
+        data.assignment_id = None;
+        data.revision = 0;
+        data.context = None;
+        data.problem = Some(WorkProblem {
+            code: "WORK_ROLE_REQUIRED".to_owned(),
+            message: "Choose an available role for this workspace.".to_owned(),
+        });
+        data
+    }
+
+    #[derive(Clone)]
+    struct WorkContextP {
+        port: Arc<dyn AccountPort>,
+        from: String,
+        company_id: Option<String>,
+    }
+
+    fn work_context(p: WorkContextP) -> Element {
+        WorkContextRecord(p.port, p.from, p.company_id)
+    }
+
+    fn work_props(port: Arc<dyn AccountPort>) -> WorkContextP {
+        WorkContextP {
+            port,
+            from: "/holdings/acme/front".to_owned(),
+            company_id: Some("co-1".to_owned()),
+        }
+    }
+
+    #[test]
+    fn work_helpers_follow_server_query_status_and_scope_rules() {
+        assert_eq!(work_context_issue("/holdings/acme/front", Some("co-1")), None);
+        assert_eq!(work_context_issue("/platform/manage", None), None);
+        for (from, company) in [
+            ("", "co-1"),
+            ("/settings", "co-1"),
+            ("/holdings/", "co-1"),
+            ("/holdings//front", "co-1"),
+            ("/holdings/acme/front", ""),
+        ] {
+            assert_eq!(
+                work_context_issue(from, Some(company)),
+                Some("Use the current workspace page.".to_owned()),
+                "{from} {company}"
+            );
+        }
+        let mut data = sample_work_ready();
+        assert_eq!(work_status_line(&data), "This workspace is ready to use.");
+        data.status = "role-required".to_owned();
+        assert_eq!(
+            work_status_line(&data),
+            "Choose a role for this workspace."
+        );
+        data.status = "workspace-required".to_owned();
+        assert_eq!(work_status_line(&data), "Choose a workspace to continue.");
+        data.status = "forbidden".to_owned();
+        assert_eq!(
+            work_status_line(&data),
+            "This workspace is not available to your account."
+        );
+        data.status = "custom".to_owned();
+        assert_eq!(work_status_line(&data), "custom");
+        let ready = sample_work_ready();
+        assert_eq!(
+            work_current_line(&ready),
+            Some("acme · company co-1 · branch br-1".to_owned())
+        );
+        assert_eq!(
+            work_selected_line(&ready),
+            "Selected role asg-1 · revision 7."
+        );
+        let role_required = sample_work_role_required();
+        assert_eq!(
+            work_current_line(&role_required),
+            Some("acme · company co-1".to_owned())
+        );
+        assert_eq!(
+            work_selected_line(&role_required),
+            "No role is selected for this workspace yet."
+        );
+        let mut bare = ready.clone();
+        bare.current = None;
+        assert_eq!(work_current_line(&bare), None);
+        bare.current = Some(WorkCurrent::Platform);
+        assert_eq!(work_current_line(&bare), Some("Platform workspace".to_owned()));
+        bare.current = Some(WorkCurrent::Department {
+            holding_slug: "acme".to_owned(),
+            company_id: "co-1".to_owned(),
+            branch_id: Some("br-1".to_owned()),
+            department_id: "dept-1".to_owned(),
+        });
+        assert_eq!(
+            work_current_line(&bare),
+            Some("acme · company co-1 · branch br-1 · department dept-1".to_owned())
+        );
+        bare.current = Some(WorkCurrent::Department {
+            holding_slug: "acme".to_owned(),
+            company_id: "co-1".to_owned(),
+            branch_id: None,
+            department_id: "dept-1".to_owned(),
+        });
+        assert_eq!(
+            work_current_line(&bare),
+            Some("acme · company co-1 · department dept-1".to_owned())
+        );
+        let role_rows = work_assignment_rows(&ready.assignments);
+        assert_eq!(role_rows.len(), 1);
+        assert_eq!(role_rows[0].title, "finance");
+        assert_eq!(role_rows[0].sub, "co-1 · branch · br-1");
+        assert_eq!(role_rows[0].amount, "asg-1");
+        let platform_role = WorkAssignment {
+            id: "pa-1".to_owned(),
+            role: "platform_admin".to_owned(),
+            scope_kind: "platform".to_owned(),
+            company_id: None,
+            scope_node_id: None,
+        };
+        assert_eq!(
+            work_assignment_row(&platform_role).sub,
+            "Platform · platform"
+        );
+        let choice_rows = work_choice_rows(&ready.choices);
+        assert_eq!(choice_rows.len(), 1);
+        assert_eq!(choice_rows[0].id, "acme:co-1");
+        assert_eq!(choice_rows[0].title, "Acme Group — Acme Ltd");
+        assert_eq!(choice_rows[0].sub, "acme · Bangkok");
+        assert_eq!(choice_rows[0].amount, "/holdings/acme");
+        let platform_rows = work_choice_rows(&[WorkChoice::Platform {
+            label: "Manage ERPX".to_owned(),
+            destination: "/platform/manage".to_owned(),
+        }]);
+        assert_eq!(platform_rows[0].title, "Manage ERPX");
+        assert_eq!(platform_rows[0].sub, "Platform");
+        let empty_rows = work_choice_rows(&[WorkChoice::Holding {
+            holding_slug: "acme".to_owned(),
+            label: "Acme Group".to_owned(),
+            companies: Vec::new(),
+        }]);
+        assert_eq!(empty_rows[0].amount, "0 companies");
+    }
+
+    #[test]
+    fn work_role_href_requires_holding_workspace() {
+        assert_eq!(
+            work_role_href("/holdings/acme/front"),
+            Some("/work-role?from=%2Fholdings%2Facme%2Ffront".to_owned())
+        );
+        assert_eq!(work_role_href("/platform/manage"), None);
+        assert_eq!(work_role_href("/settings"), None);
+        assert_eq!(work_role_href("/holdings/acme%2ffront"), None);
+        assert_eq!(work_role_href("/holdings/"), None);
+        let mut data = sample_work_role_required();
+        assert_eq!(
+            work_role_link(&data),
+            Some("/work-role?from=%2Fholdings%2Facme%2Ffront".to_owned())
+        );
+        data.status = "ready".to_owned();
+        data.problem = None;
+        assert_eq!(work_role_link(&data), None);
+        data.problem = Some(WorkProblem {
+            code: "WORK_ROLE_REQUIRED".to_owned(),
+            message: "Choose an available role for this workspace.".to_owned(),
+        });
+        assert_eq!(
+            work_role_link(&data),
+            Some("/work-role?from=%2Fholdings%2Facme%2Ffront".to_owned())
+        );
+        data.status = "forbidden".to_owned();
+        assert_eq!(work_role_link(&data), None);
+    }
+
+    #[test]
+    fn work_context_ready_shows_current_role_and_choices() {
+        let (port, calls) = work_context_port(sample_work_ready());
+        let rendered = render(work_context, work_props(port));
+        assert_has(&rendered, "Current workspace");
+        assert_has(&rendered, "ada@example.test");
+        assert_has(&rendered, "This workspace is ready to use.");
+        assert_has(&rendered, "acme · company co-1 · branch br-1");
+        assert_has(&rendered, "Selected role asg-1 · revision 7.");
+        assert_has(&rendered, "Acme Group — Acme Ltd");
+        assert_has(&rendered, "Your roles");
+        assert_has(&rendered, "finance");
+        assert_lacks(&rendered, "WORK_ROLE_REQUIRED");
+        assert_lacks(&rendered, "No workspace choices.");
+        assert_eq!(
+            calls.lock().expect("calls lock").clone(),
+            vec![WorkContextQuery {
+                from: "/holdings/acme/front".to_owned(),
+                company_id: Some("co-1".to_owned()),
+            }]
+        );
+    }
+
+    #[test]
+    fn work_context_role_required_shows_problem_without_selection() {
+        let (port, calls) = work_context_port(sample_work_role_required());
+        let rendered = render(work_context, work_props(port));
+        assert_has(&rendered, "Current workspace");
+        assert_has(&rendered, "Choose an available role for this workspace.");
+        assert_has(&rendered, "Choose a role for this workspace.");
+        assert_has(&rendered, "No role is selected for this workspace yet.");
+        assert_lacks(&rendered, "This workspace is ready to use.");
+        assert_eq!(calls.lock().expect("calls lock").len(), 1);
+    }
+
+    #[test]
+    fn work_context_bad_page_shows_issue_without_call() {
+        let (port, calls) = work_context_port(sample_work_ready());
+        let mut props = work_props(port);
+        props.from = "/settings".to_owned();
+        let rendered = render(work_context, props);
+        assert_has(&rendered, "Current workspace");
+        assert_has(&rendered, "Use the current workspace page.");
+        assert_lacks(&rendered, "ada@example.test");
+        assert!(calls.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn work_context_denied_shows_sign_in_required_without_data() {
+        let (port, calls) = work_context_denied_port();
+        let rendered = render(work_context, work_props(port));
+        assert_has(
+            &rendered,
+            "Sign-in required — your session has expired. Sign in again, then try again.",
+        );
+        assert_lacks(&rendered, "ada@example.test");
+        assert_eq!(calls.lock().expect("calls lock").len(), 1);
+    }
+
+    struct SsoStub {
+        info: Option<SessionInfo>,
+        error: Option<AccountError>,
+        calls: Arc<Mutex<usize>>,
+    }
+
+    impl AccountPort for SsoStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+            *self.calls.lock().expect("calls lock") += 1;
+            let info = self.info.clone();
+            let error = self.error.clone();
+            Box::pin(async move {
+                match error {
+                    Some(error) => Err(error),
+                    None => Ok(info),
+                }
+            })
+        }
+    }
+
+    fn sso_port(
+        info: Option<SessionInfo>,
+        error: Option<AccountError>,
+    ) -> (Arc<dyn AccountPort>, Arc<Mutex<usize>>) {
+        let calls = Arc::new(Mutex::new(0));
+        let port = Arc::new(SsoStub {
+            info,
+            error,
+            calls: calls.clone(),
+        });
+        (port, calls)
+    }
+
+    #[derive(Clone)]
+    struct SsoP {
+        port: Arc<dyn AccountPort>,
+        transaction: String,
+        state: String,
+        challenge: String,
+    }
+
+    fn sso_authorize(p: SsoP) -> Element {
+        SsoAuthorizeRecord(p.port, p.transaction, p.state, p.challenge)
+    }
+
+    fn sso_props(port: Arc<dyn AccountPort>) -> SsoP {
+        SsoP {
+            port,
+            transaction: "123e4567-e89b-42d3-a456-426614174000".to_owned(),
+            state: "s".repeat(43),
+            challenge: "c".repeat(43),
+        }
+    }
+
+    #[test]
+    fn sso_helpers_mirror_server_transaction_shapes() {
+        let transaction = "123e4567-e89b-42d3-a456-426614174000";
+        let state = "s".repeat(43);
+        let challenge = "c".repeat(43);
+        assert_eq!(
+            sso_login_href(transaction, &state, &challenge),
+            Some(format!(
+                "/login?sso={transaction}&state={state}&challenge={challenge}"
+            ))
+        );
+        assert_eq!(sso_login_href("short", &state, &challenge), None);
+        assert_eq!(sso_login_href(transaction, &"s".repeat(42), &challenge), None);
+        assert_eq!(
+            sso_login_href(transaction, &state, &format!("{}+", "c".repeat(42))),
+            None
+        );
+        assert_eq!(
+            sso_expired_line(),
+            "This sign-in link expired or could not be verified. Start again from your Holding."
+        );
+        assert_eq!(
+            sso_sign_in_line(),
+            "Sign in with your Account, then continue to your workspace."
+        );
+        assert_eq!(
+            sso_continue_line(&sample_session_info(None)),
+            "Signed in as Ada Lovelace (ada@example.test). Continue to open your workspace."
+        );
+    }
+
+    #[test]
+    fn sso_authorize_signed_in_shows_continue_link() {
+        let (port, calls) = sso_port(Some(sample_session_info(None)), None);
+        let rendered = render(sso_authorize, sso_props(port));
+        let state = "s".repeat(43);
+        let challenge = "c".repeat(43);
+        assert_has(&rendered, "Continue to your workspace");
+        assert_has(
+            &rendered,
+            "Signed in as Ada Lovelace (ada@example.test). Continue to open your workspace.",
+        );
+        assert_has(
+            &rendered,
+            &format!(
+                "/sso/authorize?transaction=123e4567-e89b-42d3-a456-426614174000&state={state}&challenge={challenge}"
+            ),
+        );
+        assert_lacks(&rendered, "Sign in with your Account, then continue");
+        assert_eq!(*calls.lock().expect("calls lock"), 1);
+    }
+
+    #[test]
+    fn sso_authorize_signed_out_shows_sign_in_link() {
+        let (port, calls) = sso_port(None, None);
+        let rendered = render(sso_authorize, sso_props(port));
+        let state = "s".repeat(43);
+        let challenge = "c".repeat(43);
+        assert_has(
+            &rendered,
+            "Sign in with your Account, then continue to your workspace.",
+        );
+        assert_has(
+            &rendered,
+            &format!(
+                "/login?sso=123e4567-e89b-42d3-a456-426614174000&state={state}&challenge={challenge}"
+            ),
+        );
+        assert_lacks(&rendered, "/sso/authorize?transaction=");
+        assert_lacks(&rendered, "Signed in as Ada Lovelace");
+        assert_eq!(*calls.lock().expect("calls lock"), 1);
+    }
+
+    #[test]
+    fn sso_authorize_denied_shows_sign_in_without_continue() {
+        let (port, calls) = sso_port(None, Some(AccountError::Unauthorized));
+        let rendered = render(sso_authorize, sso_props(port));
+        assert_has(
+            &rendered,
+            "Sign in with your Account, then continue to your workspace.",
+        );
+        assert_has(&rendered, "/login?sso=123e4567-e89b-42d3-a456-426614174000");
+        assert_lacks(&rendered, "/sso/authorize?transaction=");
+        assert_lacks(&rendered, "Continue to open your workspace.");
+        assert_eq!(*calls.lock().expect("calls lock"), 1);
+    }
+
+    #[test]
+    fn sso_authorize_invalid_params_show_expired_without_call() {
+        let (port, calls) = sso_port(Some(sample_session_info(None)), None);
+        let mut props = sso_props(port);
+        props.transaction = "short".to_owned();
+        let rendered = render(sso_authorize, props);
+        assert_has(
+            &rendered,
+            "This sign-in link expired or could not be verified. Start again from your Holding.",
+        );
+        assert_lacks(&rendered, "/sso/authorize?transaction=");
+        assert_lacks(&rendered, "Signed in as Ada Lovelace");
+        assert_eq!(*calls.lock().expect("calls lock"), 0);
+    }
+
+    #[test]
+    fn sso_authorize_unavailable_shows_error_without_links() {
+        let (port, calls) = sso_port(
+            None,
+            Some(AccountError::Unavailable("connection refused".to_owned())),
+        );
+        let rendered = render(sso_authorize, sso_props(port));
+        assert_has(&rendered, "connection refused");
+        assert_lacks(&rendered, "/sso/authorize?transaction=");
+        assert_lacks(&rendered, "/login?sso=");
+        assert_eq!(*calls.lock().expect("calls lock"), 1);
+    }
+
+    #[derive(Clone)]
+    struct LegalP {
+        port: Arc<dyn AccountPort>,
+        holding: String,
+        share: String,
+    }
+
+    fn legal_continue(p: LegalP) -> Element {
+        LegalContinueRecord(p.port, p.holding, p.share)
+    }
+
+    fn legal_props(port: Arc<dyn AccountPort>) -> LegalP {
+        LegalP {
+            port,
+            holding: "acme".to_owned(),
+            share: "share-1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn legal_continue_helpers_mirror_server_return_shapes() {
+        assert_eq!(
+            legal_continue_href("acme", "share-1"),
+            Some("/legal-portal/continue?holding=acme&share=share-1".to_owned())
+        );
+        assert_eq!(
+            legal_login_href("acme", "share-1"),
+            Some(
+                "/login?next=%2Flegal-portal%2Fcontinue%3Fholding%3Dacme%26share%3Dshare-1"
+                    .to_owned()
+            )
+        );
+        assert_eq!(legal_login_href("bad holding", "share-1"), None);
+        assert_eq!(legal_login_href("acme", ""), None);
+        assert_eq!(
+            legal_sign_in_line(),
+            "Sign in with your Account, then continue to the Legal Portal share."
+        );
+        assert_eq!(
+            legal_open_line(&sample_session_info(None)),
+            "Signed in as Ada Lovelace (ada@example.test). Continue to verify this invitation against your account and open the Legal Portal share."
+        );
+    }
+
+    #[test]
+    fn legal_continue_signed_in_shows_continue_link() {
+        let (port, calls) = sso_port(Some(sample_session_info(None)), None);
+        let rendered = render(legal_continue, legal_props(port));
+        assert_has(
+            &rendered,
+            "Signed in as Ada Lovelace (ada@example.test). Continue to verify this invitation",
+        );
+        assert_has(
+            &rendered,
+            "/legal-portal/continue?holding=acme&share=share-1",
+        );
+        assert_lacks(&rendered, "Sign in with your Account, then continue");
+        assert_lacks(&rendered, "/login?next=");
+        assert_eq!(*calls.lock().expect("calls lock"), 1);
+    }
+
+    #[test]
+    fn legal_continue_signed_out_shows_sign_in_link() {
+        let (port, calls) = sso_port(None, None);
+        let rendered = render(legal_continue, legal_props(port));
+        assert_has(
+            &rendered,
+            "Sign in with your Account, then continue to the Legal Portal share.",
+        );
+        assert_has(
+            &rendered,
+            "/login?next=%2Flegal-portal%2Fcontinue%3Fholding%3Dacme%26share%3Dshare-1",
+        );
+        assert_lacks(&rendered, "Signed in as Ada Lovelace");
+        assert_eq!(*calls.lock().expect("calls lock"), 1);
+    }
+
+    #[test]
+    fn legal_continue_denied_shows_sign_in_without_continue() {
+        let (port, calls) = sso_port(None, Some(AccountError::Unauthorized));
+        let rendered = render(legal_continue, legal_props(port));
+        assert_has(
+            &rendered,
+            "Sign in with your Account, then continue to the Legal Portal share.",
+        );
+        assert_has(&rendered, "/login?next=%2Flegal-portal%2Fcontinue%3Fholding");
+        assert_lacks(&rendered, "Signed in as Ada Lovelace");
+        assert_eq!(*calls.lock().expect("calls lock"), 1);
+    }
+
+    #[test]
+    fn legal_continue_invalid_params_show_unavailable_without_call() {
+        let (port, calls) = sso_port(Some(sample_session_info(None)), None);
+        let mut props = legal_props(port);
+        props.holding = "bad/holding".to_owned();
+        let rendered = render(legal_continue, props);
+        assert_has(
+            &rendered,
+            "Invalid invitation return. Ask the sender for a new invitation.",
+        );
+        assert_lacks(&rendered, "Signed in as Ada Lovelace");
+        assert_lacks(&rendered, "/legal-portal/continue?");
+        assert_eq!(*calls.lock().expect("calls lock"), 0);
+    }
+
+    #[test]
+    fn legal_continue_unavailable_shows_error_without_links() {
+        let (port, calls) = sso_port(
+            None,
+            Some(AccountError::Unavailable("connection refused".to_owned())),
+        );
+        let rendered = render(legal_continue, legal_props(port));
+        assert_has(&rendered, "connection refused");
+        assert_lacks(&rendered, "/legal-portal/continue?");
+        assert_lacks(&rendered, "/login?next=");
+        assert_eq!(*calls.lock().expect("calls lock"), 1);
+    }
+
+    #[derive(Clone)]
+    struct AppP {
+        port: Arc<dyn AccountPort>,
+        route: crate::routes::AccountRoute,
+    }
+
+    fn account_app(p: AppP) -> Element {
+        crate::routes::AccountApp(
+            p.port,
+            p.route,
+            "en".to_owned(),
+            "/apps".to_owned(),
+            String::new(),
+        )
+    }
+
+    #[test]
+    fn profile_page_shows_image_and_time_settings() {
+        let rendered = render(
+            account_app,
+            AppP {
+                port: profile_page_port(),
+                route: crate::routes::AccountRoute::MyProfile,
+            },
+        );
+        assert_has(&rendered, "My profile");
+        assert_has(&rendered, "Profile image");
+        assert_has(&rendered, "Time settings");
+    }
+
+    #[test]
+    fn security_page_shows_password_and_session_controls() {
+        let rendered = render(
+            account_app,
+            AppP {
+                port: stub_port(),
+                route: crate::routes::AccountRoute::Security,
+            },
+        );
+        assert_has(&rendered, "Account security");
+        assert_has(&rendered, "Change password");
+        assert_has(&rendered, "Confirm password");
+        assert_has(&rendered, "Active sign-ins");
+        assert_has(&rendered, "Your sign-in");
+    }
+
+    #[test]
+    fn my_access_page_shows_activation_invitations() {
+        let rendered = render(
+            account_app,
+            AppP {
+                port: stub_port(),
+                route: crate::routes::AccountRoute::MyAccessList,
+            },
+        );
+        assert_has(&rendered, "My access");
+        assert_has(&rendered, "Activation invitations");
     }
 }

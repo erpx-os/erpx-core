@@ -4,12 +4,13 @@ use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::{Element, VirtualDom};
 use erpx_account_product_ui::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, DeviceAccount,
-    DeviceAccounts, DeviceSelection, EmergencyAccessRow, EmergencyActivated, EmergencyInput,
-    EmergencyRevoked, EmergencyStatus, Family, FirstAdminInput, Fut, Invitation, ListedSession,
-    MfaEnrollment, MfaVerified, Profile, ProfileSave, ProviderChoice, ProviderContext, QuickAccess,
-    QuickArea, QuickSave, RevokeInput, Revoked, RoleSelected, RoleSelection, RoleVersion, Security,
-    SessionReceipt, SessionRevoke, SwitcherContext, SwitcherRole, SwitcherUser, SwitcherWorkspace,
-    TimePreference, TimePreferenceSave,
+    DeviceAccounts, DeviceInitializeInput, DeviceSelection, EmergencyAccessRow, EmergencyActivated,
+    EmergencyInput, EmergencyRevoked, EmergencyStatus, Family, FirstAdminInput, Fut, Invitation,
+    ListedSession, MfaEnrollInput, MfaEnrollment, MfaVerified, MfaVerifyInput, Profile, ProfileSave,
+    ProviderChoice, ProviderContext, QuickAccess, QuickArea, QuickSave, RevokeInput, Revoked,
+    RoleSelected, RoleSelection, RoleVersion, Security, SessionInfo, SessionReceipt, SessionRevoke,
+    SwitcherContext, SwitcherRole, SwitcherUser, SwitcherWorkspace, TimePreference,
+    TimePreferenceSave,
 };
 use erpx_account_product_ui::screens::{
     ActivateRecord, DeviceAccountsRecord, FirstAdministratorRecord, MyAccess, ProfileRecord,
@@ -24,7 +25,6 @@ struct P {
 #[derive(Clone)]
 struct ProfileP {
     port: Arc<dyn AccountPort>,
-    account_key: String,
 }
 
 #[derive(Clone)]
@@ -49,7 +49,7 @@ struct QuickP {
 }
 
 fn profile(p: ProfileP) -> Element {
-    ProfileRecord(p.port, p.account_key)
+    ProfileRecord(p.port)
 }
 
 fn security(p: P) -> Element {
@@ -97,7 +97,6 @@ fn p(fake: Fake) -> P {
 fn pp(fake: Fake) -> ProfileP {
     ProfileP {
         port: Arc::new(fake),
-        account_key: "a".repeat(64),
     }
 }
 
@@ -265,6 +264,8 @@ fn sample_assignment() -> Assignment {
         expires_at: 1_800_000_000_000,
         active: true,
         identity: "local".to_owned(),
+        holding_id: Some("holding-1".to_owned()),
+        company_id: Some("company-1".to_owned()),
         decisions: vec![
             Decision {
                 permission: "finance.read".to_owned(),
@@ -535,14 +536,14 @@ impl AccountPort for Fake {
         })
     }
 
-    fn enroll_mfa<'a>(&'a self) -> Fut<'a, MfaEnrollment> {
+    fn enroll_mfa<'a>(&'a self, _input: &'a MfaEnrollInput) -> Fut<'a, MfaEnrollment> {
         self.ready(MfaEnrollment {
             secret: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".to_owned(),
             uri: "otpauth://totp/ERPX:Ada?secret=ABCDEFGHIJKLMNOPQRSTUVWXYZ234567&issuer=ERPX&algorithm=SHA1&digits=6&period=30".to_owned(),
         })
     }
 
-    fn verify_mfa<'a>(&'a self, _code: &'a str) -> Fut<'a, MfaVerified> {
+    fn verify_mfa<'a>(&'a self, _input: &'a MfaVerifyInput) -> Fut<'a, MfaVerified> {
         self.ready(MfaVerified {
             verified_until: 1_800_000_300_000,
         })
@@ -570,7 +571,10 @@ impl AccountPort for Fake {
         self.ready(self.devices.clone())
     }
 
-    fn initialize_device_accounts<'a>(&'a self, _revision: Option<i64>) -> Fut<'a, DeviceAccounts> {
+    fn initialize_device_accounts<'a>(
+        &'a self,
+        _input: &'a DeviceInitializeInput,
+    ) -> Fut<'a, DeviceAccounts> {
         let mut done = self.devices.clone();
         done.initialized = true;
         self.ready(done)
@@ -635,6 +639,20 @@ impl AccountPort for Fake {
             version: input.expected_version + 1,
         };
         self.ready(saved)
+    }
+
+    fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+        self.ready(Some(SessionInfo {
+            user_id: "user-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            email: "ada@example.test".to_owned(),
+            email_verified: true,
+            image: None,
+            session_id: "session-1".to_owned(),
+            expires_at: "2027-01-15T20:30:00.000Z".to_owned(),
+            created_at: "2027-01-15T08:30:00.000Z".to_owned(),
+            updated_at: "2027-01-15T08:30:00.000Z".to_owned(),
+        }))
     }
 
     fn get_time_preference<'a>(&'a self, _user_id: &'a str) -> Fut<'a, TimePreference> {

@@ -54,6 +54,137 @@ pub struct Invitation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvitationListItem {
+    pub id: String,
+    pub person_id: String,
+    pub email: String,
+    pub status: String,
+    pub expires_at: i64,
+    pub delivery_state: Option<String>,
+    pub attempts: Option<i64>,
+    pub error: Option<String>,
+    pub sent_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvitationListScope {
+    pub holding_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkContextQuery {
+    pub from: String,
+    pub company_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkContextUser {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkCurrent {
+    Platform,
+    Holding {
+        holding_slug: String,
+        company_id: String,
+    },
+    Branch {
+        holding_slug: String,
+        company_id: String,
+        branch_id: String,
+    },
+    Department {
+        holding_slug: String,
+        company_id: String,
+        branch_id: Option<String>,
+        department_id: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkProblem {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkContextRef {
+    pub user_id: String,
+    pub company_id: String,
+    pub assignment_id: String,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkAssignment {
+    pub id: String,
+    pub role: String,
+    pub scope_kind: String,
+    pub company_id: Option<String>,
+    pub scope_node_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkChoiceDepartment {
+    pub id: String,
+    pub label: String,
+    pub destination: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkChoiceBranch {
+    pub id: String,
+    pub label: String,
+    pub destination: Option<String>,
+    pub departments: Vec<WorkChoiceDepartment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkChoiceCompany {
+    pub id: String,
+    pub label: String,
+    pub destination: Option<String>,
+    pub branches: Vec<WorkChoiceBranch>,
+    pub departments: Vec<WorkChoiceDepartment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkChoice {
+    Platform {
+        label: String,
+        destination: String,
+    },
+    Holding {
+        holding_slug: String,
+        label: String,
+        companies: Vec<WorkChoiceCompany>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkContext {
+    pub user: WorkContextUser,
+    pub from: String,
+    pub status: String,
+    pub same_workspace: bool,
+    pub can_use_workspace: bool,
+    pub requires_workspace_selection: bool,
+    pub current: Option<WorkCurrent>,
+    pub can_manage_erpx: bool,
+    pub assignments: Vec<WorkAssignment>,
+    pub assignment_id: Option<String>,
+    pub revision: i64,
+    pub context: Option<WorkContextRef>,
+    pub problem: Option<WorkProblem>,
+    pub choices: Vec<WorkChoice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
     pub permission: String,
     pub result: String,
@@ -103,6 +234,8 @@ pub struct Assignment {
     pub active: bool,
     pub identity: String,
     pub decisions: Vec<Decision>,
+    pub holding_id: Option<String>,
+    pub company_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,6 +395,23 @@ pub struct CreatedFirstAdmin {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MfaEnrollInput {
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MfaVerifyInput {
+    pub code: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceInitializeInput {
+    pub revision: Option<i64>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MfaEnrollment {
     pub secret: String,
     pub uri: String,
@@ -328,6 +478,7 @@ pub struct DeviceAccounts {
 pub struct DeviceSelection {
     pub handle: String,
     pub revision: i64,
+    pub key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -460,6 +611,82 @@ pub struct VerifyPasswordInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryGrantInput {
+    pub person_id: String,
+    pub role: String,
+    pub scope: String,
+    pub expires_at: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryRevokeInput {
+    pub person_id: String,
+    pub assignment_id: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvitationActionInput {
+    pub person_id: String,
+    pub invitation_id: String,
+    pub retry: bool,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompanyRevokeInput {
+    pub user_id: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessReceipt {
+    pub message: Option<String>,
+    pub token: Option<String>,
+    pub id: Option<String>,
+}
+
+pub const BUSINESS_ROLES: [&str; 36] = [
+    "support_agent",
+    "support_manager",
+    "quality_inspector",
+    "quality_manager",
+    "legal_counsel",
+    "legal_manager",
+    "legal_requester",
+    "executive_author",
+    "pms_reservation",
+    "pms_frontdesk",
+    "pms_cashier",
+    "pms_housekeeping",
+    "pms_supervisor",
+    "pms_maintenance",
+    "pms_night_auditor",
+    "pms_manager",
+    "pos_cashier",
+    "pos_server",
+    "pos_kitchen",
+    "pos_manager",
+    "it_admin",
+    "employee",
+    "people_manager",
+    "hr_admin",
+    "payroll_preparer",
+    "payroll_approver",
+    "finance_preparer",
+    "finance_approver",
+    "treasury",
+    "sales_operator",
+    "sales_manager",
+    "purchasing_operator",
+    "purchasing_manager",
+    "warehouse_manager",
+    "operations_manager",
+    "auditor",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountError {
     Unauthorized,
     NotFound,
@@ -514,7 +741,7 @@ pub trait AccountPort: Send + Sync {
         })
     }
 
-    fn enroll_mfa<'a>(&'a self) -> Fut<'a, MfaEnrollment> {
+    fn enroll_mfa<'a>(&'a self, _input: &'a MfaEnrollInput) -> Fut<'a, MfaEnrollment> {
         let _ = self;
         Box::pin(async move {
             Err(AccountError::Unavailable(
@@ -523,7 +750,7 @@ pub trait AccountPort: Send + Sync {
         })
     }
 
-    fn verify_mfa<'a>(&'a self, _code: &'a str) -> Fut<'a, MfaVerified> {
+    fn verify_mfa<'a>(&'a self, _input: &'a MfaVerifyInput) -> Fut<'a, MfaVerified> {
         let _ = self;
         Box::pin(async move {
             Err(AccountError::Unavailable(
@@ -568,7 +795,10 @@ pub trait AccountPort: Send + Sync {
         })
     }
 
-    fn initialize_device_accounts<'a>(&'a self, _revision: Option<i64>) -> Fut<'a, DeviceAccounts> {
+    fn initialize_device_accounts<'a>(
+        &'a self,
+        _input: &'a DeviceInitializeInput,
+    ) -> Fut<'a, DeviceAccounts> {
         let _ = self;
         Box::pin(async move {
             Err(AccountError::Unavailable(
@@ -761,6 +991,76 @@ pub trait AccountPort: Send + Sync {
         })
     }
 
+    fn list_invitations<'a>(
+        &'a self,
+        _scope: &'a InvitationListScope,
+    ) -> Fut<'a, Vec<InvitationListItem>> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account activation invitations read is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn grant_directory_access<'a>(
+        &'a self,
+        _input: &'a DirectoryGrantInput,
+        _invite: bool,
+    ) -> Fut<'a, AccessReceipt> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account access grant is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn revoke_directory_assignment<'a>(
+        &'a self,
+        _input: &'a DirectoryRevokeInput,
+    ) -> Fut<'a, AccessReceipt> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account access revocation is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn invitation_action<'a>(
+        &'a self,
+        _input: &'a InvitationActionInput,
+    ) -> Fut<'a, AccessReceipt> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account invitation action is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn revoke_company_access<'a>(
+        &'a self,
+        _input: &'a CompanyRevokeInput,
+    ) -> Fut<'a, AccessReceipt> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account company access revocation is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_work_context<'a>(&'a self, _query: &'a WorkContextQuery) -> Fut<'a, WorkContext> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account work context read is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
     fn get_switcher_context<'a>(&'a self, _workspace: Option<&'a str>) -> Fut<'a, SwitcherContext> {
         let _ = self;
         Box::pin(async move {
@@ -832,7 +1132,7 @@ pub trait AccountPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 7] = [
+const CTX_HEADERS: [&str; 9] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
@@ -840,6 +1140,8 @@ const CTX_HEADERS: [&str; 7] = [
     "x-erpx-workspace-branch",
     "x-erpx-workspace-department",
     "x-erpx-context-user",
+    "x-erpx-context-holding",
+    "x-erpx-context-branch",
 ];
 
 pub struct HttpAccountPort<T: Transport> {
@@ -1053,8 +1355,13 @@ impl<T: Transport> HttpAccountPort<T> {
             .ok_or_else(|| AccountError::Unavailable("malformed revoke in Account response".into()))
     }
 
-    fn fetch_enroll_mfa(&self) -> Result<MfaEnrollment, AccountError> {
-        let reply = self.post("/api/v1/account/iam/mfa/enroll", &[], "{}")?;
+    fn fetch_enroll_mfa(&self, input: &MfaEnrollInput) -> Result<MfaEnrollment, AccountError> {
+        checked_key(&input.key)?;
+        let reply = self.post(
+            "/api/v1/account/iam/mfa/enroll",
+            &self.cmd_extra(&input.key),
+            "{}",
+        )?;
         let data = data_of(&reply.body)?;
         enrollment_of(&data).ok_or_else(|| {
             AccountError::Unavailable(
@@ -1063,14 +1370,19 @@ impl<T: Transport> HttpAccountPort<T> {
         })
     }
 
-    fn fetch_verify_mfa(&self, code: &str) -> Result<MfaVerified, AccountError> {
-        if !valid_code(code) {
+    fn fetch_verify_mfa(&self, input: &MfaVerifyInput) -> Result<MfaVerified, AccountError> {
+        if !valid_code(&input.code) {
             return Err(AccountError::Invalid(
                 "Enter a six-digit authenticator code.".into(),
             ));
         }
-        let body = serde_json::json!({ "code": code }).to_string();
-        let reply = self.post("/api/v1/account/iam/mfa/verify", &[], &body)?;
+        checked_key(&input.key)?;
+        let body = serde_json::json!({ "code": input.code }).to_string();
+        let reply = self.post(
+            "/api/v1/account/iam/mfa/verify",
+            &self.cmd_extra(&input.key),
+            &body,
+        )?;
         let data = data_of(&reply.body)?;
         verified_of(&data).ok_or_else(|| {
             AccountError::Unavailable(
@@ -1133,18 +1445,26 @@ impl<T: Transport> HttpAccountPort<T> {
 
     fn fetch_initialize_devices(
         &self,
-        revision: Option<i64>,
+        input: &DeviceInitializeInput,
     ) -> Result<DeviceAccounts, AccountError> {
-        if revision.is_some_and(|value| !valid_device_revision(value)) {
+        if input
+            .revision
+            .is_some_and(|value| !valid_device_revision(value))
+        {
             return Err(AccountError::Invalid(
                 "Review your current saved accounts.".into(),
             ));
         }
-        let body = match revision {
+        checked_key(&input.key)?;
+        let body = match input.revision {
             Some(value) => serde_json::json!({ "revision": value }).to_string(),
             None => "{}".to_owned(),
         };
-        let reply = self.post("/api/v1/account/device-accounts/initialize", &[], &body)?;
+        let reply = self.post(
+            "/api/v1/account/device-accounts/initialize",
+            &self.cmd_extra(&input.key),
+            &body,
+        )?;
         let data = data_of(&reply.body)?;
         devices_of(&data).ok_or_else(|| {
             AccountError::Unavailable("malformed saved accounts in Account response".into())
@@ -1160,13 +1480,14 @@ impl<T: Transport> HttpAccountPort<T> {
                 "Review your current saved accounts.".into(),
             ));
         }
+        checked_key(&input.key)?;
         let body = serde_json::json!({
             "handle": input.handle,
             "revision": input.revision,
         });
         let reply = self.post(
             "/api/v1/account/device-accounts/active",
-            &[],
+            &self.cmd_extra(&input.key),
             &body.to_string(),
         )?;
         let data = data_of(&reply.body)?;
@@ -1550,6 +1871,165 @@ impl<T: Transport> HttpAccountPort<T> {
         }
         let rows = self.fetch_assignments()?;
         Ok(rows.into_iter().find(|row| row.id == id))
+    }
+
+    fn fetch_invitations(
+        &self,
+        scope: &InvitationListScope,
+    ) -> Result<Vec<InvitationListItem>, AccountError> {
+        let invalid = || {
+            AccountError::Invalid("Open a workspace to view activation invitations.".into())
+        };
+        let slug = self
+            .holding
+            .as_deref()
+            .filter(|slug| valid_slug(slug))
+            .ok_or_else(invalid)?;
+        if !valid_assignment_id(&scope.holding_id)
+            || !valid_assignment_id(&scope.company_id)
+            || scope
+                .branch_id
+                .as_deref()
+                .is_some_and(|branch| !valid_assignment_id(branch))
+        {
+            return Err(invalid());
+        }
+        let suffix = format!("/api/v1/holdings/{}/account/invitations", escape(slug));
+        let mut extra = vec![
+            (
+                "x-erpx-context-holding".to_owned(),
+                scope.holding_id.clone(),
+            ),
+            (
+                "x-erpx-context-company".to_owned(),
+                scope.company_id.clone(),
+            ),
+        ];
+        if let Some(branch) = &scope.branch_id {
+            extra.push(("x-erpx-context-branch".to_owned(), branch.clone()));
+        }
+        let reply = self
+            .get_with(&suffix, &extra)
+            .map_err(FetchError::into_error)?;
+        let root = root_of(&reply.body)?;
+        invitation_list_of(&root).ok_or_else(|| {
+            AccountError::Unavailable(
+                "malformed activation invitations in Account response".into(),
+            )
+        })
+    }
+
+    fn holding_slug(&self) -> Result<String, AccountError> {
+        self.holding
+            .as_deref()
+            .filter(|slug| valid_slug(slug))
+            .map(str::to_owned)
+            .ok_or_else(|| AccountError::Invalid("Open a workspace to continue.".into()))
+    }
+
+    fn fetch_grant_directory(
+        &self,
+        input: &DirectoryGrantInput,
+        invite: bool,
+    ) -> Result<AccessReceipt, AccountError> {
+        checked_directory_grant(input)?;
+        let slug = self.holding_slug()?;
+        let action = if invite { "invite" } else { "grant" };
+        let suffix = format!(
+            "/api/v1/holdings/{}/people/directory/{}/{action}",
+            escape(&slug),
+            escape(&input.person_id)
+        );
+        let body = serde_json::json!({
+            "role": input.role,
+            "scope": input.scope,
+            "expiresAt": input.expires_at,
+        });
+        let extra = vec![("idempotency-key".to_owned(), input.key.clone())];
+        let reply = self.post(&suffix, &extra, &body.to_string())?;
+        let data = data_of(&reply.body)?;
+        access_receipt_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed access result in Account response".into())
+        })
+    }
+
+    fn fetch_revoke_directory(
+        &self,
+        input: &DirectoryRevokeInput,
+    ) -> Result<AccessReceipt, AccountError> {
+        checked_directory_revoke(input)?;
+        let slug = self.holding_slug()?;
+        let suffix = format!(
+            "/api/v1/holdings/{}/people/directory/{}/revoke",
+            escape(&slug),
+            escape(&input.person_id)
+        );
+        let body = serde_json::json!({ "assignmentId": input.assignment_id });
+        let extra = vec![("idempotency-key".to_owned(), input.key.clone())];
+        let reply = self.post(&suffix, &extra, &body.to_string())?;
+        let data = data_of(&reply.body)?;
+        access_receipt_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed access result in Account response".into())
+        })
+    }
+
+    fn fetch_invitation_action(
+        &self,
+        input: &InvitationActionInput,
+    ) -> Result<AccessReceipt, AccountError> {
+        checked_invitation_action(input)?;
+        let slug = self.holding_slug()?;
+        let action = if input.retry { "retry" } else { "revoke" };
+        let suffix = format!(
+            "/api/v1/holdings/{}/people/directory/{}/invitations/{}/{action}",
+            escape(&slug),
+            escape(&input.person_id),
+            escape(&input.invitation_id)
+        );
+        let extra = vec![("idempotency-key".to_owned(), input.key.clone())];
+        let reply = self.post(&suffix, &extra, "{}")?;
+        let data = data_of(&reply.body)?;
+        access_receipt_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed invitation result in Account response".into())
+        })
+    }
+
+    fn fetch_revoke_company(
+        &self,
+        input: &CompanyRevokeInput,
+    ) -> Result<AccessReceipt, AccountError> {
+        checked_company_revoke(input)?;
+        let slug = self.holding_slug()?;
+        let suffix = format!("/api/v1/holdings/{}/beta/revoke", escape(&slug));
+        let body = serde_json::json!({ "userId": input.user_id });
+        let extra = vec![("idempotency-key".to_owned(), input.key.clone())];
+        let reply = self.post(&suffix, &extra, &body.to_string())?;
+        let data = data_of(&reply.body)?;
+        access_receipt_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed company revocation in Account response".into())
+        })
+    }
+
+    fn fetch_work_context(
+        &self,
+        query: &WorkContextQuery,
+    ) -> Result<WorkContext, AccountError> {
+        checked_work_context_query(query)?;
+        let mut suffix = format!("/api/v1/account/work-context?from={}", escape(&query.from));
+        if let Some(company_id) = &query.company_id {
+            suffix.push_str(&format!("&companyId={}", escape(company_id)));
+        }
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        let parsed = work_context_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed work context in Account response".into())
+        })?;
+        if !work_from_ok(&parsed.from) {
+            return Err(AccountError::Unavailable(
+                "malformed work context in Account response".into(),
+            ));
+        }
+        Ok(parsed)
     }
 
     fn fetch_quick(
@@ -2096,6 +2576,89 @@ fn checked_current_password(password: &str) -> Result<(), AccountError> {
     }
 }
 
+fn valid_iso_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(|byte| byte.is_ascii_digit());
+    if !digits(0..4) || !digits(5..7) || !digits(8..10) {
+        return false;
+    }
+    let year: i64 = value[0..4].parse().unwrap_or(-1);
+    let month: i64 = value[5..7].parse().unwrap_or(0);
+    let day: i64 = value[8..10].parse().unwrap_or(0);
+    if !(1..=12).contains(&month) || day < 1 {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    day <= days
+}
+
+fn checked_directory_grant(input: &DirectoryGrantInput) -> Result<(), AccountError> {
+    let invalid = || AccountError::Invalid("Review the role, scope and expiry date.".into());
+    if !valid_assignment_id(&input.person_id)
+        || !BUSINESS_ROLES.contains(&input.role.as_str())
+        || !matches!(input.scope.as_str(), "holding" | "branch" | "department")
+        || !valid_iso_date(&input.expires_at)
+        || (input.role == "it_admin" && input.scope != "holding")
+    {
+        return Err(invalid());
+    }
+    checked_key(&input.key)
+}
+
+fn checked_directory_revoke(input: &DirectoryRevokeInput) -> Result<(), AccountError> {
+    if !valid_assignment_id(&input.person_id) || !valid_assignment_id(&input.assignment_id) {
+        return Err(AccountError::Invalid("Select a current assignment.".into()));
+    }
+    checked_key(&input.key)
+}
+
+fn checked_invitation_action(input: &InvitationActionInput) -> Result<(), AccountError> {
+    if !valid_assignment_id(&input.person_id) || !valid_assignment_id(&input.invitation_id) {
+        return Err(AccountError::Invalid("Select a current invitation.".into()));
+    }
+    checked_key(&input.key)
+}
+
+fn checked_company_revoke(input: &CompanyRevokeInput) -> Result<(), AccountError> {
+    let user = trim_reason(&input.user_id);
+    if user.is_empty() || user.encode_utf16().count() > 200 {
+        return Err(AccountError::Invalid("Select a current employee account.".into()));
+    }
+    checked_key(&input.key)
+}
+
+fn access_receipt_of(data: &Value) -> Option<AccessReceipt> {
+    let object = data.as_object()?;
+    let opt_bounded = |key: &str| -> Option<Option<String>> {
+        match object.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(Value::String(text)) if !text.is_empty() && text.chars().count() <= 500 => {
+                Some(Some(text.clone()))
+            }
+            Some(_) => None,
+        }
+    };
+    Some(AccessReceipt {
+        message: opt_bounded("message")?,
+        token: opt_bounded("token")?,
+        id: opt_bounded("id")?,
+    })
+}
+
 fn checked_join(input: &JoinInput) -> Result<(), AccountError> {
     let invalid = || AccountError::Invalid("Open the current invitation link.".into());
     let holding_ok = (1..=50).contains(&input.holding.encode_utf16().count());
@@ -2144,7 +2707,9 @@ fn checked_sign_in_body(input: &SignInInput) -> Result<Value, AccountError> {
         ));
     }
     if let Some(callback_url) = &input.callback_url {
-        checked_sign_in_return(callback_url)?;
+        checked_return_path(callback_url).map_err(|_| {
+            AccountError::Invalid("Choose a relative Account return path.".into())
+        })?;
     }
     checked_key(&input.key)?;
     let mut body = serde_json::json!({ "email": email, "password": input.password });
@@ -2172,19 +2737,6 @@ fn checked_sign_in_password(password: &str) -> Result<(), AccountError> {
         ));
     }
     Ok(())
-}
-
-fn checked_sign_in_return(value: &str) -> Result<(), AccountError> {
-    let ok = value.starts_with('/')
-        && !value.starts_with("//")
-        && !value.contains(['\\', '\r', '\n', '\0']);
-    if ok {
-        Ok(())
-    } else {
-        Err(AccountError::Invalid(
-            "Choose a relative Account return path.".into(),
-        ))
-    }
 }
 
 fn checked_return_path(value: &str) -> Result<(), AccountError> {
@@ -2561,6 +3113,472 @@ fn invitation_of(data: &Value) -> Option<Invitation> {
     })
 }
 
+fn invitation_list_item_of(row: &Value) -> Option<InvitationListItem> {
+    let delivery_state = match row.get("delivery_state")? {
+        Value::Null => None,
+        Value::String(value) if !value.is_empty() => Some(value.clone()),
+        _ => return None,
+    };
+    let attempts = match row.get("attempts")? {
+        Value::Null => None,
+        _ => Some(count_of(row, "attempts")?),
+    };
+    let error = match row.get("error")? {
+        Value::Null => None,
+        Value::String(value) if !value.is_empty() => Some(value.clone()),
+        _ => return None,
+    };
+    let sent_at = match row.get("sent_at")? {
+        Value::Null => None,
+        _ => Some(count_of(row, "sent_at")?),
+    };
+    Some(InvitationListItem {
+        id: non_empty_of(row, "id")?,
+        person_id: non_empty_of(row, "person_id")?,
+        email: non_empty_of(row, "email")?,
+        status: non_empty_of(row, "status")?,
+        expires_at: count_of(row, "expires_at")?,
+        delivery_state,
+        attempts,
+        error,
+        sent_at,
+    })
+}
+
+fn invitation_list_of(root: &Value) -> Option<Vec<InvitationListItem>> {
+    let rows = root.get("invitations")?.as_array()?;
+    if rows.len() > 100 {
+        return None;
+    }
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(invitation_list_item_of(row)?);
+    }
+    for (index, item) in items.iter().enumerate() {
+        if items[..index].iter().any(|seen| seen.id == item.id) {
+            return None;
+        }
+    }
+    Some(items)
+}
+
+fn known_keys(row: &Value, keys: &[&str]) -> bool {
+    let Some(map) = row.as_object() else {
+        return false;
+    };
+    map.keys().all(|key| keys.contains(&key.as_str()))
+}
+
+fn opt_non_empty_of(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key)? {
+        Value::Null => Some(None),
+        Value::String(value) if !value.is_empty() => Some(Some(value.clone())),
+        _ => None,
+    }
+}
+
+pub fn work_from_ok(value: &str) -> bool {
+    if !(1..=2000).contains(&value.encode_utf16().count())
+        || value.chars().any(|character| character <= ' ')
+    {
+        return false;
+    }
+    let rest = value
+        .strip_prefix("/holdings/")
+        .or_else(|| value.strip_prefix("/platform/"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    if rest.is_empty() || rest.starts_with('/') {
+        return false;
+    }
+    let path = value.split(['?', '#']).next().unwrap_or(value);
+    if path.contains('\\') {
+        return false;
+    }
+    let bytes = path.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return false;
+            }
+            let Ok(byte) =
+                u8::from_str_radix(std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or(""), 16)
+            else {
+                return false;
+            };
+            if byte == 0x2f || byte == 0x5c || byte <= 0x1f {
+                return false;
+            }
+            index += 3;
+        } else {
+            index += 1;
+        }
+    }
+    true
+}
+
+fn checked_work_context_query(query: &WorkContextQuery) -> Result<(), AccountError> {
+    let invalid = || AccountError::Invalid("Use the current workspace page.".into());
+    if !work_from_ok(&query.from) {
+        return Err(invalid());
+    }
+    if let Some(company_id) = &query.company_id {
+        if !(1..=128).contains(&company_id.encode_utf16().count()) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+fn work_current_of(row: &Value) -> Option<WorkCurrent> {
+    match text_of(row, "kind")?.as_str() {
+        "platform" if exact_keys(row, &["kind"]) => Some(WorkCurrent::Platform),
+        "holding" if exact_keys(row, &["kind", "holdingSlug", "companyId"]) => {
+            Some(WorkCurrent::Holding {
+                holding_slug: non_empty_of(row, "holdingSlug")?,
+                company_id: non_empty_of(row, "companyId")?,
+            })
+        }
+        "branch" if exact_keys(row, &["kind", "holdingSlug", "companyId", "branchId"]) => {
+            Some(WorkCurrent::Branch {
+                holding_slug: non_empty_of(row, "holdingSlug")?,
+                company_id: non_empty_of(row, "companyId")?,
+                branch_id: non_empty_of(row, "branchId")?,
+            })
+        }
+        "department"
+            if exact_keys(
+                row,
+                &[
+                    "kind",
+                    "holdingSlug",
+                    "companyId",
+                    "branchId",
+                    "departmentId",
+                ],
+            ) =>
+        {
+            Some(WorkCurrent::Department {
+                holding_slug: non_empty_of(row, "holdingSlug")?,
+                company_id: non_empty_of(row, "companyId")?,
+                branch_id: opt_non_empty_of(row, "branchId")?,
+                department_id: non_empty_of(row, "departmentId")?,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn work_problem_of(row: &Value) -> Option<WorkProblem> {
+    if !exact_keys(row, &["code", "message"]) {
+        return None;
+    }
+    Some(WorkProblem {
+        code: non_empty_of(row, "code")?,
+        message: non_empty_of(row, "message")?,
+    })
+}
+
+fn work_context_ref_of(row: &Value) -> Option<WorkContextRef> {
+    if !exact_keys(row, &["userId", "companyId", "assignmentId", "revision"]) {
+        return None;
+    }
+    Some(WorkContextRef {
+        user_id: non_empty_of(row, "userId")?,
+        company_id: non_empty_of(row, "companyId")?,
+        assignment_id: non_empty_of(row, "assignmentId")?,
+        revision: count_of(row, "revision")?,
+    })
+}
+
+fn work_assignment_of(row: &Value) -> Option<WorkAssignment> {
+    if !known_keys(
+        row,
+        &[
+            "id",
+            "version",
+            "label",
+            "validUntil",
+            "role",
+            "companyId",
+            "branchId",
+            "modules",
+            "scopeKind",
+            "scopeNodeId",
+        ],
+    ) {
+        return None;
+    }
+    if let Some(branch_id) = row.get("branchId") {
+        match branch_id {
+            Value::Null => {}
+            Value::String(value) if !value.is_empty() => {}
+            _ => return None,
+        }
+    }
+    if let Some(version) = row.get("version") {
+        let valid = version
+            .as_i64()
+            .is_some_and(|number| (1..=9_007_199_254_740_991).contains(&number));
+        if !valid {
+            return None;
+        }
+    }
+    if row.get("label").is_some_and(|label| label.as_str().is_none()) {
+        return None;
+    }
+    if let Some(valid_until) = row.get("validUntil") {
+        let valid = valid_until
+            .as_i64()
+            .is_some_and(|number| (0..=9_007_199_254_740_991).contains(&number));
+        if !valid {
+            return None;
+        }
+    }
+    if row.get("modules").is_some() && strings_of(row, "modules").is_none() {
+        return None;
+    }
+    Some(WorkAssignment {
+        id: non_empty_of(row, "id")?,
+        role: non_empty_of(row, "role")?,
+        scope_kind: non_empty_of(row, "scopeKind")?,
+        company_id: opt_non_empty_of(row, "companyId")?,
+        scope_node_id: opt_non_empty_of(row, "scopeNodeId")?,
+    })
+}
+
+fn work_brand_ok(row: &Value) -> bool {
+    known_keys(row, &["label", "initials", "primaryUrl"])
+        && non_empty_of(row, "label").is_some()
+        && non_empty_of(row, "initials").is_some()
+        && row
+            .get("primaryUrl")
+            .is_none_or(|value| value.as_str().is_some_and(|url| !url.is_empty()))
+}
+
+fn work_department_of(row: &Value) -> Option<WorkChoiceDepartment> {
+    if !exact_keys(row, &["kind", "id", "label", "destination"])
+        || text_of(row, "kind")? != "department"
+    {
+        return None;
+    }
+    Some(WorkChoiceDepartment {
+        id: non_empty_of(row, "id")?,
+        label: non_empty_of(row, "label")?,
+        destination: non_empty_of(row, "destination")?,
+    })
+}
+
+fn opt_destination_of(row: &Value) -> Option<Option<String>> {
+    match row.get("destination") {
+        None => Some(None),
+        Some(Value::String(value)) if !value.is_empty() => Some(Some(value.clone())),
+        Some(_) => None,
+    }
+}
+
+fn work_departments_of(row: &Value) -> Option<Vec<WorkChoiceDepartment>> {
+    let rows = row.get("departments")?.as_array()?;
+    if rows.len() > 512 {
+        return None;
+    }
+    rows.iter().map(work_department_of).collect()
+}
+
+fn work_branch_of(row: &Value) -> Option<WorkChoiceBranch> {
+    if !known_keys(
+        row,
+        &["kind", "id", "label", "destination", "departments", "brand"],
+    ) || text_of(row, "kind")? != "branch"
+    {
+        return None;
+    }
+    if let Some(brand) = row.get("brand") {
+        if !work_brand_ok(brand) {
+            return None;
+        }
+    }
+    Some(WorkChoiceBranch {
+        id: non_empty_of(row, "id")?,
+        label: non_empty_of(row, "label")?,
+        destination: opt_destination_of(row)?,
+        departments: work_departments_of(row)?,
+    })
+}
+
+fn work_company_of(row: &Value) -> Option<WorkChoiceCompany> {
+    if !known_keys(
+        row,
+        &[
+            "id",
+            "label",
+            "destination",
+            "switchEndpoint",
+            "branches",
+            "departments",
+        ],
+    ) {
+        return None;
+    }
+    if let Some(endpoint) = row.get("switchEndpoint") {
+        if !endpoint.as_str().is_some_and(|value| !value.is_empty()) {
+            return None;
+        }
+    }
+    let branch_rows = row.get("branches")?.as_array()?;
+    if branch_rows.len() > 512 {
+        return None;
+    }
+    let branches = branch_rows.iter().map(work_branch_of).collect::<Option<Vec<_>>>()?;
+    Some(WorkChoiceCompany {
+        id: non_empty_of(row, "id")?,
+        label: non_empty_of(row, "label")?,
+        destination: opt_destination_of(row)?,
+        branches,
+        departments: work_departments_of(row)?,
+    })
+}
+
+fn work_choice_of(row: &Value) -> Option<WorkChoice> {
+    match text_of(row, "kind")?.as_str() {
+        "platform" if exact_keys(row, &["kind", "label", "destination"]) => {
+            Some(WorkChoice::Platform {
+                label: non_empty_of(row, "label")?,
+                destination: non_empty_of(row, "destination")?,
+            })
+        }
+        "holding"
+            if known_keys(row, &["kind", "holdingSlug", "label", "companies", "brand"]) =>
+        {
+            if let Some(brand) = row.get("brand") {
+                if !work_brand_ok(brand) {
+                    return None;
+                }
+            }
+            let company_rows = row.get("companies")?.as_array()?;
+            if company_rows.len() > 100 {
+                return None;
+            }
+            let companies = company_rows
+                .iter()
+                .map(work_company_of)
+                .collect::<Option<Vec<_>>>()?;
+            Some(WorkChoice::Holding {
+                holding_slug: non_empty_of(row, "holdingSlug")?,
+                label: non_empty_of(row, "label")?,
+                companies,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn work_context_of(data: &Value) -> Option<WorkContext> {
+    let user_row = data.get("user")?;
+    if !exact_keys(user_row, &["id", "name", "email"]) {
+        return None;
+    }
+    let user = WorkContextUser {
+        id: non_empty_of(user_row, "id")?,
+        name: non_empty_of(user_row, "name")?,
+        email: non_empty_of(user_row, "email")?,
+    };
+    let status = text_of(data, "status")?;
+    if !matches!(
+        status.as_str(),
+        "ready" | "role-required" | "workspace-required" | "forbidden"
+    ) {
+        return None;
+    }
+    let current = match data.get("current") {
+        None => None,
+        Some(row) => Some(work_current_of(row)?),
+    };
+    let problem = match data.get("problem") {
+        None => None,
+        Some(row) => Some(work_problem_of(row)?),
+    };
+    let context = match data.get("context")? {
+        Value::Null => None,
+        row => Some(work_context_ref_of(row)?),
+    };
+    let assignment_rows = data.get("assignments")?.as_array()?;
+    if assignment_rows.len() > 512 {
+        return None;
+    }
+    let mut assignments = Vec::with_capacity(assignment_rows.len());
+    for row in assignment_rows {
+        assignments.push(work_assignment_of(row)?);
+    }
+    for (index, item) in assignments.iter().enumerate() {
+        if assignments[..index].iter().any(|seen| seen.id == item.id) {
+            return None;
+        }
+    }
+    let choice_rows = data.get("choices")?.as_array()?;
+    if choice_rows.len() > 100 {
+        return None;
+    }
+    let choices = choice_rows
+        .iter()
+        .map(work_choice_of)
+        .collect::<Option<Vec<_>>>()?;
+    let parsed = WorkContext {
+        user,
+        from: non_empty_of(data, "from")?,
+        status,
+        same_workspace: data.get("sameWorkspace")?.as_bool()?,
+        can_use_workspace: data.get("canUseWorkspace")?.as_bool()?,
+        requires_workspace_selection: data.get("requiresWorkspaceSelection")?.as_bool()?,
+        current,
+        can_manage_erpx: data.get("canManageErpx")?.as_bool()?,
+        assignments,
+        assignment_id: opt_non_empty_of(data, "assignmentId")?,
+        revision: count_of(data, "revision")?,
+        context,
+        problem,
+        choices,
+    };
+    if let Some(reference) = &parsed.context {
+        if reference.user_id != parsed.user.id
+            || parsed.assignment_id.as_deref() != Some(reference.assignment_id.as_str())
+        {
+            return None;
+        }
+    }
+    if parsed.status == "ready" {
+        let ready = parsed.can_use_workspace
+            && parsed.same_workspace
+            && !parsed.requires_workspace_selection
+            && parsed.context.is_some()
+            && parsed.problem.is_none()
+            && parsed.assignment_id.is_some();
+        if !ready {
+            return None;
+        }
+    } else {
+        if parsed.can_use_workspace
+            || parsed.same_workspace
+            || parsed.context.is_some()
+            || parsed.problem.is_none()
+        {
+            return None;
+        }
+        if parsed.status == "role-required" {
+            if parsed.requires_workspace_selection {
+                return None;
+            }
+        } else if parsed.requires_workspace_selection
+            != (!parsed.choices.is_empty() || parsed.can_manage_erpx)
+        {
+            return None;
+        }
+    }
+    Some(parsed)
+}
+
 fn checked_role_selection(input: &RoleSelection) -> Result<(), AccountError> {
     let invalid = || AccountError::Invalid("Select a current assigned role.".into());
     let text_ok = |value: &str, max: usize| (1..=max).contains(&value.encode_utf16().count());
@@ -2924,6 +3942,14 @@ fn assignment_of(row: &Value) -> Option<Assignment> {
     for decision in rows {
         decisions.push(decision_of(decision)?);
     }
+    let holding_id = match row.get("holdingId") {
+        None => None,
+        Some(_) => opt_non_empty_of(row, "holdingId")?,
+    };
+    let company_id = match row.get("companyId") {
+        None => None,
+        Some(_) => opt_non_empty_of(row, "companyId")?,
+    };
     Some(Assignment {
         id: non_empty_of(row, "id")?,
         company: non_empty_of(row, "company")?,
@@ -2933,6 +3959,8 @@ fn assignment_of(row: &Value) -> Option<Assignment> {
         active: row.get("active")?.as_bool()?,
         identity: non_empty_of(row, "identity")?,
         decisions,
+        holding_id,
+        company_id,
     })
 }
 
@@ -3004,12 +4032,12 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
         Box::pin(async move { self.fetch_revoke(input) })
     }
 
-    fn enroll_mfa<'a>(&'a self) -> Fut<'a, MfaEnrollment> {
-        Box::pin(async move { self.fetch_enroll_mfa() })
+    fn enroll_mfa<'a>(&'a self, input: &'a MfaEnrollInput) -> Fut<'a, MfaEnrollment> {
+        Box::pin(async move { self.fetch_enroll_mfa(input) })
     }
 
-    fn verify_mfa<'a>(&'a self, code: &'a str) -> Fut<'a, MfaVerified> {
-        Box::pin(async move { self.fetch_verify_mfa(code) })
+    fn verify_mfa<'a>(&'a self, input: &'a MfaVerifyInput) -> Fut<'a, MfaVerified> {
+        Box::pin(async move { self.fetch_verify_mfa(input) })
     }
 
     fn get_emergency<'a>(&'a self) -> Fut<'a, EmergencyStatus> {
@@ -3028,8 +4056,11 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
         Box::pin(async move { self.fetch_list_devices() })
     }
 
-    fn initialize_device_accounts<'a>(&'a self, revision: Option<i64>) -> Fut<'a, DeviceAccounts> {
-        Box::pin(async move { self.fetch_initialize_devices(revision) })
+    fn initialize_device_accounts<'a>(
+        &'a self,
+        input: &'a DeviceInitializeInput,
+    ) -> Fut<'a, DeviceAccounts> {
+        Box::pin(async move { self.fetch_initialize_devices(input) })
     }
 
     fn set_active_device<'a>(&'a self, input: &'a DeviceSelection) -> Fut<'a, DeviceAccounts> {
@@ -3050,6 +4081,46 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
 
     fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>> {
         Box::pin(async move { self.fetch_assignment(id) })
+    }
+
+    fn list_invitations<'a>(
+        &'a self,
+        scope: &'a InvitationListScope,
+    ) -> Fut<'a, Vec<InvitationListItem>> {
+        Box::pin(async move { self.fetch_invitations(scope) })
+    }
+
+    fn grant_directory_access<'a>(
+        &'a self,
+        input: &'a DirectoryGrantInput,
+        invite: bool,
+    ) -> Fut<'a, AccessReceipt> {
+        Box::pin(async move { self.fetch_grant_directory(input, invite) })
+    }
+
+    fn revoke_directory_assignment<'a>(
+        &'a self,
+        input: &'a DirectoryRevokeInput,
+    ) -> Fut<'a, AccessReceipt> {
+        Box::pin(async move { self.fetch_revoke_directory(input) })
+    }
+
+    fn invitation_action<'a>(
+        &'a self,
+        input: &'a InvitationActionInput,
+    ) -> Fut<'a, AccessReceipt> {
+        Box::pin(async move { self.fetch_invitation_action(input) })
+    }
+
+    fn revoke_company_access<'a>(
+        &'a self,
+        input: &'a CompanyRevokeInput,
+    ) -> Fut<'a, AccessReceipt> {
+        Box::pin(async move { self.fetch_revoke_company(input) })
+    }
+
+    fn get_work_context<'a>(&'a self, query: &'a WorkContextQuery) -> Fut<'a, WorkContext> {
+        Box::pin(async move { self.fetch_work_context(query) })
     }
 
     fn get_quick_access<'a>(
@@ -4353,6 +5424,34 @@ mod tests {
             ),
             (
                 SignInInput {
+                    callback_url: Some("/%2f%2fevil.example".to_owned()),
+                    ..sign_in_input()
+                },
+                Some("Choose a relative Account return path."),
+            ),
+            (
+                SignInInput {
+                    callback_url: Some("/%09/evil".to_owned()),
+                    ..sign_in_input()
+                },
+                Some("Choose a relative Account return path."),
+            ),
+            (
+                SignInInput {
+                    callback_url: Some("/a b".to_owned()),
+                    ..sign_in_input()
+                },
+                Some("Choose a relative Account return path."),
+            ),
+            (
+                SignInInput {
+                    callback_url: Some("/a\tb".to_owned()),
+                    ..sign_in_input()
+                },
+                Some("Choose a relative Account return path."),
+            ),
+            (
+                SignInInput {
                     key: "x".to_owned(),
                     ..sign_in_input()
                 },
@@ -5200,5 +6299,662 @@ mod tests {
             run(down.sign_in_directory(&directory_input())),
             Err(AccountError::Unavailable("connection refused".to_owned()))
         );
+    }
+
+    fn invite_port(rec: Rec) -> HttpAccountPort<Rec> {
+        HttpAccountPort::with_holding(
+            "https://account.example.test",
+            vec![
+                ("cookie".to_owned(), "session=abc".to_owned()),
+                ("x-erpx-context-company".to_owned(), "co-stale".to_owned()),
+                ("x-erpx-context-holding".to_owned(), "holding-stale".to_owned()),
+                ("x-erpx-context-branch".to_owned(), "branch-stale".to_owned()),
+                ("x-custom".to_owned(), "keep".to_owned()),
+            ],
+            rec,
+            "acme",
+        )
+    }
+
+    fn invite_scope() -> InvitationListScope {
+        InvitationListScope {
+            holding_id: "holding-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+        }
+    }
+
+    const INVITE_LIST_BODY: &str = r#"{"invitations":[{"id":"inv-1","person_id":"person-1","email":"ada@example.test","status":"pending","expires_at":1800000000000,"delivery_state":"sent","attempts":2,"error":null,"sent_at":1790000000000},{"id":"inv-2","person_id":"person-2","email":"grace@example.test","status":"expired","expires_at":1800000000000,"delivery_state":null,"attempts":null,"error":"delivery_failed","sent_at":null}]}"#;
+
+    fn sample_invitations() -> Vec<InvitationListItem> {
+        vec![
+            InvitationListItem {
+                id: "inv-1".to_owned(),
+                person_id: "person-1".to_owned(),
+                email: "ada@example.test".to_owned(),
+                status: "pending".to_owned(),
+                expires_at: 1_800_000_000_000,
+                delivery_state: Some("sent".to_owned()),
+                attempts: Some(2),
+                error: None,
+                sent_at: Some(1_790_000_000_000),
+            },
+            InvitationListItem {
+                id: "inv-2".to_owned(),
+                person_id: "person-2".to_owned(),
+                email: "grace@example.test".to_owned(),
+                status: "expired".to_owned(),
+                expires_at: 1_800_000_000_000,
+                delivery_state: None,
+                attempts: None,
+                error: Some("delivery_failed".to_owned()),
+                sent_at: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn invitation_list_reads_exact_route_scope_headers_and_parses_items() {
+        let rec = Rec::new(200, INVITE_LIST_BODY);
+        let got = run(invite_port(rec.clone()).list_invitations(&invite_scope()));
+        assert_eq!(got, Ok(sample_invitations()));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "GET");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/v1/holdings/acme/account/invitations"
+        );
+        assert_eq!(header(&calls[0].headers, "cookie"), Some("session=abc"));
+        assert_eq!(header(&calls[0].headers, "x-custom"), Some("keep"));
+        assert_eq!(header(&calls[0].headers, "accept"), Some("application/json"));
+        assert_eq!(
+            header(&calls[0].headers, "x-erpx-context-holding"),
+            Some("holding-1")
+        );
+        assert_eq!(
+            header(&calls[0].headers, "x-erpx-context-company"),
+            Some("company-1")
+        );
+        assert_eq!(
+            header(&calls[0].headers, "x-erpx-context-branch"),
+            Some("branch-1")
+        );
+        assert_eq!(
+            calls[0]
+                .headers
+                .iter()
+                .filter(|(name, value)| {
+                    name.eq_ignore_ascii_case("x-erpx-context-company") && value == "co-stale"
+                })
+                .count(),
+            0
+        );
+        for (name, value) in [
+            ("x-erpx-context-holding", "holding-1"),
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-branch", "branch-1"),
+        ] {
+            let seen: Vec<&str> = calls[0]
+                .headers
+                .iter()
+                .filter(|(seen_name, _)| seen_name.eq_ignore_ascii_case(name))
+                .map(|(_, seen_value)| seen_value.as_str())
+                .collect();
+            assert_eq!(seen, vec![value], "{name}");
+        }
+    }
+
+    #[test]
+    fn invitation_list_omits_branch_header_when_absent() {
+        let rec = Rec::new(200, r#"{"invitations":[]}"#);
+        let mut scope = invite_scope();
+        scope.branch_id = None;
+        assert_eq!(
+            run(invite_port(rec.clone()).list_invitations(&scope)),
+            Ok(Vec::new())
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(header(&calls[0].headers, "x-erpx-context-branch"), None);
+    }
+
+    #[test]
+    fn invitation_list_rejects_bad_slug_and_scope_without_transport() {
+        #[derive(Clone, Copy, Debug)]
+        enum ScopeMut {
+            Holding,
+            Company,
+            Branch,
+            BranchEmpty,
+        }
+        let invalid = AccountError::Invalid(
+            "Open a workspace to view activation invitations.".to_owned(),
+        );
+        let rec = Rec::new(200, INVITE_LIST_BODY);
+        assert_eq!(
+            run(port(rec.clone()).list_invitations(&invite_scope())),
+            Err(invalid.clone())
+        );
+        assert!(rec.calls().is_empty());
+        let bad_slug = HttpAccountPort::with_holding(
+            "https://account.example.test",
+            Vec::new(),
+            rec.clone(),
+            "Acme",
+        );
+        assert_eq!(
+            run(bad_slug.list_invitations(&invite_scope())),
+            Err(invalid.clone())
+        );
+        assert!(rec.calls().is_empty());
+        for mutate in [
+            ScopeMut::Holding,
+            ScopeMut::Company,
+            ScopeMut::Branch,
+            ScopeMut::BranchEmpty,
+        ] {
+            let rec = Rec::new(200, INVITE_LIST_BODY);
+            let mut scope = invite_scope();
+            match mutate {
+                ScopeMut::Holding => scope.holding_id = "bad holding".to_owned(),
+                ScopeMut::Company => scope.company_id = String::new(),
+                ScopeMut::Branch => scope.branch_id = Some("br/1".to_owned()),
+                ScopeMut::BranchEmpty => scope.branch_id = Some(String::new()),
+            }
+            assert_eq!(
+                run(invite_port(rec.clone()).list_invitations(&scope)),
+                Err(invalid.clone()),
+                "{mutate:?}"
+            );
+            assert!(rec.calls().is_empty(), "{mutate:?}");
+        }
+    }
+
+    #[test]
+    fn invitation_list_preserves_denied_not_found_and_transport() {
+        for status in [401, 403] {
+            let rec = Rec::new(
+                status,
+                r#"{"error":{"code":"SIGN_IN_REQUIRED","message":"Sign in required."}}"#,
+            );
+            assert_eq!(
+                run(invite_port(rec).list_invitations(&invite_scope())),
+                Err(AccountError::Unauthorized),
+                "{status}"
+            );
+        }
+        let missing = Rec::new(404, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#);
+        assert_eq!(
+            run(invite_port(missing).list_invitations(&invite_scope())),
+            Err(AccountError::NotFound)
+        );
+        let down = invite_port(Rec::down("connection refused"));
+        assert_eq!(
+            run(down.list_invitations(&invite_scope())),
+            Err(AccountError::Unavailable("connection refused".to_owned()))
+        );
+    }
+
+    #[test]
+    fn invitation_list_rejects_malformed_without_fabricating() {
+        let mut many = String::from(r#"{"invitations":["#);
+        for index in 0..101 {
+            if index > 0 {
+                many.push(',');
+            }
+            many.push_str(&format!(
+                r#"{{"id":"inv-{index}","person_id":"person-1","email":"ada@example.test","status":"pending","expires_at":1,"delivery_state":null,"attempts":null,"error":null,"sent_at":null}}"#
+            ));
+        }
+        many.push_str("]}");
+        let bodies = [
+            "not json".to_owned(),
+            r#"{"data":{"invitations":[]}}"#.to_owned(),
+            r#"{"invitations":[{"id":"inv-1","person_id":"person-1","email":"ada@example.test","status":"pending","expires_at":1,"delivery_state":null,"error":null,"sent_at":null}]}"#.to_owned(),
+            r#"{"invitations":[{"id":"inv-1","person_id":"person-1","email":"ada@example.test","status":"pending","expires_at":-1,"delivery_state":null,"attempts":null,"error":null,"sent_at":null}]}"#.to_owned(),
+            r#"{"invitations":[{"id":"inv-1","person_id":"person-1","email":"ada@example.test","status":"pending","expires_at":1,"delivery_state":"","attempts":null,"error":null,"sent_at":null}]}"#.to_owned(),
+            r#"{"invitations":[{"id":"inv-1","person_id":"person-1","email":"ada@example.test","status":"pending","expires_at":1,"delivery_state":null,"attempts":-2,"error":null,"sent_at":null}]}"#.to_owned(),
+            r#"{"invitations":[{"id":"inv-1","person_id":"person-1","email":"","status":"pending","expires_at":1,"delivery_state":null,"attempts":null,"error":null,"sent_at":null}]}"#.to_owned(),
+            r#"{"invitations":[{"id":"inv-1","person_id":"person-1","email":"ada@example.test","status":"pending","expires_at":1,"delivery_state":null,"attempts":null,"error":null,"sent_at":null},{"id":"inv-1","person_id":"person-2","email":"grace@example.test","status":"pending","expires_at":1,"delivery_state":null,"attempts":null,"error":null,"sent_at":null}]}"#.to_owned(),
+            many,
+        ];
+        for body in bodies {
+            let rec = Rec::new(200, &body);
+            let got = run(invite_port(rec).list_invitations(&invite_scope()));
+            assert!(
+                matches!(got, Err(AccountError::Unavailable(_))),
+                "{body}: {got:?}"
+            );
+        }
+    }
+
+    fn work_query() -> WorkContextQuery {
+        WorkContextQuery {
+            from: "/holdings/acme/front".to_owned(),
+            company_id: Some("co-1".to_owned()),
+        }
+    }
+
+    const WORK_READY_BODY: &str = r#"{"data":{"user":{"id":"user-1","name":"Ada Lovelace","email":"ada@example.test"},"from":"/holdings/acme/front","status":"ready","sameWorkspace":true,"canUseWorkspace":true,"requiresWorkspaceSelection":false,"choices":[{"kind":"holding","holdingSlug":"acme","label":"Acme Group","companies":[{"id":"co-1","label":"Acme Ltd","destination":"/holdings/acme","switchEndpoint":"/api/v1/holdings/acme/companies/active","branches":[{"kind":"branch","id":"br-1","label":"Bangkok","destination":"/holdings/acme/branches/bangkok","departments":[{"kind":"department","id":"dept-1","label":"Sales","destination":"/holdings/acme/branches/bangkok/departments/sales"}],"brand":{"label":"Bangkok","initials":"B"}}],"departments":[]}],"brand":{"label":"Acme Group","initials":"AG","primaryUrl":"/api/public/holdings/acme/media-publications/pub-1/content"}}],"current":{"kind":"branch","holdingSlug":"acme","companyId":"co-1","branchId":"br-1"},"canManageErpx":false,"assignments":[{"id":"asg-1","version":3,"label":"Finance","validUntil":1800000000000,"role":"finance","companyId":"co-1","branchId":"br-1","modules":["finance"],"scopeKind":"branch","scopeNodeId":"br-1"}],"assignmentId":"asg-1","revision":7,"context":{"userId":"user-1","companyId":"co-1","assignmentId":"asg-1","revision":7}}}"#;
+
+    fn sample_work_ready() -> WorkContext {
+        WorkContext {
+            user: WorkContextUser {
+                id: "user-1".to_owned(),
+                name: "Ada Lovelace".to_owned(),
+                email: "ada@example.test".to_owned(),
+            },
+            from: "/holdings/acme/front".to_owned(),
+            status: "ready".to_owned(),
+            same_workspace: true,
+            can_use_workspace: true,
+            requires_workspace_selection: false,
+            current: Some(WorkCurrent::Branch {
+                holding_slug: "acme".to_owned(),
+                company_id: "co-1".to_owned(),
+                branch_id: "br-1".to_owned(),
+            }),
+            can_manage_erpx: false,
+            assignments: vec![WorkAssignment {
+                id: "asg-1".to_owned(),
+                role: "finance".to_owned(),
+                scope_kind: "branch".to_owned(),
+                company_id: Some("co-1".to_owned()),
+                scope_node_id: Some("br-1".to_owned()),
+            }],
+            assignment_id: Some("asg-1".to_owned()),
+            revision: 7,
+            context: Some(WorkContextRef {
+                user_id: "user-1".to_owned(),
+                company_id: "co-1".to_owned(),
+                assignment_id: "asg-1".to_owned(),
+                revision: 7,
+            }),
+            problem: None,
+            choices: vec![WorkChoice::Holding {
+                holding_slug: "acme".to_owned(),
+                label: "Acme Group".to_owned(),
+                companies: vec![WorkChoiceCompany {
+                    id: "co-1".to_owned(),
+                    label: "Acme Ltd".to_owned(),
+                    destination: Some("/holdings/acme".to_owned()),
+                    branches: vec![WorkChoiceBranch {
+                        id: "br-1".to_owned(),
+                        label: "Bangkok".to_owned(),
+                        destination: Some("/holdings/acme/branches/bangkok".to_owned()),
+                        departments: vec![WorkChoiceDepartment {
+                            id: "dept-1".to_owned(),
+                            label: "Sales".to_owned(),
+                            destination:
+                                "/holdings/acme/branches/bangkok/departments/sales".to_owned(),
+                        }],
+                    }],
+                    departments: Vec::new(),
+                }],
+            }],
+        }
+    }
+
+    const WORK_PLATFORM_BODY: &str = r#"{"data":{"user":{"id":"user-1","name":"Ada Lovelace","email":"ada@example.test"},"from":"/platform/manage","status":"ready","sameWorkspace":true,"canUseWorkspace":true,"requiresWorkspaceSelection":false,"choices":[],"current":{"kind":"platform"},"canManageErpx":true,"assignments":[{"id":"pa-1","role":"platform_admin","companyId":null,"branchId":null,"modules":["manage"],"scopeKind":"platform","scopeNodeId":null}],"assignmentId":"pa-1","revision":0,"context":{"userId":"user-1","companyId":"platform","assignmentId":"pa-1","revision":0}}}"#;
+
+    const WORK_ROLE_BODY: &str = r#"{"data":{"user":{"id":"user-1","name":"Ada Lovelace","email":"ada@example.test"},"from":"/holdings/acme/front","status":"role-required","sameWorkspace":false,"canUseWorkspace":false,"requiresWorkspaceSelection":false,"choices":[{"kind":"holding","holdingSlug":"acme","label":"Acme Group","companies":[{"id":"co-1","label":"Acme Ltd","branches":[],"departments":[]}],"brand":{"label":"Acme Group","initials":"AG"}}],"current":{"kind":"holding","holdingSlug":"acme","companyId":"co-1"},"canManageErpx":false,"assignments":[{"id":"asg-1","version":3,"label":"Finance","validUntil":1800000000000,"role":"finance","companyId":"co-1","branchId":null,"modules":["finance"],"scopeKind":"holding","scopeNodeId":null}],"assignmentId":null,"revision":0,"context":null,"problem":{"code":"WORK_ROLE_REQUIRED","message":"Choose an available role for this workspace."}}}"#;
+
+    #[test]
+    fn work_context_reads_exact_route_query_and_parses_ready_holding() {
+        let rec = Rec::new(200, WORK_READY_BODY);
+        let got = run(port(rec.clone()).get_work_context(&work_query()));
+        assert_eq!(got, Ok(sample_work_ready()));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "GET");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/v1/account/work-context?from=%2Fholdings%2Facme%2Ffront&companyId=co-1"
+        );
+        assert_eq!(header(&calls[0].headers, "accept"), Some("application/json"));
+        assert_eq!(header(&calls[0].headers, "cookie"), Some("session=abc"));
+    }
+
+    #[test]
+    fn work_context_parses_platform_ready_without_company_and_role_required() {
+        let rec = Rec::new(200, WORK_PLATFORM_BODY);
+        let query = WorkContextQuery {
+            from: "/platform/manage".to_owned(),
+            company_id: None,
+        };
+        let got = run(port(rec.clone()).get_work_context(&query));
+        let ready = got.expect("platform ready parses");
+        assert_eq!(ready.current, Some(WorkCurrent::Platform));
+        assert_eq!(ready.assignments.len(), 1);
+        assert_eq!(ready.assignments[0].company_id, None);
+        assert_eq!(ready.assignments[0].scope_node_id, None);
+        assert!(ready.can_manage_erpx);
+        let calls = rec.calls();
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/v1/account/work-context?from=%2Fplatform%2Fmanage"
+        );
+        let rec = Rec::new(200, WORK_ROLE_BODY);
+        let got = run(port(rec).get_work_context(&work_query()));
+        let role = got.expect("role required parses");
+        assert_eq!(role.status, "role-required");
+        assert_eq!(role.assignment_id, None);
+        assert_eq!(role.context, None);
+        assert_eq!(
+            role.problem,
+            Some(WorkProblem {
+                code: "WORK_ROLE_REQUIRED".to_owned(),
+                message: "Choose an available role for this workspace.".to_owned(),
+            })
+        );
+        assert_eq!(
+            role.current,
+            Some(WorkCurrent::Holding {
+                holding_slug: "acme".to_owned(),
+                company_id: "co-1".to_owned(),
+            })
+        );
+        assert_eq!(role.choices.len(), 1);
+    }
+
+    #[test]
+    fn work_context_rejects_bad_queries_without_transport() {
+        let bad_from = [
+            "",
+            "/settings",
+            "holdings/acme/front",
+            "/holdings/",
+            "/holdings//front",
+            "/platform/",
+            "/holdings/ac me",
+            "/holdings/acme\\front",
+            "/holdings/acme%2ffront",
+            "/holdings/acme%zz",
+        ];
+        for from in bad_from {
+            let rec = Rec::new(200, WORK_READY_BODY);
+            let query = WorkContextQuery {
+                from: from.to_owned(),
+                company_id: Some("co-1".to_owned()),
+            };
+            let got = run(port(rec.clone()).get_work_context(&query));
+            assert_eq!(
+                got,
+                Err(AccountError::Invalid(
+                    "Use the current workspace page.".to_owned()
+                )),
+                "{from}"
+            );
+            assert!(rec.calls().is_empty(), "{from}");
+        }
+        for company_id in ["".to_owned(), "c".repeat(129)] {
+            let rec = Rec::new(200, WORK_READY_BODY);
+            let query = WorkContextQuery {
+                from: "/holdings/acme/front".to_owned(),
+                company_id: Some(company_id),
+            };
+            let got = run(port(rec.clone()).get_work_context(&query));
+            assert_eq!(
+                got,
+                Err(AccountError::Invalid(
+                    "Use the current workspace page.".to_owned()
+                ))
+            );
+            assert!(rec.calls().is_empty());
+        }
+        assert!(work_from_ok("/holdings/acme/front?x=1#top"));
+        assert!(work_from_ok("/platform/manage"));
+        assert!(!work_from_ok("/holdings/"));
+    }
+
+    #[test]
+    fn work_context_preserves_denied_not_found_invalid_and_transport() {
+        let denied = run(port(Rec::new(
+            401,
+            r#"{"error":{"code":"SIGN_IN_REQUIRED","message":"Sign in again."}}"#,
+        ))
+        .get_work_context(&work_query()));
+        assert_eq!(denied, Err(AccountError::Unauthorized));
+        let missing = run(port(Rec::new(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        ))
+        .get_work_context(&work_query()));
+        assert_eq!(missing, Err(AccountError::NotFound));
+        let invalid = run(port(Rec::new(
+            422,
+            r#"{"error":{"code":"INVALID_WORKSPACE","message":"Use the current workspace page."}}"#,
+        ))
+        .get_work_context(&work_query()));
+        assert_eq!(
+            invalid,
+            Err(AccountError::Invalid(
+                "Use the current workspace page.".to_owned()
+            ))
+        );
+        let down = run(port(Rec::down("connection refused")).get_work_context(&work_query()));
+        assert_eq!(
+            down,
+            Err(AccountError::Unavailable("connection refused".to_owned()))
+        );
+    }
+
+    #[test]
+    fn work_context_rejects_malformed_without_fabricating() {
+        let bodies = [
+            "not json".to_owned(),
+            r#"{"status":"ready"}"#.to_owned(),
+            WORK_READY_BODY.replace(r#""status":"ready""#, r#""status":"blocked""#),
+            WORK_READY_BODY.replace(
+                r#""context":{"userId":"user-1","companyId":"co-1","assignmentId":"asg-1","revision":7}"#,
+                r#""context":null"#,
+            ),
+            WORK_READY_BODY.replace(
+                r#""revision":7,"context""#,
+                r#""revision":7,"problem":{"code":"X","message":"Nope."},"context""#,
+            ),
+            WORK_READY_BODY.replace(
+                r#""assignmentId":"asg-1","revision":7,"context":{"userId":"user-1""#,
+                r#""assignmentId":"asg-1","revision":7,"context":{"userId":"user-9""#,
+            ),
+            WORK_ROLE_BODY.replace(
+                r#""requiresWorkspaceSelection":false"#,
+                r#""requiresWorkspaceSelection":true"#,
+            ),
+            WORK_ROLE_BODY.replace(r#""status":"role-required""#, r#""status":"workspace-required""#),
+            WORK_READY_BODY.replace(r#""kind":"holding""#, r#""kind":"galaxy""#),
+            WORK_READY_BODY.replace(r#""kind":"branch","holdingSlug":"acme""#, r#""kind":"branch""#),
+            WORK_READY_BODY.replace(r#","email":"ada@example.test""#, ""),
+            WORK_READY_BODY.replace(
+                r#""assignments":[{"id":"asg-1""#,
+                r#""assignments":[{"id":"asg-1","version":3,"label":"Finance","validUntil":1800000000000,"role":"finance","companyId":"co-1","branchId":"br-1","modules":["finance"],"scopeKind":"branch","scopeNodeId":"br-1"},{"id":"asg-1""#,
+            ),
+        ];
+        for body in bodies {
+            let rec = Rec::new(200, &body);
+            let got = run(port(rec).get_work_context(&work_query()));
+            assert!(
+                matches!(got, Err(AccountError::Unavailable(_))),
+                "{body}: {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn work_context_same_query_reused_verbatim_on_retry() {
+        let rec = Rec::new(200, WORK_READY_BODY);
+        let p = port(rec.clone());
+        let first = run(p.get_work_context(&work_query()));
+        let second = run(p.get_work_context(&work_query()));
+        assert_eq!(first, second);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].url, calls[1].url);
+        assert_eq!(calls[0].headers, calls[1].headers);
+    }
+
+    fn grant_input() -> DirectoryGrantInput {
+        DirectoryGrantInput {
+            person_id: "person-1".to_owned(),
+            role: "employee".to_owned(),
+            scope: "branch".to_owned(),
+            expires_at: "2027-01-15".to_owned(),
+            key: key(),
+        }
+    }
+
+    #[test]
+    fn grant_posts_exact_route_body_and_key() {
+        let body = r#"{"data":{"id":"asg-9","message":"Role granted."}}"#;
+        let rec = Rec::new(200, body);
+        let p = invite_port(rec.clone());
+        let got = run(p.grant_directory_access(&grant_input(), false)).expect("grant");
+        assert_eq!(got.message.as_deref(), Some("Role granted."));
+        assert_eq!(got.id.as_deref(), Some("asg-9"));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/v1/holdings/acme/people/directory/person-1/grant"
+        );
+        assert!(calls[0]
+            .headers
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == &key()));
+        let sent: Value = serde_json::from_str(&calls[0].body).expect("body json");
+        assert_eq!(sent["role"], "employee");
+        assert_eq!(sent["scope"], "branch");
+        assert_eq!(sent["expiresAt"], "2027-01-15");
+    }
+
+    #[test]
+    fn invite_posts_invite_route_and_parses_token() {
+        let body = r#"{"data":{"id":"inv-1","token":"tok-1","reviewId":"rev-1","deliveryState":"awaiting_approval","message":"Invitation prepared.","expiresAt":1800000000000}}"#;
+        let rec = Rec::new(200, body);
+        let p = invite_port(rec.clone());
+        let got = run(p.grant_directory_access(&grant_input(), true)).expect("invite");
+        assert_eq!(got.token.as_deref(), Some("tok-1"));
+        assert_eq!(got.message.as_deref(), Some("Invitation prepared."));
+        let calls = rec.calls();
+        assert!(calls[0].url.ends_with("/people/directory/person-1/invite"));
+    }
+
+    #[test]
+    fn grant_rejects_bad_role_scope_date_and_it_admin_branch_without_transport() {
+        let rec = Rec::new(200, "{}");
+        let p = invite_port(rec.clone());
+        let mut bad_role = grant_input();
+        bad_role.role = "superuser".to_owned();
+        assert!(matches!(
+            run(p.grant_directory_access(&bad_role, false)),
+            Err(AccountError::Invalid(_))
+        ));
+        let mut bad_scope = grant_input();
+        bad_scope.scope = "world".to_owned();
+        assert!(matches!(
+            run(p.grant_directory_access(&bad_scope, false)),
+            Err(AccountError::Invalid(_))
+        ));
+        let mut bad_date = grant_input();
+        bad_date.expires_at = "2027-02-30".to_owned();
+        assert!(matches!(
+            run(p.grant_directory_access(&bad_date, false)),
+            Err(AccountError::Invalid(_))
+        ));
+        let mut it_branch = grant_input();
+        it_branch.role = "it_admin".to_owned();
+        assert!(matches!(
+            run(p.grant_directory_access(&it_branch, false)),
+            Err(AccountError::Invalid(_))
+        ));
+        let mut bad_key = grant_input();
+        bad_key.key = "short".to_owned();
+        assert!(matches!(
+            run(p.grant_directory_access(&bad_key, false)),
+            Err(AccountError::Invalid(_))
+        ));
+        assert_eq!(rec.calls().len(), 0);
+    }
+
+    #[test]
+    fn revoke_assignment_posts_assignment_id() {
+        let rec = Rec::new(200, r#"{"data":{"id":"asg-1"}}"#);
+        let p = invite_port(rec.clone());
+        let input = DirectoryRevokeInput {
+            person_id: "person-1".to_owned(),
+            assignment_id: "asg-1".to_owned(),
+            key: key(),
+        };
+        let got = run(p.revoke_directory_assignment(&input)).expect("revoke");
+        assert_eq!(got.id.as_deref(), Some("asg-1"));
+        let calls = rec.calls();
+        assert!(calls[0].url.ends_with("/people/directory/person-1/revoke"));
+        let sent: Value = serde_json::from_str(&calls[0].body).expect("body json");
+        assert_eq!(sent["assignmentId"], "asg-1");
+    }
+
+    #[test]
+    fn invitation_retry_and_revoke_post_empty_body() {
+        let rec = Rec::new(200, r#"{"data":{"id":"inv-1","status":"queued"}}"#);
+        let p = invite_port(rec.clone());
+        let retry = InvitationActionInput {
+            person_id: "person-1".to_owned(),
+            invitation_id: "inv-1".to_owned(),
+            retry: true,
+            key: key(),
+        };
+        let got = run(p.invitation_action(&retry)).expect("retry");
+        assert_eq!(got.id.as_deref(), Some("inv-1"));
+        let calls = rec.calls();
+        assert!(calls[0]
+            .url
+            .ends_with("/people/directory/person-1/invitations/inv-1/retry"));
+        assert_eq!(calls[0].body, "{}");
+        let rec2 = Rec::new(200, r#"{"data":{"id":"inv-1","status":"revoked"}}"#);
+        let p2 = invite_port(rec2.clone());
+        let revoke = InvitationActionInput {
+            retry: false,
+            ..retry.clone()
+        };
+        run(p2.invitation_action(&revoke)).expect("revoke invitation");
+        assert!(rec2.calls()[0].url.ends_with("/invitations/inv-1/revoke"));
+    }
+
+    #[test]
+    fn company_revoke_posts_beta_route_and_preserves_denied() {
+        let rec = Rec::new(200, r#"{"data":{"id":"user-2"}}"#);
+        let p = invite_port(rec.clone());
+        let input = CompanyRevokeInput {
+            user_id: "user-2".to_owned(),
+            key: key(),
+        };
+        let got = run(p.revoke_company_access(&input)).expect("beta revoke");
+        assert_eq!(got.id.as_deref(), Some("user-2"));
+        let calls = rec.calls();
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/v1/holdings/acme/beta/revoke"
+        );
+        let sent: Value = serde_json::from_str(&calls[0].body).expect("body json");
+        assert_eq!(sent["userId"], "user-2");
+        let denied = Rec::new(422, r#"{"error":{"code":"SELF_REVOKE","message":"You cannot revoke yourself."}}"#);
+        let p2 = invite_port(denied);
+        assert!(matches!(
+            run(p2.revoke_company_access(&input)),
+            Err(AccountError::Invalid(_)) | Err(AccountError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn access_actions_require_holding_without_transport() {
+        let rec = Rec::new(200, "{}");
+        let p = port(rec.clone());
+        assert!(matches!(
+            run(p.grant_directory_access(&grant_input(), false)),
+            Err(AccountError::Invalid(_))
+        ));
+        assert_eq!(rec.calls().len(), 0);
     }
 }
