@@ -795,6 +795,13 @@ pub enum CreateTicket {
         owner_id: String,
         due_date: String,
     },
+    Source {
+        kind: String,
+        id: String,
+        version: i64,
+        title: String,
+        issue: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1774,7 +1781,46 @@ fn result_of(data: &Value) -> Result<TicketResult, SupportError> {
 }
 
 fn bounded(value: &str, min: usize, max: usize) -> bool {
-    (min..=max).contains(&value.trim().len())
+    (min..=max).contains(&value.trim().chars().count())
+}
+
+fn now_ms() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|span| i64::try_from(span.as_millis()).ok())
+}
+
+fn valid_date(value: &str) -> bool {
+    let bytes = value.trim().as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let digit = |index: usize| -> Option<i64> {
+        let byte = *bytes.get(index)?;
+        byte.is_ascii_digit().then_some(i64::from(byte - b'0'))
+    };
+    let pair = |index: usize| -> Option<i64> { Some(digit(index)? * 10 + digit(index + 1)?) };
+    let year = match (digit(0), digit(1), digit(2), digit(3)) {
+        (Some(a), Some(b), Some(c), Some(d)) => a * 1000 + b * 100 + c * 10 + d,
+        _ => return false,
+    };
+    let (Some(month), Some(day)) = (pair(5), pair(8)) else {
+        return false;
+    };
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return false,
+    };
+    day >= 1 && day <= max_day
 }
 
 fn version_ok(value: i64) -> bool {
@@ -1818,8 +1864,31 @@ fn validate_create(input: &CreateTicket) -> Result<(), SupportError> {
             if !bounded(owner_id, 1, 200) {
                 return Err(invalid("Choose an eligible support colleague."));
             }
-            if due_date.trim().is_empty() {
+            if !valid_date(due_date) {
                 return Err(invalid("Choose a follow-up due date."));
+            }
+        }
+        CreateTicket::Source {
+            kind,
+            id,
+            version,
+            title,
+            issue,
+        } => {
+            if !matches!(kind.as_str(), "pos_sale" | "pms_record" | "asset") {
+                return Err(invalid("Choose a supported source record."));
+            }
+            if !bounded(id, 1, 200) {
+                return Err(invalid("Choose a supported source record."));
+            }
+            if !version_ok(*version) {
+                return Err(invalid("Choose the current record version."));
+            }
+            if !bounded(title, 3, 160) {
+                return Err(invalid("Use an issue title of at least 3 characters."));
+            }
+            if !bounded(issue, 3, 4_000) {
+                return Err(invalid("Describe the issue in at least 3 characters."));
             }
         }
     }
@@ -1839,7 +1908,7 @@ fn validate_change(change: &TicketChangeInput) -> Result<(), SupportError> {
         if !bounded(owner_id, 1, 200) {
             return Err(invalid("Choose an eligible support colleague."));
         }
-        if due_date.trim().is_empty() {
+        if !valid_date(due_date) {
             return Err(invalid("Choose a follow-up due date."));
         }
         Ok(())
@@ -1910,6 +1979,22 @@ fn create_body(input: &CreateTicket) -> Result<String, SupportError> {
             "issue": issue.trim(),
             "ownerId": owner_id.trim(),
             "dueDate": due_date.trim(),
+        }),
+        CreateTicket::Source {
+            kind,
+            id,
+            version,
+            title,
+            issue,
+        } => serde_json::json!({
+            "kind": "source",
+            "source": {
+                "kind": kind.trim(),
+                "id": id.trim(),
+                "version": version,
+            },
+            "title": title.trim(),
+            "issue": issue.trim(),
         }),
     };
     Ok(value.to_string())
@@ -2103,7 +2188,7 @@ fn validate_create_incident(input: &CreateIncident) -> Result<(), SupportError> 
     if !bounded(&input.owner_id, 1, 200) {
         return Err(invalid("Choose an eligible incident owner."));
     }
-    if input.due_date.trim().is_empty() {
+    if !valid_date(&input.due_date) {
         return Err(invalid("Choose the next update due date."));
     }
     Ok(())
@@ -2141,7 +2226,7 @@ fn validate_incident_change(change: &IncidentChangeInput) -> Result<(), SupportE
             if !bounded(owner_id, 1, 200) {
                 return Err(invalid("Choose an eligible incident owner."));
             }
-            if due_date.trim().is_empty() {
+            if !valid_date(due_date) {
                 return Err(invalid("Choose the next update due date."));
             }
         }
@@ -2817,7 +2902,11 @@ fn validate_portal_prepare(input: &CreatePortalBinding) -> Result<(), SupportErr
             "Provide a complete reviewed customer summary.",
         ));
     }
-    if input.expires_at <= 0 {
+    let future = match now_ms() {
+        Some(now) => input.expires_at > now,
+        None => false,
+    };
+    if !future {
         return Err(invalid("Choose a future access expiry."));
     }
     if !bounded(&input.reason, 3, 2_000) {
@@ -3522,6 +3611,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let tag = match input {
                 CreateTicket::General { .. } => "ticket",
                 CreateTicket::Order { .. } => "order",
+                CreateTicket::Source { .. } => "source",
             };
             let key = mint_create_key(tag).ok_or_else(entropy_unavailable)?;
             let reply = self.post("", &body, &key)?;

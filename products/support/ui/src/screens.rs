@@ -77,22 +77,23 @@ pub fn same_order_ticket(a: &CreateTicket, b: &CreateTicket) -> bool {
         (
             CreateTicket::Order {
                 order_id: left_id,
+                source_version: left_source_version,
                 title: left_title,
                 issue: left_issue,
                 owner_id: left_owner,
                 due_date: left_due,
-                ..
             },
             CreateTicket::Order {
                 order_id: right_id,
+                source_version: right_source_version,
                 title: right_title,
                 issue: right_issue,
                 owner_id: right_owner,
                 due_date: right_due,
-                ..
             },
         ) => {
             left_id == right_id
+                && left_source_version == right_source_version
                 && left_title == right_title
                 && left_issue == right_issue
                 && left_owner == right_owner
@@ -104,6 +105,7 @@ pub fn same_order_ticket(a: &CreateTicket, b: &CreateTicket) -> bool {
 
 pub fn same_incident_create(a: &CreateIncident, b: &CreateIncident) -> bool {
     a.ticket_id == b.ticket_id
+        && a.ticket_version == b.ticket_version
         && a.title == b.title
         && a.impact == b.impact
         && a.severity == b.severity
@@ -295,6 +297,7 @@ pub fn same_incident_change(a: &IncidentChangeInput, b: &IncidentChangeInput) ->
 
 pub fn same_session_create(a: &CreateSession, b: &CreateSession) -> bool {
     a.ticket_id == b.ticket_id
+        && a.ticket_version == b.ticket_version
         && a.requested_for == b.requested_for
         && a.expires_at == b.expires_at
         && a.reason == b.reason
@@ -419,6 +422,20 @@ fn clock_item_line(item: &SlaClockItem, now: i64) -> String {
         Some(due) => format!("Target {}", expiry_label(due)),
         None if item.clock_state == "paused" => "Clock paused".to_owned(),
         _ => "Clock stopped".to_owned(),
+    }
+}
+
+pub fn sla_clock_row(item: &SlaClockItem, now: i64) -> Row {
+    let title = if item.title.trim().is_empty() {
+        item.id.clone()
+    } else {
+        item.title.clone()
+    };
+    Row {
+        id: item.id.clone(),
+        title,
+        sub: clock_item_line(item, now),
+        tag: item.status.clone(),
     }
 }
 
@@ -682,6 +699,136 @@ pub fn filter_sessions(items: &[SupportSession], status: &str, query: &str) -> V
         .collect()
 }
 
+pub fn portal_statuses(items: &[PortalBinding]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        if !item.status.is_empty() && !out.contains(&item.status) {
+            out.push(item.status.clone());
+        }
+    }
+    out
+}
+
+pub fn portal_count(workspace: &PortalWorkspace) -> usize {
+    if workspace.available {
+        workspace.bindings.len()
+    } else {
+        0
+    }
+}
+
+pub fn filter_portals(
+    items: &[PortalBinding],
+    status: &str,
+    query: &str,
+) -> Vec<PortalBinding> {
+    let want = query.trim().to_lowercase();
+    items
+        .iter()
+        .filter(|binding| {
+            if !status.is_empty() && binding.status != status {
+                return false;
+            }
+            if want.is_empty() {
+                return true;
+            }
+            [
+                binding.id.as_str(),
+                binding.ticket_id.as_str(),
+                binding.status.as_str(),
+                binding.customer_name.as_str(),
+                binding.email.as_str(),
+                binding.subject.as_str(),
+                binding.summary.as_str(),
+            ]
+            .iter()
+            .any(|value| value.to_lowercase().contains(&want))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn filter_service_teams(
+    items: &[ServiceTeam],
+    active: &str,
+    query: &str,
+) -> Vec<ServiceTeam> {
+    let want = query.trim().to_lowercase();
+    items
+        .iter()
+        .filter(|team| {
+            if active == "active" && !team.active {
+                return false;
+            }
+            if active == "inactive" && team.active {
+                return false;
+            }
+            if want.is_empty() {
+                return true;
+            }
+            let fields = vec![team.id.as_str(), team.name.as_str()];
+            if team
+                .members
+                .iter()
+                .any(|member| member.user_id.to_lowercase().contains(&want))
+            {
+                return true;
+            }
+            if team.coverage.iter().any(|row| {
+                row.category.to_lowercase().contains(&want)
+                    || row.scope_kind.to_lowercase().contains(&want)
+                    || row.scope_node_id.to_lowercase().contains(&want)
+            }) {
+                return true;
+            }
+            fields
+                .iter()
+                .any(|value| value.to_lowercase().contains(&want))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn sla_clock_statuses(items: &[SlaClockItem]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        if !item.status.is_empty() && !out.contains(&item.status) {
+            out.push(item.status.clone());
+        }
+    }
+    out
+}
+
+pub fn filter_sla_clocks(
+    items: &[SlaClockItem],
+    status: &str,
+    query: &str,
+) -> Vec<SlaClockItem> {
+    let want = query.trim().to_lowercase();
+    items
+        .iter()
+        .filter(|item| {
+            if !status.is_empty() && item.status != status {
+                return false;
+            }
+            if want.is_empty() {
+                return true;
+            }
+            [
+                item.id.as_str(),
+                item.title.as_str(),
+                item.status.as_str(),
+                item.owner_id.as_str(),
+                item.policy_id.as_str(),
+                item.clock_state.as_str(),
+            ]
+            .iter()
+            .any(|value| value.to_lowercase().contains(&want))
+        })
+        .cloned()
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TicketAction {
     pub action: String,
@@ -856,7 +1003,34 @@ pub fn ticket_actions(detail: &TicketDetail) -> Vec<TicketAction> {
 }
 
 fn bounded_text(value: &str, min: usize, max: usize) -> bool {
-    (min..=max).contains(&value.trim().len())
+    (min..=max).contains(&value.trim().chars().count())
+}
+
+pub fn now_ms() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|span| i64::try_from(span.as_millis()).ok())
+}
+
+fn valid_date(value: &str) -> bool {
+    let bytes = value.trim().as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let digit = |index: usize| -> Option<i64> {
+        let byte = *bytes.get(index)?;
+        byte.is_ascii_digit().then_some(i64::from(byte - b'0'))
+    };
+    let pair = |index: usize| -> Option<i64> { Some(digit(index)? * 10 + digit(index + 1)?) };
+    let year = match (digit(0), digit(1), digit(2), digit(3)) {
+        (Some(a), Some(b), Some(c), Some(d)) => a * 1000 + b * 100 + c * 10 + d,
+        _ => return false,
+    };
+    let (Some(month), Some(day)) = (pair(5), pair(8)) else {
+        return false;
+    };
+    (1..=12).contains(&month) && day >= 1 && day <= days_in_month(year, month)
 }
 
 pub fn build_ticket_change(
@@ -928,7 +1102,7 @@ pub fn build_ticket_change(
                 return Err("Choose an eligible support colleague.".to_owned());
             }
             let due = due_date.trim();
-            if due.is_empty() {
+            if !valid_date(due) {
                 return Err("Choose a follow-up due date.".to_owned());
             }
             if action == "triage" {
@@ -1015,7 +1189,7 @@ pub fn build_create_order(
     if !bounded_text(owner_id, 1, 200) {
         return Err("Choose an eligible support colleague.".to_owned());
     }
-    if due_date.trim().is_empty() {
+    if !valid_date(due_date) {
         return Err("Choose a follow-up due date.".to_owned());
     }
     Ok(CreateTicket::Order {
@@ -1025,6 +1199,41 @@ pub fn build_create_order(
         issue: issue.trim().to_owned(),
         owner_id: owner_id.trim().to_owned(),
         due_date: due_date.trim().to_owned(),
+    })
+}
+
+pub fn build_create_source(
+    kind: &str,
+    id: &str,
+    version: &str,
+    title: &str,
+    issue: &str,
+) -> Result<CreateTicket, String> {
+    if !matches!(kind.trim(), "pos_sale" | "pms_record" | "asset") {
+        return Err("Choose a supported source record.".to_owned());
+    }
+    if !bounded_text(id, 1, 200) {
+        return Err("Choose a supported source record.".to_owned());
+    }
+    let parsed = version
+        .trim()
+        .parse::<i64>()
+        .map_err(|_| "Choose the current record version.".to_owned())?;
+    if !(1..=9_007_199_254_740_991).contains(&parsed) {
+        return Err("Choose the current record version.".to_owned());
+    }
+    if !bounded_text(title, 3, 160) {
+        return Err("Use an issue title of at least 3 characters.".to_owned());
+    }
+    if !bounded_text(issue, 3, 4_000) {
+        return Err("Describe the issue in at least 3 characters.".to_owned());
+    }
+    Ok(CreateTicket::Source {
+        kind: kind.trim().to_owned(),
+        id: id.trim().to_owned(),
+        version: parsed,
+        title: title.trim().to_owned(),
+        issue: issue.trim().to_owned(),
     })
 }
 
@@ -1233,7 +1442,7 @@ pub fn build_incident_change(
                 return Err("Choose an eligible incident owner.".to_owned());
             }
             let due = due_date.trim();
-            if due.is_empty() {
+            if !valid_date(due) {
                 return Err("Choose the next update due date.".to_owned());
             }
             Ok(IncidentChangeInput::Reassign {
@@ -1293,7 +1502,7 @@ pub fn build_create_incident(
     if !bounded_text(owner_id, 1, 200) {
         return Err("Choose an eligible incident owner.".to_owned());
     }
-    if due_date.trim().is_empty() {
+    if !valid_date(due_date) {
         return Err("Choose the next update due date.".to_owned());
     }
     Ok(CreateIncident {
@@ -1480,7 +1689,11 @@ pub fn build_create_session(
     if !bounded_text(actor_id, 1, 200) {
         return Err("Reload the workspace before requesting a session.".to_owned());
     }
-    if !(1..=9_007_199_254_740_991).contains(&expires_at) {
+    let within_window = match now_ms() {
+        Some(now) => expires_at > now && expires_at <= now + 28_800_000,
+        None => false,
+    };
+    if !(1..=9_007_199_254_740_991).contains(&expires_at) || !within_window {
         return Err("Choose an expiry within the next eight hours (UTC).".to_owned());
     }
     if !bounded_text(reason, 3, 2_000) {
@@ -1772,6 +1985,14 @@ pub fn evidence_ready(ticket: &Ticket, workspace: &EvidenceWorkspace) -> bool {
     evidence_gate(ticket, workspace).is_ok()
 }
 
+pub fn evidence_share_message(workspace: &EvidenceWorkspace) -> Option<&'static str> {
+    if workspace.can_change && !workspace.can_share {
+        Some("Only a Support manager may stage customer-shareable evidence for this case.")
+    } else {
+        None
+    }
+}
+
 fn evidence_gate(ticket: &Ticket, workspace: &EvidenceWorkspace) -> Result<(), String> {
     if ticket.managed {
         return Err("This case is managed in Field Service.".to_owned());
@@ -1953,7 +2174,11 @@ pub fn build_portal_prepare(
     if !bounded_text(summary, 3, 4_000) {
         return Err("Provide a complete reviewed customer summary.".to_owned());
     }
-    if expires_at <= 0 {
+    let future = match now_ms() {
+        Some(now) => expires_at > now,
+        None => false,
+    };
+    if !future {
         return Err("Choose a valid access expiry.".to_owned());
     }
     if !bounded_text(reason, 3, 2_000) {
@@ -2641,6 +2866,13 @@ fn ticket_action_panel(
                                         {
                                             intent.set(Some(prev));
                                         }
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !same_ticket_change(&change, &prev) =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
                                         _ => intent.set(Some(change)),
                                     }
                                     let mut s = submit;
@@ -2970,6 +3202,13 @@ fn incident_action_panel(
                                                 && same_incident_change(&change, &prev) =>
                                         {
                                             intent.set(Some(prev));
+                                        }
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !same_incident_change(&change, &prev) =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
                                         }
                                         _ => intent.set(Some(change)),
                                     }
@@ -4400,6 +4639,9 @@ fn evidence_panel(
                 }
             }
             if ready_now {
+                if let Some(message) = workspace.as_ref().and_then(evidence_share_message) {
+                    p { class: "sup-muted", role: "status", "{message}" }
+                }
                 label { class: "sup-form-label", for: "sup-evidence-set",
                     "Reviewed file set"
                     input {
@@ -5167,14 +5409,16 @@ fn SlaAlertPanel(
     port: TicketPort,
     alert: SlaAlert,
     on_refresh: Callback<()>,
+    on_open: Callback<String>,
 ) -> Element {
-    sla_alert_panel(port.0, alert, on_refresh)
+    sla_alert_panel(port.0, alert, on_refresh, on_open)
 }
 
 fn sla_alert_panel(
     port: Arc<dyn SupportPort>,
     alert: SlaAlert,
     on_refresh: Callback<()>,
+    on_open: Callback<String>,
 ) -> Element {
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<SlaAcknowledge>);
@@ -5224,6 +5468,7 @@ fn sla_alert_panel(
         }
     });
     let alert_for_submit = alert.clone();
+    let alert_ticket_id = alert.ticket_id.clone();
     let acked = !alert.acknowledged_by.trim().is_empty();
     let title_line = if alert.title.trim().is_empty() {
         alert.ticket_id.clone()
@@ -5241,6 +5486,14 @@ fn sla_alert_panel(
         div { class: "sup-actions", aria_label: "Target escalation",
             p { class: "sup-empty-title", "Target escalation · {title_line}" }
             p { class: "sup-muted", "Breached {breached_line} · {ack_line}" }
+            if !alert_ticket_id.trim().is_empty() {
+                button {
+                    class: "sup-btn sup-btn-ghost",
+                    type: "button",
+                    onclick: move |_| on_open.call(alert_ticket_id.clone()),
+                    "Open case"
+                }
+            }
             if !alert.reason.trim().is_empty() {
                 p { class: "sup-muted", "{alert.reason}" }
             }
@@ -5843,6 +6096,15 @@ fn ticket_create_panel(
     let mut o_validation = use_signal(|| None::<String>);
     let mut o_key = use_signal(String::new);
     let mut o_seq = use_signal(|| 0u64);
+    let mut s_kind = use_signal(String::new);
+    let mut s_id = use_signal(String::new);
+    let mut s_version = use_signal(String::new);
+    let mut s_title = use_signal(String::new);
+    let mut s_issue = use_signal(String::new);
+    let mut s_intent = use_signal(|| None::<CreateTicket>);
+    let mut s_validation = use_signal(|| None::<String>);
+    let mut s_key = use_signal(String::new);
+    let mut s_seq = use_signal(|| 0u64);
     let first = port.clone();
     let g_submit = use_resource(move || {
         let p = first.clone();
@@ -5863,6 +6125,19 @@ fn ticket_create_panel(
             match o_intent.read().clone() {
                 Some(input) => {
                     let held = o_key.read().clone();
+                    p.create_ticket_with_key(&input, &held).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let fourth = port.clone();
+    let s_submit = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match s_intent.read().clone() {
+                Some(input) => {
+                    let held = s_key.read().clone();
                     p.create_ticket_with_key(&input, &held).await.map(Some)
                 }
                 None => Ok(None),
@@ -5895,6 +6170,13 @@ fn ticket_create_panel(
         _ => (None, None),
     };
     let o_submitting = o_intent.read().is_some() && (*got_o).is_none();
+    let got_s = s_submit.read();
+    let (s_receipt, s_error) = match ((*got_s).as_ref(), s_intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let s_submitting = s_intent.read().is_some() && (*got_s).is_none();
     let got_recips = recips.read();
     let (order_recipients, recips_error, recips_waiting) = match (*got_recips).as_ref() {
         None => (Vec::new(), None, true),
@@ -5910,8 +6192,16 @@ fn ticket_create_panel(
     let o_title_now = o_title.read().clone();
     let o_issue_now = o_issue.read().clone();
     let o_validation_now = o_validation.read().clone();
+    let s_kind_now = s_kind.read().clone();
+    let s_id_now = s_id.read().clone();
+    let s_version_now = s_version.read().clone();
+    let s_title_now = s_title.read().clone();
+    let s_issue_now = s_issue.read().clone();
+    let s_validation_now = s_validation.read().clone();
     let g_receipt_done = g_receipt.clone();
     let o_receipt_done = o_receipt.clone();
+    let s_receipt_done = s_receipt.clone();
+    let created_for_source = on_created.clone();
     let mut source_options: Vec<(String, String)> = Vec::new();
     for source in &workspace.sources {
         let label = join_bits(&[&source.number, &source.customer_name]);
@@ -5929,12 +6219,18 @@ fn ticket_create_panel(
         let mut s = o_submit;
         s.restart();
     });
+    let s_retry = Callback::new(move |_: ()| {
+        s_validation.set(None);
+        let mut s = s_submit;
+        s.restart();
+    });
     let recips_retry = Callback::new(move |_: ()| {
         let mut r = recips;
         r.restart();
     });
     let g_held_uncertain = matches!(&g_error, Some(SupportError::Unavailable(_)));
     let o_held_uncertain = matches!(&o_error, Some(SupportError::Unavailable(_)));
+    let s_held_uncertain = matches!(&s_error, Some(SupportError::Unavailable(_)));
     rsx! {
         div {
             if workspace.can_create {
@@ -6210,6 +6506,149 @@ fn ticket_create_panel(
                     }
                 }
             }
+            if workspace.can_create {
+                section { class: "sup-card", aria_label: "Report an issue with a linked record",
+                    h2 { class: "sup-h2", "Report an issue with a linked record" }
+                    p { class: "sup-muted", "Link the hotel, POS or asset record the issue belongs to. Support triage will choose the owner and follow-up date." }
+                    label { class: "sup-form-label", for: "sup-source-kind",
+                        "Record type"
+                        select {
+                            id: "sup-source-kind",
+                            class: "sup-input",
+                            value: "{s_kind_now}",
+                            onchange: move |event| s_kind.set(event.value()),
+                            option { value: "", "Choose a record type" }
+                            option { value: "pms_record", "Hotel record" }
+                            option { value: "pos_sale", "POS sale" }
+                            option { value: "asset", "Asset" }
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-source-id",
+                        "Record reference"
+                        input {
+                            id: "sup-source-id",
+                            class: "sup-input",
+                            value: "{s_id_now}",
+                            oninput: move |event| s_id.set(event.value()),
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-source-version",
+                        "Record version"
+                        input {
+                            id: "sup-source-version",
+                            class: "sup-input",
+                            type: "number",
+                            min: "1",
+                            value: "{s_version_now}",
+                            oninput: move |event| s_version.set(event.value()),
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-source-title",
+                        "Issue title"
+                        input {
+                            id: "sup-source-title",
+                            class: "sup-input",
+                            value: "{s_title_now}",
+                            oninput: move |event| s_title.set(event.value()),
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-source-issue",
+                        "What happened?"
+                        input {
+                            id: "sup-source-issue",
+                            class: "sup-input",
+                            value: "{s_issue_now}",
+                            oninput: move |event| s_issue.set(event.value()),
+                        }
+                    }
+                    if let Some(message) = &s_validation_now {
+                        p { class: "sup-error", role: "alert", "{message}" }
+                    }
+                    if s_held_uncertain {
+                        {outcome_unknown_block()}
+                    }
+                    if let Some(error) = &s_error {
+                        {fail_block(error, s_retry)}
+                    }
+                    if let Some(done) = s_receipt_done.clone() {
+                        div { class: "sup-done", role: "status",
+                            p { class: "sup-empty-title", "Ticket created" }
+                            p { class: "sup-muted", "New ticket {done.id} is {done.status} (version {done.version})." }
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    s_intent.set(None);
+                                    s_key.set(String::new());
+                                    s_kind.set(String::new());
+                                    s_id.set(String::new());
+                                    s_version.set(String::new());
+                                    s_title.set(String::new());
+                                    s_issue.set(String::new());
+                                    s_validation.set(None);
+                                    let mut s = s_submit;
+                                    s.restart();
+                                    created_for_source.call(done.clone());
+                                },
+                                "Reload tickets"
+                            }
+                        }
+                    } else {
+                        button {
+                            class: "sup-btn",
+                            type: "button",
+                            disabled: s_submitting,
+                            onclick: move |_| {
+                                match build_create_source(
+                                    &s_kind.read(),
+                                    &s_id.read(),
+                                    &s_version.read(),
+                                    &s_title.read(),
+                                    &s_issue.read(),
+                                ) {
+                                    Ok(input) => {
+                                        s_validation.set(None);
+                                        if s_key.read().is_empty()
+                                            || s_intent.read().as_ref() != Some(&input)
+                                        {
+                                            if s_held_uncertain
+                                                && !s_key.read().is_empty()
+                                                && s_intent
+                                                    .read()
+                                                    .as_ref()
+                                                    .is_some_and(|prev| prev != &input)
+                                            {
+                                                s_validation.set(Some(
+                                                    EDIT_AFTER_UNCERTAIN.to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let next = s_seq.read().saturating_add(1);
+                                            match mint("source", next) {
+                                                Some(fresh) => {
+                                                    s_seq.set(next);
+                                                    s_key.set(fresh);
+                                                }
+                                                None => {
+                                                    s_validation.set(Some(
+                                                        ENTROPY_ERROR.to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        s_intent.set(Some(input));
+                                        let mut s = s_submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => s_validation.set(Some(message)),
+                                }
+                            },
+                            "Send linked report to Support triage"
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -6235,6 +6674,16 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
     let sla = use_resource(move || {
         let p = fourth.clone();
         async move { p.sla_workspace().await }
+    });
+    let fifth = port.clone();
+    let portal = use_resource(move || {
+        let p = fifth.clone();
+        async move { p.portal_workspace(None).await }
+    });
+    let sixth = port.clone();
+    let teams = use_resource(move || {
+        let p = sixth.clone();
+        async move { p.service_team_options().await }
     });
     let got_tickets = tickets.read();
     let (tick_value, tick_caption) =
@@ -6264,12 +6713,21 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
         tile(view((*got_sla).as_ref()), |page: &SlaWorkspace| {
             page.policies.len()
         });
+    let got_portal = portal.read();
+    let (portal_value, portal_caption) = tile(view((*got_portal).as_ref()), portal_count);
+    let got_teams = teams.read();
+    let (team_value, team_caption) =
+        tile(view((*got_teams).as_ref()), |page: &ServiceTeamOptions| {
+            page.teams.len()
+        });
     let destinations: Vec<(&str, String, String)> = vec![
         ("Service desk", desk_value, desk_caption),
         ("Service cases", case_value, case_caption),
         ("Incidents", inc_value.clone(), inc_caption.clone()),
         ("Sessions", sess_value.clone(), sess_caption.clone()),
         ("SLA policies", sla_value.clone(), sla_caption.clone()),
+        ("Customer access", portal_value.clone(), portal_caption.clone()),
+        ("Service teams", team_value.clone(), team_caption.clone()),
     ];
     rsx! {
         div { class: "sup-root",
@@ -6295,6 +6753,16 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
                     span { class: "sup-tile-label", "SLA policies" }
                     span { class: "sup-tile-value", "{sla_value}" }
                     span { class: "sup-tile-caption", "{sla_caption}" }
+                }
+                div { class: "sup-tile",
+                    span { class: "sup-tile-label", "Customer access" }
+                    span { class: "sup-tile-value", "{portal_value}" }
+                    span { class: "sup-tile-caption", "{portal_caption}" }
+                }
+                div { class: "sup-tile",
+                    span { class: "sup-tile-label", "Service teams" }
+                    span { class: "sup-tile-value", "{team_value}" }
+                    span { class: "sup-tile-caption", "{team_caption}" }
                 }
             }
             section { class: "sup-card", aria_label: "Support destinations",
@@ -7286,6 +7754,21 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
         let p = first.clone();
         async move { p.sla_workspace().await }
     });
+    let mut q_status = use_signal(String::new);
+    let mut q_query = use_signal(String::new);
+    let mut q_page = use_signal(|| 0usize);
+    let mut picked_case = use_signal(|| None::<String>);
+    let second = port.clone();
+    let case_record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked_case.read().clone();
+            match want {
+                Some(id) => p.get_ticket_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
     let got = list.read();
     let (list_error, workspace) = match view((*got).as_ref()) {
         View::Ready(page) => (None, Some(page.clone())),
@@ -7293,14 +7776,60 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
         View::Wait => (None, None),
     };
     let waiting = (*got).is_none();
+    let clock_status_now = q_status.read().clone();
+    let clock_query_now = q_query.read().clone();
+    let clock_items: Vec<SlaClockItem> = workspace
+        .as_ref()
+        .map(|page| page.items.clone())
+        .unwrap_or_default();
+    let clock_returned = clock_items.len();
+    let clock_statuses: Vec<(String, usize)> = sla_clock_statuses(&clock_items)
+        .into_iter()
+        .map(|status| {
+            let count = clock_items
+                .iter()
+                .filter(|item| item.status == status)
+                .count();
+            (status, count)
+        })
+        .collect();
+    let clock_filtered = filter_sla_clocks(&clock_items, &clock_status_now, &clock_query_now);
+    let (clock_window, clock_page_now, clock_pages_now) =
+        queue_window(&clock_filtered, *q_page.read(), QUEUE_PAGE_SIZE);
+    let clock_filtering = !clock_status_now.is_empty() || !clock_query_now.trim().is_empty();
+    let mut clock_count_line = format!("Cases with a target returned: {clock_returned}");
+    if clock_filtered.len() != clock_returned {
+        clock_count_line.push_str(&format!(" · {} matching", clock_filtered.len()));
+    }
+    if clock_pages_now > 0 {
+        clock_count_line.push_str(&format!(
+            " · page {} of {}",
+            clock_page_now + 1,
+            clock_pages_now
+        ));
+    }
+    if clock_returned >= QUEUE_LIMIT {
+        clock_count_line.push_str(&format!(" · first {QUEUE_LIMIT} returned"));
+    }
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
     });
-    let refresh = Callback::new(move |_: ()| {
-        let mut r = list;
+    let retry_case = Callback::new(move |_: ()| {
+        let mut r = case_record;
         r.restart();
     });
+    let refresh = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut r = case_record;
+        r.restart();
+    });
+    let open_case = Callback::new(move |id: String| {
+        picked_case.set(Some(id));
+    });
+    let got_case = case_record.read();
+    let want_case = picked_case.read().clone();
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -7336,6 +7865,7 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                             port: TicketPort(port.clone()),
                             alert: alert.clone(),
                             on_refresh: refresh.clone(),
+                            on_open: open_case.clone(),
                         }
                     }
                 }
@@ -7368,6 +7898,55 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
             }
             section { class: "sup-card", aria_label: "Cases with a target",
                 h2 { class: "sup-h2", "Cases with a target" }
+                if clock_returned > 0 {
+                    div { class: "sup-queue-controls",
+                        label { class: "sup-form-label", for: "sup-sla-clock-status",
+                            "Status"
+                            select {
+                                id: "sup-sla-clock-status",
+                                class: "sup-input",
+                                value: "{clock_status_now}",
+                                onchange: move |event| {
+                                    q_status.set(event.value());
+                                    q_page.set(0);
+                                    picked_case.set(None);
+                                },
+                                option { value: "", "All statuses" }
+                                for (value, count) in clock_statuses.clone() {
+                                    option { key: "{value}", value: "{value}", "{value} ({count})" }
+                                }
+                            }
+                        }
+                        label { class: "sup-form-label", for: "sup-sla-clock-search",
+                            "Search"
+                            input {
+                                id: "sup-sla-clock-search",
+                                class: "sup-input",
+                                value: "{clock_query_now}",
+                                placeholder: "Case, owner, policy, clock…",
+                                oninput: move |event| {
+                                    q_query.set(event.value());
+                                    q_page.set(0);
+                                    picked_case.set(None);
+                                },
+                            }
+                        }
+                    }
+                    p { class: "sup-muted", "{clock_count_line}" }
+                    if clock_filtering {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                q_status.set(String::new());
+                                q_query.set(String::new());
+                                q_page.set(0);
+                                picked_case.set(None);
+                            },
+                            "Clear filters"
+                        }
+                    }
+                }
                 if waiting {
                     p { class: "sup-muted", "Loading…" }
                 }
@@ -7378,18 +7957,79 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                     if ws.items.is_empty() {
                         p { class: "sup-muted", "No active cases with an attached target." }
                     }
+                    if clock_returned > 0 && clock_filtered.is_empty() {
+                        div { class: "sup-empty",
+                            p { class: "sup-empty-title", "No cases with a target match this filter" }
+                            p { class: "sup-muted", "Try a different status or search." }
+                        }
+                    }
                     div { class: "sup-rows",
-                        for item in ws.items.clone() {
-                            div {
-                                key: "{item.id}",
-                                class: "sup-row",
+                        for row in clock_window
+                            .iter()
+                            .map(|item| sla_clock_row(item, ws.now))
+                            .collect::<Vec<_>>() {
+                            button {
+                                key: "{row.id}",
+                                class: if want_case.as_ref() == Some(&row.id) {
+                                    "sup-row sup-row-active"
+                                } else {
+                                    "sup-row"
+                                },
+                                aria_pressed: if want_case.as_ref() == Some(&row.id) {
+                                    "true"
+                                } else {
+                                    "false"
+                                },
+                                onclick: move |_| picked_case.set(Some(row.id.clone())),
                                 span {
-                                    span { class: "sup-row-title", "{item.title}" }
-                                    span { class: "sup-row-sub", "{clock_item_line(&item, ws.now)}" }
+                                    span { class: "sup-row-title", "{row.title}" }
+                                    span { class: "sup-row-sub", "{row.sub}" }
                                 }
-                                span { class: "sup-row-tag", "{item.status}" }
+                                span { class: "sup-row-tag", "{row.tag}" }
                             }
                         }
+                    }
+                    if clock_pages_now > 1 {
+                        div { class: "sup-queue-nav",
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                disabled: clock_page_now == 0,
+                                onclick: move |_| {
+                                    q_page.set(clock_page_now.saturating_sub(1));
+                                    picked_case.set(None);
+                                },
+                                "Previous"
+                            }
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                disabled: clock_page_now + 1 >= clock_pages_now,
+                                onclick: move |_| {
+                                    q_page.set(clock_page_now + 1);
+                                    picked_case.set(None);
+                                },
+                                "Next"
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want_case {
+                section { class: "sup-card", aria_label: "Case with a target",
+                    h2 { class: "sup-h2", "Case {id} with a target" }
+                    match view((*got_case).as_ref()) {
+                        View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_case.clone()),
+                        View::Ready(Some(detail)) => rsx! {
+                            TicketDetailBlock {
+                                key: "sla-case-{detail.ticket.id}-v{detail.ticket.version}",
+                                port: TicketPort(port.clone()),
+                                detail: detail.clone(),
+                                on_refresh: refresh.clone(),
+                            }
+                        },
+                        View::Ready(None) => not_found("Case not found"),
                     }
                 }
             }
@@ -7405,6 +8045,9 @@ pub fn PortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
         async move { p.portal_workspace(None).await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut q_status = use_signal(String::new);
+    let mut q_query = use_signal(String::new);
+    let mut q_page = use_signal(|| 0usize);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -7417,10 +8060,10 @@ pub fn PortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
         }
     });
     let got = list.read();
-    let (rows, list_error, workspace) = match view((*got).as_ref()) {
+    let (bindings, list_error, workspace) = match view((*got).as_ref()) {
         View::Ready(page) => (
             if page.available {
-                page.bindings.iter().map(portal_row).collect()
+                page.bindings.clone()
             } else {
                 Vec::new()
             },
@@ -7431,6 +8074,34 @@ pub fn PortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
         View::Wait => (Vec::new(), None, None),
     };
     let waiting = (*got).is_none();
+    let status_now = q_status.read().clone();
+    let query_now = q_query.read().clone();
+    let returned = bindings.len();
+    let statuses: Vec<(String, usize)> = portal_statuses(&bindings)
+        .into_iter()
+        .map(|status| {
+            let count = bindings
+                .iter()
+                .filter(|binding| binding.status == status)
+                .count();
+            (status, count)
+        })
+        .collect();
+    let filtered = filter_portals(&bindings, &status_now, &query_now);
+    let (window_items, page_now, pages_now) =
+        queue_window(&filtered, *q_page.read(), QUEUE_PAGE_SIZE);
+    let rows: Vec<Row> = window_items.iter().map(portal_row).collect();
+    let filtering = !status_now.is_empty() || !query_now.trim().is_empty();
+    let mut count_line = format!("Customer access bindings returned: {returned}");
+    if filtered.len() != returned {
+        count_line.push_str(&format!(" · {} matching", filtered.len()));
+    }
+    if pages_now > 0 {
+        count_line.push_str(&format!(" · page {} of {}", page_now + 1, pages_now));
+    }
+    if returned >= QUEUE_LIMIT {
+        count_line.push_str(&format!(" · first {QUEUE_LIMIT} returned"));
+    }
     let want = picked.read().clone();
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
@@ -7460,6 +8131,55 @@ pub fn PortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
+                if returned > 0 {
+                    div { class: "sup-queue-controls",
+                        label { class: "sup-form-label", for: "sup-portal-status",
+                            "Status"
+                            select {
+                                id: "sup-portal-status",
+                                class: "sup-input",
+                                value: "{status_now}",
+                                onchange: move |event| {
+                                    q_status.set(event.value());
+                                    q_page.set(0);
+                                    picked.set(None);
+                                },
+                                option { value: "", "All statuses" }
+                                for (value, count) in statuses.clone() {
+                                    option { key: "{value}", value: "{value}", "{value} ({count})" }
+                                }
+                            }
+                        }
+                        label { class: "sup-form-label", for: "sup-portal-search",
+                            "Search"
+                            input {
+                                id: "sup-portal-search",
+                                class: "sup-input",
+                                value: "{query_now}",
+                                placeholder: "Customer, email, subject, status…",
+                                oninput: move |event| {
+                                    q_query.set(event.value());
+                                    q_page.set(0);
+                                    picked.set(None);
+                                },
+                            }
+                        }
+                    }
+                    p { class: "sup-muted", "{count_line}" }
+                    if filtering {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                q_status.set(String::new());
+                                q_query.set(String::new());
+                                q_page.set(0);
+                                picked.set(None);
+                            },
+                            "Clear filters"
+                        }
+                    }
+                }
                 if let Some(ws) = &workspace {
                     if !ws.schema_available {
                         p { class: "sup-muted", role: "status", "Customer ticket access is not ready. Contact your administrator to finish setup." }
@@ -7467,11 +8187,17 @@ pub fn PortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                     if ws.schema_available && !ws.available {
                         p { class: "sup-muted", role: "status", "Ask an authorized Helpdesk colleague to prepare and review customer access." }
                     }
-                    if ws.available && rows.is_empty() {
+                    if ws.available && returned == 0 {
                         div { class: "sup-empty",
                             p { class: "sup-empty-title", "No customer access yet" }
                             p { class: "sup-muted", "Prepared customer access will appear here as soon as it arrives." }
                         }
+                    }
+                }
+                if returned > 0 && filtered.is_empty() {
+                    div { class: "sup-empty",
+                        p { class: "sup-empty-title", "No customer access matches this filter" }
+                        p { class: "sup-muted", "Try a different status or search." }
                     }
                 }
                 div { class: "sup-rows",
@@ -7486,6 +8212,30 @@ pub fn PortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                                 span { class: "sup-row-sub", "{row.sub}" }
                             }
                             span { class: "sup-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+                if pages_now > 1 {
+                    div { class: "sup-queue-nav",
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: page_now == 0,
+                            onclick: move |_| {
+                                q_page.set(page_now.saturating_sub(1));
+                                picked.set(None);
+                            },
+                            "Previous"
+                        }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: page_now + 1 >= pages_now,
+                            onclick: move |_| {
+                                q_page.set(page_now + 1);
+                                picked.set(None);
+                            },
+                            "Next"
                         }
                     }
                 }
@@ -7995,6 +8745,9 @@ pub fn ServiceTeamList(port: Arc<dyn SupportPort>, holding_slug: String) -> Elem
     });
     let mut picked = use_signal(|| None::<String>);
     let mut draft = use_signal(|| 0u64);
+    let mut q_active = use_signal(String::new);
+    let mut q_query = use_signal(String::new);
+    let mut q_page = use_signal(|| 0usize);
     let got = list.read();
     let (options, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (Some(page.clone()), None),
@@ -8011,10 +8764,30 @@ pub fn ServiceTeamList(port: Arc<dyn SupportPort>, holding_slug: String) -> Elem
         let mut r = list;
         r.restart();
     });
-    let rows = options
+    let active_now = q_active.read().clone();
+    let query_now = q_query.read().clone();
+    let teams: Vec<ServiceTeam> = options
         .as_ref()
-        .map(|page| page.teams.iter().map(service_team_row).collect::<Vec<Row>>())
+        .map(|page| page.teams.clone())
         .unwrap_or_default();
+    let returned = teams.len();
+    let active_count = teams.iter().filter(|team| team.active).count();
+    let inactive_count = returned - active_count;
+    let filtered = filter_service_teams(&teams, &active_now, &query_now);
+    let (window_items, page_now, pages_now) =
+        queue_window(&filtered, *q_page.read(), QUEUE_PAGE_SIZE);
+    let rows: Vec<Row> = window_items.iter().map(service_team_row).collect();
+    let filtering = !active_now.is_empty() || !query_now.trim().is_empty();
+    let mut count_line = format!("Service teams returned: {returned}");
+    if filtered.len() != returned {
+        count_line.push_str(&format!(" · {} matching", filtered.len()));
+    }
+    if pages_now > 0 {
+        count_line.push_str(&format!(" · page {} of {}", page_now + 1, pages_now));
+    }
+    if returned >= QUEUE_LIMIT {
+        count_line.push_str(&format!(" · first {QUEUE_LIMIT} returned"));
+    }
     let picked_team = options.as_ref().and_then(|page| {
         page.teams
             .iter()
@@ -8032,11 +8805,65 @@ pub fn ServiceTeamList(port: Arc<dyn SupportPort>, holding_slug: String) -> Elem
             p { class: "sup-muted", "Company owners route new service work to these teams. Preview shows routing warnings before saving; existing jobs keep their team until an explicit repair." }
             section { class: "sup-card", aria_label: "Service teams",
                 h2 { class: "sup-h2", "Service teams" }
+                if returned > 0 {
+                    div { class: "sup-queue-controls",
+                        label { class: "sup-form-label", for: "sup-team-filter-active",
+                            "State"
+                            select {
+                                id: "sup-team-filter-active",
+                                class: "sup-input",
+                                value: "{active_now}",
+                                onchange: move |event| {
+                                    q_active.set(event.value());
+                                    q_page.set(0);
+                                    picked.set(None);
+                                },
+                                option { value: "", "All teams" }
+                                option { value: "active", "Active ({active_count})" }
+                                option { value: "inactive", "Inactive ({inactive_count})" }
+                            }
+                        }
+                        label { class: "sup-form-label", for: "sup-team-filter-search",
+                            "Search"
+                            input {
+                                id: "sup-team-filter-search",
+                                class: "sup-input",
+                                value: "{query_now}",
+                                placeholder: "Team, member, category, location…",
+                                oninput: move |event| {
+                                    q_query.set(event.value());
+                                    q_page.set(0);
+                                    picked.set(None);
+                                },
+                            }
+                        }
+                    }
+                    p { class: "sup-muted", "{count_line}" }
+                    if filtering {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                q_active.set(String::new());
+                                q_query.set(String::new());
+                                q_page.set(0);
+                                picked.set(None);
+                            },
+                            "Clear filters"
+                        }
+                    }
+                }
                 if waiting {
                     p { class: "sup-muted", "Loading…" }
                 }
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
+                }
+                if returned > 0 && filtered.is_empty() {
+                    div { class: "sup-empty",
+                        p { class: "sup-empty-title", "No service teams match this filter" }
+                        p { class: "sup-muted", "Try a different state or search." }
+                    }
                 }
                 if let Some(page) = &options {
                     if page.teams.is_empty() {
@@ -8061,6 +8888,30 @@ pub fn ServiceTeamList(port: Arc<dyn SupportPort>, holding_slug: String) -> Elem
                                 span { class: "sup-row-sub", "{row.sub}" }
                             }
                             span { class: "sup-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+                if pages_now > 1 {
+                    div { class: "sup-queue-nav",
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: page_now == 0,
+                            onclick: move |_| {
+                                q_page.set(page_now.saturating_sub(1));
+                                picked.set(None);
+                            },
+                            "Previous"
+                        }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: page_now + 1 >= pages_now,
+                            onclick: move |_| {
+                                q_page.set(page_now + 1);
+                                picked.set(None);
+                            },
+                            "Next"
                         }
                     }
                 }
@@ -8214,5 +9065,268 @@ mod tests {
         let (empty, page, pages) = queue_window::<i32>(&[], 4, 25);
         assert!(empty.is_empty());
         assert_eq!((page, pages), (0, 0));
+    }
+
+    #[test]
+    fn build_create_source_accepts_each_supported_kind() {
+        for kind in ["pos_sale", "pms_record", "asset"] {
+            let built = build_create_source(kind, " rec-9 ", " 3 ", "Printer down", "Branch printer is down")
+                .unwrap_or_else(|message| panic!("{kind} rejected: {message}"));
+            assert_eq!(
+                built,
+                CreateTicket::Source {
+                    kind: kind.to_owned(),
+                    id: "rec-9".to_owned(),
+                    version: 3,
+                    title: "Printer down".to_owned(),
+                    issue: "Branch printer is down".to_owned(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn build_create_source_rejects_unsupported_and_stale_inputs() {
+        assert!(build_create_source("sales_order", "rec-9", "3", "Printer down", "Branch printer is down").is_err());
+        assert!(build_create_source("", "rec-9", "3", "Printer down", "Branch printer is down").is_err());
+        assert!(build_create_source("asset", "  ", "3", "Printer down", "Branch printer is down").is_err());
+        assert!(build_create_source("asset", "rec-9", "three", "Printer down", "Branch printer is down").is_err());
+        assert!(build_create_source("asset", "rec-9", "0", "Printer down", "Branch printer is down").is_err());
+        assert!(build_create_source("asset", "rec-9", "-2", "Printer down", "Branch printer is down").is_err());
+        assert!(build_create_source("asset", "rec-9", "9007199254740992", "Printer down", "Branch printer is down").is_err());
+        assert!(build_create_source("asset", "rec-9", "3", "No", "Branch printer is down").is_err());
+        assert!(build_create_source("asset", "rec-9", "3", "Printer down", "No").is_err());
+    }
+
+    #[test]
+    fn evidence_share_message_only_blocks_plain_owners() {
+        let base = EvidenceWorkspace {
+            items: Vec::new(),
+            can_change: true,
+            can_share: false,
+        };
+        assert_eq!(
+            evidence_share_message(&base),
+            Some("Only a Support manager may stage customer-shareable evidence for this case.")
+        );
+        assert_eq!(
+            evidence_share_message(&EvidenceWorkspace {
+                can_share: true,
+                ..base.clone()
+            }),
+            None
+        );
+        assert_eq!(
+            evidence_share_message(&EvidenceWorkspace {
+                can_change: false,
+                ..base
+            }),
+            None
+        );
+    }
+
+    fn pb(id: &str, status: &str, customer_name: &str, email: &str) -> PortalBinding {
+        PortalBinding {
+            id: id.to_owned(),
+            ticket_id: "t1".to_owned(),
+            ticket_version: 1,
+            customer_name: customer_name.to_owned(),
+            email: email.to_owned(),
+            subject: "Printer updates".to_owned(),
+            summary: "Printer is down on floor 3".to_owned(),
+            expires_at: 1_767_229_200_000,
+            status: status.to_owned(),
+            version: 1,
+            can_approve: false,
+            can_reject: false,
+            can_revoke: false,
+            can_respond: false,
+            response: None,
+            acknowledged_at: None,
+        }
+    }
+
+    fn team(id: &str, active: bool) -> ServiceTeam {
+        ServiceTeam {
+            id: id.to_owned(),
+            name: format!("Team {id}"),
+            active,
+            version: 1,
+            members: vec![TeamHandler {
+                user_id: "u7".to_owned(),
+                responsibility: "member".to_owned(),
+            }],
+            coverage: vec![TeamCoverageRow {
+                category: "hardware".to_owned(),
+                scope_kind: "branch".to_owned(),
+                scope_node_id: "br-1".to_owned(),
+            }],
+        }
+    }
+
+    fn clock(id: &str, status: &str, clock_state: &str) -> SlaClockItem {
+        SlaClockItem {
+            id: id.to_owned(),
+            title: format!("Case {id}"),
+            status: status.to_owned(),
+            owner_id: "u2".to_owned(),
+            policy_id: "pol-1".to_owned(),
+            policy_version: 1,
+            clock_state: clock_state.to_owned(),
+            due_at: None,
+            breached_at: None,
+        }
+    }
+
+    #[test]
+    fn portal_statuses_are_distinct_in_first_seen_order() {
+        let items = vec![
+            pb("p1", "pending_review", "Acme Co", "ops@acme.example"),
+            pb("p2", "approved", "Beta Ltd", "help@beta.example"),
+            pb("p3", "pending_review", "Acme Co", "ops@acme.example"),
+            pb("p4", "", "Gamma Inc", "desk@gamma.example"),
+        ];
+        assert_eq!(portal_statuses(&items), vec!["pending_review", "approved"]);
+        assert!(portal_statuses(&[]).is_empty());
+    }
+
+    #[test]
+    fn portal_count_only_counts_available_bindings() {
+        let workspace = |available: bool| PortalWorkspace {
+            schema_available: true,
+            available,
+            can_prepare: false,
+            ticket: None,
+            bindings: vec![
+                pb("p1", "pending_review", "Acme Co", "ops@acme.example"),
+                pb("p2", "approved", "Beta Ltd", "help@beta.example"),
+            ],
+        };
+        assert_eq!(portal_count(&workspace(true)), 2);
+        assert_eq!(portal_count(&workspace(false)), 0);
+    }
+
+    #[test]
+    fn filter_portals_matches_status_then_search_fields() {
+        let items = vec![
+            pb("p1", "pending_review", "Acme Co", "ops@acme.example"),
+            pb("p2", "approved", "Beta Ltd", "help@beta.example"),
+            pb("p3", "pending_review", "Gamma Inc", "desk@gamma.example"),
+        ];
+        let ids = |found: Vec<PortalBinding>| {
+            found.iter().map(|item| item.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(filter_portals(&items, "", "")), vec!["p1", "p2", "p3"]);
+        assert_eq!(ids(filter_portals(&items, "pending_review", "")), vec!["p1", "p3"]);
+        assert_eq!(ids(filter_portals(&items, "", "BETA")), vec!["p2"]);
+        assert_eq!(ids(filter_portals(&items, "pending_review", "gamma")), vec!["p3"]);
+        assert_eq!(ids(filter_portals(&items, "", "ops@acme")), vec!["p1"]);
+        assert!(filter_portals(&items, "revoked", "").is_empty());
+        assert!(filter_portals(&items, "", "nothing-matches").is_empty());
+    }
+
+    #[test]
+    fn filter_service_teams_matches_state_then_search_fields() {
+        let items = vec![team("t1", true), team("t2", false), team("t3", true)];
+        let ids = |found: Vec<ServiceTeam>| {
+            found.iter().map(|item| item.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(filter_service_teams(&items, "", "")), vec!["t1", "t2", "t3"]);
+        assert_eq!(ids(filter_service_teams(&items, "active", "")), vec!["t1", "t3"]);
+        assert_eq!(ids(filter_service_teams(&items, "inactive", "")), vec!["t2"]);
+        assert_eq!(ids(filter_service_teams(&items, "", "u7")), vec!["t1", "t2", "t3"]);
+        assert_eq!(ids(filter_service_teams(&items, "active", "hardware")), vec!["t1", "t3"]);
+        assert_eq!(ids(filter_service_teams(&items, "", "br-1")), vec!["t1", "t2", "t3"]);
+        assert!(filter_service_teams(&items, "active", "nothing-matches").is_empty());
+    }
+
+    #[test]
+    fn sla_clock_statuses_and_filter_match_status_then_search_fields() {
+        let items = vec![
+            clock("c1", "open", "running"),
+            clock("c2", "resolved", "stopped"),
+            clock("c3", "open", "paused"),
+            clock("c4", "", "running"),
+        ];
+        assert_eq!(sla_clock_statuses(&items), vec!["open", "resolved"]);
+        assert!(sla_clock_statuses(&[]).is_empty());
+        let ids = |found: Vec<SlaClockItem>| {
+            found.iter().map(|item| item.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(filter_sla_clocks(&items, "", "")), vec!["c1", "c2", "c3", "c4"]);
+        assert_eq!(ids(filter_sla_clocks(&items, "open", "")), vec!["c1", "c3"]);
+        assert_eq!(ids(filter_sla_clocks(&items, "", "PAUSED")), vec!["c3"]);
+        assert_eq!(ids(filter_sla_clocks(&items, "open", "pol-1")), vec!["c1", "c3"]);
+        assert!(filter_sla_clocks(&items, "closed", "").is_empty());
+        assert!(filter_sla_clocks(&items, "", "nothing-matches").is_empty());
+    }
+
+    #[test]
+    fn sla_clock_row_follows_breach_and_clock_state() {
+        let now = 1_767_225_600_000;
+        let mut future = clock("c1", "open", "running");
+        future.due_at = Some(now + 3_600_000);
+        let row = sla_clock_row(&future, now);
+        assert_eq!(row.id, "c1");
+        assert_eq!(row.title, "Case c1");
+        assert_eq!(row.sub, format!("Target {}", expiry_label(now + 3_600_000)));
+        assert_eq!(row.tag, "open");
+        let mut overdue = clock("c2", "open", "running");
+        overdue.due_at = Some(now - 1);
+        assert_eq!(sla_clock_row(&overdue, now).sub, "Target breached");
+        let mut breached = clock("c3", "open", "paused");
+        breached.due_at = Some(now + 3_600_000);
+        breached.breached_at = Some(now - 60_000);
+        assert_eq!(sla_clock_row(&breached, now).sub, "Target breached");
+        assert_eq!(sla_clock_row(&clock("c4", "open", "paused"), now).sub, "Clock paused");
+        assert_eq!(sla_clock_row(&clock("c5", "resolved", "stopped"), now).sub, "Clock stopped");
+        let mut untitled = clock("c6", "open", "paused");
+        untitled.title = "  ".to_owned();
+        assert_eq!(sla_clock_row(&untitled, now).title, "c6");
+    }
+
+    #[test]
+    fn same_create_inputs_track_source_versions() {
+        let order = CreateTicket::Order {
+            order_id: "o1".to_owned(),
+            source_version: 3,
+            title: "Printer down".to_owned(),
+            issue: "Branch printer is down".to_owned(),
+            owner_id: "u7".to_owned(),
+            due_date: "2026-12-21".to_owned(),
+        };
+        assert!(same_order_ticket(&order, &order.clone()));
+        let mut stale_order = order.clone();
+        if let CreateTicket::Order {
+            source_version, ..
+        } = &mut stale_order
+        {
+            *source_version = 4;
+        }
+        assert!(!same_order_ticket(&order, &stale_order));
+        let incident = CreateIncident {
+            ticket_id: "t1".to_owned(),
+            ticket_version: 2,
+            title: "Shared incident declared".to_owned(),
+            impact: "Branch offline".to_owned(),
+            severity: "high".to_owned(),
+            owner_id: "u7".to_owned(),
+            due_date: "2026-12-21".to_owned(),
+        };
+        assert!(same_incident_create(&incident, &incident.clone()));
+        let mut stale_incident = incident.clone();
+        stale_incident.ticket_version = 3;
+        assert!(!same_incident_create(&incident, &stale_incident));
+        let session = CreateSession {
+            ticket_id: "t1".to_owned(),
+            ticket_version: 2,
+            requested_for: "u9".to_owned(),
+            expires_at: 1_800_000_000_000,
+            reason: "Guide the customer by phone".to_owned(),
+        };
+        assert!(same_session_create(&session, &session.clone()));
+        let mut stale_session = session.clone();
+        stale_session.ticket_version = 3;
+        assert!(!same_session_create(&session, &stale_session));
     }
 }
