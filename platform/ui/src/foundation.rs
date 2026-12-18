@@ -3454,6 +3454,8 @@ enum SalesScreen {
     Notification,
     InitialStock,
     InitialStockRecord,
+    Customers,
+    Returns,
 }
 
 fn sales_id(text: &str) -> Option<String> {
@@ -3562,6 +3564,16 @@ fn InitialStockSettingsView(port: SalesPort, slug: String) -> Element {
 #[component]
 fn InitialStockRecordView(port: SalesPort, slug: String, id: String) -> Element {
     erpx_sales_product_ui::InitialStockRecord(port.0, slug, id)
+}
+
+#[component]
+fn SalesCustomersView(port: SalesPort, slug: String) -> Element {
+    erpx_sales_product_ui::SalesCustomers(port.0, slug)
+}
+
+#[component]
+fn SalesReturnsView(port: SalesPort, slug: String) -> Element {
+    erpx_sales_product_ui::SalesReturns(port.0, slug)
 }
 
 #[component]
@@ -3749,6 +3761,22 @@ fn SalesPanel(port: SalesPort, slug: String) -> Element {
                     aria_label: "Open initial stock count",
                     onclick: move |_| screen.set(SalesScreen::InitialStockRecord),
                     span { class: "fx-tile-label", "Initial stock count" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SalesScreen::Customers { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::Customers { "true" } else { "false" },
+                    aria_label: "Open customers",
+                    onclick: move |_| screen.set(SalesScreen::Customers),
+                    span { class: "fx-tile-label", "Customers" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == SalesScreen::Returns { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::Returns { "true" } else { "false" },
+                    aria_label: "Open returns",
+                    onclick: move |_| screen.set(SalesScreen::Returns),
+                    span { class: "fx-tile-label", "Returns" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
             }
@@ -3970,6 +3998,12 @@ fn SalesPanel(port: SalesPort, slug: String) -> Element {
                     } else {
                         p { class: "fx-muted", "Enter an initial stock number or ID to open the initial stock count." }
                     }
+                },
+                SalesScreen::Customers => rsx! {
+                    SalesCustomersView { port: port.clone(), slug: slug.clone() }
+                },
+                SalesScreen::Returns => rsx! {
+                    SalesReturnsView { port: port.clone(), slug: slug.clone() }
                 },
             }
         }
