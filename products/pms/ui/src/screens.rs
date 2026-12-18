@@ -3,20 +3,35 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    ACCOUNT_STATUSES, AccountFilter, CashierPage, Folio, Guest, GuestAccount, GuestAccountDetail,
-    GuestAccountPage, GuestFilter, GuestOption, GuestPage, HousekeepingPage, MaintenanceBlock,
-    Night, NightAuditPage, PmsError, PmsPort, RateOption, Reservation, ReservationDetail,
-    ReservationFilter, ReservationGuestInput, ReservationLineInput, ReservationPage,
-    ROOM_STATUSES, Room, RoomFilter, RoomPage, SERVICE_STATES, SectionAction, SectionIntent,
-    ServiceRequest, Shift, StaffOption, STAY_STATUSES, Stay, StayAction, StayFilter, StayIntent,
-    StayPage, Task, TodayView, can_approve, can_assign_room, can_audit, can_cancel, can_cashier,
-    can_charge_add, can_check_in, can_change_guest, can_checkout, can_edit_request, can_financial,
-    can_frontdesk, can_guest_save, can_guests_view, can_housekeeping, can_inspect, can_maintenance,
-    can_maintenance_close, can_move_room, can_night_resume, can_no_show,
-    can_reservation_cancel, can_reservation_no_show, can_reservations,
-    can_route_guest_account, can_service_request, can_shift_close, can_shift_review,
-    can_task_assign, can_task_complete, can_task_inspect, can_task_start, nights_between, page_no,
-    parse_minor, parse_signed_minor, prev_cursor, valid_email_ui, MAX_CASH_MOVE_MINOR,
+    ACCOUNT_KEYS, ACCOUNT_STATUSES, AccountFilter, CashierPage, ChannelReport, Document, Entry,
+    Folio,
+    Guest, GuestAccount, GuestAccountDetail, GuestAccountPage, GuestFilter, GuestOption, GuestPage,
+    HousekeepingPage, ITEM_KINDS, InventoryFilter, InventoryPage, Item, LOST_RELEASE_STATES,
+    LostItem, MaintenanceBlock, Movement, Night, NightAuditPage, PAYMENT_METHODS, PacePoint,
+    PmsError, PmsPort, RATE_MARKETS, REFUND_POCKETS, RoomTypeOption,
+    PropertySettings, RangeReport, RateOption, ReportEntriesFilter, ReportEntry, ReportFilter,
+    Reservation, ReservationDetail, ReservationFilter, ReservationGuestInput,
+    ReservationLineInput, ReservationPage, ROOM_STATUSES, Room, RoomFilter, RoomPage,
+    SERVICE_STATES, SectionAction, SectionIntent, ServiceRequest, SettingsPage, Shift,
+    StaffOption, STAY_STATUSES, Stay, StayAction, StayFilter, StayIntent, StayPage, Task,
+    TodayView, can_accounting_approve, can_accounting_prepare, can_approve, can_assign_room,
+    can_apply_deposit, can_audit, can_block, can_booking_fees_approve, can_booking_fees_prepare,
+    can_cancel, can_cashier, can_charge_add, can_check_in, can_checkout, can_change_guest,
+    can_edit_request,
+    can_financial,
+    can_frontdesk, can_guest_save, can_guests_view, can_housekeeping, can_inspect, can_item_save,
+    can_lost_release, can_lost_save, can_maintenance, can_maintenance_close, can_minibar_charge,
+    can_move_room, can_night_resume, can_no_show, can_online_accounting_approve, can_payment,
+    can_online_accounting_prepare, can_property_create, can_property_enable, can_property_save,
+    can_rate_calendar, can_rate_save,
+    can_refund_request, can_reservation_cancel, can_reservation_no_show, can_reservations,
+    can_room_dnd,
+    can_room_observe, can_room_save, can_room_type_save, can_route_guest_account,
+    can_service_request, can_shift_close, can_shift_review, can_stock_move, can_task_assign,
+    can_account_close, can_account_create, can_account_merge, can_account_rename,
+    can_entry_transfer, can_task_complete, can_task_inspect, can_task_start, nights_between,
+    page_no, parse_day, parse_minor,
+    parse_signed_minor, prev_cursor, valid_email_ui, MAX_CASH_MOVE_MINOR,
 };
 
 const CSS: &str = include_str!("pms.css");
@@ -72,7 +87,9 @@ fn grouped(value: u64) -> String {
 pub fn error_line(error: &PmsError) -> String {
     match error {
         PmsError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        PmsError::Forbidden => "Access denied — Your role cannot do this.".to_owned(),
         PmsError::NotFound => "That record was not found.".to_owned(),
+        PmsError::Conflict(message) => message.clone(),
         PmsError::Unavailable(message) => message.clone(),
         PmsError::Invalid(message) => message.clone(),
     }
@@ -270,6 +287,31 @@ pub fn active_maintenance(blocks: &[MaintenanceBlock]) -> Vec<MaintenanceBlock> 
         .collect()
 }
 
+pub fn group_blocks(blocks: &[MaintenanceBlock]) -> Vec<MaintenanceBlock> {
+    blocks
+        .iter()
+        .filter(|block| block.kind == "group" && block.state == "active")
+        .cloned()
+        .collect()
+}
+
+pub fn block_row(block: &MaintenanceBlock) -> Row {
+    Row {
+        id: block.id.clone(),
+        title: if block.name.trim().is_empty() {
+            block.id.clone()
+        } else {
+            block.name.clone()
+        },
+        sub: join_bits(&[&block.from, &block.to, &block.release_date, &block.state]),
+        amount: if block.quantity > 0 {
+            format!("{} rooms", block.quantity)
+        } else {
+            String::new()
+        },
+    }
+}
+
 pub fn find_task<'a>(page: &'a HousekeepingPage, id: &str) -> Option<&'a Task> {
     page.items.iter().find(|task| task.id == id)
 }
@@ -355,6 +397,52 @@ pub fn own_open_shift(page: &CashierPage) -> bool {
             .items
             .iter()
             .any(|shift| shift.user_id == page.user_id && shift.state == "open")
+}
+
+pub fn own_open_shifts(page: &CashierPage) -> Vec<Shift> {
+    page.items
+        .iter()
+        .filter(|shift| {
+            !page.user_id.is_empty()
+                && shift.user_id == page.user_id
+                && shift.state == "open"
+                && shift.date == page.business_date
+        })
+        .cloned()
+        .collect()
+}
+
+fn payment_method_label(method: &str) -> &'static str {
+    match method {
+        "transfer" => "Bank transfer",
+        "edc" => "EDC",
+        _ => "Cash",
+    }
+}
+
+fn payment_terms(
+    amount: &str,
+    method: &str,
+    reference: &str,
+    shift_id: &str,
+) -> Result<(i64, String), String> {
+    let Some(amount_minor) = parse_minor(amount).filter(|amount| *amount > 0) else {
+        return Err("Enter a payment amount above zero, like 250 or 250.50.".to_owned());
+    };
+    if !PAYMENT_METHODS.contains(&method) {
+        return Err("Choose how the guest paid.".to_owned());
+    }
+    if shift_id.trim().is_empty() {
+        return Err("Choose your open cashier shift.".to_owned());
+    }
+    let reference = reference.trim().to_owned();
+    if method != "cash" && reference.is_empty() {
+        return Err("Enter the transfer or EDC reference.".to_owned());
+    }
+    if reference.chars().count() > 2000 {
+        return Err("Reference is too long (up to 2000 characters).".to_owned());
+    }
+    Ok((amount_minor, reference))
 }
 
 pub fn can_open_shift(page: &CashierPage) -> bool {
@@ -514,6 +602,157 @@ pub fn pick_guest(page: &GuestPage, id: &str) -> Pick {
     }
 }
 
+pub fn item_kind_label(kind: &str) -> &str {
+    match kind {
+        "minibar" => "Minibar",
+        "supply" => "Supply",
+        "linen" => "Linen",
+        other => other,
+    }
+}
+
+pub fn movement_label(kind: &str) -> &str {
+    match kind {
+        "minibar.charge" => "Minibar charge",
+        "supply.consume" => "Supply used",
+        "linen.receive" => "Linen received",
+        "linen.issue" => "Linen issued",
+        "linen.return" => "Linen returned",
+        "linen.wash" => "Linen to laundry",
+        "linen.clean" => "Linen cleaned",
+        "linen.loss" => "Linen lost",
+        other => other,
+    }
+}
+
+pub fn lost_state_label(state: &str) -> &str {
+    match state {
+        "stored" => "Stored",
+        "returned" => "Returned",
+        "disposed" => "Disposed",
+        other => other,
+    }
+}
+
+pub fn item_counts_line(item: &Item) -> String {
+    format!(
+        "Clean {} · Issued {} · Laundry {} · Lost {}",
+        item.clean, item.issued, item.laundry, item.lost_count
+    )
+}
+
+pub fn item_row(item: &Item, currency: &str) -> Row {
+    Row {
+        id: item.id.clone(),
+        title: item.name.clone(),
+        sub: join_bits(&[item_kind_label(&item.kind), &item_counts_line(item)]),
+        amount: money(item.price_minor, currency),
+    }
+}
+
+pub fn item_rows(page: &InventoryPage) -> Vec<Row> {
+    page.items
+        .iter()
+        .map(|item| item_row(item, &page.currency))
+        .collect()
+}
+
+pub fn find_item<'a>(page: &'a InventoryPage, id: &str) -> Option<&'a Item> {
+    page.items.iter().find(|item| item.id == id)
+}
+
+pub fn pick_item(page: &InventoryPage, id: &str) -> Pick {
+    match find_item(page, id) {
+        Some(item) => Pick::Show(item.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn movement_row(movement: &Movement, rooms: &[Room]) -> Row {
+    Row {
+        id: movement.id.clone(),
+        title: movement_label(&movement.kind).to_owned(),
+        sub: join_bits(&[
+            &movement.date,
+            &room_label(rooms, &movement.room_id),
+            &movement.reason,
+        ]),
+        amount: format!("× {}", movement.quantity),
+    }
+}
+
+pub fn lost_row(lost: &LostItem, rooms: &[Room]) -> Row {
+    Row {
+        id: lost.id.clone(),
+        title: lost.description.clone(),
+        sub: join_bits(&[
+            &lost.found_date,
+            &room_label(rooms, &lost.room_id),
+            &lost.location,
+            lost_state_label(&lost.state),
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn lost_rows(page: &InventoryPage) -> Vec<Row> {
+    page.lost_items
+        .iter()
+        .map(|lost| lost_row(lost, &page.rooms))
+        .collect()
+}
+
+pub fn occupancy_line(fraction: f64) -> String {
+    if fraction.is_finite() {
+        format!("{:.1}%", fraction * 100.0)
+    } else {
+        "0.0%".to_owned()
+    }
+}
+
+pub fn report_day_row(day: &crate::port::ReportDay, currency: &str) -> Row {
+    Row {
+        id: day.date.clone(),
+        title: day.date.clone(),
+        sub: format!("Sold {} of {}", day.sold, day.capacity),
+        amount: money(day.room_revenue, currency),
+    }
+}
+
+pub fn channel_row(channel: &ChannelReport, currency: &str) -> Row {
+    Row {
+        id: channel.source.clone(),
+        title: channel.source.clone(),
+        sub: format!(
+            "{} reservations · {} nights",
+            channel.reservations, channel.room_nights
+        ),
+        amount: money(channel.quoted_total, currency),
+    }
+}
+
+pub fn report_entry_row(entry: &ReportEntry) -> Row {
+    Row {
+        id: entry.id.clone(),
+        title: if entry.description.trim().is_empty() {
+            entry.kind.clone()
+        } else {
+            entry.description.clone()
+        },
+        sub: join_bits(&[&entry.date, &entry.kind, &entry.reference]),
+        amount: money(entry.total_minor, ""),
+    }
+}
+
+pub fn pace_line(point: &PacePoint) -> String {
+    format!(
+        "{} reservations · {} nights · {}",
+        point.reservations,
+        point.room_nights,
+        money(point.quoted_total, "")
+    )
+}
+
 pub fn open_requests(guest: &Guest) -> Vec<ServiceRequest> {
     guest
         .requests
@@ -560,6 +799,15 @@ pub fn account_due_line(account: &GuestAccount) -> String {
             held.join(" and ")
         )
     }
+}
+
+pub fn transferable_entries(entries: &[Entry]) -> Vec<Entry> {
+    entries
+        .iter()
+        .filter(|entry| entry.kind == "charge" || entry.kind == "transfer")
+        .filter(|entry| entry.total_minor > 0)
+        .cloned()
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -697,7 +945,7 @@ fn held_section_line(action: &SectionAction) -> String {
         SectionAction::NightResume { night_id } => {
             format!("the original day-close resume for {night_id}")
         }
-        SectionAction::ReservationCreate { guest_id, guest, source, rooms } => {
+        SectionAction::ReservationCreate { guest_id, guest, source, rooms, .. } => {
             let who = guest_id.clone().unwrap_or_else(|| {
                 guest.as_ref().map(|item| item.name.trim().to_owned()).unwrap_or_default()
             });
@@ -712,8 +960,95 @@ fn held_section_line(action: &SectionAction) -> String {
         SectionAction::ReservationNoShow { reservation_id, reason } => {
             format!("the original reservation no-show for {reservation_id} with reason '{}'", reason.trim())
         }
+        SectionAction::BlockCreate {
+            name,
+            type_id,
+            from,
+            quantity,
+            ..
+        } => {
+            format!(
+                "the original group block '{}' for room type {type_id} from {from} for {quantity} room(s)",
+                name.trim()
+            )
+        }
+        SectionAction::BlockRelease { block_id } => {
+            format!("the original release of group block {block_id}")
+        }
+        SectionAction::RoomSave { id, number, .. } => match id {
+            Some(id) => format!("the original save of room {id} ({})", number.trim()),
+            None => format!("the original creation of room '{}'", number.trim()),
+        },
+        SectionAction::RoomDnd { room_id, dnd } => {
+            if *dnd {
+                format!("the original do-not-disturb start for room {room_id}")
+            } else {
+                format!("the original do-not-disturb clear for room {room_id}")
+            }
+        }
+        SectionAction::RoomObserve { room_id, occupied } => {
+            if *occupied {
+                format!("the original occupied report for room {room_id}")
+            } else {
+                format!("the original vacant report for room {room_id}")
+            }
+        }
+        SectionAction::RoomTypeSave { id, name, capacity, .. } => match id {
+            Some(id) => format!(
+                "the original save of room type {id} ('{}') with capacity {capacity}",
+                name.trim()
+            ),
+            None => format!(
+                "the original creation of room type '{}' with capacity {capacity}",
+                name.trim()
+            ),
+        },
+        SectionAction::RateSave { id, name, from, to, price_minor, .. } => match id {
+            Some(id) => format!(
+                "the original save of rate {id} ('{}') for {from} to {to} at {price_minor}",
+                name.trim()
+            ),
+            None => format!(
+                "the original creation of rate '{}' for {from} to {to} at {price_minor}",
+                name.trim()
+            ),
+        },
+        SectionAction::RateCalendar { id, from, to, price_minor, .. } => {
+            format!("the original rate calendar change for rate {id} from {from} to {to} at {price_minor}")
+        }
         SectionAction::ChargeAdd { account_id, price_minor, description } => {
             format!("the original charge of {price_minor} to guest account {account_id} described as '{}'", description.trim())
+        }
+        SectionAction::PaymentReceive { account_id, amount_minor, .. } => {
+            format!("the original payment of {amount_minor} to guest account {account_id}")
+        }
+        SectionAction::PaymentDeposit { account_id, amount_minor, .. } => {
+            format!("the original deposit of {amount_minor} to guest account {account_id}")
+        }
+        SectionAction::PaymentApplyDeposit { account_id, amount_minor, .. } => {
+            format!("the original deposit application of {amount_minor} on guest account {account_id}")
+        }
+        SectionAction::RefundRequest { account_id, amount_minor, pocket, .. } => {
+            format!("the original {pocket} refund request of {amount_minor} on guest account {account_id}")
+        }
+        SectionAction::GuestAccountCreate { guest_id, reservation_id, name, .. } => {
+            if reservation_id.trim().is_empty() {
+                format!("the original creation of guest account '{}' for guest {guest_id}", name.trim())
+            } else {
+                format!("the original creation of guest account '{}' for guest {guest_id} on booking {}", name.trim(), reservation_id.trim())
+            }
+        }
+        SectionAction::GuestAccountUpdate { account_id, name } => {
+            format!("the original rename of guest account {account_id} to '{}'", name.trim())
+        }
+        SectionAction::GuestAccountTransfer { account_id, entry_id, to_account_id, .. } => {
+            format!("the original transfer of entry {entry_id} from guest account {account_id} to {to_account_id}")
+        }
+        SectionAction::GuestAccountClose { account_id } => {
+            format!("the original bill issue and close of guest account {account_id}")
+        }
+        SectionAction::GuestAccountMerge { account_id, to_account_id } => {
+            format!("the original merge of guest account {account_id} into {to_account_id}")
         }
         SectionAction::ShiftOpen { name, opening_minor } => {
             format!("the original opening of shift '{name}' with float {opening_minor}")
@@ -744,6 +1079,78 @@ fn held_section_line(action: &SectionAction) -> String {
             }
             None => format!("the original new service request for guest {guest_id}"),
         },
+        SectionAction::ItemSave { id, name, kind, .. } => match id {
+            Some(id) => format!("the original save of item {id} ({})", name.trim()),
+            None => format!(
+                "the original creation of {} item '{}'",
+                item_kind_label(kind),
+                name.trim()
+            ),
+        },
+        SectionAction::MinibarCharge {
+            item_id,
+            quantity,
+            guest_account_id,
+            ..
+        } => format!(
+            "the original minibar charge of {quantity} of item {item_id} to guest account {guest_account_id}"
+        ),
+        SectionAction::SupplyConsume {
+            item_id, quantity, ..
+        } => format!("the original supply use of {quantity} of item {item_id}"),
+        SectionAction::LinenReceive {
+            item_id, quantity, ..
+        } => format!("the original linen receipt of {quantity} of item {item_id}"),
+        SectionAction::LinenIssue { item_id, quantity, .. } => {
+            format!("the original linen issue of {quantity} of item {item_id}")
+        }
+        SectionAction::LinenReturn {
+            item_id, quantity, ..
+        } => format!("the original linen return of {quantity} of item {item_id}"),
+        SectionAction::LinenWash { item_id, quantity, .. } => {
+            format!("the original linen laundry move of {quantity} of item {item_id}")
+        }
+        SectionAction::LinenClean {
+            item_id, quantity, ..
+        } => format!("the original linen clean of {quantity} of item {item_id}"),
+        SectionAction::LinenLoss {
+            item_id, quantity, ..
+        } => format!("the original linen loss of {quantity} of item {item_id}"),
+        SectionAction::LostSave {
+            id, description, ..
+        } => match id {
+            Some(id) => format!("the original update of lost property {id} ({})", description.trim()),
+            None => format!("the original new lost property '{}'", description.trim()),
+        },
+        SectionAction::LostRelease { id, state, .. } => {
+            format!("the original release of lost property {id} as {state}")
+        }
+        SectionAction::PropertyCreate { name, .. } => {
+            format!("the original creation of hotel '{}'", name.trim())
+        }
+        SectionAction::PropertySave { name, .. } => {
+            format!("the original save of hotel '{}'", name.trim())
+        }
+        SectionAction::PropertyEnable => "the original opening of this hotel".to_owned(),
+        SectionAction::AccountingSave { chart_id, .. } => {
+            format!("the original accounting save for chart {chart_id}")
+        }
+        SectionAction::AccountingApprove => {
+            "the original accounting approval for this hotel".to_owned()
+        }
+        SectionAction::AccountingBootstrap { chart_id, .. } => {
+            format!("the original accounting preparation for chart {chart_id}")
+        }
+        SectionAction::BookingFeesPrepare { account } => {
+            format!("the original booking-fee preparation with account {account}")
+        }
+        SectionAction::BookingFeesApprove => "the original booking-fee approval".to_owned(),
+        SectionAction::OnlineAccountingPrepare { .. } => {
+            "the original online accounting preparation".to_owned()
+        }
+        SectionAction::OnlineAccountingApprove => {
+            "the original online accounting approval".to_owned()
+        }
     }
 }
 
@@ -773,7 +1180,14 @@ fn head(title: &str, slug: &str) -> Element {
 }
 
 fn fail_block(error: &PmsError, retry: Callback<()>) -> Element {
-    if *error == PmsError::Unauthorized {
+    if *error == PmsError::Forbidden {
+        rsx! {
+            div { class: "pms-signin", role: "alert",
+                p { class: "pms-signin-title", "Access denied" }
+                p { class: "pms-muted", "{error_line(error)}" }
+            }
+        }
+    } else if *error == PmsError::Unauthorized {
         rsx! {
             div { class: "pms-signin", role: "alert",
                 p { class: "pms-signin-title", "Sign-in required" }
@@ -803,6 +1217,7 @@ fn fail_block(error: &PmsError, retry: Callback<()>) -> Element {
 
 fn room_detail(room: &Room) -> Element {
     let status = if room.active { "Active" } else { "Inactive" };
+    let dnd = if room.dnd { "On" } else { "Off" };
     rsx! {
         dl { class: "pms-fields",
             div { class: "pms-field", dt { "Number" } dd { "{room.number}" } }
@@ -811,6 +1226,7 @@ fn room_detail(room: &Room) -> Element {
             div { class: "pms-field", dt { "Room type" } dd { "{room.type_id}" } }
             div { class: "pms-field", dt { "Cleanliness" } dd { "{room.cleanliness}" } }
             div { class: "pms-field", dt { "Status" } dd { "{status}" } }
+            div { class: "pms-field", dt { "Do not disturb" } dd { "{dnd}" } }
         }
     }
 }
@@ -1837,7 +2253,14 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                         class: "pms-btn",
                         disabled: submitting || uncertain,
                         onclick: move |_| {
-                            match parse_minor(&d_late.read()) {
+                            let late_text = d_late.read().clone();
+                            match parse_minor(&late_text).or_else(|| {
+                                if late_text.trim().is_empty() {
+                                    Some(0)
+                                } else {
+                                    None
+                                }
+                            }) {
                                 Some(late_fee_minor) => {
                                     let reason = d_out_reason.read().trim().to_owned();
                                     if reason.chars().count() > 2000 {
@@ -2721,6 +3144,251 @@ fn TaskCreateForm(
 }
 
 #[allow(non_snake_case)]
+fn RoomSaveForm(
+    port: Arc<dyn PmsPort>,
+    existing: Option<Room>,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_number = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|room| room.number.clone())
+            .unwrap_or_default()
+    });
+    let mut d_type = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|room| room.type_id.clone())
+            .unwrap_or_default()
+    });
+    let mut d_building = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|room| room.building.clone())
+            .unwrap_or_default()
+    });
+    let mut d_floor = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|room| room.floor.clone())
+            .unwrap_or_default()
+    });
+    let mut d_active = use_signal(|| existing.as_ref().map(|room| room.active).unwrap_or(true));
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let number_now = d_number.read().clone();
+    let type_now = d_type.read().clone();
+    let building_now = d_building.read().clone();
+    let floor_now = d_floor.read().clone();
+    let active_now = *d_active.read();
+    let existing_id = existing.as_ref().map(|room| room.id.clone());
+    let is_edit = existing_id.is_some();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", if is_edit { "Save room" } else { "Add room" } }
+            if !allowed {
+                p { class: "pms-muted", "Saving rooms needs the configure permission in this workspace." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-room-number",
+                    "Room number"
+                    input {
+                        id: "pms-room-number",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{number_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_number.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-room-type-id",
+                    "Room type ID"
+                    input {
+                        id: "pms-room-type-id",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{type_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_type.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-room-building",
+                    "Building"
+                    input {
+                        id: "pms-room-building",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{building_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_building.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-room-floor",
+                    "Floor"
+                    input {
+                        id: "pms-room-floor",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{floor_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_floor.set(event.value()),
+                    }
+                }
+                label { class: "pms-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: active_now,
+                        disabled: state.locked || !allowed,
+                        onchange: move |event| d_active.set(event.checked()),
+                    }
+                    " Active"
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !allowed,
+                    onclick: move |_| {
+                        let number = d_number.read().trim().to_owned();
+                        let type_id = d_type.read().trim().to_owned();
+                        if number.is_empty() || number.chars().count() > 2000 {
+                            sub.validation.set(Some("Enter the room number (up to 2000 characters).".to_owned()));
+                        } else if type_id.is_empty() || type_id.chars().count() > 128 {
+                            sub.validation.set(Some("Enter the room type ID for this room.".to_owned()));
+                        } else if d_building.read().trim().chars().count() > 2000 {
+                            sub.validation.set(Some("Building is too long (up to 2000 characters).".to_owned()));
+                        } else if d_floor.read().trim().chars().count() > 2000 {
+                            sub.validation.set(Some("Floor is too long (up to 2000 characters).".to_owned()));
+                        } else {
+                            sub.queue.call((existing_id.clone().unwrap_or_default(), SectionAction::RoomSave {
+                                id: existing_id.clone(),
+                                number,
+                                type_id,
+                                building: d_building.read().clone(),
+                                floor: d_floor.read().clone(),
+                                active: *d_active.read(),
+                            }));
+                        }
+                    },
+                    if state.submitting { "Working…" } else if is_edit { "Save room" } else { "Add room" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn RoomPanel(
+    port: Arc<dyn PmsPort>,
+    rooms: Vec<Room>,
+    permissions: Vec<String>,
+    property_state: String,
+    done: Callback<()>,
+) -> Element {
+    let mut picked = use_signal(|| None::<String>);
+    let mut sub = use_section_submit(port.clone());
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let dnd_ok = can_room_dnd(&permissions, &property_state);
+    let observe_ok = can_room_observe(&permissions, &property_state);
+    let save_ok = can_room_save(&permissions, &property_state);
+    let want = picked.read().clone();
+    let picked_room = want
+        .as_ref()
+        .and_then(|id| rooms.iter().find(|room| &room.id == id).cloned());
+    let room_rows: Vec<(Room, String)> = rooms
+        .iter()
+        .map(|room| {
+            (
+                room.clone(),
+                if room.dnd {
+                    "Do not disturb".to_owned()
+                } else {
+                    String::new()
+                },
+            )
+        })
+        .collect();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Rooms" }
+            if rooms.is_empty() {
+                p { class: "pms-muted", "No rooms are loaded right now." }
+            }
+            if !dnd_ok && !observe_ok {
+                p { class: "pms-muted", "Do-not-disturb and occupancy reports need the housekeeping permission while the hotel day is open." }
+            }
+            div { class: "pms-rows",
+                for (room, badge) in room_rows.clone() {
+                    div { key: "{room.id}", class: "pms-row",
+                        span {
+                            span { class: "pms-row-title", "Room {room.number}" }
+                            span { class: "pms-row-sub", "{room.cleanliness} · {room.type_id}" }
+                        }
+                        span { class: "pms-row-amount", "{badge}" }
+                        if dnd_ok {
+                            button {
+                                class: "pms-btn pms-btn-ghost",
+                                disabled: state.submitting || state.uncertain,
+                                onclick: {
+                                    let room_id = room.id.clone();
+                                    let next = !room.dnd;
+                                    move |_| sub.queue.call((room_id.clone(), SectionAction::RoomDnd {
+                                        room_id: room_id.clone(),
+                                        dnd: next,
+                                    }))
+                                },
+                                if room.dnd { "Clear do-not-disturb" } else { "Turn on do-not-disturb" }
+                            }
+                        }
+                        if observe_ok {
+                            button {
+                                class: "pms-btn pms-btn-ghost",
+                                disabled: state.submitting || state.uncertain,
+                                onclick: {
+                                    let room_id = room.id.clone();
+                                    move |_| sub.queue.call((room_id.clone(), SectionAction::RoomObserve {
+                                        room_id: room_id.clone(),
+                                        occupied: true,
+                                    }))
+                                },
+                                "Looks occupied"
+                            }
+                            button {
+                                class: "pms-btn pms-btn-ghost",
+                                disabled: state.submitting || state.uncertain,
+                                onclick: {
+                                    let room_id = room.id.clone();
+                                    move |_| sub.queue.call((room_id.clone(), SectionAction::RoomObserve {
+                                        room_id: room_id.clone(),
+                                        occupied: false,
+                                    }))
+                                },
+                                "Looks vacant"
+                            }
+                        }
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            aria_pressed: if want.as_ref() == Some(&room.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(room.id.clone())),
+                            "Edit room"
+                        }
+                    }
+                }
+            }
+            if let Some(room) = &picked_room {
+                div { key: "edit-{room.id}",
+                    {RoomSaveForm(port.clone(), Some(room.clone()), save_ok, done)}
+                }
+            }
+            {RoomSaveForm(port.clone(), None, save_ok, done)}
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 fn TaskActions(
     port: Arc<dyn PmsPort>,
     task: Task,
@@ -3102,6 +3770,7 @@ pub fn Housekeeping(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let permissions_now: Vec<String> = page_data.as_ref().map(|page| page.permissions.clone()).unwrap_or_default();
     let user_now: String = page_data.as_ref().map(|page| page.user_id.clone()).unwrap_or_default();
     let business_now: String = page_data.as_ref().map(|page| page.business_date.clone()).unwrap_or_default();
+    let property_now: String = page_data.as_ref().map(|page| page.property_state.clone()).unwrap_or_default();
     let visible_tasks: Vec<Task> = match &page_data {
         Some(page) => filter_tasks(&page.items, &task_state_now, &assignee_now),
         None => Vec::new(),
@@ -3268,6 +3937,7 @@ pub fn Housekeeping(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                     }
                 }
                 if page_data.is_some() {
+                    {RoomPanel(port.clone(), rooms_now.clone(), permissions_now.clone(), property_now.clone(), refresh_all)}
                     {TaskCreateForm(port.clone(), rooms_now.clone(), business_now.clone(), can_housekeeping(&permissions_now), refresh_all)}
                     {MaintenancePanel(port.clone(), rooms_now.clone(), blocks_now.clone(), can_maintenance(&permissions_now), refresh_all)}
                 }
@@ -3583,7 +4253,14 @@ fn ShiftOpenForm(
                     disabled: state.submitting || state.uncertain || !can_open,
                     onclick: move |_| {
                         let name = d_name.read().trim().to_owned();
-                        match parse_minor(&d_opening.read()) {
+                        let opening_text = d_opening.read().clone();
+                        match parse_minor(&opening_text).or_else(|| {
+                            if opening_text.trim().is_empty() {
+                                Some(0)
+                            } else {
+                                None
+                            }
+                        }) {
                             Some(opening_minor) if !name.is_empty() && name.chars().count() <= 2000 => {
                                 sub.queue.call((String::new(), SectionAction::ShiftOpen {
                                     name,
@@ -4131,7 +4808,765 @@ fn ChargeAddForm(
                     if state.submitting { "Working…" } else { "Add charge" }
                 }
             }
-            p { class: "pms-muted", "Payments, deposits, transfers and refunds are not offered by the hotel server on this path yet, so they cannot be started here." }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+fn PaymentForm(
+    port: Arc<dyn PmsPort>,
+    account: GuestAccount,
+    shifts: Vec<Shift>,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let first_shift = shifts.first().map(|shift| shift.id.clone()).unwrap_or_default();
+    let mut d_amount = use_signal(String::new);
+    let mut d_method = use_signal(|| "cash".to_owned());
+    let mut d_reference = use_signal(String::new);
+    let mut d_shift = use_signal(|| first_shift.clone());
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let amount_now = d_amount.read().clone();
+    let method_now = d_method.read().clone();
+    let reference_now = d_reference.read().clone();
+    let shift_now = d_shift.read().clone();
+    let shift_effective = if shift_now.trim().is_empty() {
+        first_shift.clone()
+    } else {
+        shift_now
+    };
+    let can_pay = allowed && can_charge_add(&account.state) && !shifts.is_empty();
+    let queue = sub.queue;
+    let mut validation = sub.validation;
+    let account_id = account.id.clone();
+    let shift_choices = shifts.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Receive payment or deposit" }
+            if !allowed {
+                p { class: "pms-muted", "Payments need the cashier permission in this workspace." }
+            } else if !can_charge_add(&account.state) {
+                p { class: "pms-muted", "Payments can be received only while this guest account is open." }
+            } else if shifts.is_empty() {
+                p { class: "pms-muted", "Open your cashier shift for the current business date first — payments post to that shift." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-pay-amount",
+                    "Amount ({account.currency})"
+                    input {
+                        id: "pms-pay-amount",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        placeholder: "0.00",
+                        value: "{amount_now}",
+                        disabled: state.locked || !can_pay,
+                        oninput: move |event| d_amount.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-pay-method",
+                    "How the guest paid"
+                    select {
+                        id: "pms-pay-method",
+                        class: "pms-input",
+                        value: "{method_now}",
+                        disabled: state.locked || !can_pay,
+                        onchange: move |event| d_method.set(event.value()),
+                        for method in PAYMENT_METHODS {
+                            option { key: "{method}", value: "{method}", "{payment_method_label(method)}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-pay-reference",
+                    "Transfer or EDC reference"
+                    input {
+                        id: "pms-pay-reference",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{reference_now}",
+                        disabled: state.locked || !can_pay,
+                        oninput: move |event| d_reference.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-pay-shift",
+                    "Cashier shift"
+                    select {
+                        id: "pms-pay-shift",
+                        class: "pms-input",
+                        value: "{shift_effective}",
+                        disabled: state.locked || !can_pay,
+                        onchange: move |event| d_shift.set(event.value()),
+                        for shift in shift_choices.clone() {
+                            option { key: "{shift.id}", value: "{shift.id}", "{shift.name}" }
+                        }
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_pay,
+                    onclick: {
+                        let account_id = account_id.clone();
+                        let shift_effective = shift_effective.clone();
+                        move |_| {
+                            match payment_terms(&d_amount.read(), &d_method.read(), &d_reference.read(), &shift_effective) {
+                                Ok((amount_minor, reference)) => {
+                                    let picked = d_shift.read().clone();
+                                    let shift_id = if picked.trim().is_empty() { shift_effective.clone() } else { picked };
+                                    queue.call((account_id.clone(), SectionAction::PaymentReceive {
+                                        account_id: account_id.clone(),
+                                        amount_minor,
+                                        method: d_method.read().clone(),
+                                        reference,
+                                        shift_id,
+                                    }));
+                                }
+                                Err(message) => validation.set(Some(message)),
+                            }
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Receive payment" }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_pay,
+                    onclick: {
+                        let account_id = account_id.clone();
+                        let shift_effective = shift_effective.clone();
+                        move |_| {
+                            match payment_terms(&d_amount.read(), &d_method.read(), &d_reference.read(), &shift_effective) {
+                                Ok((amount_minor, reference)) => {
+                                    let picked = d_shift.read().clone();
+                                    let shift_id = if picked.trim().is_empty() { shift_effective.clone() } else { picked };
+                                    queue.call((account_id.clone(), SectionAction::PaymentDeposit {
+                                        account_id: account_id.clone(),
+                                        amount_minor,
+                                        method: d_method.read().clone(),
+                                        reference,
+                                        shift_id,
+                                    }));
+                                }
+                                Err(message) => validation.set(Some(message)),
+                            }
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Receive deposit" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+fn ApplyDepositForm(
+    port: Arc<dyn PmsPort>,
+    account: GuestAccount,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_amount = use_signal(String::new);
+    let mut d_reason = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let amount_now = d_amount.read().clone();
+    let reason_now = d_reason.read().clone();
+    let can_apply = allowed && can_charge_add(&account.state) && can_apply_deposit(&account, 1);
+    let click_account = account.clone();
+    let account_id = account.id.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Apply deposit to balance due" }
+            if !allowed {
+                p { class: "pms-muted", "Applying a deposit needs the cashier permission in this workspace." }
+            } else if !can_charge_add(&account.state) {
+                p { class: "pms-muted", "A deposit can be applied only while this guest account is open." }
+            } else if account.deposit_minor.is_none() || account.due_minor.is_none() {
+                p { class: "pms-muted", "Deposit and balance figures are not visible in this workspace." }
+            } else if !can_apply_deposit(&account, 1) {
+                p { class: "pms-muted", "No deposit is held against a balance due on this guest account, so there is nothing to apply." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-dep-amount",
+                    "Amount ({account.currency})"
+                    input {
+                        id: "pms-dep-amount",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        placeholder: "0.00",
+                        value: "{amount_now}",
+                        disabled: state.locked || !can_apply,
+                        oninput: move |event| d_amount.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-dep-reason",
+                    "Reason"
+                    input {
+                        id: "pms-dep-reason",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{reason_now}",
+                        disabled: state.locked || !can_apply,
+                        oninput: move |event| d_reason.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_apply,
+                    onclick: {
+                        let account_id = account_id.clone();
+                        move |_| {
+                            let reason = d_reason.read().trim().to_owned();
+                            match parse_minor(&d_amount.read()).filter(|amount| *amount > 0) {
+                                Some(amount_minor) if can_apply_deposit(&click_account, amount_minor) => {
+                                    if reason.is_empty() || reason.chars().count() > 2000 {
+                                        sub.validation.set(Some("Give a reason for applying the deposit (up to 2000 characters).".to_owned()));
+                                    } else {
+                                        sub.queue.call((account_id.clone(), SectionAction::PaymentApplyDeposit {
+                                            account_id: account_id.clone(),
+                                            amount_minor,
+                                            reason,
+                                        }));
+                                    }
+                                }
+                                Some(_) => sub.validation.set(Some("This cannot exceed the deposit held or the balance due on this guest account.".to_owned())),
+                                None => sub.validation.set(Some("Enter an amount above zero, like 250 or 250.50.".to_owned())),
+                            }
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Apply deposit" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+fn RefundRequestForm(
+    port: Arc<dyn PmsPort>,
+    account: GuestAccount,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_pocket = use_signal(|| "advance".to_owned());
+    let mut d_amount = use_signal(String::new);
+    let mut d_reason = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let pocket_now = d_pocket.read().clone();
+    let amount_now = d_amount.read().clone();
+    let reason_now = d_reason.read().clone();
+    let can_request = allowed && can_charge_add(&account.state);
+    let click_account = account.clone();
+    let account_id = account.id.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Request refund" }
+            if !allowed {
+                p { class: "pms-muted", "Refunds need the cashier permission in this workspace." }
+            } else if !can_charge_add(&account.state) {
+                p { class: "pms-muted", "A refund can be requested only while this guest account is open." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-refund-pocket",
+                    "Fund type"
+                    select {
+                        id: "pms-refund-pocket",
+                        class: "pms-input",
+                        value: "{pocket_now}",
+                        disabled: state.locked || !can_request,
+                        onchange: move |event| d_pocket.set(event.value()),
+                        for pocket in REFUND_POCKETS {
+                            option { key: "{pocket}", value: "{pocket}", "{pocket}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-refund-amount",
+                    "Amount ({account.currency})"
+                    input {
+                        id: "pms-refund-amount",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        placeholder: "0.00",
+                        value: "{amount_now}",
+                        disabled: state.locked || !can_request,
+                        oninput: move |event| d_amount.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-refund-reason",
+                    "Reason"
+                    input {
+                        id: "pms-refund-reason",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{reason_now}",
+                        disabled: state.locked || !can_request,
+                        oninput: move |event| d_reason.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_request,
+                    onclick: {
+                        let account_id = account_id.clone();
+                        move |_| {
+                            let pocket = d_pocket.read().clone();
+                            let reason = d_reason.read().trim().to_owned();
+                            match parse_minor(&d_amount.read()).filter(|amount| *amount > 0) {
+                                Some(amount_minor) if can_refund_request(&click_account, &pocket, amount_minor) => {
+                                    if reason.is_empty() || reason.chars().count() > 2000 {
+                                        sub.validation.set(Some("Give a reason for this refund (up to 2000 characters).".to_owned()));
+                                    } else {
+                                        sub.queue.call((account_id.clone(), SectionAction::RefundRequest {
+                                            account_id: account_id.clone(),
+                                            amount_minor,
+                                            pocket: pocket.clone(),
+                                            reason,
+                                        }));
+                                    }
+                                }
+                                Some(_) => {
+                                    let balance = if pocket == "deposit" { click_account.deposit_minor } else { click_account.advance_minor };
+                                    if balance.is_none() {
+                                        sub.validation.set(Some("Fund balances are not visible in this workspace.".to_owned()));
+                                    } else {
+                                        sub.validation.set(Some(format!("This exceeds the {pocket} balance held on this guest account.")));
+                                    }
+                                }
+                                None => sub.validation.set(Some("Enter a refund amount above zero, like 250 or 250.50.".to_owned())),
+                            }
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Request refund" }
+                }
+            }
+            p { class: "pms-muted", "A refund is paid only after another cashier approves this request." }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn AccountCreateForm(
+    port: Arc<dyn PmsPort>,
+    guests: Vec<Guest>,
+    reservations: Vec<Reservation>,
+    waiting: bool,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_guest = use_signal(String::new);
+    let mut d_res = use_signal(String::new);
+    let mut d_name = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let busy = state.submitting || state.uncertain;
+    let guest_now = d_guest.read().clone();
+    let res_now = d_res.read().clone();
+    let name_now = d_name.read().clone();
+    let first_guest = guests.first().map(|guest| guest.id.clone()).unwrap_or_default();
+    let guest_id = if guest_now.trim().is_empty() { first_guest.clone() } else { guest_now };
+    let res_opts: Vec<Reservation> = reservations
+        .iter()
+        .filter(|item| item.guest_id == guest_id)
+        .cloned()
+        .collect();
+    let reservation_id = if res_opts.iter().any(|item| item.id == res_now) {
+        res_now.clone()
+    } else {
+        String::new()
+    };
+    let can_create = allowed && !waiting && !guests.is_empty();
+    let guest_choices = guests.clone();
+    let res_choices = res_opts.clone();
+    rsx! {
+        div { class: "pms-actions",
+            if !allowed {
+                p { class: "pms-muted", "New guest accounts need the cashier permission in this workspace." }
+            } else if waiting {
+                p { class: "pms-muted", "Guest and booking choices are still loading." }
+            } else if guests.is_empty() {
+                p { class: "pms-muted", "No guests are available to open a guest account for." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-acct-new-guest",
+                    "Guest"
+                    select {
+                        id: "pms-acct-new-guest",
+                        class: "pms-input",
+                        value: "{guest_id}",
+                        disabled: state.locked || !can_create,
+                        onchange: move |event| d_guest.set(event.value()),
+                        for guest in guest_choices.clone() {
+                            option { key: "{guest.id}", value: "{guest.id}", "{guest.name}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-acct-new-res",
+                    "Booking (optional)"
+                    select {
+                        id: "pms-acct-new-res",
+                        class: "pms-input",
+                        value: "{reservation_id}",
+                        disabled: state.locked || !can_create,
+                        onchange: move |event| d_res.set(event.value()),
+                        option { key: "none", value: "", "No booking" }
+                        for res in res_choices.clone() {
+                            option { key: "{res.id}", value: "{res.id}", "{res.number} · {reservation_state_label(&res.state)}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-acct-new-name",
+                    "Bill name"
+                    input {
+                        id: "pms-acct-new-name",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{name_now}",
+                        disabled: state.locked || !can_create,
+                        oninput: move |event| d_name.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: busy || !can_create,
+                    onclick: move |_| {
+                        let name = d_name.read().trim().to_owned();
+                        let picked_res = d_res.read().clone();
+                        let linked = reservations
+                            .iter()
+                            .find(|item| item.id == picked_res)
+                            .is_none_or(|item| item.guest_id == guest_id);
+                        if guest_id.trim().is_empty() {
+                            sub.validation.set(Some("Choose a guest for this guest account.".to_owned()));
+                        } else if !linked {
+                            sub.validation.set(Some("That booking belongs to another guest.".to_owned()));
+                        } else if name.is_empty() || name.chars().count() > 2000 {
+                            sub.validation.set(Some("Enter the guest account name (up to 2000 characters).".to_owned()));
+                        } else {
+                            let reservation_id = if picked_res.trim().is_empty() { String::new() } else { picked_res };
+                            sub.queue.call((String::new(), SectionAction::GuestAccountCreate {
+                                guest_id: guest_id.clone(),
+                                reservation_id,
+                                name,
+                            }));
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Create guest account" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn AccountRenameForm(
+    port: Arc<dyn PmsPort>,
+    account: GuestAccount,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let init_name = account.name.clone();
+    let mut d_name = use_signal(|| init_name);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let busy = state.submitting || state.uncertain;
+    let name_now = d_name.read().clone();
+    let can_rename = allowed && can_account_rename(&account);
+    let account_id = account.id.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Bill name" }
+            if !allowed {
+                p { class: "pms-muted", "Renaming a bill needs the cashier permission in this workspace." }
+            } else if !can_account_rename(&account) {
+                p { class: "pms-muted", "This guest account is closed, so its name cannot be changed." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-acct-rename-name",
+                    "Bill name"
+                    input {
+                        id: "pms-acct-rename-name",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{name_now}",
+                        disabled: state.locked || !can_rename,
+                        oninput: move |event| d_name.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: busy || !can_rename,
+                    onclick: {
+                        let account_id = account_id.clone();
+                        move |_| {
+                            let name = d_name.read().trim().to_owned();
+                            if name.is_empty() || name.chars().count() > 2000 {
+                                sub.validation.set(Some("Enter the guest account name (up to 2000 characters).".to_owned()));
+                            } else {
+                                sub.queue.call((account_id.clone(), SectionAction::GuestAccountUpdate {
+                                    account_id: account_id.clone(),
+                                    name,
+                                }));
+                            }
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Save bill name" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn AccountTransferForm(
+    port: Arc<dyn PmsPort>,
+    account: GuestAccount,
+    entries: Vec<Entry>,
+    accounts: Vec<GuestAccount>,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_entry = use_signal(String::new);
+    let mut d_dest = use_signal(String::new);
+    let mut d_reason = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let busy = state.submitting || state.uncertain;
+    let movable = transferable_entries(&entries);
+    let dests: Vec<GuestAccount> = accounts
+        .iter()
+        .filter(|item| item.id != account.id && can_charge_add(&item.state))
+        .cloned()
+        .collect();
+    let entry_now = d_entry.read().clone();
+    let dest_now = d_dest.read().clone();
+    let reason_now = d_reason.read().clone();
+    let first_entry = movable.first().map(|item| item.id.clone()).unwrap_or_default();
+    let entry_id = if movable.iter().any(|item| item.id == entry_now) {
+        entry_now
+    } else {
+        first_entry
+    };
+    let first_dest = dests.first().map(|item| item.id.clone()).unwrap_or_default();
+    let dest_id = if dests.iter().any(|item| item.id == dest_now) {
+        dest_now
+    } else {
+        first_dest
+    };
+    let can_move = allowed
+        && can_charge_add(&account.state)
+        && !movable.is_empty()
+        && !dests.is_empty();
+    let entry_choices = movable.clone();
+    let dest_choices = dests.clone();
+    let click_account = account.clone();
+    let click_entries = movable.clone();
+    let click_dests = dests.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Move a charge to another bill" }
+            if !allowed {
+                p { class: "pms-muted", "Moving a charge needs the cashier permission in this workspace." }
+            } else if !can_charge_add(&account.state) {
+                p { class: "pms-muted", "Charges can be moved only while this guest account is open." }
+            } else if movable.is_empty() {
+                p { class: "pms-muted", "This bill has no expense item that can be moved." }
+            } else if dests.is_empty() {
+                p { class: "pms-muted", "No other open guest account is visible to move a charge into." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-acct-move-entry",
+                    "Charge"
+                    select {
+                        id: "pms-acct-move-entry",
+                        class: "pms-input",
+                        value: "{entry_id}",
+                        disabled: state.locked || !can_move,
+                        onchange: move |event| d_entry.set(event.value()),
+                        for entry in entry_choices.clone() {
+                            option { key: "{entry.id}", value: "{entry.id}", "{entry.description} · {money(entry.total_minor, &entry.currency)}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-acct-move-dest",
+                    "Move to bill"
+                    select {
+                        id: "pms-acct-move-dest",
+                        class: "pms-input",
+                        value: "{dest_id}",
+                        disabled: state.locked || !can_move,
+                        onchange: move |event| d_dest.set(event.value()),
+                        for dest in dest_choices.clone() {
+                            option { key: "{dest.id}", value: "{dest.id}", "{route_account_label(&dest)}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-acct-move-reason",
+                    "Reason"
+                    input {
+                        id: "pms-acct-move-reason",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{reason_now}",
+                        disabled: state.locked || !can_move,
+                        oninput: move |event| d_reason.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: busy || !can_move,
+                    onclick: move |_| {
+                        let reason = d_reason.read().trim().to_owned();
+                        let entry = click_entries.iter().find(|item| item.id == entry_id);
+                        let dest = click_dests.iter().find(|item| item.id == dest_id);
+                        match (entry, dest) {
+                            (Some(entry), Some(dest)) if can_entry_transfer(&click_account, entry, dest) => {
+                                if reason.is_empty() || reason.chars().count() > 2000 {
+                                    sub.validation.set(Some("Give a reason for moving this charge (up to 2000 characters).".to_owned()));
+                                } else {
+                                    sub.queue.call((click_account.id.clone(), SectionAction::GuestAccountTransfer {
+                                        account_id: click_account.id.clone(),
+                                        entry_id: entry.id.clone(),
+                                        to_account_id: dest.id.clone(),
+                                        reason,
+                                    }));
+                                }
+                            }
+                            _ => sub.validation.set(Some("Only an unpaid expense item can move to a different open bill.".to_owned())),
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Move charge" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn AccountMergeForm(
+    port: Arc<dyn PmsPort>,
+    account: GuestAccount,
+    accounts: Vec<GuestAccount>,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_dest = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let busy = state.submitting || state.uncertain;
+    let dests: Vec<GuestAccount> = accounts
+        .iter()
+        .filter(|item| can_account_merge(&account, item))
+        .cloned()
+        .collect();
+    let dest_now = d_dest.read().clone();
+    let first_dest = dests.first().map(|item| item.id.clone()).unwrap_or_default();
+    let dest_id = if dests.iter().any(|item| item.id == dest_now) {
+        dest_now
+    } else {
+        first_dest
+    };
+    let can_merge = allowed && can_charge_add(&account.state) && !dests.is_empty();
+    let dest_choices = dests.clone();
+    let click_account = account.clone();
+    let click_dests = dests.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Merge into another bill" }
+            if !allowed {
+                p { class: "pms-muted", "Merging bills needs the cashier permission in this workspace." }
+            } else if !can_charge_add(&account.state) {
+                p { class: "pms-muted", "Bills can be merged only while this guest account is open." }
+            } else if dests.is_empty() {
+                p { class: "pms-muted", "No other open bill for the same booking is visible to merge into." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-acct-merge-dest",
+                    "Merge into bill"
+                    select {
+                        id: "pms-acct-merge-dest",
+                        class: "pms-input",
+                        value: "{dest_id}",
+                        disabled: state.locked || !can_merge,
+                        onchange: move |event| d_dest.set(event.value()),
+                        for dest in dest_choices.clone() {
+                            option { key: "{dest.id}", value: "{dest.id}", "{route_account_label(&dest)}" }
+                        }
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: busy || !can_merge,
+                    onclick: move |_| {
+                        match click_dests.iter().find(|item| item.id == dest_id) {
+                            Some(dest) if can_account_merge(&click_account, dest) => {
+                                sub.queue.call((click_account.id.clone(), SectionAction::GuestAccountMerge {
+                                    account_id: click_account.id.clone(),
+                                    to_account_id: dest.id.clone(),
+                                }));
+                            }
+                            _ => sub.validation.set(Some("Only different open bills in the same booking can be merged.".to_owned())),
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Merge bills" }
+                }
+            }
+            p { class: "pms-muted", "Merging moves every charge and stay on this bill into the other bill, then closes this bill." }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn AccountCloseForm(
+    port: Arc<dyn PmsPort>,
+    account: GuestAccount,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let busy = state.submitting || state.uncertain;
+    let can_close = allowed && can_account_close(&account);
+    let account_id = account.id.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Issue bill and close" }
+            if !allowed {
+                p { class: "pms-muted", "Closing a bill needs the cashier permission in this workspace." }
+            } else if account.due_minor.is_none() || account.advance_minor.is_none() || account.deposit_minor.is_none() {
+                p { class: "pms-muted", "Bill figures are not visible in this workspace." }
+            } else if !can_account_close(&account) {
+                p { class: "pms-muted", "Settle the balance due and release held advance and deposit funds before issuing this bill. Linked stays must be checked out or cancelled first." }
+            }
+            div { class: "pms-action-form",
+                button {
+                    class: "pms-btn",
+                    disabled: busy || !can_close,
+                    onclick: {
+                        let account_id = account_id.clone();
+                        move |_| {
+                            sub.queue.call((account_id.clone(), SectionAction::GuestAccountClose {
+                                account_id: account_id.clone(),
+                            }));
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Issue bill and close" }
+                }
+            }
             {submit_feedback(&sub, &state)}
         }
     }
@@ -4187,6 +5622,21 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let third = port.clone();
+    let cashier = use_resource(move || {
+        let p = third.clone();
+        async move { p.list_cashier(None).await }
+    });
+    let fourth = port.clone();
+    let guest_choices = use_resource(move || {
+        let p = fourth.clone();
+        async move { p.list_guests_in(&GuestFilter::default(), None).await }
+    });
+    let fifth = port.clone();
+    let reservation_choices = use_resource(move || {
+        let p = fifth.clone();
+        async move { p.list_reservations_in(&ReservationFilter::default(), None).await }
+    });
     let got = list.read();
     let (page_data, list_error): (Option<GuestAccountPage>, Option<PmsError>) =
         match view((*got).as_ref()) {
@@ -4216,12 +5666,40 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         l.restart();
         let mut r = record;
         r.restart();
+        let mut c = cashier;
+        c.restart();
+        let mut g = guest_choices;
+        g.restart();
+        let mut v = reservation_choices;
+        v.restart();
     });
     let cursor_now = cursor.read().clone();
     let page_now = page_no(cursor_now.as_deref());
     let next_cursor = page_data.as_ref().and_then(|page| page.next_cursor.clone());
     let has_next = next_cursor.is_some();
     let permissions_now: Vec<String> = page_data.as_ref().map(|page| page.permissions.clone()).unwrap_or_default();
+    let got_cashier = cashier.read();
+    let payment_shifts: Vec<Shift> = match view((*got_cashier).as_ref()) {
+        View::Ready(page) => own_open_shifts(page),
+        _ => Vec::new(),
+    };
+    let got_guests = guest_choices.read();
+    let (guest_opts, guests_waiting): (Vec<Guest>, bool) = match view((*got_guests).as_ref()) {
+        View::Ready(page) => (page.items.clone(), false),
+        View::Fail(_) => (Vec::new(), false),
+        View::Wait => (Vec::new(), true),
+    };
+    let got_reservations = reservation_choices.read();
+    let (reservation_opts, reservations_waiting): (Vec<Reservation>, bool) =
+        match view((*got_reservations).as_ref()) {
+            View::Ready(page) => (page.items.clone(), false),
+            View::Fail(_) => (Vec::new(), false),
+            View::Wait => (Vec::new(), true),
+        };
+    let page_accounts: Vec<GuestAccount> = page_data
+        .as_ref()
+        .map(|page| page.items.clone())
+        .unwrap_or_default();
     let rows: Vec<Row> = page_data
         .as_ref()
         .map(|page| {
@@ -4312,7 +5790,7 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                 if !waiting && list_error.is_none() && rows.is_empty() {
                     div { class: "pms-empty",
                         p { class: "pms-empty-title", "No guest accounts match" }
-                        p { class: "pms-muted", "A guest account is created when a reservation is confirmed." }
+                        p { class: "pms-muted", "Create one below, or check the filters." }
                     }
                 }
                 div { class: "pms-rows",
@@ -4355,6 +5833,10 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                     }
                 }
             }
+            section { class: "pms-card", aria_label: "New guest account",
+                h2 { class: "pms-h2", "New guest account" }
+                {AccountCreateForm(port.clone(), guest_opts.clone(), reservation_opts.clone(), guests_waiting || reservations_waiting, can_account_create(&permissions_now), refresh_all)}
+            }
             if let Some(id) = &want {
                 section { class: "pms-card", aria_label: "Guest account record",
                     h2 { class: "pms-h2", "Guest account {id}" }
@@ -4364,6 +5846,13 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                         View::Ready(Some(detail)) => rsx! {
                             {account_detail(detail)}
                             {ChargeAddForm(port.clone(), detail.account.clone(), can_cashier(&permissions_now), refresh_all)}
+                            {PaymentForm(port.clone(), detail.account.clone(), payment_shifts.clone(), can_payment(&permissions_now, &detail.account.state), refresh_all)}
+                            {ApplyDepositForm(port.clone(), detail.account.clone(), can_payment(&permissions_now, &detail.account.state), refresh_all)}
+                            {RefundRequestForm(port.clone(), detail.account.clone(), can_payment(&permissions_now, &detail.account.state), refresh_all)}
+                            {AccountRenameForm(port.clone(), detail.account.clone(), can_cashier(&permissions_now), refresh_all)}
+                            {AccountTransferForm(port.clone(), detail.account.clone(), detail.entries.clone(), page_accounts.clone(), can_cashier(&permissions_now), refresh_all)}
+                            {AccountMergeForm(port.clone(), detail.account.clone(), page_accounts.clone(), can_cashier(&permissions_now), refresh_all)}
+                            {AccountCloseForm(port.clone(), detail.account.clone(), can_cashier(&permissions_now), refresh_all)}
                         },
                         View::Ready(None) => rsx! {
                             p { class: "pms-muted", "No guest account is linked to this record in the current workspace view." }
@@ -5001,6 +6490,7 @@ fn ReservationCreateForm(
                                 guest_id: Some(guest_id),
                                 guest: None,
                                 source,
+                                business_date: business_date.clone(),
                                 rooms: vec![line],
                             }));
                         } else {
@@ -5016,11 +6506,11 @@ fn ReservationCreateForm(
                                     guest_id: None,
                                     guest: Some(guest),
                                     source,
+                                    business_date: business_date.clone(),
                                     rooms: vec![line],
                                 }));
                             }
                         }
-                        let _ = &business_date;
                     },
                     if state.submitting { "Working…" } else { "Create reservation" }
                 }
@@ -5031,11 +6521,155 @@ fn ReservationCreateForm(
 }
 
 #[allow(non_snake_case)]
+fn BlockForm(
+    port: Arc<dyn PmsPort>,
+    room_types: Vec<crate::port::RoomTypeOption>,
+    blocks: Vec<MaintenanceBlock>,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_name = use_signal(String::new);
+    let mut d_type = use_signal(String::new);
+    let mut d_from = use_signal(String::new);
+    let mut d_to = use_signal(String::new);
+    let mut d_release = use_signal(String::new);
+    let mut d_quantity = use_signal(|| "1".to_owned());
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let active = group_blocks(&blocks);
+    let name_now = d_name.read().clone();
+    let type_now = d_type.read().clone();
+    let from_now = d_from.read().clone();
+    let to_now = d_to.read().clone();
+    let release_now = d_release.read().clone();
+    let quantity_now = d_quantity.read().clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Group blocks" }
+            if !allowed {
+                p { class: "pms-muted", "Group blocks need the reservations permission while the hotel is open." }
+            }
+            if active.is_empty() {
+                p { class: "pms-muted", "No active group block is held for this hotel." }
+            }
+            for block in active.clone() {
+                div { key: "{block.id}", class: "pms-action-form",
+                    p { class: "pms-muted", "{block_row(&block).title} · {block_row(&block).sub} · {block_row(&block).amount}" }
+                    if allowed {
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            disabled: state.submitting || state.uncertain,
+                            onclick: {
+                                let block_id = block.id.clone();
+                                move |_| sub.queue.call((block_id.clone(), SectionAction::BlockRelease { block_id: block_id.clone() }))
+                            },
+                            if state.submitting { "Working…" } else { "Release block" }
+                        }
+                    }
+                }
+            }
+            if allowed && room_types.is_empty() {
+                p { class: "pms-muted", "Room types are not available in this view yet, so a group block cannot be started here." }
+            }
+            if allowed && !room_types.is_empty() {
+                div { class: "pms-form",
+                    label { class: "pms-form-field", for: "pms-blk-name",
+                        "Group name"
+                        input { id: "pms-blk-name", class: "pms-input", r#type: "text", value: "{name_now}", disabled: state.locked, oninput: move |event| d_name.set(event.value()) }
+                    }
+                    label { class: "pms-form-field", for: "pms-blk-type",
+                        "Room type"
+                        select {
+                            id: "pms-blk-type",
+                            class: "pms-input",
+                            value: "{type_now}",
+                            disabled: state.locked,
+                            onchange: move |event| d_type.set(event.value()),
+                            option { value: "", "Choose a room type" }
+                            for room_type in room_types.clone() {
+                                option { key: "{room_type.id}", value: "{room_type.id}", "{room_type.name}" }
+                            }
+                        }
+                    }
+                    label { class: "pms-form-field", for: "pms-blk-from",
+                        "Held from"
+                        input { id: "pms-blk-from", class: "pms-input", r#type: "date", value: "{from_now}", disabled: state.locked, oninput: move |event| d_from.set(event.value()) }
+                    }
+                    label { class: "pms-form-field", for: "pms-blk-to",
+                        "Held to"
+                        input { id: "pms-blk-to", class: "pms-input", r#type: "date", value: "{to_now}", disabled: state.locked, oninput: move |event| d_to.set(event.value()) }
+                    }
+                    label { class: "pms-form-field", for: "pms-blk-release",
+                        "Return unused rooms by"
+                        input { id: "pms-blk-release", class: "pms-input", r#type: "date", value: "{release_now}", disabled: state.locked, oninput: move |event| d_release.set(event.value()) }
+                    }
+                    label { class: "pms-form-field", for: "pms-blk-qty",
+                        "Rooms held"
+                        input { id: "pms-blk-qty", class: "pms-input", r#type: "text", inputmode: "numeric", value: "{quantity_now}", disabled: state.locked, oninput: move |event| d_quantity.set(event.value()) }
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain,
+                    onclick: move |_| {
+                        let name = d_name.read().trim().to_owned();
+                        let from = d_from.read().trim().to_owned();
+                        let to = d_to.read().trim().to_owned();
+                        let release = d_release.read().trim().to_owned();
+                        let quantity: i64 = d_quantity.read().trim().parse().unwrap_or(0);
+                        let dates_ok = crate::port::parse_day(&from).is_some()
+                            && crate::port::parse_day(&to).is_some()
+                            && crate::port::parse_day(&release).is_some()
+                            && to > from
+                            && release <= from;
+                        if name.is_empty() || name.chars().count() > 2000 {
+                            sub.validation.set(Some("Enter the group name (up to 2000 characters).".to_owned()));
+                        } else if d_type.read().trim().is_empty() {
+                            sub.validation.set(Some("Choose a room type for this group block.".to_owned()));
+                        } else if !dates_ok {
+                            sub.validation.set(Some("Choose valid dates: the block must end after it starts, and unused rooms are returned on or before the start.".to_owned()));
+                        } else if !(1..=1000).contains(&quantity) {
+                            sub.validation.set(Some("Enter rooms held between 1 and 1000.".to_owned()));
+                        } else {
+                            sub.queue.call((String::new(), SectionAction::BlockCreate {
+                                name,
+                                type_id: d_type.read().trim().to_owned(),
+                                from,
+                                to,
+                                release_date: release,
+                                quantity,
+                            }));
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Hold group block" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+struct ChangeFromPms(Arc<dyn PmsPort>);
+
+impl crate::booking::ReservationChangePort for ChangeFromPms {
+    fn reservation_change<'a>(
+        &'a self,
+        command: &'a crate::booking::ChangeCommand,
+        key: &'a str,
+    ) -> crate::port::Fut<'a, crate::booking::ChangeReceipt> {
+        self.0.reservation_change(command, key)
+    }
+}
+
 fn ReservationActions(
     port: Arc<dyn PmsPort>,
     detail: ReservationDetail,
     done: Callback<()>,
 ) -> Element {
+    let change_port: Arc<dyn crate::booking::ReservationChangePort> =
+        Arc::new(ChangeFromPms(port.clone()));
     let mut d_cancel = use_signal(String::new);
     let mut d_noshow = use_signal(String::new);
     let mut sub = use_section_submit(port);
@@ -5101,6 +6735,7 @@ fn ReservationActions(
                     }
                 }
             }
+            {crate::booking::ReservationChangeForm(change_port, detail.clone(), detail.room_types.clone(), detail.rates.clone(), detail.business_date.clone(), detail.property_id.clone(), detail.property_version, detail.reservation_version, done)}
             if !allowed {
                 p { class: "pms-muted", "Reservation actions need the reservations permission in this workspace." }
             } else if !cancel_ok && !noshow_ok {
@@ -5194,7 +6829,9 @@ pub fn Reservations(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let guests_now: Vec<GuestOption> = page_data.as_ref().map(|page| page.guests.clone()).unwrap_or_default();
     let types_now: Vec<crate::port::RoomTypeOption> = page_data.as_ref().map(|page| page.room_types.clone()).unwrap_or_default();
     let rates_now: Vec<RateOption> = page_data.as_ref().map(|page| page.rates.clone()).unwrap_or_default();
+    let blocks_now: Vec<MaintenanceBlock> = page_data.as_ref().map(|page| page.blocks.clone()).unwrap_or_default();
     let business_now: String = page_data.as_ref().map(|page| page.business_date.clone()).unwrap_or_default();
+    let property_state_now: String = page_data.as_ref().map(|page| page.property_state.clone()).unwrap_or_default();
     let permissions_now: Vec<String> = page_data.as_ref().map(|page| page.permissions.clone()).unwrap_or_default();
     rsx! {
         div { class: "pms-root",
@@ -5267,6 +6904,7 @@ pub fn Reservations(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                 }
                 if page_data.is_some() {
                     {ReservationCreateForm(port.clone(), guests_now.clone(), types_now.clone(), rates_now.clone(), business_now.clone(), can_reservations(&permissions_now), refresh_all)}
+                    {BlockForm(port.clone(), types_now.clone(), blocks_now.clone(), can_block(&permissions_now, &property_state_now), refresh_all)}
                 }
             }
             section { class: "pms-card", aria_label: "Reservations list",
@@ -5384,6 +7022,2550 @@ pub fn ReservationRecord(
                     View::Ready(None) => not_found("Reservation not found"),
                 }
             }
+        }
+    }
+}
+
+fn item_detail(item: &Item, currency: &str) -> Element {
+    rsx! {
+        dl { class: "pms-fields",
+            div { class: "pms-field",
+                dt { "Type" }
+                dd { "{item_kind_label(&item.kind)}" }
+            }
+            div { class: "pms-field",
+                dt { "Stock" }
+                dd { "{item_counts_line(item)}" }
+            }
+            div { class: "pms-field",
+                dt { "Price" }
+                dd { "{money(item.price_minor, currency)}" }
+            }
+            div { class: "pms-field",
+                dt { "Product" }
+                dd { "{item.product_id}" }
+            }
+            div { class: "pms-field",
+                dt { "Warehouse" }
+                dd { "{item.warehouse_id}" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn ItemSaveForm(
+    port: Arc<dyn PmsPort>,
+    existing: Option<Item>,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_name = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|item| item.name.clone())
+            .unwrap_or_default()
+    });
+    let mut d_kind = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|item| item.kind.clone())
+            .unwrap_or_else(|| "minibar".to_owned())
+    });
+    let mut d_product = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|item| item.product_id.clone())
+            .unwrap_or_default()
+    });
+    let mut d_warehouse = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|item| item.warehouse_id.clone())
+            .unwrap_or_default()
+    });
+    let mut d_price = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|item| minor_plain(item.price_minor))
+            .unwrap_or_default()
+    });
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let name_now = d_name.read().clone();
+    let kind_now = d_kind.read().clone();
+    let product_now = d_product.read().clone();
+    let warehouse_now = d_warehouse.read().clone();
+    let price_now = d_price.read().clone();
+    let existing_id = existing.as_ref().map(|item| item.id.clone());
+    let is_edit = existing_id.is_some();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", if is_edit { "Save item" } else { "Add item" } }
+            if !allowed {
+                p { class: "pms-muted", "Saving items needs the configure permission in this workspace." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-item-name",
+                    "Name"
+                    input {
+                        id: "pms-item-name",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{name_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_name.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-item-kind",
+                    "Type"
+                    select {
+                        id: "pms-item-kind",
+                        class: "pms-input",
+                        value: "{kind_now}",
+                        disabled: state.locked || !allowed,
+                        onchange: move |event| d_kind.set(event.value()),
+                        for kind in ITEM_KINDS {
+                            option { key: "{kind}", value: "{kind}", "{item_kind_label(kind)}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-item-product",
+                    "Product ID"
+                    input {
+                        id: "pms-item-product",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{product_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_product.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-item-warehouse",
+                    "Warehouse ID"
+                    input {
+                        id: "pms-item-warehouse",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{warehouse_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_warehouse.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-item-price",
+                    "Price"
+                    input {
+                        id: "pms-item-price",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        placeholder: "0.00",
+                        value: "{price_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_price.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !allowed,
+                    onclick: move |_| {
+                        let target = existing_id.clone().unwrap_or_default();
+                        let price_text = d_price.read().clone();
+                        match parse_minor(&price_text).or_else(|| {
+                            if price_text.trim().is_empty() {
+                                Some(0)
+                            } else {
+                                None
+                            }
+                        }) {
+                            Some(price_minor) => {
+                                sub.queue.call((target.clone(), SectionAction::ItemSave {
+                                    id: existing_id.clone(),
+                                    name: d_name.read().clone(),
+                                    kind: d_kind.read().clone(),
+                                    product_id: d_product.read().clone(),
+                                    warehouse_id: d_warehouse.read().clone(),
+                                    price_minor,
+                                }));
+                            }
+                            None => sub.validation.set(Some("Enter an item price of zero or more, like 25 or 25.50.".to_owned())),
+                        }
+                    },
+                    if state.submitting { "Working…" } else if is_edit { "Save item" } else { "Add item" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+fn movement_ops(kind: &str) -> Vec<&'static str> {
+    match kind {
+        "minibar" => vec!["minibar.charge"],
+        "supply" => vec!["supply.consume"],
+        "linen" => vec![
+            "linen.receive",
+            "linen.issue",
+            "linen.return",
+            "linen.wash",
+            "linen.clean",
+            "linen.loss",
+        ],
+        _ => Vec::new(),
+    }
+}
+
+#[allow(non_snake_case)]
+fn MovementForm(
+    port: Arc<dyn PmsPort>,
+    item: Item,
+    rooms: Vec<Room>,
+    accounts: Vec<GuestAccount>,
+    permissions: Vec<String>,
+    property_state: String,
+    done: Callback<()>,
+) -> Element {
+    let ops = movement_ops(&item.kind);
+    let mut d_op = use_signal(|| ops.first().copied().unwrap_or_default().to_owned());
+    let mut d_qty = use_signal(String::new);
+    let mut d_room = use_signal(String::new);
+    let mut d_account = use_signal(String::new);
+    let mut d_reason = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let op_now = d_op.read().clone();
+    let qty_now = d_qty.read().clone();
+    let room_now = d_room.read().clone();
+    let account_now = d_account.read().clone();
+    let reason_now = d_reason.read().clone();
+    let is_minibar = item.kind == "minibar";
+    let allowed = if is_minibar {
+        can_minibar_charge(&permissions, &property_state)
+    } else {
+        can_stock_move(&permissions, &property_state)
+    };
+    let item_id = item.id.clone();
+    let open_accounts: Vec<GuestAccount> = accounts
+        .iter()
+        .filter(|account| can_charge_add(&account.state))
+        .cloned()
+        .collect();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Move stock" }
+            p { class: "pms-muted", "{item_counts_line(&item)}" }
+            if !allowed {
+                p { class: "pms-muted",
+                    if is_minibar {
+                        "Minibar charges need the cashier permission while the hotel is open."
+                    } else {
+                        "Stock and linen moves need the housekeeping permission while the hotel is open."
+                    }
+                }
+            }
+            if allowed && ops.is_empty() {
+                p { class: "pms-muted", "This item type has no stock movement." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-move-op",
+                    "Action"
+                    select {
+                        id: "pms-move-op",
+                        class: "pms-input",
+                        value: "{op_now}",
+                        disabled: state.locked || !allowed || ops.len() <= 1,
+                        onchange: move |event| d_op.set(event.value()),
+                        for op in ops.clone() {
+                            option { key: "{op}", value: "{op}", "{movement_label(op)}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-move-qty",
+                    "Quantity"
+                    input {
+                        id: "pms-move-qty",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "numeric",
+                        placeholder: "1",
+                        value: "{qty_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_qty.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-move-room",
+                    "Room"
+                    select {
+                        id: "pms-move-room",
+                        class: "pms-input",
+                        value: "{room_now}",
+                        disabled: state.locked || !allowed,
+                        onchange: move |event| d_room.set(event.value()),
+                        option { key: "pms-move-room-none", value: "", "No room" }
+                        for room in rooms.iter().filter(|room| room.active) {
+                            option { key: "{room.id}", value: "{room.id}", "{room.number} · {room.type_id}" }
+                        }
+                    }
+                }
+                if is_minibar {
+                    label { class: "pms-form-field", for: "pms-move-account",
+                        "Guest account"
+                        select {
+                            id: "pms-move-account",
+                            class: "pms-input",
+                            value: "{account_now}",
+                            disabled: state.locked || !allowed,
+                            onchange: move |event| d_account.set(event.value()),
+                            option { key: "pms-move-account-none", value: "", "Choose a guest account" }
+                            for account in open_accounts.iter() {
+                                option { key: "{account.id}", value: "{account.id}", "{account.name}" }
+                            }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-move-reason",
+                    if op_now == "linen.loss" { "Reason (required for a loss)" } else { "Reason" }
+                    input {
+                        id: "pms-move-reason",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{reason_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_reason.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !allowed || ops.is_empty(),
+                    onclick: {
+                        let item_id = item_id.clone();
+                        move |_| {
+                            let quantity = d_qty.read().trim().parse::<i64>().unwrap_or(0);
+                            if !(1..=crate::port::MAX_QUANTITY).contains(&quantity) {
+                                sub.validation.set(Some("Enter a quantity between 1 and 100000.".to_owned()));
+                                return;
+                            }
+                            let room_id = d_room.read().clone();
+                            let guest_account_id = d_account.read().clone();
+                            let reason = d_reason.read().trim().to_owned();
+                            if d_op.read().as_str() == "linen.loss" && reason.is_empty() {
+                                sub.validation.set(Some("Give the reason for this linen loss.".to_owned()));
+                                return;
+                            }
+                            let action = match d_op.read().as_str() {
+                                "minibar.charge" => SectionAction::MinibarCharge { item_id: item_id.clone(), quantity, room_id, guest_account_id, reason },
+                                "supply.consume" => SectionAction::SupplyConsume { item_id: item_id.clone(), quantity, room_id, guest_account_id, reason },
+                                "linen.receive" => SectionAction::LinenReceive { item_id: item_id.clone(), quantity, room_id, guest_account_id, reason },
+                                "linen.issue" => SectionAction::LinenIssue { item_id: item_id.clone(), quantity, room_id, guest_account_id, reason },
+                                "linen.return" => SectionAction::LinenReturn { item_id: item_id.clone(), quantity, room_id, guest_account_id, reason },
+                                "linen.wash" => SectionAction::LinenWash { item_id: item_id.clone(), quantity, room_id, guest_account_id, reason },
+                                "linen.clean" => SectionAction::LinenClean { item_id: item_id.clone(), quantity, room_id, guest_account_id, reason },
+                                _ => SectionAction::LinenLoss { item_id: item_id.clone(), quantity, room_id, guest_account_id, reason },
+                            };
+                            sub.queue.call((item_id.clone(), action));
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Move stock" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn LostSaveForm(
+    port: Arc<dyn PmsPort>,
+    rooms: Vec<Room>,
+    guests: Vec<GuestOption>,
+    business_date: String,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_desc = use_signal(String::new);
+    let mut d_room = use_signal(String::new);
+    let mut d_guest = use_signal(String::new);
+    let mut d_location = use_signal(String::new);
+    let mut d_notes = use_signal(String::new);
+    let mut d_found = use_signal(|| business_date.clone());
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let desc_now = d_desc.read().clone();
+    let room_now = d_room.read().clone();
+    let guest_now = d_guest.read().clone();
+    let location_now = d_location.read().clone();
+    let notes_now = d_notes.read().clone();
+    let found_now = d_found.read().clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Record lost property" }
+            if !allowed {
+                p { class: "pms-muted", "Recording lost property needs the housekeeping permission in this workspace." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-lost-desc",
+                    "Description"
+                    input {
+                        id: "pms-lost-desc",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{desc_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_desc.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-lost-room",
+                    "Room"
+                    select {
+                        id: "pms-lost-room",
+                        class: "pms-input",
+                        value: "{room_now}",
+                        disabled: state.locked || !allowed,
+                        onchange: move |event| d_room.set(event.value()),
+                        option { key: "pms-lost-room-none", value: "", "Choose a room" }
+                        for room in rooms.iter().filter(|room| room.active) {
+                            option { key: "{room.id}", value: "{room.id}", "{room.number} · {room.type_id}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-lost-guest",
+                    "Guest"
+                    select {
+                        id: "pms-lost-guest",
+                        class: "pms-input",
+                        value: "{guest_now}",
+                        disabled: state.locked || !allowed,
+                        onchange: move |event| d_guest.set(event.value()),
+                        option { key: "pms-lost-guest-none", value: "", "No guest" }
+                        for guest in guests.iter() {
+                            option { key: "{guest.id}", value: "{guest.id}", "{guest.name}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-lost-location",
+                    "Found at"
+                    input {
+                        id: "pms-lost-location",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{location_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_location.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-lost-found",
+                    "Found date"
+                    input {
+                        id: "pms-lost-found",
+                        class: "pms-input",
+                        r#type: "date",
+                        value: "{found_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_found.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-lost-notes",
+                    "Notes"
+                    input {
+                        id: "pms-lost-notes",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{notes_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_notes.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !allowed,
+                    onclick: move |_| {
+                        sub.queue.call((String::new(), SectionAction::LostSave {
+                            id: None,
+                            description: d_desc.read().clone(),
+                            room_id: d_room.read().clone(),
+                            guest_id: d_guest.read().clone(),
+                            location: d_location.read().clone(),
+                            notes: d_notes.read().clone(),
+                            found_date: d_found.read().clone(),
+                        }));
+                    },
+                    if state.submitting { "Working…" } else { "Record lost property" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn LostReleaseForm(
+    port: Arc<dyn PmsPort>,
+    lost: LostItem,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_state = use_signal(|| "returned".to_owned());
+    let mut d_notes = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let state_now = d_state.read().clone();
+    let notes_now = d_notes.read().clone();
+    let lost_id = lost.id.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Release lost property" }
+            if !allowed {
+                p { class: "pms-muted", "Releasing lost property needs the housekeeping permission while the hotel is open, and the item must still be stored." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-lost-release-{lost.id}",
+                    "Outcome"
+                    select {
+                        id: "pms-lost-release-{lost.id}",
+                        class: "pms-input",
+                        value: "{state_now}",
+                        disabled: state.locked || !allowed,
+                        onchange: move |event| d_state.set(event.value()),
+                        for release in LOST_RELEASE_STATES {
+                            option { key: "{release}", value: "{release}", "{lost_state_label(release)}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-lost-release-notes-{lost.id}",
+                    "Release notes"
+                    input {
+                        id: "pms-lost-release-notes-{lost.id}",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{notes_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_notes.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !allowed,
+                    onclick: {
+                        let lost_id = lost_id.clone();
+                        move |_| {
+                            sub.queue.call((lost_id.clone(), SectionAction::LostRelease {
+                                id: lost_id.clone(),
+                                state: d_state.read().clone(),
+                                notes: d_notes.read().clone(),
+                            }));
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Release item" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn Inventory(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let mut d_q = use_signal(String::new);
+    let mut applied = use_signal(|| InventoryFilter::default());
+    let mut form_error = use_signal(|| None::<String>);
+    let mut cursor = use_signal(|| None::<String>);
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let filter = applied.read().clone();
+            let cur = cursor.read().clone();
+            p.list_inventory_in(&filter, cur.as_deref()).await
+        }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_item(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (page_data, list_error): (Option<InventoryPage>, Option<PmsError>) =
+        match view((*got).as_ref()) {
+            View::Ready(page) => (Some((*page).clone()), None),
+            View::Fail(error) => (None, Some(error.clone())),
+            View::Wait => (None, None),
+        };
+    let waiting = (*got).is_none();
+    let is_filtered = !applied.read().is_default();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let form_message = form_error.read().clone();
+    let q_now = d_q.read().clone();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh_all = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
+    let cursor_now = cursor.read().clone();
+    let page_now = page_no(cursor_now.as_deref());
+    let next_cursor = page_data.as_ref().and_then(|page| page.next_cursor.clone());
+    let has_next = next_cursor.is_some();
+    let rooms_now: Vec<Room> = page_data.as_ref().map(|page| page.rooms.clone()).unwrap_or_default();
+    let accounts_now: Vec<GuestAccount> =
+        page_data.as_ref().map(|page| page.accounts.clone()).unwrap_or_default();
+    let guests_now: Vec<GuestOption> =
+        page_data.as_ref().map(|page| page.guests.clone()).unwrap_or_default();
+    let permissions_now: Vec<String> =
+        page_data.as_ref().map(|page| page.permissions.clone()).unwrap_or_default();
+    let business_now: String =
+        page_data.as_ref().map(|page| page.business_date.clone()).unwrap_or_default();
+    let state_now: String =
+        page_data.as_ref().map(|page| page.property_state.clone()).unwrap_or_default();
+    let currency_now: String =
+        page_data.as_ref().map(|page| page.currency.clone()).unwrap_or_default();
+    let movements_now: Vec<Movement> =
+        page_data.as_ref().map(|page| page.movements.clone()).unwrap_or_default();
+    let lost_now: Vec<LostItem> =
+        page_data.as_ref().map(|page| page.lost_items.clone()).unwrap_or_default();
+    let rows: Vec<Row> = page_data.as_ref().map(item_rows).unwrap_or_default();
+    let movement_rows: Vec<Row> = movements_now
+        .iter()
+        .map(|movement| movement_row(movement, &rooms_now))
+        .collect();
+    let can_save_item = can_item_save(&permissions_now, &state_now);
+    let can_record_lost = can_lost_save(&permissions_now, &state_now);
+    rsx! {
+        div { class: "pms-root",
+            style { "{CSS}" }
+            {head("Minibar, linen and lost property", &holding_slug)}
+            section { class: "pms-card", aria_label: "Find items",
+                h2 { class: "pms-h2", "Find items" }
+                p { class: "pms-muted", "Search minibar, supply and linen items by name, then pick one to move stock." }
+                div { class: "pms-form",
+                    label { class: "pms-form-field", for: "pms-inv-q",
+                        "Search"
+                        input { id: "pms-inv-q", class: "pms-input", r#type: "search", placeholder: "Item name", value: "{q_now}", oninput: move |event| d_q.set(event.value()) }
+                    }
+                }
+                if let Some(message) = &form_message {
+                    p { class: "pms-error", role: "alert", "{message}" }
+                }
+                div { class: "pms-form-actions",
+                    button {
+                        class: "pms-btn",
+                        onclick: move |_| {
+                            match InventoryFilter::new(d_q.read().clone()) {
+                                Ok(filter) => {
+                                    form_error.set(None);
+                                    picked.set(None);
+                                    cursor.set(None);
+                                    applied.set(filter);
+                                }
+                                Err(error) => form_error.set(Some(error_line(&error))),
+                            }
+                        },
+                        "Show items"
+                    }
+                    if is_filtered {
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            onclick: move |_| {
+                                d_q.set(String::new());
+                                form_error.set(None);
+                                picked.set(None);
+                                cursor.set(None);
+                                applied.set(InventoryFilter::default());
+                            },
+                            "Clear search"
+                        }
+                    }
+                }
+            }
+            section { class: "pms-card", aria_label: "Items",
+                h2 { class: "pms-h2", "Items" }
+                if waiting {
+                    p { class: "pms-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "pms-empty",
+                        p { class: "pms-empty-title", "No items match" }
+                        p { class: "pms-muted", "Try another name, or clear the search." }
+                    }
+                }
+                div { class: "pms-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "pms-row pms-row-active" } else { "pms-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "pms-row-title", "{row.title}" }
+                                span { class: "pms-row-sub", "{row.sub}" }
+                            }
+                            span { class: "pms-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if !waiting && list_error.is_none() {
+                    nav { class: "pms-pager", aria_label: "Item pages",
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            disabled: cursor_now.is_none(),
+                            onclick: move |_| {
+                                picked.set(None);
+                                let cur = cursor.read().clone();
+                                cursor.set(prev_cursor(cur.as_deref()));
+                            },
+                            "Previous"
+                        }
+                        span { class: "pms-muted", "Page {page_now}" }
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            disabled: !has_next,
+                            onclick: move |_| {
+                                picked.set(None);
+                                cursor.set(next_cursor.clone());
+                            },
+                            "Next"
+                        }
+                    }
+                }
+                if page_data.is_some() {
+                    {ItemSaveForm(port.clone(), None, can_save_item, refresh_all)}
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "pms-card", aria_label: "Item record",
+                    h2 { class: "pms-h2", "Item {id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(item)) => rsx! {
+                            {item_detail(item, &currency_now)}
+                            {ItemSaveForm(port.clone(), Some(item.clone()), can_save_item, refresh_all)}
+                            {MovementForm(port.clone(), item.clone(), rooms_now.clone(), accounts_now.clone(), permissions_now.clone(), state_now.clone(), refresh_all)}
+                        },
+                        View::Ready(None) => not_found("Item not found"),
+                    }
+                }
+            }
+            if page_data.is_some() {
+                section { class: "pms-card", aria_label: "Stock movements",
+                    h2 { class: "pms-h2", "Recent movements" }
+                    if movement_rows.is_empty() {
+                        p { class: "pms-muted", "No movements are visible on this page." }
+                    }
+                    for row in movement_rows.clone() {
+                        div { key: "{row.id}", class: "pms-row",
+                            span {
+                                span { class: "pms-row-title", "{row.title}" }
+                                span { class: "pms-row-sub", "{row.sub}" }
+                            }
+                            span { class: "pms-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                section { class: "pms-card", aria_label: "Lost property",
+                    h2 { class: "pms-h2", "Lost property" }
+                    {LostSaveForm(port.clone(), rooms_now.clone(), guests_now.clone(), business_now.clone(), can_record_lost, refresh_all)}
+                    if lost_now.is_empty() {
+                        p { class: "pms-muted", "No lost property is visible on this page." }
+                    }
+                    for lost in lost_now.clone() {
+                        div { key: "lost-{lost.id}", class: "pms-field",
+                            dt { "{lost_row(&lost, &rooms_now).title} · {lost_state_label(&lost.state)}" }
+                            dd { "{lost_row(&lost, &rooms_now).sub}" }
+                        }
+                        if lost.state == "stored" {
+                            {LostReleaseForm(port.clone(), lost.clone(), can_lost_release(&permissions_now, &state_now, &lost.state), refresh_all)}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn document_detail(document: &Document) -> Element {
+    let finance = document
+        .finance_id
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "—".to_owned());
+    rsx! {
+        dl { class: "pms-fields",
+            div { class: "pms-field",
+                dt { "Type" }
+                dd { "{document.kind}" }
+            }
+            div { class: "pms-field",
+                dt { "Hotel" }
+                dd { "{document.property_id}" }
+            }
+            div { class: "pms-field",
+                dt { "Guest account" }
+                dd { "{document.guest_account_id}" }
+            }
+            div { class: "pms-field",
+                dt { "Finance link" }
+                dd { "{finance}" }
+            }
+            div { class: "pms-field",
+                dt { "Created" }
+                dd { "{document.created_at}" }
+            }
+            div { class: "pms-field",
+                dt { "Snapshot" }
+                dd { pre { "{document.snapshot_json}" } }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn DocumentRecord(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                return Ok((None, None));
+            }
+            match p.get_document(&want).await? {
+                Some(document) => {
+                    let postings = p
+                        .list_document_postings(&document.property_id, &document.id)
+                        .await?;
+                    Ok((Some(document), postings))
+                }
+                None => Ok((None, None)),
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "pms-root",
+            style { "{CSS}" }
+            {head("Document", &holding_slug)}
+            section { class: "pms-card", aria_label: "Document record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready((Some(document), postings)) => rsx! {
+                        {document_detail(document)}
+                        section { class: "pms-card", aria_label: "Related postings",
+                            h2 { class: "pms-h2", "Related postings" }
+                            match postings {
+                                None => rsx! { p { class: "pms-muted", "Related postings are unavailable in the current scope." } },
+                                Some(ids) if ids.is_empty() => rsx! { p { class: "pms-muted", "No journal postings are linked to this document." } },
+                                Some(ids) => rsx! {
+                                    for journal_id in ids.clone() {
+                                        div { key: "{journal_id}", class: "pms-field",
+                                            dt { "Journal" }
+                                            dd { "{journal_id}" }
+                                        }
+                                    }
+                                },
+                            }
+                        }
+                    },
+                    View::Ready((None, _)) => not_found("Document not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn Reports(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let mut d_property = use_signal(String::new);
+    let mut d_from = use_signal(String::new);
+    let mut d_to = use_signal(String::new);
+    let mut d_entry_date = use_signal(String::new);
+    let mut applied = use_signal(|| None::<ReportFilter>);
+    let mut entry_applied = use_signal(|| None::<ReportEntriesFilter>);
+    let mut form_error = use_signal(|| None::<String>);
+    let first = port.clone();
+    let range = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match applied.read().clone() {
+                Some(filter) => p.report_range_in(&filter).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let second = port.clone();
+    let entries = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match entry_applied.read().clone() {
+                Some(filter) => p.report_entries_in(&filter).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got = range.read();
+    let (report_data, range_error): (Option<RangeReport>, Option<PmsError>) =
+        match view((*got).as_ref()) {
+            View::Ready(Some(report)) => (Some((*report).clone()), None),
+            View::Ready(None) => (None, None),
+            View::Fail(error) => (None, Some(error.clone())),
+            View::Wait => (None, None),
+        };
+    let got_entries = entries.read();
+    let (entry_data, entry_error): (Option<crate::port::ReportEntries>, Option<PmsError>) =
+        match view((*got_entries).as_ref()) {
+            View::Ready(Some(page)) => (Some((*page).clone()), None),
+            View::Ready(None) => (None, None),
+            View::Fail(error) => (None, Some(error.clone())),
+            View::Wait => (None, None),
+        };
+    let form_message = form_error.read().clone();
+    let property_now = d_property.read().clone();
+    let from_now = d_from.read().clone();
+    let to_now = d_to.read().clone();
+    let entry_date_now = d_entry_date.read().clone();
+    let entry_now = entry_applied.read().clone();
+    let drill_property: String = report_data
+        .as_ref()
+        .map(|report| report.property_id.clone())
+        .unwrap_or_default();
+    let drill_to: String = report_data
+        .as_ref()
+        .map(|report| report.to.clone())
+        .unwrap_or_default();
+    let entry_page = entry_now.as_ref().map_or(1, |filter| filter.page);
+    let entry_has_next = entry_data.as_ref().is_some_and(|page| page.has_next);
+    let night_line: String = report_data
+        .as_ref()
+        .map(|report| {
+            if report.night_audit.blockers.is_empty() {
+                "Ready".to_owned()
+            } else {
+                report.night_audit.blockers.join(" · ")
+            }
+        })
+        .unwrap_or_default();
+    let pace_line_text: String = report_data
+        .as_ref()
+        .map(|report| {
+            match (
+                &report.pace.current,
+                &report.pace.previous,
+                &report.pace.net_pickup,
+            ) {
+                (Some(current), Some(previous), Some(pickup)) => format!(
+                    "Now {0} · before {1} · pickup {2} reservations",
+                    pace_line(current),
+                    pace_line(previous),
+                    pickup.reservations
+                ),
+                (Some(current), _, _) => format!("Now {0}", pace_line(current)),
+                _ => "No booking observation window is available.".to_owned(),
+            }
+        })
+        .unwrap_or_default();
+    let retry_range = Callback::new(move |_: ()| {
+        let mut r = range;
+        r.restart();
+    });
+    let retry_entries = Callback::new(move |_: ()| {
+        let mut r = entries;
+        r.restart();
+    });
+    rsx! {
+        div { class: "pms-root",
+            style { "{CSS}" }
+            {head("Reports", &holding_slug)}
+            section { class: "pms-card", aria_label: "Hotel report",
+                h2 { class: "pms-h2", "Hotel report" }
+                p { class: "pms-muted", "Occupancy, revenue and balances for one hotel over at most 93 days. Report access is checked for your role by the server." }
+                div { class: "pms-form",
+                    label { class: "pms-form-field", for: "pms-rpt-property",
+                        "Hotel"
+                        input { id: "pms-rpt-property", class: "pms-input", r#type: "text", placeholder: "Hotel id", value: "{property_now}", oninput: move |event| d_property.set(event.value()) }
+                    }
+                    label { class: "pms-form-field", for: "pms-rpt-from",
+                        "From"
+                        input { id: "pms-rpt-from", class: "pms-input", r#type: "date", value: "{from_now}", oninput: move |event| d_from.set(event.value()) }
+                    }
+                    label { class: "pms-form-field", for: "pms-rpt-to",
+                        "To"
+                        input { id: "pms-rpt-to", class: "pms-input", r#type: "date", value: "{to_now}", oninput: move |event| d_to.set(event.value()) }
+                    }
+                }
+                if let Some(message) = &form_message {
+                    p { class: "pms-error", role: "alert", "{message}" }
+                }
+                div { class: "pms-form-actions",
+                    button {
+                        class: "pms-btn",
+                        onclick: move |_| {
+                            match ReportFilter::new(
+                                d_property.read().clone(),
+                                d_from.read().clone(),
+                                d_to.read().clone(),
+                            ) {
+                                Ok(filter) => {
+                                    form_error.set(None);
+                                    entry_applied.set(None);
+                                    applied.set(Some(filter));
+                                }
+                                Err(error) => form_error.set(Some(error_line(&error))),
+                            }
+                        },
+                        "Load report"
+                    }
+                }
+            }
+            if let Some(error) = &range_error {
+                section { class: "pms-card", aria_label: "Report unavailable",
+                    {fail_block(error, retry_range)}
+                }
+            }
+            if let Some(report) = &report_data {
+                section { class: "pms-card", aria_label: "Report summary",
+                    h2 { class: "pms-h2", "{report.property_name} · {report.from} to {report.to}" }
+                    p { class: "pms-muted", "Business date {report.business_date} · hotel is {report.property_state} · as of {report.as_of}" }
+                    section { class: "pms-tiles", aria_label: "Report totals",
+                        div { class: "pms-tile",
+                            span { class: "pms-tile-label", "Occupancy" }
+                            span { class: "pms-tile-value", "{occupancy_line(report.totals.occupancy)}" }
+                            span { class: "pms-tile-caption", "{report.totals.sold} of {report.totals.capacity} room nights" }
+                        }
+                        div { class: "pms-tile",
+                            span { class: "pms-tile-label", "ADR" }
+                            span { class: "pms-tile-value", "{money(report.totals.adr, &report.currency)}" }
+                            span { class: "pms-tile-caption", "Average daily rate" }
+                        }
+                        div { class: "pms-tile",
+                            span { class: "pms-tile-label", "RevPAR" }
+                            span { class: "pms-tile-value", "{money(report.totals.revpar, &report.currency)}" }
+                            span { class: "pms-tile-caption", "Revenue per available room" }
+                        }
+                        div { class: "pms-tile",
+                            span { class: "pms-tile-label", "Room revenue" }
+                            span { class: "pms-tile-value", "{money(report.totals.room_revenue, &report.currency)}" }
+                            span { class: "pms-tile-caption", "Net revenue {money(report.totals.net_revenue, &report.currency)}" }
+                        }
+                        div { class: "pms-tile",
+                            span { class: "pms-tile-label", "Arrivals" }
+                            span { class: "pms-tile-value", "{report.flow.arrivals}" }
+                            span { class: "pms-tile-caption", "{report.flow.departures} departures · {report.flow.in_house} in house" }
+                        }
+                    }
+                    dl { class: "pms-fields",
+                        div { class: "pms-field",
+                            dt { "Guest balances due" }
+                            dd { "{money(report.balances.due, &report.currency)} on {report.balances.accounts_with_due} accounts" }
+                        }
+                        div { class: "pms-field",
+                            dt { "Advances and deposits" }
+                            dd { "{money(report.balances.advance, &report.currency)} advance · {money(report.balances.deposit, &report.currency)} deposit · {report.balances.open_accounts} open of {report.balances.total_accounts} accounts · {report.balances.credit_accounts} in credit" }
+                        }
+                        div { class: "pms-field",
+                            dt { "Finance balances" }
+                            dd { "Receivable {money(report.finance_balances.receivable, &report.currency)} · advance {money(report.finance_balances.advance, &report.currency)} · deposit {money(report.finance_balances.deposit, &report.currency)} · refund payable {money(report.finance_balances.refund_payable, &report.currency)} · unallocated {money(report.finance_balances.unallocated, &report.currency)}" }
+                        }
+                        div { class: "pms-field",
+                            dt { "Night audit" }
+                            dd { "{night_line}" }
+                        }
+                        div { class: "pms-field",
+                            dt { "Booking pace" }
+                            dd { "{pace_line_text}" }
+                        }
+                        div { class: "pms-field",
+                            dt { "Tax, refunds, cancellations" }
+                            dd { "{money(report.totals.tax, &report.currency)} tax · {money(report.totals.refunds, &report.currency)} refunds · {report.totals.cancellations} cancelled · {report.totals.no_shows} no-shows" }
+                        }
+                    }
+                }
+                section { class: "pms-card", aria_label: "Channels",
+                    h2 { class: "pms-h2", "Channels" }
+                    if report.channels.is_empty() {
+                        p { class: "pms-muted", "No channel bookings are visible in this range." }
+                    }
+                    for channel in report.channels.clone() {
+                        div { key: "{channel.source}", class: "pms-row",
+                            span {
+                                span { class: "pms-row-title", "{channel_row(&channel, &report.currency).title}" }
+                                span { class: "pms-row-sub", "{channel_row(&channel, &report.currency).sub}" }
+                            }
+                            span { class: "pms-row-amount", "{channel_row(&channel, &report.currency).amount}" }
+                        }
+                    }
+                }
+                section { class: "pms-card", aria_label: "Daily report",
+                    h2 { class: "pms-h2", "Daily report" }
+                    div { class: "pms-rows",
+                        for day in report.days.clone() {
+                            div { key: "{day.date}", class: "pms-row",
+                                span {
+                                    span { class: "pms-row-title", "{report_day_row(&day, &report.currency).title}" }
+                                    span { class: "pms-row-sub", "{report_day_row(&day, &report.currency).sub}" }
+                                }
+                                span { class: "pms-row-amount", "{report_day_row(&day, &report.currency).amount}" }
+                            }
+                        }
+                    }
+                }
+                section { class: "pms-card", aria_label: "Entry ledger",
+                    h2 { class: "pms-h2", "Entry ledger" }
+                    p { class: "pms-muted", "Drill into one business date. Blank uses the report closing date." }
+                    div { class: "pms-form",
+                        label { class: "pms-form-field", for: "pms-rpt-entry-date",
+                            "Date"
+                            input { id: "pms-rpt-entry-date", class: "pms-input", r#type: "date", value: "{entry_date_now}", oninput: move |event| d_entry_date.set(event.value()) }
+                        }
+                    }
+                    div { class: "pms-form-actions",
+                        button {
+                            class: "pms-btn",
+                            onclick: move |_| {
+                                let date = {
+                                    let picked = d_entry_date.read().clone();
+                                    if picked.trim().is_empty() {
+                                        drill_to.clone()
+                                    } else {
+                                        picked
+                                    }
+                                };
+                                match ReportEntriesFilter::new(drill_property.clone(), date, 1) {
+                                    Ok(filter) => {
+                                        form_error.set(None);
+                                        entry_applied.set(Some(filter));
+                                    }
+                                    Err(error) => form_error.set(Some(error_line(&error))),
+                                }
+                            },
+                            "Show entries"
+                        }
+                    }
+                    if let Some(error) = &entry_error {
+                        {fail_block(error, retry_entries)}
+                    }
+                    if let Some(page) = &entry_data {
+                        if page.rows.is_empty() {
+                            p { class: "pms-muted", "No entries are recorded on this date." }
+                        }
+                        div { class: "pms-rows",
+                            for entry in page.rows.clone() {
+                                div { key: "{entry.id}", class: "pms-row",
+                                    span {
+                                        span { class: "pms-row-title", "{report_entry_row(&entry).title}" }
+                                        span { class: "pms-row-sub", "{report_entry_row(&entry).sub}" }
+                                    }
+                                    span { class: "pms-row-amount", "{report_entry_row(&entry).amount}" }
+                                }
+                            }
+                        }
+                        nav { class: "pms-pager", aria_label: "Entry pages",
+                            button {
+                                class: "pms-btn pms-btn-ghost",
+                                disabled: entry_page <= 1,
+                                onclick: move |_| {
+                                    let cur = entry_applied.read().clone();
+                                    if let Some(filter) = cur {
+                                        entry_applied.set(Some(ReportEntriesFilter {
+                                            page: filter.page.saturating_sub(1).max(1),
+                                            ..filter
+                                        }));
+                                    }
+                                },
+                                "Previous"
+                            }
+                            span { class: "pms-muted", "Page {entry_page}" }
+                            button {
+                                class: "pms-btn pms-btn-ghost",
+                                disabled: !entry_has_next,
+                                onclick: move |_| {
+                                    let cur = entry_applied.read().clone();
+                                    if let Some(filter) = cur {
+                                        entry_applied.set(Some(ReportEntriesFilter {
+                                            page: filter.page.saturating_add(1),
+                                            ..filter
+                                        }));
+                                    }
+                                },
+                                "Next"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn property_rows(page: &SettingsPage) -> Vec<Row> {
+    page.properties
+        .iter()
+        .map(|property| Row {
+            id: property.id.clone(),
+            title: if property.name.trim().is_empty() {
+                property.id.clone()
+            } else {
+                property.name.clone()
+            },
+            sub: join_bits(&[
+                &property.state,
+                &property.branch_id,
+                &property.business_date,
+            ]),
+            amount: String::new(),
+        })
+        .collect()
+}
+
+pub fn readiness_line(page: &SettingsPage) -> String {
+    match &page.property {
+        None => "No hotel yet. Create the hotel to start setup.".to_owned(),
+        Some(property) => {
+            if page.readiness.is_empty() {
+                if property.state == "open" {
+                    "Hotel is open and ready.".to_owned()
+                } else {
+                    "Ready to open. Review the setup, then open the hotel.".to_owned()
+                }
+            } else {
+                format!("Not ready yet: {}", page.readiness.join(" · "))
+            }
+        }
+    }
+}
+
+pub fn setup_counts_line(page: &SettingsPage) -> String {
+    format!(
+        "{} room types · {} rooms · {} rates",
+        page.room_types.len(),
+        page.rooms.len(),
+        page.rates.len()
+    )
+}
+
+fn property_detail(property: &PropertySettings) -> Element {
+    rsx! {
+        dl { class: "pms-fields",
+            div { class: "pms-field", dt { "Hotel" } dd { "{property.name}" } }
+            div { class: "pms-field", dt { "Branch" } dd { "{property.branch_id}" } }
+            div { class: "pms-field", dt { "State" } dd { "{property.state}" } }
+            div { class: "pms-field", dt { "Business date" } dd { "{property.business_date}" } }
+            div { class: "pms-field", dt { "Timezone" } dd { "{property.timezone}" } }
+            div { class: "pms-field",
+                dt { "Check-in / out" }
+                dd { "{property.check_in} / {property.check_out}" }
+            }
+            div { class: "pms-field", dt { "Currency" } dd { "{property.currency}" } }
+            div { class: "pms-field", dt { "Cancellation policy" } dd { "{property.cancellation_policy}" } }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn Settings(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let setup = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_settings(None).await }
+    });
+    let got = setup.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = setup;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = setup;
+        r.restart();
+    });
+    rsx! {
+        div { class: "pms-root",
+            style { "{CSS}" }
+            {head("Hotel settings and setup", &holding_slug)}
+            match view((*got).as_ref()) {
+                View::Wait => rsx! {
+                    section { class: "pms-card", aria_label: "Hotel setup",
+                        p { class: "pms-muted", "Loading…" }
+                    }
+                },
+                View::Fail(error) => rsx! {
+                    section { class: "pms-card", aria_label: "Hotel setup",
+                        {fail_block(error, retry)}
+                    }
+                },
+                View::Ready(page) => rsx! {
+                    {settings_body(port.clone(), (*page).clone(), refresh)}
+                },
+            }
+        }
+    }
+}
+
+fn settings_body(port: Arc<dyn PmsPort>, page: SettingsPage, refresh: Callback<()>) -> Element {
+    let permissions = page.permissions.clone();
+    let hotels = property_rows(&page);
+    let ready_line = readiness_line(&page);
+    let counts = setup_counts_line(&page);
+    let can_create = can_property_create(&permissions);
+    match &page.property {
+        None => rsx! {
+            section { class: "pms-card", aria_label: "Hotel setup",
+                h2 { class: "pms-h2", "Hotel setup" }
+                p { class: "pms-muted", "{ready_line}" }
+                {PropertyCreateForm(port.clone(), page.default_date.clone(), can_create, refresh.clone())}
+            }
+            if !hotels.is_empty() {
+                section { class: "pms-card", aria_label: "Hotels",
+                    h2 { class: "pms-h2", "Hotels" }
+                    for row in hotels.clone() {
+                        div { key: "{row.id}", class: "pms-row",
+                            span {
+                                span { class: "pms-row-title", "{row.title}" }
+                                span { class: "pms-row-sub", "{row.sub}" }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        Some(property) => {
+            let state = property.state.clone();
+            let save_ok = can_property_save(&permissions, &state);
+            let enable_ok = can_property_enable(&permissions, &state) && page.readiness.is_empty();
+            let prepare_ok = can_accounting_prepare(&permissions, &state);
+            let approve_ok = can_accounting_approve(
+                &permissions,
+                &state,
+                &property.prepared_by,
+                &page.user_id,
+            );
+            let fees_prepare_ok = can_booking_fees_prepare(&permissions, &state);
+            let fees_approve_ok = can_booking_fees_approve(
+                &permissions,
+                &state,
+                property.booking_fees_prepared,
+                &property.booking_fees_prepared_by,
+                &page.user_id,
+            );
+            let online_prepare_ok = can_online_accounting_prepare(&permissions, &state);
+            let online_approve_ok = can_online_accounting_approve(
+                &permissions,
+                &state,
+                property.online_prepared,
+                &property.online_prepared_by,
+                &page.user_id,
+            );
+            let room_type_ok = can_room_type_save(&permissions, &state);
+            let rate_ok = can_rate_save(&permissions, &state);
+            let calendar_ok = can_rate_calendar(&permissions, &state);
+            rsx! {
+                section { class: "pms-card", aria_label: "Hotel setup",
+                    h2 { class: "pms-h2", "Hotel setup" }
+                    p { class: "pms-muted", "{ready_line}" }
+                    {property_detail(property)}
+                    p { class: "pms-muted", "{counts}" }
+                    if page.room_types.is_empty() {
+                        p { class: "pms-muted", "No room types are set up yet." }
+                    }
+                    for room_type in page.room_types.clone() {
+                        div { key: "type-{room_type.id}", class: "pms-field",
+                            dt { "{room_type.name}" }
+                            dd { "Capacity {room_type.capacity}" }
+                        }
+                    }
+                    if page.rooms.is_empty() {
+                        p { class: "pms-muted", "No rooms are set up yet." }
+                    }
+                    for room in page.rooms.clone() {
+                        div { key: "room-{room.id}", class: "pms-field",
+                            dt { "Room {room.number}" }
+                            dd { "{room.cleanliness}" }
+                        }
+                    }
+                    if page.rates.is_empty() {
+                        p { class: "pms-muted", "No rates are set up yet." }
+                    }
+                    for rate in page.rates.clone() {
+                        div { key: "rate-{rate.id}", class: "pms-field",
+                            dt { "{rate.name}" }
+                            dd { "{rate.type_id}" }
+                        }
+                    }
+                }
+                section { class: "pms-card", aria_label: "Hotels",
+                    h2 { class: "pms-h2", "Hotels" }
+                    for row in hotels.clone() {
+                        div { key: "{row.id}", class: "pms-row",
+                            span {
+                                span { class: "pms-row-title", "{row.title}" }
+                                span { class: "pms-row-sub", "{row.sub}" }
+                            }
+                        }
+                    }
+                }
+                section { class: "pms-card", aria_label: "Hotel details",
+                    {PropertySaveForm(port.clone(), property.clone(), save_ok, refresh.clone())}
+                    if state == "setup" {
+                        {PropertyEnableForm(port.clone(), enable_ok, page.readiness.is_empty(), refresh.clone())}
+                    }
+                }
+                section { class: "pms-card", aria_label: "Accounting setup",
+                    {AccountingForm(port.clone(), property.clone(), prepare_ok, approve_ok, refresh.clone())}
+                }
+                section { class: "pms-card", aria_label: "Booking fees",
+                    {BookingFeesForm(port.clone(), fees_prepare_ok, fees_approve_ok, refresh.clone())}
+                }
+                section { class: "pms-card", aria_label: "Online accounting",
+                    {OnlineAccountingForm(port.clone(), online_prepare_ok, online_approve_ok, refresh.clone())}
+                }
+                section { class: "pms-card", aria_label: "Room types",
+                    h2 { class: "pms-h2", "Room types" }
+                    {RoomTypeForm(port.clone(), None, room_type_ok, refresh.clone())}
+                    for room_type in page.room_types.clone() {
+                        div { key: "type-form-{room_type.id}",
+                            {RoomTypeForm(port.clone(), Some(room_type), room_type_ok, refresh.clone())}
+                        }
+                    }
+                }
+                section { class: "pms-card", aria_label: "Rates",
+                    h2 { class: "pms-h2", "Rates" }
+                    {RateForm(port.clone(), None, page.room_types.clone(), page.default_date.clone(), rate_ok, refresh.clone())}
+                    for rate in page.rates.clone() {
+                        div { key: "rate-form-{rate.id}",
+                            {RateForm(port.clone(), Some(rate.clone()), page.room_types.clone(), page.default_date.clone(), rate_ok, refresh.clone())}
+                            {RateCalendarForm(port.clone(), rate.clone(), page.default_date.clone(), calendar_ok, refresh.clone())}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn PropertyCreateForm(
+    port: Arc<dyn PmsPort>,
+    default_date: String,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_name = use_signal(String::new);
+    let mut d_branch = use_signal(String::new);
+    let mut d_date = use_signal(|| default_date.clone());
+    let sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let name_now = d_name.read().clone();
+    let branch_now = d_branch.read().clone();
+    let date_now = d_date.read().clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Create hotel" }
+            if !allowed {
+                p { class: "pms-muted", "Creating a hotel needs the configure permission in this workspace." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-prop-create-name",
+                    "Hotel name"
+                    input {
+                        id: "pms-prop-create-name",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{name_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_name.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-prop-create-branch",
+                    "Branch ID"
+                    input {
+                        id: "pms-prop-create-branch",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{branch_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_branch.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-prop-create-date",
+                    "Business date"
+                    input {
+                        id: "pms-prop-create-date",
+                        class: "pms-input",
+                        r#type: "date",
+                        value: "{date_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_date.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !allowed,
+                    onclick: move |_| {
+                        sub.queue.call((String::new(), SectionAction::PropertyCreate {
+                            name: d_name.read().clone(),
+                            branch_id: d_branch.read().clone(),
+                            business_date: d_date.read().clone(),
+                        }));
+                    },
+                    if state.submitting { "Working…" } else { "Create hotel" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn PropertySaveForm(
+    port: Arc<dyn PmsPort>,
+    property: PropertySettings,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_name = use_signal(|| property.name.clone());
+    let mut d_country = use_signal(|| property.country.clone());
+    let mut d_timezone = use_signal(|| property.timezone.clone());
+    let mut d_in = use_signal(|| property.check_in.clone());
+    let mut d_out = use_signal(|| property.check_out.clone());
+    let mut d_policy = use_signal(|| property.cancellation_policy.clone());
+    let sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let name_now = d_name.read().clone();
+    let country_now = d_country.read().clone();
+    let timezone_now = d_timezone.read().clone();
+    let in_now = d_in.read().clone();
+    let out_now = d_out.read().clone();
+    let policy_now = d_policy.read().clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Hotel details" }
+            if !allowed {
+                p { class: "pms-muted", "Saving hotel details needs the configure permission in this workspace." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-prop-name",
+                    "Hotel name"
+                    input {
+                        id: "pms-prop-name",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{name_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_name.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-prop-country",
+                    "Country code"
+                    input {
+                        id: "pms-prop-country",
+                        class: "pms-input",
+                        r#type: "text",
+                        maxlength: "2",
+                        value: "{country_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_country.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-prop-timezone",
+                    "Timezone"
+                    input {
+                        id: "pms-prop-timezone",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{timezone_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_timezone.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-prop-in",
+                    "Check-in time"
+                    input {
+                        id: "pms-prop-in",
+                        class: "pms-input",
+                        r#type: "text",
+                        placeholder: "14:00",
+                        value: "{in_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_in.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-prop-out",
+                    "Check-out time"
+                    input {
+                        id: "pms-prop-out",
+                        class: "pms-input",
+                        r#type: "text",
+                        placeholder: "12:00",
+                        value: "{out_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_out.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-prop-policy",
+                    "Cancellation policy"
+                    textarea {
+                        id: "pms-prop-policy",
+                        class: "pms-input",
+                        value: "{policy_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_policy.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !allowed,
+                    onclick: move |_| {
+                        sub.queue.call((String::new(), SectionAction::PropertySave {
+                            name: d_name.read().clone(),
+                            country: d_country.read().clone(),
+                            timezone: d_timezone.read().clone(),
+                            check_in: d_in.read().clone(),
+                            check_out: d_out.read().clone(),
+                            cancellation_policy: d_policy.read().clone(),
+                        }));
+                    },
+                    if state.submitting { "Working…" } else { "Save hotel" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn PropertyEnableForm(
+    port: Arc<dyn PmsPort>,
+    allowed: bool,
+    ready: bool,
+    done: Callback<()>,
+) -> Element {
+    let sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Open hotel" }
+            if !ready {
+                p { class: "pms-muted", "Opening stays blocked until every readiness item above is cleared." }
+            }
+            if !allowed && ready {
+                p { class: "pms-muted", "Opening needs the configure permission in this workspace." }
+            }
+            button {
+                class: "pms-btn",
+                disabled: state.submitting || state.uncertain || !allowed,
+                onclick: move |_| {
+                    sub.queue.call((String::new(), SectionAction::PropertyEnable));
+                },
+                if state.submitting { "Working…" } else { "Open hotel" }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+fn bool_word(value: bool) -> &'static str {
+    if value { "true" } else { "false" }
+}
+
+fn parse_bps(value: &str) -> Option<i64> {
+    value.trim().parse::<i64>().ok()
+}
+
+fn control_account_fields(
+    mut accounts: Signal<Vec<(String, String)>>,
+    locked: bool,
+    allowed: bool,
+) -> Element {
+    let values: Vec<String> = accounts
+        .read()
+        .iter()
+        .map(|pair| pair.1.clone())
+        .collect();
+    rsx! {
+        for (index, key) in ACCOUNT_KEYS.iter().enumerate() {
+            label { key: "acct-{key}", class: "pms-form-field", for: "pms-acct-{key}",
+                "{key} account ID"
+                input {
+                    id: "pms-acct-{key}",
+                    class: "pms-input",
+                    r#type: "text",
+                    value: "{values.get(index).cloned().unwrap_or_default()}",
+                    disabled: locked || !allowed,
+                    oninput: move |event| {
+                        let mut list = accounts.read().clone();
+                        if index < list.len() {
+                            list[index].1 = event.value();
+                            accounts.set(list);
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn bool_field(
+    id: &'static str,
+    label: &'static str,
+    value: bool,
+    locked: bool,
+    allowed: bool,
+    mut set: Signal<bool>,
+) -> Element {
+    rsx! {
+        label { class: "pms-form-field", for: "{id}",
+            "{label}"
+            select {
+                id: "{id}",
+                class: "pms-input",
+                value: "{bool_word(value)}",
+                disabled: locked || !allowed,
+                onchange: move |event| set.set(event.value() == "true"),
+                option { value: "false", "No" }
+                option { value: "true", "Yes" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn AccountingForm(
+    port: Arc<dyn PmsPort>,
+    property: PropertySettings,
+    can_prepare: bool,
+    can_approve: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_chart = use_signal(|| property.chart_id.clone());
+    let d_accounts = use_signal(|| property.accounts.clone());
+    let mut d_tax = use_signal(|| property.tax_bps.to_string());
+    let mut d_service = use_signal(|| property.service_bps.to_string());
+    let d_tax_incl = use_signal(|| property.tax_inclusive);
+    let d_advance = use_signal(|| property.advance_tax);
+    let d_reviewed = use_signal(|| false);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let chart_now = d_chart.read().clone();
+    let tax_now = d_tax.read().clone();
+    let service_now = d_service.read().clone();
+    let tax_incl_now = *d_tax_incl.read();
+    let advance_now = *d_advance.read();
+    let reviewed_now = *d_reviewed.read();
+    let locked = state.locked;
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Accounting setup" }
+            if !can_prepare {
+                p { class: "pms-muted", "Preparing accounting needs the accounting prepare permission in this workspace." }
+            }
+            if !can_approve {
+                p { class: "pms-muted", "Approving needs the accounting approve permission and a different person than the preparer." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-acct-chart",
+                    "Finance chart ID"
+                    input {
+                        id: "pms-acct-chart",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{chart_now}",
+                        disabled: locked || !can_prepare,
+                        oninput: move |event| d_chart.set(event.value()),
+                    }
+                }
+                {control_account_fields(d_accounts, locked, can_prepare)}
+                label { class: "pms-form-field", for: "pms-acct-tax",
+                    "Tax (basis points)"
+                    input {
+                        id: "pms-acct-tax",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "numeric",
+                        value: "{tax_now}",
+                        disabled: locked || !can_prepare,
+                        oninput: move |event| d_tax.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-acct-service",
+                    "Service (basis points)"
+                    input {
+                        id: "pms-acct-service",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "numeric",
+                        value: "{service_now}",
+                        disabled: locked || !can_prepare,
+                        oninput: move |event| d_service.set(event.value()),
+                    }
+                }
+                {bool_field("pms-acct-taxincl", "Tax inclusive", tax_incl_now, locked, can_prepare, d_tax_incl)}
+                {bool_field("pms-acct-advance", "Tax on advances", advance_now, locked, can_prepare, d_advance)}
+                {bool_field("pms-acct-reviewed", "Finance reviewed the chart", reviewed_now, locked, can_prepare, d_reviewed)}
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_prepare,
+                    onclick: move |_| {
+                        match (parse_bps(&d_tax.read()), parse_bps(&d_service.read())) {
+                            (Some(tax_bps), Some(service_bps)) => {
+                                sub.queue.call((String::new(), SectionAction::AccountingSave {
+                                    chart_id: d_chart.read().clone(),
+                                    accounts: d_accounts.read().clone(),
+                                    tax_bps,
+                                    service_bps,
+                                    tax_inclusive: *d_tax_incl.read(),
+                                    advance_tax: *d_advance.read(),
+                                }));
+                            }
+                            _ => sub.validation.set(Some("Enter tax and service as whole basis points, like 700.".to_owned())),
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Save accounting setup" }
+                }
+                button {
+                    class: "pms-btn pms-btn-ghost",
+                    disabled: state.submitting || state.uncertain || !can_prepare,
+                    onclick: move |_| {
+                        match (parse_bps(&d_tax.read()), parse_bps(&d_service.read())) {
+                            (Some(tax_bps), Some(service_bps)) => {
+                                sub.queue.call((String::new(), SectionAction::AccountingBootstrap {
+                                    chart_id: d_chart.read().clone(),
+                                    accounts: d_accounts.read().clone(),
+                                    tax_bps,
+                                    service_bps,
+                                    tax_inclusive: *d_tax_incl.read(),
+                                    advance_tax: *d_advance.read(),
+                                    finance_reviewed: *d_reviewed.read(),
+                                }));
+                            }
+                            _ => sub.validation.set(Some("Enter tax and service as whole basis points, like 700.".to_owned())),
+                        }
+                    },
+                    "Prepare accounting from chart"
+                }
+                button {
+                    class: "pms-btn pms-btn-ghost",
+                    disabled: state.submitting || state.uncertain || !can_approve,
+                    onclick: move |_| {
+                        sub.queue.call((String::new(), SectionAction::AccountingApprove));
+                    },
+                    "Approve accounting setup"
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn BookingFeesForm(
+    port: Arc<dyn PmsPort>,
+    can_prepare: bool,
+    can_approve: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_account = use_signal(String::new);
+    let sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let account_now = d_account.read().clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Cancellation fees" }
+            if !can_prepare {
+                p { class: "pms-muted", "Preparing booking fees needs the accounting prepare permission in this workspace." }
+            }
+            if !can_approve {
+                p { class: "pms-muted", "Approving booking fees needs the accounting approve permission and a different person than the preparer." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-fees-account",
+                    "Cancellation revenue account ID"
+                    input {
+                        id: "pms-fees-account",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{account_now}",
+                        disabled: state.locked || !can_prepare,
+                        oninput: move |event| d_account.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_prepare,
+                    onclick: move |_| {
+                        sub.queue.call((String::new(), SectionAction::BookingFeesPrepare {
+                            account: d_account.read().clone(),
+                        }));
+                    },
+                    if state.submitting { "Working…" } else { "Prepare booking fees" }
+                }
+                button {
+                    class: "pms-btn pms-btn-ghost",
+                    disabled: state.submitting || state.uncertain || !can_approve,
+                    onclick: move |_| {
+                        sub.queue.call((String::new(), SectionAction::BookingFeesApprove));
+                    },
+                    "Approve booking fees"
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn OnlineAccountingForm(
+    port: Arc<dyn PmsPort>,
+    can_prepare: bool,
+    can_approve: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_refund = use_signal(String::new);
+    let mut d_unalloc = use_signal(String::new);
+    let sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let refund_now = d_refund.read().clone();
+    let unalloc_now = d_unalloc.read().clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Online accounting" }
+            if !can_prepare {
+                p { class: "pms-muted", "Preparing online accounting needs the accounting prepare permission in this workspace." }
+            }
+            if !can_approve {
+                p { class: "pms-muted", "Approving online accounting needs the accounting approve permission and a different person than the preparer." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-online-refund",
+                    "Refund payable account ID"
+                    input {
+                        id: "pms-online-refund",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{refund_now}",
+                        disabled: state.locked || !can_prepare,
+                        oninput: move |event| d_refund.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-online-unalloc",
+                    "Unallocated receipts account ID"
+                    input {
+                        id: "pms-online-unalloc",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{unalloc_now}",
+                        disabled: state.locked || !can_prepare,
+                        oninput: move |event| d_unalloc.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_prepare,
+                    onclick: move |_| {
+                        sub.queue.call((String::new(), SectionAction::OnlineAccountingPrepare {
+                            refund_payable: d_refund.read().clone(),
+                            unallocated: d_unalloc.read().clone(),
+                        }));
+                    },
+                    if state.submitting { "Working…" } else { "Prepare online accounting" }
+                }
+                button {
+                    class: "pms-btn pms-btn-ghost",
+                    disabled: state.submitting || state.uncertain || !can_approve,
+                    onclick: move |_| {
+                        sub.queue.call((String::new(), SectionAction::OnlineAccountingApprove));
+                    },
+                    "Approve online accounting"
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn RoomTypeForm(
+    port: Arc<dyn PmsPort>,
+    existing: Option<RoomTypeOption>,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let existing_id = existing.as_ref().map(|room_type| room_type.id.clone());
+    let is_edit = existing_id.is_some();
+    let suffix = existing_id.clone().unwrap_or_else(|| "new".to_owned());
+    let mut d_name = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|room_type| room_type.name.clone())
+            .unwrap_or_default()
+    });
+    let mut d_capacity = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|room_type| room_type.capacity.to_string())
+            .unwrap_or_default()
+    });
+    let mut d_amenities = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let name_now = d_name.read().clone();
+    let capacity_now = d_capacity.read().clone();
+    let amenities_now = d_amenities.read().clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", if is_edit { "Save room type" } else { "Add room type" } }
+            if !allowed {
+                p { class: "pms-muted", "Saving room types needs the configure permission in this workspace." }
+            }
+            if is_edit {
+                p { class: "pms-muted", "Saving replaces the stored amenities text, so enter the full amenities text." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-roomtype-{suffix}-name",
+                    "Room type name"
+                    input {
+                        id: "pms-roomtype-{suffix}-name",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{name_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_name.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-roomtype-{suffix}-capacity",
+                    "Capacity (guests)"
+                    input {
+                        id: "pms-roomtype-{suffix}-capacity",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "numeric",
+                        value: "{capacity_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_capacity.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-roomtype-{suffix}-amenities",
+                    "Amenities"
+                    input {
+                        id: "pms-roomtype-{suffix}-amenities",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{amenities_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_amenities.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !allowed,
+                    onclick: move |_| {
+                        let name = d_name.read().trim().to_owned();
+                        let capacity: i64 = d_capacity.read().trim().parse().unwrap_or(0);
+                        let amenities = d_amenities.read().trim().to_owned();
+                        if name.is_empty() || name.chars().count() > 2000 {
+                            sub.validation.set(Some("Enter the room type name (up to 2000 characters).".to_owned()));
+                        } else if !(1..=50).contains(&capacity) {
+                            sub.validation.set(Some("Enter a capacity between 1 and 50 guests.".to_owned()));
+                        } else if amenities.chars().count() > 2000 {
+                            sub.validation.set(Some("Amenities are too long (up to 2000 characters).".to_owned()));
+                        } else if is_edit && amenities.is_empty() {
+                            sub.validation.set(Some("Enter the amenities text to replace the stored text.".to_owned()));
+                        } else {
+                            sub.queue.call((existing_id.clone().unwrap_or_default(), SectionAction::RoomTypeSave {
+                                id: existing_id.clone(),
+                                name,
+                                capacity,
+                                amenities,
+                            }));
+                        }
+                    },
+                    if state.submitting { "Working…" } else if is_edit { "Save room type" } else { "Add room type" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn RateForm(
+    port: Arc<dyn PmsPort>,
+    existing: Option<RateOption>,
+    room_types: Vec<RoomTypeOption>,
+    default_date: String,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let existing_id = existing.as_ref().map(|rate| rate.id.clone());
+    let is_edit = existing_id.is_some();
+    let suffix = existing_id.clone().unwrap_or_else(|| "new".to_owned());
+    let has_types = !room_types.is_empty();
+    let mut d_name = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|rate| rate.name.clone())
+            .unwrap_or_default()
+    });
+    let mut d_type = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|rate| rate.type_id.clone())
+            .unwrap_or_default()
+    });
+    let mut d_from = use_signal(|| default_date.clone());
+    let mut d_to = use_signal(|| default_date.clone());
+    let mut d_price = use_signal(String::new);
+    let mut d_extra = use_signal(String::new);
+    let mut d_included = use_signal(|| "2".to_owned());
+    let mut d_min_nights = use_signal(|| "1".to_owned());
+    let mut d_max_nights = use_signal(|| "365".to_owned());
+    let mut d_market = use_signal(|| "public".to_owned());
+    let mut d_party = use_signal(String::new);
+    let mut d_package = use_signal(String::new);
+    let mut d_stop_sell = use_signal(|| false);
+    let mut d_closed_arrival = use_signal(|| false);
+    let mut d_closed_departure = use_signal(|| false);
+    let mut d_active = use_signal(|| existing.as_ref().map(|rate| rate.active).unwrap_or(true));
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let name_now = d_name.read().clone();
+    let type_now = d_type.read().clone();
+    let from_now = d_from.read().clone();
+    let to_now = d_to.read().clone();
+    let price_now = d_price.read().clone();
+    let extra_now = d_extra.read().clone();
+    let included_now = d_included.read().clone();
+    let min_now = d_min_nights.read().clone();
+    let max_now = d_max_nights.read().clone();
+    let market_now = d_market.read().clone();
+    let party_now = d_party.read().clone();
+    let package_now = d_package.read().clone();
+    let stop_sell_now = *d_stop_sell.read();
+    let closed_arrival_now = *d_closed_arrival.read();
+    let closed_departure_now = *d_closed_departure.read();
+    let active_now = *d_active.read();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", if is_edit { "Save rate" } else { "Add rate" } }
+            if !allowed {
+                p { class: "pms-muted", "Saving rates needs the configure permission in this workspace." }
+            }
+            if allowed && !has_types {
+                p { class: "pms-muted", "Add a room type first, then a rate can be created for it." }
+            }
+            if is_edit {
+                p { class: "pms-muted", "Saving sets the rate period, price and night rules entered below." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-rate-{suffix}-name",
+                    "Rate name"
+                    input {
+                        id: "pms-rate-{suffix}-name",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{name_now}",
+                        disabled: state.locked || !allowed || !has_types,
+                        oninput: move |event| d_name.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-rate-{suffix}-type",
+                    "Room type"
+                    select {
+                        id: "pms-rate-{suffix}-type",
+                        class: "pms-input",
+                        value: "{type_now}",
+                        disabled: state.locked || !allowed || !has_types,
+                        onchange: move |event| d_type.set(event.value()),
+                        option { value: "", "Choose a room type" }
+                        for room_type in room_types.clone() {
+                            option { key: "{room_type.id}", value: "{room_type.id}", "{room_type.name}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-rate-{suffix}-from",
+                    "Rate from"
+                    input {
+                        id: "pms-rate-{suffix}-from",
+                        class: "pms-input",
+                        r#type: "date",
+                        value: "{from_now}",
+                        disabled: state.locked || !allowed || !has_types,
+                        oninput: move |event| d_from.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-rate-{suffix}-to",
+                    "Rate to"
+                    input {
+                        id: "pms-rate-{suffix}-to",
+                        class: "pms-input",
+                        r#type: "date",
+                        value: "{to_now}",
+                        disabled: state.locked || !allowed || !has_types,
+                        oninput: move |event| d_to.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-rate-{suffix}-price",
+                    "Nightly price"
+                    input {
+                        id: "pms-rate-{suffix}-price",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        value: "{price_now}",
+                        disabled: state.locked || !allowed || !has_types,
+                        oninput: move |event| d_price.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-rate-{suffix}-extra",
+                    "Extra adult charge"
+                    input {
+                        id: "pms-rate-{suffix}-extra",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        value: "{extra_now}",
+                        disabled: state.locked || !allowed || !has_types,
+                        oninput: move |event| d_extra.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-rate-{suffix}-included",
+                    "Included guests"
+                    input {
+                        id: "pms-rate-{suffix}-included",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "numeric",
+                        value: "{included_now}",
+                        disabled: state.locked || !allowed || !has_types,
+                        oninput: move |event| d_included.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-rate-{suffix}-min-nights",
+                    "Minimum nights"
+                    input {
+                        id: "pms-rate-{suffix}-min-nights",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "numeric",
+                        value: "{min_now}",
+                        disabled: state.locked || !allowed || !has_types,
+                        oninput: move |event| d_min_nights.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-rate-{suffix}-max-nights",
+                    "Maximum nights"
+                    input {
+                        id: "pms-rate-{suffix}-max-nights",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "numeric",
+                        value: "{max_now}",
+                        disabled: state.locked || !allowed || !has_types,
+                        oninput: move |event| d_max_nights.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-rate-{suffix}-market",
+                    "Market"
+                    select {
+                        id: "pms-rate-{suffix}-market",
+                        class: "pms-input",
+                        value: "{market_now}",
+                        disabled: state.locked || !allowed || !has_types,
+                        onchange: move |event| d_market.set(event.value()),
+                        for market in RATE_MARKETS {
+                            option { key: "{market}", value: "{market}", "{market}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-rate-{suffix}-party",
+                    "Party ID"
+                    input {
+                        id: "pms-rate-{suffix}-party",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{party_now}",
+                        disabled: state.locked || !allowed || !has_types,
+                        oninput: move |event| d_party.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-rate-{suffix}-package",
+                    "Package"
+                    input {
+                        id: "pms-rate-{suffix}-package",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{package_now}",
+                        disabled: state.locked || !allowed || !has_types,
+                        oninput: move |event| d_package.set(event.value()),
+                    }
+                }
+                label { class: "pms-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: stop_sell_now,
+                        disabled: state.locked || !allowed || !has_types,
+                        onchange: move |event| d_stop_sell.set(event.checked()),
+                    }
+                    " Stop sell"
+                }
+                label { class: "pms-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: closed_arrival_now,
+                        disabled: state.locked || !allowed || !has_types,
+                        onchange: move |event| d_closed_arrival.set(event.checked()),
+                    }
+                    " Closed arrival"
+                }
+                label { class: "pms-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: closed_departure_now,
+                        disabled: state.locked || !allowed || !has_types,
+                        onchange: move |event| d_closed_departure.set(event.checked()),
+                    }
+                    " Closed departure"
+                }
+                label { class: "pms-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: active_now,
+                        disabled: state.locked || !allowed || !has_types,
+                        onchange: move |event| d_active.set(event.checked()),
+                    }
+                    " Active"
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !allowed || !has_types,
+                    onclick: move |_| {
+                        let name = d_name.read().trim().to_owned();
+                        let type_id = d_type.read().trim().to_owned();
+                        let from = d_from.read().trim().to_owned();
+                        let to = d_to.read().trim().to_owned();
+                        let price = parse_minor(d_price.read().trim());
+                        let extra_text = d_extra.read().trim().to_owned();
+                        let extra = if extra_text.is_empty() { Some(0) } else { parse_minor(&extra_text) };
+                        let included: i64 = d_included.read().trim().parse().unwrap_or(0);
+                        let min_nights: i64 = d_min_nights.read().trim().parse().unwrap_or(0);
+                        let max_nights: i64 = d_max_nights.read().trim().parse().unwrap_or(0);
+                        let party_id = d_party.read().trim().to_owned();
+                        let package = d_package.read().trim().to_owned();
+                        let from_day = parse_day(&from);
+                        let to_day = parse_day(&to);
+                        if name.is_empty() || name.chars().count() > 2000 {
+                            sub.validation.set(Some("Enter the rate name (up to 2000 characters).".to_owned()));
+                        } else if type_id.is_empty() {
+                            sub.validation.set(Some("Choose a room type for this rate.".to_owned()));
+                        } else if from_day.is_none() || to_day.is_none() {
+                            sub.validation.set(Some("Choose valid rate dates.".to_owned()));
+                        } else if to_day < from_day {
+                            sub.validation.set(Some("The rate end date is before the start date.".to_owned()));
+                        } else if !price.is_some_and(|value| value > 0) {
+                            sub.validation.set(Some("Enter a nightly price above zero.".to_owned()));
+                        } else if !extra.is_some_and(|value| value >= 0) {
+                            sub.validation.set(Some("Enter an extra adult charge of zero or more.".to_owned()));
+                        } else if !(1..=50).contains(&included) {
+                            sub.validation.set(Some("Included guests must be between 1 and 50.".to_owned()));
+                        } else if !(1..=730).contains(&min_nights) || !(1..=730).contains(&max_nights) {
+                            sub.validation.set(Some("Minimum and maximum nights must be between 1 and 730.".to_owned()));
+                        } else if max_nights < min_nights {
+                            sub.validation.set(Some("Maximum nights is below minimum nights.".to_owned()));
+                        } else if party_id.chars().count() > 2000 || package.chars().count() > 2000 {
+                            sub.validation.set(Some("Party and package are too long (up to 2000 characters).".to_owned()));
+                        } else {
+                            sub.queue.call((existing_id.clone().unwrap_or_default(), SectionAction::RateSave {
+                                id: existing_id.clone(),
+                                name,
+                                type_id,
+                                from,
+                                to,
+                                price_minor: price.unwrap_or(0),
+                                extra_adult_minor: extra.unwrap_or(0),
+                                included_guests: included,
+                                min_nights,
+                                max_nights,
+                                stop_sell: *d_stop_sell.read(),
+                                closed_arrival: *d_closed_arrival.read(),
+                                closed_departure: *d_closed_departure.read(),
+                                market: d_market.read().clone(),
+                                party_id,
+                                package,
+                                active: *d_active.read(),
+                            }));
+                        }
+                    },
+                    if state.submitting { "Working…" } else if is_edit { "Save rate" } else { "Add rate" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn RateCalendarForm(
+    port: Arc<dyn PmsPort>,
+    rate: RateOption,
+    default_date: String,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let rate_id = rate.id.clone();
+    let suffix = rate.id.clone();
+    let mut d_from = use_signal(|| default_date.clone());
+    let mut d_to = use_signal(|| default_date.clone());
+    let mut d_price = use_signal(String::new);
+    let mut d_stop_sell = use_signal(|| false);
+    let mut d_closed_arrival = use_signal(|| false);
+    let mut d_closed_departure = use_signal(|| false);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let from_now = d_from.read().clone();
+    let to_now = d_to.read().clone();
+    let price_now = d_price.read().clone();
+    let stop_sell_now = *d_stop_sell.read();
+    let closed_arrival_now = *d_closed_arrival.read();
+    let closed_departure_now = *d_closed_departure.read();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Calendar price for {rate.name}" }
+            if !allowed {
+                p { class: "pms-muted", "Setting calendar prices needs the configure permission in this workspace while the hotel is open." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-ratecal-{suffix}-from",
+                    "Calendar from"
+                    input {
+                        id: "pms-ratecal-{suffix}-from",
+                        class: "pms-input",
+                        r#type: "date",
+                        value: "{from_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_from.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-ratecal-{suffix}-to",
+                    "Calendar to"
+                    input {
+                        id: "pms-ratecal-{suffix}-to",
+                        class: "pms-input",
+                        r#type: "date",
+                        value: "{to_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_to.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-ratecal-{suffix}-price",
+                    "Nightly price"
+                    input {
+                        id: "pms-ratecal-{suffix}-price",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        value: "{price_now}",
+                        disabled: state.locked || !allowed,
+                        oninput: move |event| d_price.set(event.value()),
+                    }
+                }
+                label { class: "pms-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: stop_sell_now,
+                        disabled: state.locked || !allowed,
+                        onchange: move |event| d_stop_sell.set(event.checked()),
+                    }
+                    " Stop sell"
+                }
+                label { class: "pms-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: closed_arrival_now,
+                        disabled: state.locked || !allowed,
+                        onchange: move |event| d_closed_arrival.set(event.checked()),
+                    }
+                    " Closed arrival"
+                }
+                label { class: "pms-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: closed_departure_now,
+                        disabled: state.locked || !allowed,
+                        onchange: move |event| d_closed_departure.set(event.checked()),
+                    }
+                    " Closed departure"
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !allowed,
+                    onclick: move |_| {
+                        let from = d_from.read().trim().to_owned();
+                        let to = d_to.read().trim().to_owned();
+                        let price = parse_minor(d_price.read().trim());
+                        let from_day = parse_day(&from);
+                        let to_day = parse_day(&to);
+                        if from_day.is_none() || to_day.is_none() {
+                            sub.validation.set(Some("Choose valid calendar dates.".to_owned()));
+                        } else if to_day < from_day {
+                            sub.validation.set(Some("The calendar end date is before the start date.".to_owned()));
+                        } else if to_day.unwrap_or(0) - from_day.unwrap_or(0) + 1 > 730 {
+                            sub.validation.set(Some("A calendar change covers at most 730 days.".to_owned()));
+                        } else if !price.is_some_and(|value| value > 0) {
+                            sub.validation.set(Some("Enter a nightly price above zero.".to_owned()));
+                        } else {
+                            sub.queue.call((rate_id.clone(), SectionAction::RateCalendar {
+                                id: rate_id.clone(),
+                                from,
+                                to,
+                                price_minor: price.unwrap_or(0),
+                                stop_sell: *d_stop_sell.read(),
+                                closed_arrival: *d_closed_arrival.read(),
+                                closed_departure: *d_closed_departure.read(),
+                            }));
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Set calendar price" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
         }
     }
 }

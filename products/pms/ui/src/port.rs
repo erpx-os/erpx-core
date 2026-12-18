@@ -15,6 +15,7 @@ pub struct Room {
     pub floor: String,
     pub cleanliness: String,
     pub active: bool,
+    pub dnd: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,8 +87,11 @@ pub struct MaintenanceBlock {
     pub id: String,
     pub name: String,
     pub room_id: String,
+    pub type_id: String,
     pub from: String,
     pub to: String,
+    pub release_date: String,
+    pub quantity: i64,
     pub kind: String,
     pub state: String,
 }
@@ -255,6 +259,8 @@ pub struct RoomTypeOption {
     pub capacity: i64,
 }
 
+pub const RATE_MARKETS: [&str; 3] = ["public", "company", "agent"];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RateOption {
     pub id: String,
@@ -271,8 +277,10 @@ pub struct ReservationPage {
     pub guests: Vec<GuestOption>,
     pub room_types: Vec<RoomTypeOption>,
     pub rates: Vec<RateOption>,
+    pub blocks: Vec<MaintenanceBlock>,
     pub permissions: Vec<String>,
     pub business_date: String,
+    pub property_state: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,6 +289,12 @@ pub struct ReservationDetail {
     pub stays: Vec<Stay>,
     pub rooms: Vec<Room>,
     pub permissions: Vec<String>,
+    pub property_id: String,
+    pub property_version: i64,
+    pub reservation_version: Option<i64>,
+    pub business_date: String,
+    pub room_types: Vec<RoomTypeOption>,
+    pub rates: Vec<RateOption>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,9 +311,294 @@ pub struct TodayView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub product_id: String,
+    pub warehouse_id: String,
+    pub price_minor: i64,
+    pub clean: i64,
+    pub issued: i64,
+    pub laundry: i64,
+    pub lost_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Movement {
+    pub id: String,
+    pub item_id: String,
+    pub room_id: String,
+    pub kind: String,
+    pub quantity: i64,
+    pub reason: String,
+    pub date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LostItem {
+    pub id: String,
+    pub description: String,
+    pub room_id: String,
+    pub guest_id: String,
+    pub location: String,
+    pub notes: String,
+    pub found_date: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InventoryPage {
+    pub items: Vec<Item>,
+    pub next_cursor: Option<String>,
+    pub movements: Vec<Movement>,
+    pub lost_items: Vec<LostItem>,
+    pub rooms: Vec<Room>,
+    pub accounts: Vec<GuestAccount>,
+    pub guests: Vec<GuestOption>,
+    pub permissions: Vec<String>,
+    pub business_date: String,
+    pub property_state: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReportTotals {
+    pub capacity: i64,
+    pub sold: i64,
+    pub room_revenue: i64,
+    pub net_revenue: i64,
+    pub tax: i64,
+    pub refunds: i64,
+    pub cancellations: i64,
+    pub no_shows: i64,
+    pub occupancy: f64,
+    pub adr: i64,
+    pub revpar: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportDay {
+    pub date: String,
+    pub capacity: i64,
+    pub sold: i64,
+    pub room_revenue: i64,
+    pub net_revenue: i64,
+    pub tax: i64,
+    pub refunds: i64,
+    pub cancellations: i64,
+    pub no_shows: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportFlow {
+    pub arrivals: i64,
+    pub departures: i64,
+    pub in_house: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportBalances {
+    pub source: String,
+    pub due: i64,
+    pub advance: i64,
+    pub deposit: i64,
+    pub total_accounts: i64,
+    pub open_accounts: i64,
+    pub credit_accounts: i64,
+    pub accounts_with_due: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinanceBalances {
+    pub receivable: i64,
+    pub advance: i64,
+    pub deposit: i64,
+    pub refund_payable: i64,
+    pub unallocated: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PacePoint {
+    pub as_of: String,
+    pub coverage_since: Option<String>,
+    pub covered: bool,
+    pub reservations: i64,
+    pub room_nights: i64,
+    pub quoted_total: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PacePickup {
+    pub reservations: i64,
+    pub room_nights: i64,
+    pub quoted_total: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportPace {
+    pub current: Option<PacePoint>,
+    pub previous: Option<PacePoint>,
+    pub net_pickup: Option<PacePickup>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelReport {
+    pub source: String,
+    pub reservations: i64,
+    pub room_nights: i64,
+    pub quoted_total: i64,
+    pub cancelled: i64,
+    pub no_shows: i64,
+    pub recent_pickup: i64,
+    pub unknown_creation: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NightSummary {
+    pub business_date: String,
+    pub night_state: Option<String>,
+    pub job_state: Option<String>,
+    pub ready: bool,
+    pub blockers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RangeReport {
+    pub property_id: String,
+    pub property_name: String,
+    pub branch_id: String,
+    pub property_state: String,
+    pub business_date: String,
+    pub property_business_date: String,
+    pub currency: String,
+    pub from: String,
+    pub to: String,
+    pub days: Vec<ReportDay>,
+    pub totals: ReportTotals,
+    pub flow: ReportFlow,
+    pub balances: ReportBalances,
+    pub finance_balances: FinanceBalances,
+    pub night_audit: NightSummary,
+    pub as_of: String,
+    pub pace: ReportPace,
+    pub channels: Vec<ChannelReport>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportEntry {
+    pub id: String,
+    pub account_id: String,
+    pub date: String,
+    pub description: String,
+    pub kind: String,
+    pub reference: String,
+    pub total_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportEntries {
+    pub date: String,
+    pub page: u32,
+    pub rows: Vec<ReportEntry>,
+    pub has_next: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Document {
+    pub id: String,
+    pub property_id: String,
+    pub guest_account_id: String,
+    pub kind: String,
+    pub finance_id: Option<String>,
+    pub snapshot_json: String,
+    pub created_at: i64,
+}
+
+pub const ACCOUNT_KEYS: [&str; 14] = [
+    "cash",
+    "bank",
+    "edc",
+    "receivable",
+    "advance",
+    "deposit",
+    "revenue",
+    "service",
+    "tax",
+    "prepaidTax",
+    "inventory",
+    "consumption",
+    "commission",
+    "cashDifference",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertySummary {
+    pub id: String,
+    pub name: String,
+    pub branch_id: String,
+    pub state: String,
+    pub business_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertySettings {
+    pub id: String,
+    pub branch_id: String,
+    pub name: String,
+    pub business_date: String,
+    pub state: String,
+    pub version: i64,
+    pub country: String,
+    pub currency: String,
+    pub timezone: String,
+    pub check_in: String,
+    pub check_out: String,
+    pub cancellation_policy: String,
+    pub chart_id: String,
+    pub accounts: Vec<(String, String)>,
+    pub tax_bps: i64,
+    pub service_bps: i64,
+    pub tax_inclusive: bool,
+    pub advance_tax: bool,
+    pub prepared_by: String,
+    pub approved_by: Option<String>,
+    pub booking_fees_prepared: bool,
+    pub booking_fees_prepared_by: String,
+    pub online_prepared: bool,
+    pub online_prepared_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookingReadiness {
+    pub email: bool,
+    pub accounting: bool,
+    pub online_accounting: bool,
+    pub fees: bool,
+    pub connect: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsPage {
+    pub properties: Vec<PropertySummary>,
+    pub property: Option<PropertySettings>,
+    pub room_types: Vec<RoomTypeOption>,
+    pub rooms: Vec<Room>,
+    pub rates: Vec<RateOption>,
+    pub readiness: Vec<String>,
+    pub booking_readiness: BookingReadiness,
+    pub can_manage_setup: bool,
+    pub permissions: Vec<String>,
+    pub user_id: String,
+    pub default_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PmsError {
     Unauthorized,
+    Forbidden,
     NotFound,
+    Conflict(String),
     Unavailable(String),
     Invalid(String),
 }
@@ -308,7 +607,9 @@ impl fmt::Display for PmsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PmsError::Unauthorized => write!(f, "unauthorized"),
+            PmsError::Forbidden => write!(f, "forbidden"),
             PmsError::NotFound => write!(f, "not found"),
+            PmsError::Conflict(message) => write!(f, "conflict: {message}"),
             PmsError::Unavailable(message) => write!(f, "unavailable: {message}"),
             PmsError::Invalid(message) => write!(f, "invalid request: {message}"),
         }
@@ -504,6 +805,16 @@ pub const TASK_PRIORITIES: &[&str] = &["normal", "urgent"];
 
 pub const SERVICE_STATES: &[&str] = &["open", "completed", "cancelled"];
 
+pub const ITEM_KINDS: &[&str] = &["minibar", "supply", "linen"];
+
+pub const LOST_RELEASE_STATES: &[&str] = &["returned", "disposed"];
+
+pub const PAYMENT_METHODS: &[&str] = &["cash", "transfer", "edc"];
+
+pub const REFUND_POCKETS: &[&str] = &["advance", "deposit"];
+
+pub const MAX_QUANTITY: i64 = 100_000;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReservationFilter {
     pub status: String,
@@ -582,6 +893,90 @@ impl GuestFilter {
 
     pub fn is_default(&self) -> bool {
         self.q.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InventoryFilter {
+    pub q: String,
+}
+
+impl InventoryFilter {
+    pub fn new(q: String) -> Result<Self, PmsError> {
+        let q = q.trim().to_owned();
+        check_len(&q, 200)?;
+        Ok(Self { q })
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.q.is_empty()
+    }
+}
+
+pub const MAX_REPORT_PAGE: u32 = 10_000;
+
+fn report_property(value: &str) -> Result<String, PmsError> {
+    let property_id = value.trim().to_owned();
+    if property_id.is_empty()
+        || property_id.chars().count() > 200
+        || property_id.chars().any(char::is_control)
+    {
+        return Err(PmsError::Invalid("choose a hotel for the report".to_owned()));
+    }
+    Ok(property_id)
+}
+
+fn valid_document_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+        })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportFilter {
+    pub property_id: String,
+    pub from: String,
+    pub to: String,
+}
+
+impl ReportFilter {
+    pub fn new(property_id: String, from: String, to: String) -> Result<Self, PmsError> {
+        let property_id = report_property(&property_id)?;
+        let (Some(from_day), Some(to_day)) = (parse_day(&from), parse_day(&to)) else {
+            return Err(PmsError::Invalid(
+                "choose valid report dates".to_owned(),
+            ));
+        };
+        if from_day > to_day || to_day - from_day >= 93 {
+            return Err(PmsError::Invalid(
+                "choose a range of at most 93 days, first on or before second".to_owned(),
+            ));
+        }
+        Ok(Self { property_id, from, to })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportEntriesFilter {
+    pub property_id: String,
+    pub date: String,
+    pub page: u32,
+}
+
+impl ReportEntriesFilter {
+    pub fn new(property_id: String, date: String, page: u32) -> Result<Self, PmsError> {
+        let property_id = report_property(&property_id)?;
+        if parse_day(&date).is_none() {
+            return Err(PmsError::Invalid(
+                "choose a valid report date".to_owned(),
+            ));
+        }
+        if !(1..=MAX_REPORT_PAGE).contains(&page) {
+            return Err(PmsError::Invalid("choose a valid report page".to_owned()));
+        }
+        Ok(Self { property_id, date, page })
     }
 }
 
@@ -753,8 +1148,75 @@ pub fn can_reservation_no_show(state: &str) -> bool {
     state == "confirmed"
 }
 
+pub fn can_block(permissions: &[String], property_state: &str) -> bool {
+    can_reservations(permissions) && property_state == "open"
+}
+
 pub fn can_charge_add(state: &str) -> bool {
     state == "open" || state == "credit"
+}
+
+pub fn can_payment(permissions: &[String], state: &str) -> bool {
+    can_cashier(permissions) && can_charge_add(state)
+}
+
+pub fn can_apply_deposit(account: &GuestAccount, amount_minor: i64) -> bool {
+    let (Some(deposit), Some(due)) = (account.deposit_minor, account.due_minor) else {
+        return false;
+    };
+    amount_minor > 0 && amount_minor <= deposit && amount_minor <= due
+}
+
+pub fn can_refund_request(account: &GuestAccount, pocket: &str, amount_minor: i64) -> bool {
+    let balance = match pocket {
+        "advance" => account.advance_minor,
+        "deposit" => account.deposit_minor,
+        _ => None,
+    };
+    match balance {
+        Some(balance) => amount_minor > 0 && amount_minor <= balance,
+        None => false,
+    }
+}
+
+pub fn can_account_create(permissions: &[String]) -> bool {
+    can_cashier(permissions)
+}
+
+pub fn can_account_rename(account: &GuestAccount) -> bool {
+    can_charge_add(&account.state)
+}
+
+pub fn can_account_close(account: &GuestAccount) -> bool {
+    let (Some(due), Some(advance), Some(deposit)) =
+        (account.due_minor, account.advance_minor, account.deposit_minor)
+    else {
+        return false;
+    };
+    can_charge_add(&account.state)
+        && advance == 0
+        && deposit == 0
+        && (due == 0 || account.state == "credit")
+}
+
+pub fn can_account_merge(from: &GuestAccount, to: &GuestAccount) -> bool {
+    from.id != to.id
+        && can_charge_add(&from.state)
+        && can_charge_add(&to.state)
+        && from.reservation_id == to.reservation_id
+}
+
+pub fn can_entry_transfer(account: &GuestAccount, entry: &Entry, to: &GuestAccount) -> bool {
+    let Some(due) = account.due_minor else {
+        return false;
+    };
+    account.id == entry.account_id
+        && (entry.kind == "charge" || entry.kind == "transfer")
+        && entry.total_minor > 0
+        && due >= entry.total_minor
+        && can_charge_add(&account.state)
+        && can_charge_add(&to.state)
+        && to.id != account.id
 }
 
 pub fn can_shift_close(state: &str) -> bool {
@@ -763,6 +1225,124 @@ pub fn can_shift_close(state: &str) -> bool {
 
 pub fn can_shift_review(state: &str, user_id: &str, current_user_id: &str) -> bool {
     state == "closed" && !current_user_id.is_empty() && user_id != current_user_id
+}
+
+pub fn can_configure(permissions: &[String]) -> bool {
+    has_perm(permissions, "pms.configure")
+}
+
+pub fn can_item_save(permissions: &[String], property_state: &str) -> bool {
+    can_configure(permissions) && (property_state == "open" || property_state == "setup")
+}
+
+pub fn can_room_save(permissions: &[String], property_state: &str) -> bool {
+    can_configure(permissions) && (property_state == "open" || property_state == "setup")
+}
+
+pub fn can_room_type_save(permissions: &[String], property_state: &str) -> bool {
+    can_configure(permissions) && (property_state == "open" || property_state == "setup")
+}
+
+pub fn can_rate_save(permissions: &[String], property_state: &str) -> bool {
+    can_configure(permissions) && (property_state == "open" || property_state == "setup")
+}
+
+pub fn can_rate_calendar(permissions: &[String], property_state: &str) -> bool {
+    can_configure(permissions) && property_state == "open"
+}
+
+pub fn can_room_dnd(permissions: &[String], property_state: &str) -> bool {
+    can_housekeeping(permissions) && property_state == "open"
+}
+
+pub fn can_room_observe(permissions: &[String], property_state: &str) -> bool {
+    can_housekeeping(permissions) && property_state == "open"
+}
+
+pub fn can_minibar_charge(permissions: &[String], property_state: &str) -> bool {
+    can_cashier(permissions) && property_state == "open"
+}
+
+pub fn can_stock_move(permissions: &[String], property_state: &str) -> bool {
+    can_housekeeping(permissions) && property_state == "open"
+}
+
+pub fn can_lost_save(permissions: &[String], property_state: &str) -> bool {
+    can_housekeeping(permissions) && (property_state == "open" || property_state == "setup")
+}
+
+pub fn can_lost_release(permissions: &[String], property_state: &str, state: &str) -> bool {
+    can_stock_move(permissions, property_state) && state == "stored"
+}
+
+pub fn can_reports(permissions: &[String]) -> bool {
+    has_perm(permissions, "pms.read") && has_perm(permissions, "pms.reports")
+}
+
+pub fn can_document_view(permissions: &[String]) -> bool {
+    can_financial(permissions)
+}
+
+pub fn can_property_create(permissions: &[String]) -> bool {
+    can_configure(permissions)
+}
+
+pub fn can_property_save(permissions: &[String], property_state: &str) -> bool {
+    can_configure(permissions) && (property_state == "open" || property_state == "setup")
+}
+
+pub fn can_property_enable(permissions: &[String], property_state: &str) -> bool {
+    can_configure(permissions) && property_state == "setup"
+}
+
+pub fn can_accounting_prepare(permissions: &[String], property_state: &str) -> bool {
+    has_perm(permissions, "pms.accounting.prepare")
+        && (property_state == "open" || property_state == "setup")
+}
+
+pub fn can_accounting_approve(
+    permissions: &[String],
+    property_state: &str,
+    prepared_by: &str,
+    user_id: &str,
+) -> bool {
+    has_perm(permissions, "pms.accounting.approve")
+        && (property_state == "open" || property_state == "setup")
+        && !prepared_by.trim().is_empty()
+        && !user_id.trim().is_empty()
+        && prepared_by != user_id
+}
+
+pub fn can_booking_fees_prepare(permissions: &[String], property_state: &str) -> bool {
+    can_accounting_prepare(permissions, property_state)
+}
+
+pub fn can_booking_fees_approve(
+    permissions: &[String],
+    property_state: &str,
+    prepared: bool,
+    prepared_by: &str,
+    user_id: &str,
+) -> bool {
+    has_perm(permissions, "pms.accounting.approve")
+        && (property_state == "open" || property_state == "setup")
+        && prepared
+        && !user_id.trim().is_empty()
+        && (prepared_by.trim().is_empty() || prepared_by != user_id)
+}
+
+pub fn can_online_accounting_prepare(permissions: &[String], property_state: &str) -> bool {
+    can_accounting_prepare(permissions, property_state)
+}
+
+pub fn can_online_accounting_approve(
+    permissions: &[String],
+    property_state: &str,
+    prepared: bool,
+    prepared_by: &str,
+    user_id: &str,
+) -> bool {
+    can_booking_fees_approve(permissions, property_state, prepared, prepared_by, user_id)
 }
 
 pub const MAX_CASH_MOVE_MINOR: i64 = 999_999_999;
@@ -781,7 +1361,7 @@ pub fn parse_signed_minor(value: &str) -> Option<i64> {
 pub fn parse_minor(value: &str) -> Option<i64> {
     let text = value.trim();
     if text.is_empty() {
-        return Some(0);
+        return None;
     }
     let (whole, frac) = match text.split_once('.') {
         Some((whole, frac)) => (whole, frac),
@@ -813,7 +1393,7 @@ fn room_input(
     stay_id: &str,
     room_id: &str,
     reason: &str,
-    stay_version: Option<i64>,
+    stay_version: i64,
 ) -> Result<Value, PmsError> {
     if !valid_room_id(room_id) {
         return Err(PmsError::Invalid("choose a room for this stay".into()));
@@ -824,32 +1404,30 @@ fn room_input(
             "reason is too long (up to 2000 characters)".into(),
         ));
     }
-    let mut input = serde_json::json!({
+    Ok(serde_json::json!({
         "id": stay_id,
         "roomId": room_id,
         "reason": reason,
-    });
-    if let Some(version) = stay_version {
-        input["expectedStayVersion"] = Value::from(version);
-    }
-    Ok(input)
+        "expectedStayVersion": stay_version,
+    }))
 }
 
 fn void_input(
     stay_id: &str,
     reason: &str,
-    stay_version: Option<i64>,
+    stay_version: i64,
     message: &str,
 ) -> Result<Value, PmsError> {
     let reason = reason.trim();
     if reason.is_empty() || reason.chars().count() > 2000 {
         return Err(PmsError::Invalid(message.into()));
     }
-    let mut input = serde_json::json!({"id": stay_id, "reason": reason});
-    if let Some(version) = stay_version {
-        input["expectedVersion"] = Value::from(version);
-    }
-    Ok(input)
+    Ok(serde_json::json!({
+        "id": stay_id,
+        "reason": reason,
+        "expectedStayVersion": stay_version,
+        "expectedVersion": stay_version,
+    }))
 }
 
 pub fn build_stay_command(
@@ -864,6 +1442,9 @@ pub fn build_stay_command(
     if stay_version.is_some_and(|version| version < 1) {
         return Err(bad("missing stay version in PMS response"));
     }
+    let Some(stay_version) = stay_version else {
+        return Err(bad("missing stay version in PMS response"));
+    };
     if !valid_id(&intent.stay_id) {
         return Err(PmsError::Invalid("stay id is required".into()));
     }
@@ -874,7 +1455,10 @@ pub fn build_stay_command(
     }
     let input = match &intent.action {
         StayAction::CheckIn | StayAction::PreviewCheckout => {
-            serde_json::json!({ "id": intent.stay_id })
+            serde_json::json!({
+                "id": intent.stay_id,
+                "expectedStayVersion": stay_version,
+            })
         }
         StayAction::CheckOut {
             late_fee_minor,
@@ -895,6 +1479,7 @@ pub fn build_stay_command(
                 "id": intent.stay_id,
                 "lateFee": late_fee_minor,
                 "reason": reason,
+                "expectedStayVersion": stay_version,
             })
         }
         StayAction::AssignRoom { room_id, reason } => {
@@ -910,6 +1495,7 @@ pub fn build_stay_command(
             serde_json::json!({
                 "id": intent.stay_id,
                 "guestId": guest_id,
+                "expectedStayVersion": stay_version,
             })
         }
         StayAction::RouteGuestAccount { guest_account_id } => {
@@ -921,6 +1507,7 @@ pub fn build_stay_command(
             serde_json::json!({
                 "id": intent.stay_id,
                 "guestAccountId": guest_account_id,
+                "expectedStayVersion": stay_version,
             })
         }
         StayAction::Cancel { reason } => void_input(
@@ -976,11 +1563,74 @@ pub enum SectionAction {
         guest_id: Option<String>,
         guest: Option<ReservationGuestInput>,
         source: String,
+        business_date: String,
         rooms: Vec<ReservationLineInput>,
     },
     ReservationCancel { reservation_id: String, reason: String },
     ReservationNoShow { reservation_id: String, reason: String },
+    BlockCreate {
+        name: String,
+        type_id: String,
+        from: String,
+        to: String,
+        release_date: String,
+        quantity: i64,
+    },
+    BlockRelease { block_id: String },
+    RoomSave {
+        id: Option<String>,
+        number: String,
+        type_id: String,
+        building: String,
+        floor: String,
+        active: bool,
+    },
+    RoomDnd { room_id: String, dnd: bool },
+    RoomObserve { room_id: String, occupied: bool },
+    RoomTypeSave {
+        id: Option<String>,
+        name: String,
+        capacity: i64,
+        amenities: String,
+    },
+    RateSave {
+        id: Option<String>,
+        name: String,
+        type_id: String,
+        from: String,
+        to: String,
+        price_minor: i64,
+        extra_adult_minor: i64,
+        included_guests: i64,
+        min_nights: i64,
+        max_nights: i64,
+        stop_sell: bool,
+        closed_arrival: bool,
+        closed_departure: bool,
+        market: String,
+        party_id: String,
+        package: String,
+        active: bool,
+    },
+    RateCalendar {
+        id: String,
+        from: String,
+        to: String,
+        price_minor: i64,
+        stop_sell: bool,
+        closed_arrival: bool,
+        closed_departure: bool,
+    },
     ChargeAdd { account_id: String, price_minor: i64, description: String },
+    PaymentReceive { account_id: String, amount_minor: i64, method: String, reference: String, shift_id: String },
+    PaymentDeposit { account_id: String, amount_minor: i64, method: String, reference: String, shift_id: String },
+    PaymentApplyDeposit { account_id: String, amount_minor: i64, reason: String },
+    RefundRequest { account_id: String, amount_minor: i64, pocket: String, reason: String },
+    GuestAccountCreate { guest_id: String, reservation_id: String, name: String },
+    GuestAccountUpdate { account_id: String, name: String },
+    GuestAccountTransfer { account_id: String, entry_id: String, to_account_id: String, reason: String },
+    GuestAccountClose { account_id: String },
+    GuestAccountMerge { account_id: String, to_account_id: String },
     ShiftOpen { name: String, opening_minor: i64 },
     CashMove { shift_id: String, amount_minor: i64, reason: String },
     ShiftClose { shift_id: String, counted_minor: i64, handover: String },
@@ -1002,6 +1652,125 @@ pub enum SectionAction {
         text: String,
         state: String,
     },
+    ItemSave {
+        id: Option<String>,
+        name: String,
+        kind: String,
+        product_id: String,
+        warehouse_id: String,
+        price_minor: i64,
+    },
+    MinibarCharge {
+        item_id: String,
+        quantity: i64,
+        room_id: String,
+        guest_account_id: String,
+        reason: String,
+    },
+    SupplyConsume {
+        item_id: String,
+        quantity: i64,
+        room_id: String,
+        guest_account_id: String,
+        reason: String,
+    },
+    LinenReceive {
+        item_id: String,
+        quantity: i64,
+        room_id: String,
+        guest_account_id: String,
+        reason: String,
+    },
+    LinenIssue {
+        item_id: String,
+        quantity: i64,
+        room_id: String,
+        guest_account_id: String,
+        reason: String,
+    },
+    LinenReturn {
+        item_id: String,
+        quantity: i64,
+        room_id: String,
+        guest_account_id: String,
+        reason: String,
+    },
+    LinenWash {
+        item_id: String,
+        quantity: i64,
+        room_id: String,
+        guest_account_id: String,
+        reason: String,
+    },
+    LinenClean {
+        item_id: String,
+        quantity: i64,
+        room_id: String,
+        guest_account_id: String,
+        reason: String,
+    },
+    LinenLoss {
+        item_id: String,
+        quantity: i64,
+        room_id: String,
+        guest_account_id: String,
+        reason: String,
+    },
+    LostSave {
+        id: Option<String>,
+        description: String,
+        room_id: String,
+        guest_id: String,
+        location: String,
+        notes: String,
+        found_date: String,
+    },
+    LostRelease {
+        id: String,
+        state: String,
+        notes: String,
+    },
+    PropertyCreate {
+        name: String,
+        branch_id: String,
+        business_date: String,
+    },
+    PropertySave {
+        name: String,
+        country: String,
+        timezone: String,
+        check_in: String,
+        check_out: String,
+        cancellation_policy: String,
+    },
+    PropertyEnable,
+    AccountingSave {
+        chart_id: String,
+        accounts: Vec<(String, String)>,
+        tax_bps: i64,
+        service_bps: i64,
+        tax_inclusive: bool,
+        advance_tax: bool,
+    },
+    AccountingApprove,
+    AccountingBootstrap {
+        chart_id: String,
+        accounts: Vec<(String, String)>,
+        tax_bps: i64,
+        service_bps: i64,
+        tax_inclusive: bool,
+        advance_tax: bool,
+        finance_reviewed: bool,
+    },
+    BookingFeesPrepare {
+        account: String,
+    },
+    BookingFeesApprove,
+    OnlineAccountingPrepare {
+        refund_payable: String,
+        unallocated: String,
+    },
+    OnlineAccountingApprove,
 }
 
 impl SectionAction {
@@ -1019,13 +1788,51 @@ impl SectionAction {
             SectionAction::ReservationCreate { .. } => "reservation.create",
             SectionAction::ReservationCancel { .. } => "reservation.cancel",
             SectionAction::ReservationNoShow { .. } => "reservation.no_show",
+            SectionAction::BlockCreate { .. } => "block.create",
+            SectionAction::BlockRelease { .. } => "block.release",
+            SectionAction::RoomSave { .. } => "room.save",
+            SectionAction::RoomDnd { .. } => "room.dnd",
+            SectionAction::RoomObserve { .. } => "room.observe",
+            SectionAction::RoomTypeSave { .. } => "room_type.save",
+            SectionAction::RateSave { .. } => "rate.save",
+            SectionAction::RateCalendar { .. } => "rate.calendar",
             SectionAction::ChargeAdd { .. } => "charge.add",
+            SectionAction::PaymentReceive { .. } => "payment.receive",
+            SectionAction::PaymentDeposit { .. } => "payment.deposit",
+            SectionAction::PaymentApplyDeposit { .. } => "payment.apply_deposit",
+            SectionAction::RefundRequest { .. } => "refund.request",
+            SectionAction::GuestAccountCreate { .. } => "guest_account.create",
+            SectionAction::GuestAccountUpdate { .. } => "guest_account.update",
+            SectionAction::GuestAccountTransfer { .. } => "guest_account.transfer",
+            SectionAction::GuestAccountClose { .. } => "guest_account.close",
+            SectionAction::GuestAccountMerge { .. } => "guest_account.merge",
             SectionAction::ShiftOpen { .. } => "shift.open",
             SectionAction::CashMove { .. } => "cash.move",
             SectionAction::ShiftClose { .. } => "shift.close",
             SectionAction::ShiftReview { .. } => "shift.review",
             SectionAction::GuestSave { .. } => "guest.save",
             SectionAction::ServiceRequest { .. } => "guest.service_request",
+            SectionAction::ItemSave { .. } => "item.save",
+            SectionAction::MinibarCharge { .. } => "minibar.charge",
+            SectionAction::SupplyConsume { .. } => "supply.consume",
+            SectionAction::LinenReceive { .. } => "linen.receive",
+            SectionAction::LinenIssue { .. } => "linen.issue",
+            SectionAction::LinenReturn { .. } => "linen.return",
+            SectionAction::LinenWash { .. } => "linen.wash",
+            SectionAction::LinenClean { .. } => "linen.clean",
+            SectionAction::LinenLoss { .. } => "linen.loss",
+            SectionAction::LostSave { .. } => "lost.save",
+            SectionAction::LostRelease { .. } => "lost.release",
+            SectionAction::PropertyCreate { .. } => "property.create",
+            SectionAction::PropertySave { .. } => "property.save",
+            SectionAction::PropertyEnable => "property.enable",
+            SectionAction::AccountingSave { .. } => "accounting.save",
+            SectionAction::AccountingApprove => "accounting.approve",
+            SectionAction::AccountingBootstrap { .. } => "accounting.bootstrap",
+            SectionAction::BookingFeesPrepare { .. } => "booking_fees.prepare",
+            SectionAction::BookingFeesApprove => "booking_fees.approve",
+            SectionAction::OnlineAccountingPrepare { .. } => "online_accounting.prepare",
+            SectionAction::OnlineAccountingApprove => "online_accounting.approve",
         }
     }
 
@@ -1041,15 +1848,53 @@ impl SectionAction {
             SectionAction::NightResume { night_id } => Some(night_id),
             SectionAction::ReservationCancel { reservation_id, .. }
             | SectionAction::ReservationNoShow { reservation_id, .. } => Some(reservation_id),
-            SectionAction::ChargeAdd { account_id, .. } => Some(account_id),
+            SectionAction::BlockRelease { block_id } => Some(block_id),
+            SectionAction::RoomSave { id, .. } => id.as_deref(),
+            SectionAction::RoomDnd { room_id, .. }
+            | SectionAction::RoomObserve { room_id, .. } => Some(room_id),
+            SectionAction::RoomTypeSave { id, .. } => id.as_deref(),
+            SectionAction::RateSave { id, .. } => id.as_deref(),
+            SectionAction::RateCalendar { id, .. } => Some(id),
+            SectionAction::ChargeAdd { account_id, .. }
+            | SectionAction::PaymentReceive { account_id, .. }
+            | SectionAction::PaymentDeposit { account_id, .. }
+            | SectionAction::PaymentApplyDeposit { account_id, .. }
+            | SectionAction::RefundRequest { account_id, .. }
+            | SectionAction::GuestAccountUpdate { account_id, .. }
+            | SectionAction::GuestAccountTransfer { account_id, .. }
+            | SectionAction::GuestAccountClose { account_id, .. }
+            | SectionAction::GuestAccountMerge { account_id, .. } => Some(account_id),
             SectionAction::CashMove { shift_id, .. }
             | SectionAction::ShiftClose { shift_id, .. }
             | SectionAction::ShiftReview { shift_id } => Some(shift_id),
             SectionAction::GuestSave { id, .. } => id.as_deref(),
             SectionAction::ServiceRequest { guest_id, .. } => Some(guest_id),
+            SectionAction::ItemSave { id, .. } => id.as_deref(),
+            SectionAction::MinibarCharge { item_id, .. }
+            | SectionAction::SupplyConsume { item_id, .. }
+            | SectionAction::LinenReceive { item_id, .. }
+            | SectionAction::LinenIssue { item_id, .. }
+            | SectionAction::LinenReturn { item_id, .. }
+            | SectionAction::LinenWash { item_id, .. }
+            | SectionAction::LinenClean { item_id, .. }
+            | SectionAction::LinenLoss { item_id, .. } => Some(item_id),
+            SectionAction::LostSave { id, .. } => id.as_deref(),
+            SectionAction::LostRelease { id, .. } => Some(id),
             SectionAction::ShiftOpen { .. }
             | SectionAction::NightStart
-            | SectionAction::ReservationCreate { .. } => None,
+            | SectionAction::BlockCreate { .. }
+            | SectionAction::ReservationCreate { .. }
+            | SectionAction::GuestAccountCreate { .. }
+            | SectionAction::PropertyCreate { .. }
+            | SectionAction::PropertySave { .. }
+            | SectionAction::PropertyEnable
+            | SectionAction::AccountingSave { .. }
+            | SectionAction::AccountingApprove
+            | SectionAction::AccountingBootstrap { .. }
+            | SectionAction::BookingFeesPrepare { .. }
+            | SectionAction::BookingFeesApprove
+            | SectionAction::OnlineAccountingPrepare { .. }
+            | SectionAction::OnlineAccountingApprove => None,
         }
     }
 
@@ -1066,16 +1911,58 @@ impl SectionAction {
             SectionAction::NightResume { .. } => Some("night"),
             SectionAction::ReservationCancel { .. }
             | SectionAction::ReservationNoShow { .. } => Some("reservation"),
-            SectionAction::ChargeAdd { .. } => Some("guest_account"),
+            SectionAction::BlockRelease { .. } => Some("block"),
+            SectionAction::RoomSave { id: Some(_), .. } => Some("room"),
+            SectionAction::RoomDnd { .. } | SectionAction::RoomObserve { .. } => Some("room"),
+            SectionAction::RoomTypeSave { id: Some(_), .. } => Some("room_type"),
+            SectionAction::RateSave { id: Some(_), .. } => Some("rate"),
+            SectionAction::RateCalendar { .. } => Some("rate"),
+            SectionAction::ChargeAdd { .. }
+            | SectionAction::PaymentReceive { .. }
+            | SectionAction::PaymentDeposit { .. }
+            | SectionAction::PaymentApplyDeposit { .. }
+            | SectionAction::RefundRequest { .. }
+            | SectionAction::GuestAccountUpdate { .. }
+            | SectionAction::GuestAccountTransfer { .. }
+            | SectionAction::GuestAccountClose { .. }
+            | SectionAction::GuestAccountMerge { .. } => Some("guest_account"),
             SectionAction::ShiftOpen { .. } => None,
             SectionAction::CashMove { .. }
             | SectionAction::ShiftClose { .. }
             | SectionAction::ShiftReview { .. } => Some("shift"),
             SectionAction::GuestSave { id: Some(_), .. } => Some("guest"),
             SectionAction::ServiceRequest { .. } => Some("guest"),
+            SectionAction::ItemSave { id: Some(_), .. } => Some("item"),
+            SectionAction::MinibarCharge { .. }
+            | SectionAction::SupplyConsume { .. }
+            | SectionAction::LinenReceive { .. }
+            | SectionAction::LinenIssue { .. }
+            | SectionAction::LinenReturn { .. }
+            | SectionAction::LinenWash { .. }
+            | SectionAction::LinenClean { .. }
+            | SectionAction::LinenLoss { .. } => Some("item"),
+            SectionAction::LostSave { id: Some(_), .. } => Some("lost"),
+            SectionAction::LostRelease { .. } => Some("lost"),
             SectionAction::NightStart
+            | SectionAction::BlockCreate { .. }
             | SectionAction::ReservationCreate { .. }
-            | SectionAction::GuestSave { id: None, .. } => None,
+            | SectionAction::GuestAccountCreate { .. }
+            | SectionAction::GuestSave { id: None, .. }
+            | SectionAction::RoomSave { id: None, .. }
+            | SectionAction::RoomTypeSave { id: None, .. }
+            | SectionAction::RateSave { id: None, .. }
+            | SectionAction::ItemSave { id: None, .. }
+            | SectionAction::LostSave { id: None, .. }
+            | SectionAction::PropertyCreate { .. }
+            | SectionAction::PropertySave { .. }
+            | SectionAction::PropertyEnable
+            | SectionAction::AccountingSave { .. }
+            | SectionAction::AccountingApprove
+            | SectionAction::AccountingBootstrap { .. }
+            | SectionAction::BookingFeesPrepare { .. }
+            | SectionAction::BookingFeesApprove
+            | SectionAction::OnlineAccountingPrepare { .. }
+            | SectionAction::OnlineAccountingApprove => None,
         }
     }
 }
@@ -1131,6 +2018,42 @@ fn checked_list(checked: &[String]) -> Result<Vec<String>, PmsError> {
     Ok(out)
 }
 
+fn movement_input(
+    item_id: &str,
+    quantity: i64,
+    room_id: &str,
+    guest_account_id: &str,
+    reason: &str,
+    require_reason: bool,
+    require_account: bool,
+) -> Result<Value, PmsError> {
+    if !(1..=MAX_QUANTITY).contains(&quantity) {
+        return Err(PmsError::Invalid(
+            "enter a quantity between 1 and 100000".into(),
+        ));
+    }
+    let room_id = opt_field(room_id, "room is too long (up to 2000 characters)")?;
+    let guest_account_id =
+        opt_field(guest_account_id, "guest account is too long (up to 2000 characters)")?;
+    if require_account && !valid_id(&guest_account_id) {
+        return Err(PmsError::Invalid(
+            "choose a guest account for this minibar charge".into(),
+        ));
+    }
+    let reason = if require_reason {
+        req_reason(reason, 1, "give the reason for this linen loss (up to 2000 characters)")?
+    } else {
+        opt_notes(reason)?
+    };
+    Ok(serde_json::json!({
+        "itemId": item_id,
+        "quantity": quantity,
+        "roomId": room_id,
+        "guestAccountId": guest_account_id,
+        "reason": reason,
+    }))
+}
+
 pub(crate) fn valid_email_ui(value: &str) -> bool {
     let mut parts = value.split('@');
     let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
@@ -1144,13 +2067,72 @@ pub(crate) fn valid_email_ui(value: &str) -> bool {
         && !value.chars().any(|ch| ch.is_whitespace() || ch.is_control())
 }
 
+fn valid_hh_mm(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 5
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && bytes[2] == b':'
+        && bytes[3].is_ascii_digit()
+        && bytes[4].is_ascii_digit()
+}
+
+fn valid_bps(value: i64) -> bool {
+    (0..=10_000).contains(&value)
+}
+
+fn accounting_accounts(
+    accounts: &[(String, String)],
+    require_all: bool,
+) -> Result<Value, PmsError> {
+    if accounts.len() > 32 || (require_all && accounts.len() != ACCOUNT_KEYS.len()) {
+        return Err(PmsError::Invalid(
+            "enter every control account for this hotel".into(),
+        ));
+    }
+    let mut object = serde_json::Map::new();
+    for (key, value) in accounts {
+        if !ACCOUNT_KEYS.contains(&key.as_str()) || object.contains_key(key) {
+            return Err(PmsError::Invalid(
+                "enter every control account for this hotel".into(),
+            ));
+        }
+        let value = value.trim();
+        if require_all && !valid_id(value) {
+            return Err(PmsError::Invalid(
+                "enter every control account for this hotel".into(),
+            ));
+        }
+        if !value.is_empty() && !valid_id(value) {
+            return Err(PmsError::Invalid(
+                "enter a valid control account for this hotel".into(),
+            ));
+        }
+        object.insert(key.clone(), Value::String(value.to_owned()));
+    }
+    if require_all {
+        for key in ACCOUNT_KEYS {
+            if !object.contains_key(key) {
+                return Err(PmsError::Invalid(
+                    "enter every control account for this hotel".into(),
+                ));
+            }
+        }
+    }
+    Ok(Value::Object(object))
+}
+
 pub fn build_section_command(
     property_id: &str,
     property_version: i64,
     record_version: Option<i64>,
     intent: &SectionIntent,
 ) -> Result<Value, PmsError> {
-    if !valid_id(property_id) || property_version < 1 {
+    if matches!(intent.action, SectionAction::PropertyCreate { .. }) {
+        if !property_id.is_empty() || property_version != 0 {
+            return Err(bad("missing hotel version in PMS response"));
+        }
+    } else if !valid_id(property_id) || property_version < 1 {
         return Err(bad("missing hotel version in PMS response"));
     }
     if record_version.is_some_and(|version| version < 1) {
@@ -1225,7 +2207,7 @@ pub fn build_section_command(
         SectionAction::NightResume { night_id } => {
             serde_json::json!({"id": night_id})
         }
-        SectionAction::ReservationCreate { guest_id, guest, source, rooms } => {
+        SectionAction::ReservationCreate { guest_id, guest, source, business_date, rooms } => {
             let source = req_reason(source, 1, "choose a booking source")?;
             match (guest_id, guest) {
                 (Some(id), None) => {
@@ -1258,6 +2240,9 @@ pub fn build_section_command(
             if rooms.is_empty() || rooms.len() > 50 {
                 return Err(PmsError::Invalid("add at least one room to this reservation".into()));
             }
+            let Some(business) = parse_day(business_date) else {
+                return Err(PmsError::Invalid("choose a valid business date".into()));
+            };
             let mut lines = Vec::with_capacity(rooms.len());
             for line in rooms {
                 if !valid_id(&line.type_id) || !valid_id(&line.rate_id) {
@@ -1271,6 +2256,11 @@ pub fn build_section_command(
                 if departure <= arrival || departure - arrival > 730 {
                     return Err(PmsError::Invalid(
                         "departure must be after arrival, within 730 nights".into(),
+                    ));
+                }
+                if arrival < business {
+                    return Err(PmsError::Invalid(
+                        "arrival cannot be before the current business date".into(),
                     ));
                 }
                 if !(1..=50).contains(&line.adults) || !(1..=200).contains(&line.quantity) {
@@ -1314,9 +2304,242 @@ pub fn build_section_command(
             let reason = req_reason(reason, 1, "give a no-show reason (up to 2000 characters)")?;
             let mut input = serde_json::json!({"id": reservation_id, "reason": reason, "fee": 0});
             if let Some(version) = record_version {
-                input["expectedVersion"] = Value::from(version);
+                input["expectedReservationVersion"] = Value::from(version);
             }
             input
+        }
+        SectionAction::BlockCreate {
+            name,
+            type_id,
+            from,
+            to,
+            release_date,
+            quantity,
+        } => {
+            let name = req_reason(name, 1, "enter the group block name (up to 2000 characters)")?;
+            if !valid_id(type_id) {
+                return Err(PmsError::Invalid(
+                    "choose a room type for this group block".into(),
+                ));
+            }
+            let (Some(from_days), Some(to_days), Some(release_days)) = (
+                parse_day(from),
+                parse_day(to),
+                parse_day(release_date),
+            ) else {
+                return Err(PmsError::Invalid("choose valid group block dates".into()));
+            };
+            if to_days <= from_days {
+                return Err(PmsError::Invalid(
+                    "group block end must be after its start".into(),
+                ));
+            }
+            if release_days > from_days {
+                return Err(PmsError::Invalid(
+                    "quota return date must be on or before the block start".into(),
+                ));
+            }
+            if !(1..=1_000).contains(quantity) {
+                return Err(PmsError::Invalid(
+                    "enter a block quantity between 1 and 1000".into(),
+                ));
+            }
+            serde_json::json!({
+                "name": name,
+                "typeId": type_id,
+                "from": from,
+                "to": to,
+                "releaseDate": release_date,
+                "quantity": quantity,
+            })
+        }
+        SectionAction::BlockRelease { block_id } => {
+            serde_json::json!({"id": block_id})
+        }
+        SectionAction::RoomSave {
+            id,
+            number,
+            type_id,
+            building,
+            floor,
+            active,
+        } => {
+            if id.as_deref().is_some_and(|value| !valid_id(value)) {
+                return Err(PmsError::Invalid("choose a room for this update".into()));
+            }
+            let number = req_reason(number, 1, "enter the room number (up to 2000 characters)")?;
+            if !valid_id(type_id) {
+                return Err(PmsError::Invalid("choose a room type for this room".into()));
+            }
+            let building = opt_field(building, "building is too long (up to 2000 characters)")?;
+            let floor = opt_field(floor, "floor is too long (up to 2000 characters)")?;
+            let mut input = serde_json::json!({
+                "number": number,
+                "typeId": type_id,
+                "building": building,
+                "floor": floor,
+                "active": active,
+            });
+            if let Some(id) = id {
+                input["id"] = Value::from(id.as_str());
+            }
+            input
+        }
+        SectionAction::RoomDnd { room_id, dnd } => {
+            serde_json::json!({"id": room_id, "dnd": dnd})
+        }
+        SectionAction::RoomObserve { room_id, occupied } => {
+            serde_json::json!({"id": room_id, "occupied": occupied})
+        }
+        SectionAction::RoomTypeSave {
+            id,
+            name,
+            capacity,
+            amenities,
+        } => {
+            if id.as_deref().is_some_and(|value| !valid_id(value)) {
+                return Err(PmsError::Invalid("choose a room type for this update".into()));
+            }
+            let name = req_reason(name, 1, "enter the room type name (up to 2000 characters)")?;
+            if !(1..=50).contains(capacity) {
+                return Err(PmsError::Invalid(
+                    "enter a capacity between 1 and 50 guests".into(),
+                ));
+            }
+            let amenities = opt_field(amenities, "amenities are too long (up to 2000 characters)")?;
+            let mut input = serde_json::json!({
+                "name": name,
+                "capacity": capacity,
+                "amenities": amenities,
+            });
+            if let Some(id) = id {
+                input["id"] = Value::from(id.as_str());
+            }
+            input
+        }
+        SectionAction::RateSave {
+            id,
+            name,
+            type_id,
+            from,
+            to,
+            price_minor,
+            extra_adult_minor,
+            included_guests,
+            min_nights,
+            max_nights,
+            stop_sell,
+            closed_arrival,
+            closed_departure,
+            market,
+            party_id,
+            package,
+            active,
+        } => {
+            if id.as_deref().is_some_and(|value| !valid_id(value)) {
+                return Err(PmsError::Invalid("choose a rate for this update".into()));
+            }
+            let name = req_reason(name, 1, "enter the rate name (up to 2000 characters)")?;
+            if !valid_id(type_id) {
+                return Err(PmsError::Invalid("choose a room type for this rate".into()));
+            }
+            let from_day = parse_day(from).ok_or_else(|| {
+                PmsError::Invalid("choose a valid rate start date".into())
+            })?;
+            let to_day =
+                parse_day(to).ok_or_else(|| PmsError::Invalid("choose a valid rate end date".into()))?;
+            if to_day < from_day {
+                return Err(PmsError::Invalid(
+                    "the rate end date is before the start date".into(),
+                ));
+            }
+            if !(1..=MAX_LATE_FEE_MINOR).contains(price_minor) {
+                return Err(PmsError::Invalid("enter a nightly price above zero".into()));
+            }
+            if !(0..=MAX_LATE_FEE_MINOR).contains(extra_adult_minor) {
+                return Err(PmsError::Invalid(
+                    "extra adult charge must be zero or more".into(),
+                ));
+            }
+            if !(1..=50).contains(included_guests) {
+                return Err(PmsError::Invalid(
+                    "included guests must be between 1 and 50".into(),
+                ));
+            }
+            if !(1..=730).contains(min_nights) || !(1..=730).contains(max_nights) {
+                return Err(PmsError::Invalid(
+                    "minimum and maximum nights must be between 1 and 730".into(),
+                ));
+            }
+            if max_nights < min_nights {
+                return Err(PmsError::Invalid(
+                    "maximum nights is below minimum nights".into(),
+                ));
+            }
+            if !RATE_MARKETS.contains(&market.as_str()) {
+                return Err(PmsError::Invalid("choose a rate market".into()));
+            }
+            let party_id = opt_field(party_id, "party is too long (up to 2000 characters)")?;
+            let package = opt_field(package, "package is too long (up to 2000 characters)")?;
+            let mut input = serde_json::json!({
+                "name": name,
+                "typeId": type_id,
+                "from": from,
+                "to": to,
+                "price": price_minor,
+                "extraAdult": extra_adult_minor,
+                "includedGuests": included_guests,
+                "minNights": min_nights,
+                "maxNights": max_nights,
+                "stopSell": stop_sell,
+                "closedArrival": closed_arrival,
+                "closedDeparture": closed_departure,
+                "market": market,
+                "partyId": party_id,
+                "package": package,
+                "active": active,
+            });
+            if let Some(id) = id {
+                input["id"] = Value::from(id.as_str());
+            }
+            input
+        }
+        SectionAction::RateCalendar {
+            id,
+            from,
+            to,
+            price_minor,
+            stop_sell,
+            closed_arrival,
+            closed_departure,
+        } => {
+            let from_day = parse_day(from).ok_or_else(|| {
+                PmsError::Invalid("choose a valid calendar start date".into())
+            })?;
+            let to_day = parse_day(to)
+                .ok_or_else(|| PmsError::Invalid("choose a valid calendar end date".into()))?;
+            if to_day < from_day {
+                return Err(PmsError::Invalid(
+                    "the calendar end date is before the start date".into(),
+                ));
+            }
+            if to_day - from_day + 1 > 730 {
+                return Err(PmsError::Invalid(
+                    "a calendar change covers at most 730 days".into(),
+                ));
+            }
+            if !(1..=MAX_LATE_FEE_MINOR).contains(price_minor) {
+                return Err(PmsError::Invalid("enter a nightly price above zero".into()));
+            }
+            serde_json::json!({
+                "id": id,
+                "from": from,
+                "to": to,
+                "price": price_minor,
+                "stopSell": stop_sell,
+                "closedArrival": closed_arrival,
+                "closedDeparture": closed_departure,
+            })
         }
         SectionAction::ChargeAdd { account_id, price_minor, description } => {
             if !(1..=MAX_LATE_FEE_MINOR).contains(price_minor) {
@@ -1329,6 +2552,103 @@ pub fn build_section_command(
                 "price": price_minor,
                 "description": description,
             })
+        }
+        SectionAction::PaymentReceive { account_id, amount_minor, method, reference, shift_id }
+        | SectionAction::PaymentDeposit { account_id, amount_minor, method, reference, shift_id } => {
+            if !(1..=MAX_LATE_FEE_MINOR).contains(amount_minor) {
+                return Err(PmsError::Invalid("enter a payment amount above zero".into()));
+            }
+            if !PAYMENT_METHODS.contains(&method.as_str()) {
+                return Err(PmsError::Invalid("choose how the guest paid".into()));
+            }
+            if !valid_id(shift_id) {
+                return Err(PmsError::Invalid("choose your open cashier shift".into()));
+            }
+            let reference = opt_field(reference, "reference is too long (up to 2000 characters)")?;
+            if method != "cash" && reference.is_empty() {
+                return Err(PmsError::Invalid("enter the transfer or EDC reference".into()));
+            }
+            serde_json::json!({
+                "guestAccountId": account_id,
+                "amount": amount_minor,
+                "method": method,
+                "reference": reference,
+                "shiftId": shift_id,
+            })
+        }
+        SectionAction::PaymentApplyDeposit { account_id, amount_minor, reason } => {
+            if !(1..=MAX_LATE_FEE_MINOR).contains(amount_minor) {
+                return Err(PmsError::Invalid("enter an amount above zero to apply".into()));
+            }
+            let reason = req_reason(reason, 1, "give a reason for applying the deposit (up to 2000 characters)")?;
+            serde_json::json!({
+                "guestAccountId": account_id,
+                "amount": amount_minor,
+                "reason": reason,
+            })
+        }
+        SectionAction::RefundRequest { account_id, amount_minor, pocket, reason } => {
+            if !(1..=MAX_LATE_FEE_MINOR).contains(amount_minor) {
+                return Err(PmsError::Invalid("enter a refund amount above zero".into()));
+            }
+            if !REFUND_POCKETS.contains(&pocket.as_str()) {
+                return Err(PmsError::Invalid("choose the advance or deposit fund".into()));
+            }
+            let reason = req_reason(reason, 1, "give a reason for this refund (up to 2000 characters)")?;
+            serde_json::json!({
+                "guestAccountId": account_id,
+                "amount": amount_minor,
+                "pocket": pocket,
+                "reason": reason,
+            })
+        }
+        SectionAction::GuestAccountCreate { guest_id, reservation_id, name } => {
+            if !valid_id(guest_id) {
+                return Err(PmsError::Invalid("choose a guest for this guest account".into()));
+            }
+            let reservation_id = reservation_id.trim();
+            if !reservation_id.is_empty() && !valid_id(reservation_id) {
+                return Err(PmsError::Invalid("choose a valid booking for this guest account".into()));
+            }
+            let name = req_reason(name, 1, "enter the guest account name (up to 2000 characters)")?;
+            serde_json::json!({
+                "guestId": guest_id,
+                "reservationId": reservation_id,
+                "name": name,
+            })
+        }
+        SectionAction::GuestAccountUpdate { account_id, name } => {
+            let name = req_reason(name, 1, "enter the guest account name (up to 2000 characters)")?;
+            serde_json::json!({"accountId": account_id, "name": name})
+        }
+        SectionAction::GuestAccountTransfer { account_id, entry_id, to_account_id, reason } => {
+            if !valid_id(entry_id) {
+                return Err(PmsError::Invalid("choose an expense item to move".into()));
+            }
+            if !valid_id(to_account_id) {
+                return Err(PmsError::Invalid("choose the destination guest account".into()));
+            }
+            if to_account_id == account_id {
+                return Err(PmsError::Invalid("choose a different destination guest account".into()));
+            }
+            let reason = req_reason(reason, 1, "give a reason for moving this charge (up to 2000 characters)")?;
+            serde_json::json!({
+                "entryId": entry_id,
+                "toGuestAccountId": to_account_id,
+                "reason": reason,
+            })
+        }
+        SectionAction::GuestAccountClose { account_id } => {
+            serde_json::json!({"id": account_id})
+        }
+        SectionAction::GuestAccountMerge { account_id, to_account_id } => {
+            if !valid_id(to_account_id) {
+                return Err(PmsError::Invalid("choose the guest account to merge into".into()));
+            }
+            if to_account_id == account_id {
+                return Err(PmsError::Invalid("choose a different guest account to merge into".into()));
+            }
+            serde_json::json!({"id": account_id, "toGuestAccountId": to_account_id})
         }
         SectionAction::ShiftOpen { name, opening_minor } => {
             let name = req_reason(name, 1, "give the shift a name (up to 2000 characters)")?;
@@ -1471,6 +2791,290 @@ pub fn build_section_command(
             }
             input
         }
+        SectionAction::ItemSave {
+            id,
+            name,
+            kind,
+            product_id,
+            warehouse_id,
+            price_minor,
+        } => {
+            if id.as_deref().is_some_and(|value| !valid_id(value)) {
+                return Err(PmsError::Invalid("choose an item for this update".into()));
+            }
+            let name = req_reason(name, 1, "enter the item name (up to 2000 characters)")?;
+            if !ITEM_KINDS.contains(&kind.as_str()) {
+                return Err(PmsError::Invalid("choose an item type".into()));
+            }
+            if !valid_id(product_id) {
+                return Err(PmsError::Invalid("enter the linked product".into()));
+            }
+            if !valid_id(warehouse_id) {
+                return Err(PmsError::Invalid("enter the warehouse".into()));
+            }
+            if !(0..=MAX_LATE_FEE_MINOR).contains(price_minor) {
+                return Err(PmsError::Invalid("item price must be zero or more".into()));
+            }
+            let mut input = serde_json::json!({
+                "name": name,
+                "kind": kind,
+                "productId": product_id,
+                "warehouseId": warehouse_id,
+                "price": price_minor,
+            });
+            if let Some(id) = id {
+                input["id"] = Value::from(id.as_str());
+            }
+            input
+        }
+        SectionAction::MinibarCharge {
+            item_id,
+            quantity,
+            room_id,
+            guest_account_id,
+            reason,
+        } => movement_input(item_id, *quantity, room_id, guest_account_id, reason, false, true)?,
+        SectionAction::SupplyConsume {
+            item_id,
+            quantity,
+            room_id,
+            guest_account_id,
+            reason,
+        } => movement_input(item_id, *quantity, room_id, guest_account_id, reason, false, false)?,
+        SectionAction::LinenReceive {
+            item_id,
+            quantity,
+            room_id,
+            guest_account_id,
+            reason,
+        } => movement_input(item_id, *quantity, room_id, guest_account_id, reason, false, false)?,
+        SectionAction::LinenIssue {
+            item_id,
+            quantity,
+            room_id,
+            guest_account_id,
+            reason,
+        } => movement_input(item_id, *quantity, room_id, guest_account_id, reason, false, false)?,
+        SectionAction::LinenReturn {
+            item_id,
+            quantity,
+            room_id,
+            guest_account_id,
+            reason,
+        } => movement_input(item_id, *quantity, room_id, guest_account_id, reason, false, false)?,
+        SectionAction::LinenWash {
+            item_id,
+            quantity,
+            room_id,
+            guest_account_id,
+            reason,
+        } => movement_input(item_id, *quantity, room_id, guest_account_id, reason, false, false)?,
+        SectionAction::LinenClean {
+            item_id,
+            quantity,
+            room_id,
+            guest_account_id,
+            reason,
+        } => movement_input(item_id, *quantity, room_id, guest_account_id, reason, false, false)?,
+        SectionAction::LinenLoss {
+            item_id,
+            quantity,
+            room_id,
+            guest_account_id,
+            reason,
+        } => movement_input(item_id, *quantity, room_id, guest_account_id, reason, true, false)?,
+        SectionAction::LostSave {
+            id,
+            description,
+            room_id,
+            guest_id,
+            location,
+            notes,
+            found_date,
+        } => {
+            if id.as_deref().is_some_and(|value| !valid_id(value)) {
+                return Err(PmsError::Invalid("choose a lost property record to update".into()));
+            }
+            let description =
+                req_reason(description, 1, "describe the lost property (up to 2000 characters)")?;
+            if !valid_id(room_id) {
+                return Err(PmsError::Invalid("choose a room for this lost property".into()));
+            }
+            let guest_id = opt_field(guest_id, "guest is too long (up to 2000 characters)")?;
+            let location =
+                req_reason(location, 1, "say where it was found (up to 2000 characters)")?;
+            let notes = opt_notes(notes)?;
+            if parse_day(found_date).is_none() {
+                return Err(PmsError::Invalid("choose a valid found date".into()));
+            }
+            let mut input = serde_json::json!({
+                "description": description,
+                "roomId": room_id,
+                "guestId": guest_id,
+                "location": location,
+                "notes": notes,
+                "foundDate": found_date,
+            });
+            if let Some(id) = id {
+                input["id"] = Value::from(id.as_str());
+            }
+            input
+        }
+        SectionAction::LostRelease { id, state, notes } => {
+            if !LOST_RELEASE_STATES.contains(&state.as_str()) {
+                return Err(PmsError::Invalid("choose how this item is released".into()));
+            }
+            let notes =
+                req_reason(notes, 1, "give release notes (up to 2000 characters)")?;
+            serde_json::json!({"id": id, "state": state, "notes": notes})
+        }
+        SectionAction::PropertyCreate {
+            name,
+            branch_id,
+            business_date,
+        } => {
+            let name = name.trim();
+            if name.is_empty() || name.chars().count() > 200 {
+                return Err(PmsError::Invalid(
+                    "enter the hotel name (up to 200 characters)".into(),
+                ));
+            }
+            if !valid_id(branch_id) {
+                return Err(PmsError::Invalid("choose a branch for this hotel".into()));
+            }
+            if parse_day(business_date).is_none() {
+                return Err(PmsError::Invalid("choose a valid business date".into()));
+            }
+            serde_json::json!({
+                "name": name,
+                "branchId": branch_id,
+                "businessDate": business_date,
+            })
+        }
+        SectionAction::PropertySave {
+            name,
+            country,
+            timezone,
+            check_in,
+            check_out,
+            cancellation_policy,
+        } => {
+            let name = req_reason(name, 1, "enter the hotel name (up to 2000 characters)")?;
+            if country.chars().count() != 2 {
+                return Err(PmsError::Invalid(
+                    "enter the two-letter country code".into(),
+                ));
+            }
+            let timezone =
+                req_reason(timezone, 1, "enter the hotel timezone (up to 2000 characters)")?;
+            if !valid_hh_mm(check_in) || !valid_hh_mm(check_out) {
+                return Err(PmsError::Invalid(
+                    "enter check-in and check-out times like 14:00".into(),
+                ));
+            }
+            let cancellation_policy = cancellation_policy.trim();
+            if cancellation_policy.chars().count() > 2000 {
+                return Err(PmsError::Invalid(
+                    "cancellation policy is too long (up to 2000 characters)".into(),
+                ));
+            }
+            serde_json::json!({
+                "name": name,
+                "country": country,
+                "timezone": timezone,
+                "checkIn": check_in,
+                "checkOut": check_out,
+                "cancellationPolicy": cancellation_policy,
+            })
+        }
+        SectionAction::PropertyEnable => serde_json::json!({}),
+        SectionAction::AccountingSave {
+            chart_id,
+            accounts,
+            tax_bps,
+            service_bps,
+            tax_inclusive,
+            advance_tax,
+        } => {
+            if !valid_id(chart_id) {
+                return Err(PmsError::Invalid("choose the finance chart".into()));
+            }
+            if !valid_bps(*tax_bps) || !valid_bps(*service_bps) {
+                return Err(PmsError::Invalid(
+                    "tax and service must be between 0 and 10000 basis points".into(),
+                ));
+            }
+            serde_json::json!({
+                "chartId": chart_id,
+                "accounts": accounting_accounts(accounts, true)?,
+                "taxBps": tax_bps,
+                "serviceBps": service_bps,
+                "taxInclusive": tax_inclusive,
+                "advanceTax": advance_tax,
+            })
+        }
+        SectionAction::AccountingApprove => serde_json::json!({}),
+        SectionAction::AccountingBootstrap {
+            chart_id,
+            accounts,
+            tax_bps,
+            service_bps,
+            tax_inclusive,
+            advance_tax,
+            finance_reviewed,
+        } => {
+            if !valid_id(chart_id) {
+                return Err(PmsError::Invalid("choose the finance chart".into()));
+            }
+            if !finance_reviewed {
+                return Err(PmsError::Invalid(
+                    "finance must review the chart before preparing accounting".into(),
+                ));
+            }
+            if !valid_bps(*tax_bps) || !valid_bps(*service_bps) {
+                return Err(PmsError::Invalid(
+                    "tax and service must be between 0 and 10000 basis points".into(),
+                ));
+            }
+            serde_json::json!({
+                "chartId": chart_id,
+                "accounts": accounting_accounts(accounts, false)?,
+                "taxBps": tax_bps,
+                "serviceBps": service_bps,
+                "taxInclusive": tax_inclusive,
+                "advanceTax": advance_tax,
+                "financeReviewed": finance_reviewed,
+            })
+        }
+        SectionAction::BookingFeesPrepare { account } => {
+            if !valid_id(account) {
+                return Err(PmsError::Invalid(
+                    "choose a separate cancellation revenue account".into(),
+                ));
+            }
+            serde_json::json!({"account": account})
+        }
+        SectionAction::BookingFeesApprove => serde_json::json!({}),
+        SectionAction::OnlineAccountingPrepare {
+            refund_payable,
+            unallocated,
+        } => {
+            if !valid_id(refund_payable) || !valid_id(unallocated) {
+                return Err(PmsError::Invalid(
+                    "choose refund payable and unallocated accounts".into(),
+                ));
+            }
+            if refund_payable == unallocated {
+                return Err(PmsError::Invalid(
+                    "use distinct liability accounts for refunds and unallocated receipts".into(),
+                ));
+            }
+            serde_json::json!({
+                "refundPayable": refund_payable,
+                "unallocated": unallocated,
+            })
+        }
+        SectionAction::OnlineAccountingApprove => serde_json::json!({}),
     };
     Ok(serde_json::json!({
         "operation": intent.action.operation(),
@@ -1610,6 +3214,17 @@ pub trait PmsPort: Send + Sync {
             ))
         })
     }
+    fn reservation_change<'a>(
+        &'a self,
+        _command: &'a crate::booking::ChangeCommand,
+        _key: &'a str,
+    ) -> Fut<'a, crate::booking::ChangeReceipt> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "reservation changes are not supported by this port".to_owned(),
+            ))
+        })
+    }
     fn list_guest_accounts_in<'a>(
         &'a self,
         _filter: &'a AccountFilter,
@@ -1650,6 +3265,66 @@ pub trait PmsPort: Send + Sync {
         Box::pin(async move {
             Err(PmsError::Invalid(
                 "section actions are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_inventory_in<'a>(
+        &'a self,
+        _filter: &'a InventoryFilter,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, InventoryPage> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "inventory is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_item<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Item>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "inventory is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn report_range_in<'a>(&'a self, _filter: &'a ReportFilter) -> Fut<'a, RangeReport> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "reports are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn report_entries_in<'a>(
+        &'a self,
+        _filter: &'a ReportEntriesFilter,
+    ) -> Fut<'a, ReportEntries> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "reports are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_document<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Document>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "documents are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_document_postings<'a>(
+        &'a self,
+        _property_id: &'a str,
+        _document_id: &'a str,
+    ) -> Fut<'a, Option<Vec<String>>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "documents are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_settings<'a>(&'a self, _property_id: Option<&'a str>) -> Fut<'a, SettingsPage> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "settings are not supported by this port".to_owned(),
             ))
         })
     }
@@ -1823,9 +3498,13 @@ impl<T: Transport> HttpPmsPort<T> {
         let message =
             error_message(&reply.body).unwrap_or_else(|| format!("http {}", reply.status));
         Err(match reply.status {
-            401 | 403 => PmsError::Unauthorized,
+            401 => PmsError::Unauthorized,
+            403 => PmsError::Forbidden,
             404 => PmsError::NotFound,
-            400 | 409 | 422 => PmsError::Invalid(message),
+            409 => {
+                PmsError::Conflict(conflict_text(error_code(&reply.body), message))
+            }
+            400 | 422 => PmsError::Invalid(message),
             _ => PmsError::Unavailable(message),
         })
     }
@@ -1890,10 +3569,14 @@ impl FetchError {
             FetchError::Transport(message) => PmsError::Unavailable(message),
             FetchError::Invalid(message) => PmsError::Invalid(message),
             FetchError::Http {
-                status, message, ..
+                status,
+                code,
+                message,
             } => match status {
-                401 | 403 => PmsError::Unauthorized,
+                401 => PmsError::Unauthorized,
+                403 => PmsError::Forbidden,
                 404 => PmsError::NotFound,
+                409 => PmsError::Conflict(conflict_text(code, message)),
                 400 | 422 => PmsError::Invalid(message),
                 _ => PmsError::Unavailable(message),
             },
@@ -1903,6 +3586,13 @@ impl FetchError {
 
 fn bad(message: &str) -> PmsError {
     PmsError::Unavailable(message.to_owned())
+}
+
+fn conflict_text(code: Option<String>, message: String) -> String {
+    match code {
+        Some(code) if !code.is_empty() && code != message => format!("{code}: {message}"),
+        _ => message,
+    }
 }
 
 fn data_of(body: &str) -> Result<Value, PmsError> {
@@ -2061,6 +3751,11 @@ fn room_of(row: &Value) -> Result<Room, PmsError> {
         .get("active")
         .and_then(Value::as_bool)
         .ok_or_else(|| bad("missing active in PMS room response"))?;
+    let dnd = match data.get("dnd") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(bad("malformed dnd in PMS room response")),
+    };
     Ok(Room {
         id,
         number: req_text(data, &["number"], true, "room number")?.to_owned(),
@@ -2069,6 +3764,7 @@ fn room_of(row: &Value) -> Result<Room, PmsError> {
         floor: req_text(data, &["floor"], false, "floor")?.to_owned(),
         cleanliness: req_text(data, &["cleanliness", "state"], true, "cleanliness")?.to_owned(),
         active,
+        dnd,
     })
 }
 
@@ -2480,12 +4176,16 @@ fn tasks_of(snapshot: &Value) -> Result<Vec<Task>, PmsError> {
 fn block_of(row: &Value) -> Result<MaintenanceBlock, PmsError> {
     let id = req_id(row)?;
     let data = req_data(row)?;
+    let quantity = req_int_of(data, "quantity", "block quantity")?;
     Ok(MaintenanceBlock {
         id,
         name: opt_text_of(data, "name", "block name")?,
         room_id: opt_text_of(data, "roomId", "block room")?,
+        type_id: opt_text_of(data, "typeId", "block room type")?,
         from: opt_text_of(data, "from", "block start")?,
         to: opt_text_of(data, "to", "block end")?,
+        release_date: opt_text_of(data, "releaseDate", "block release date")?,
+        quantity,
         kind: req_text(data, &["kind"], true, "block kind")?.to_owned(),
         state: req_text(data, &["state"], true, "block state")?.to_owned(),
     })
@@ -2531,10 +4231,7 @@ fn shift_of(row: &Value) -> Result<Shift, PmsError> {
         user_id: req_text(data, &["userId"], true, "shift holder")?.to_owned(),
         date: req_text(data, &["date"], true, "shift date")?.to_owned(),
         state: req_text(data, &["state"], true, "shift state")?.to_owned(),
-        opening_minor: data
-            .get("opening")
-            .and_then(Value::as_i64)
-            .unwrap_or(0),
+        opening_minor: req_int_of(data, "opening", "shift opening cash")?,
         cash_minor: req_int_of(data, "cash", "shift cash")?,
         counted_minor: req_int_of(data, "counted", "counted cash")?,
         variance_minor: req_int_of(data, "variance", "shift variance")?,
@@ -2551,6 +4248,82 @@ fn shifts_of(snapshot: &Value) -> Result<Vec<Shift>, PmsError> {
         }
     }
     Ok(shifts)
+}
+
+fn item_of(row: &Value) -> Result<Item, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    Ok(Item {
+        id,
+        name: req_text(data, &["name"], true, "item name")?.to_owned(),
+        kind: req_text(data, &["kind"], true, "item type")?.to_owned(),
+        product_id: req_text(data, &["productId"], true, "item product")?.to_owned(),
+        warehouse_id: req_text(data, &["warehouseId"], true, "item warehouse")?.to_owned(),
+        price_minor: req_int_of(data, "price", "item price")?,
+        clean: req_int_of(data, "clean", "clean stock")?,
+        issued: req_int_of(data, "issued", "issued stock")?,
+        laundry: req_int_of(data, "laundry", "laundry stock")?,
+        lost_count: req_int_of(data, "lost", "lost stock")?,
+    })
+}
+
+fn items_of(snapshot: &Value) -> Result<Vec<Item>, PmsError> {
+    let mut items = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "item" {
+            items.push(item_of(row)?);
+        }
+    }
+    Ok(items)
+}
+
+fn movement_of(row: &Value) -> Result<Movement, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    Ok(Movement {
+        id,
+        item_id: req_text(data, &["itemId"], true, "movement item")?.to_owned(),
+        room_id: opt_text_of(data, "roomId", "movement room")?,
+        kind: req_text(data, &["kind"], true, "movement type")?.to_owned(),
+        quantity: req_int_of(data, "quantity", "movement quantity")?,
+        reason: opt_text_of(data, "reason", "movement reason")?,
+        date: opt_text_of(data, "date", "movement date")?,
+    })
+}
+
+fn movements_of(snapshot: &Value) -> Result<Vec<Movement>, PmsError> {
+    let mut movements = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "movement" {
+            movements.push(movement_of(row)?);
+        }
+    }
+    Ok(movements)
+}
+
+fn lost_of(row: &Value) -> Result<LostItem, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    Ok(LostItem {
+        id,
+        description: req_text(data, &["description"], true, "lost description")?.to_owned(),
+        room_id: opt_text_of(data, "roomId", "lost room")?,
+        guest_id: opt_text_of(data, "guestId", "lost guest")?,
+        location: opt_text_of(data, "location", "lost location")?,
+        notes: opt_text_of(data, "notes", "lost notes")?,
+        found_date: opt_text_of(data, "foundDate", "lost found date")?,
+        state: req_text(data, &["state"], true, "lost state")?.to_owned(),
+    })
+}
+
+fn lost_items_of(snapshot: &Value) -> Result<Vec<LostItem>, PmsError> {
+    let mut lost_items = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "lost" {
+            lost_items.push(lost_of(row)?);
+        }
+    }
+    Ok(lost_items)
 }
 
 fn req_int_of(data: &Value, key: &str, what: &str) -> Result<i64, PmsError> {
@@ -2780,7 +4553,7 @@ fn room_type_of(row: &Value) -> Result<RoomTypeOption, PmsError> {
     Ok(RoomTypeOption {
         id,
         name: req_text(data, &["name"], true, "room type name")?.to_owned(),
-        capacity: data.get("capacity").and_then(Value::as_i64).unwrap_or(0),
+        capacity: req_int_of(data, "capacity", "room type capacity")?,
     })
 }
 
@@ -2798,7 +4571,7 @@ fn rate_of(row: &Value) -> Result<RateOption, PmsError> {
     let id = req_id(row)?;
     let data = req_data(row)?;
     let active = match data.get("active") {
-        None | Some(Value::Null) => true,
+        None | Some(Value::Null) => false,
         Some(Value::Bool(value)) => *value,
         Some(_) => return Err(bad("malformed rate active in PMS response")),
     };
@@ -3065,8 +4838,10 @@ fn reservations_page_of(body: &str) -> Result<ReservationPage, PmsError> {
             guests: Vec::new(),
             room_types: Vec::new(),
             rates: Vec::new(),
+            blocks: Vec::new(),
             permissions: Vec::new(),
             business_date: String::new(),
+            property_state: String::new(),
         });
     };
     let meta = meta_of(snapshot)?;
@@ -3077,7 +4852,7 @@ fn reservations_page_of(body: &str) -> Result<ReservationPage, PmsError> {
         &meta,
         |reservation| reservation.id.as_str(),
     )?;
-    let (business_date, _) = property_view_of(snapshot)?;
+    let (business_date, property_state) = property_view_of(snapshot)?;
     Ok(ReservationPage {
         items,
         next_cursor: next_cursor_of(&meta)?,
@@ -3085,8 +4860,10 @@ fn reservations_page_of(body: &str) -> Result<ReservationPage, PmsError> {
         guests,
         room_types: room_types_of(snapshot)?,
         rates: rates_of(snapshot)?,
+        blocks: blocks_of(snapshot)?,
         permissions,
         business_date,
+        property_state,
     })
 }
 
@@ -3132,6 +4909,690 @@ fn guests_page_of(body: &str) -> Result<GuestPage, PmsError> {
         permissions: permissions_of(&data)?,
         property_state,
     })
+}
+
+fn inventory_page_of(body: &str) -> Result<InventoryPage, PmsError> {
+    let data = data_of(body)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(InventoryPage {
+            items: Vec::new(),
+            next_cursor: None,
+            movements: Vec::new(),
+            lost_items: Vec::new(),
+            rooms: Vec::new(),
+            accounts: Vec::new(),
+            guests: Vec::new(),
+            permissions: permissions_of(&data)?,
+            business_date: String::new(),
+            property_state: String::new(),
+            currency: String::new(),
+        });
+    };
+    let meta = meta_of(snapshot)?;
+    let permissions = permissions_of(&data)?;
+    let items = page_of(items_of(snapshot)?, &meta, |item| item.id.as_str())?;
+    let (business_date, property_state) = property_view_of(snapshot)?;
+    Ok(InventoryPage {
+        items,
+        next_cursor: next_cursor_of(&meta)?,
+        movements: movements_of(snapshot)?,
+        lost_items: lost_items_of(snapshot)?,
+        rooms: rooms_of(snapshot)?,
+        accounts: accounts_of(snapshot, can_financial(&permissions))?,
+        guests: guests_of(snapshot)?,
+        permissions,
+        business_date,
+        property_state,
+        currency: currency_of(snapshot).unwrap_or_default(),
+    })
+}
+
+fn cfg_text(data: &Value, key: &str, what: &str) -> Result<String, PmsError> {
+    match data.get(key) {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(value) => value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| bad(&format!("malformed {what} in PMS response"))),
+    }
+}
+
+fn cfg_bool(data: &Value, key: &str, what: &str) -> Result<bool, PmsError> {
+    match data.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| bad(&format!("malformed {what} in PMS response"))),
+    }
+}
+
+fn cfg_opt_text(data: &Value, key: &str, what: &str) -> Result<Option<String>, PmsError> {
+    match data.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(|text| Some(text.to_owned()))
+            .ok_or_else(|| bad(&format!("malformed {what} in PMS response"))),
+    }
+}
+
+fn cfg_accounts(data: &Value) -> Result<Vec<(String, String)>, PmsError> {
+    let accounts = match data.get("accounts") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_object()
+                .ok_or_else(|| bad("malformed control accounts in PMS response"))?,
+        ),
+    };
+    let mut out = Vec::with_capacity(ACCOUNT_KEYS.len());
+    for key in ACCOUNT_KEYS {
+        let value = match accounts {
+            None => String::new(),
+            Some(map) => cfg_text(&Value::Object(map.clone()), key, "control account")?,
+        };
+        out.push((key.to_owned(), value));
+    }
+    Ok(out)
+}
+
+fn cfg_nested_prepared(
+    data: &Value,
+    key: &str,
+    what: &str,
+) -> Result<(bool, String), PmsError> {
+    match data.get(key) {
+        None | Some(Value::Null) => Ok((false, String::new())),
+        Some(value) => {
+            if !value.is_object() {
+                return Err(bad(&format!("malformed {what} in PMS response")));
+            }
+            Ok((true, cfg_text(value, "preparedBy", what)?))
+        }
+    }
+}
+
+fn property_settings_of(snapshot: &Value) -> Result<PropertySettings, PmsError> {
+    let property = snapshot
+        .get("property")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| bad("missing property in PMS response"))?;
+    let (id, version) = property_id_version(snapshot)?;
+    let config = match property.get("config") {
+        None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+        Some(value) if value.is_object() => value.clone(),
+        Some(_) => return Err(bad("malformed hotel configuration in PMS response")),
+    };
+    let (booking_fees_prepared, booking_fees_prepared_by) =
+        cfg_nested_prepared(&config, "bookingFees", "booking fees")?;
+    let (online_prepared, online_prepared_by) =
+        cfg_nested_prepared(&config, "onlineAccounting", "online accounting")?;
+    Ok(PropertySettings {
+        id,
+        branch_id: req_text(property, &["branchId"], false, "branch")?.to_owned(),
+        name: req_text(property, &["name"], false, "hotel name")?.to_owned(),
+        business_date: req_text(property, &["businessDate"], true, "business date")?.to_owned(),
+        state: req_text(property, &["state"], false, "property state")?.to_owned(),
+        version,
+        country: cfg_text(&config, "country", "country")?,
+        currency: cfg_text(&config, "currency", "currency")?,
+        timezone: cfg_text(&config, "timezone", "timezone")?,
+        check_in: cfg_text(&config, "checkIn", "check-in time")?,
+        check_out: cfg_text(&config, "checkOut", "check-out time")?,
+        cancellation_policy: cfg_text(&config, "cancellationPolicy", "cancellation policy")?,
+        chart_id: cfg_text(&config, "chartId", "chart")?,
+        accounts: cfg_accounts(&config)?,
+        tax_bps: req_int_of(&config, "taxBps", "tax rate")?,
+        service_bps: req_int_of(&config, "serviceBps", "service rate")?,
+        tax_inclusive: cfg_bool(&config, "taxInclusive", "tax inclusive")?,
+        advance_tax: cfg_bool(&config, "advanceTax", "advance tax")?,
+        prepared_by: cfg_text(&config, "preparedBy", "account configurator")?,
+        approved_by: cfg_opt_text(&config, "approvedBy", "account approver")?,
+        booking_fees_prepared,
+        booking_fees_prepared_by,
+        online_prepared,
+        online_prepared_by,
+    })
+}
+
+fn properties_of(data: &Value) -> Result<Vec<PropertySummary>, PmsError> {
+    match data.get("properties") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => {
+            let mut out = Vec::with_capacity(list.len());
+            for row in list {
+                if !row.is_object() {
+                    return Err(bad("malformed hotel summary in PMS response"));
+                }
+                out.push(PropertySummary {
+                    id: req_text(row, &["id"], true, "hotel id")?.to_owned(),
+                    name: opt_text_of(row, "name", "hotel name")?,
+                    branch_id: opt_text_of(row, "branchId", "branch")?,
+                    state: opt_text_of(row, "state", "property state")?,
+                    business_date: opt_text_of(row, "businessDate", "business date")?,
+                });
+            }
+            Ok(out)
+        }
+        Some(_) => Err(bad("malformed hotel summaries in PMS response")),
+    }
+}
+
+fn opt_bool_of(data: &Value, key: &str, what: &str) -> Result<bool, PmsError> {
+    match data.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| bad(&format!("malformed {what} in PMS response"))),
+    }
+}
+
+fn booking_readiness_of(data: &Value) -> Result<BookingReadiness, PmsError> {
+    match data.get("bookingReadiness") {
+        None | Some(Value::Null) => Ok(BookingReadiness {
+            email: false,
+            accounting: false,
+            online_accounting: false,
+            fees: false,
+            connect: false,
+        }),
+        Some(value) if value.is_object() => Ok(BookingReadiness {
+            email: opt_bool_of(value, "email", "booking email readiness")?,
+            accounting: opt_bool_of(value, "accounting", "booking accounting readiness")?,
+            online_accounting: opt_bool_of(
+                value,
+                "onlineAccounting",
+                "online accounting readiness",
+            )?,
+            fees: opt_bool_of(value, "fees", "booking fees readiness")?,
+            connect: opt_bool_of(value, "connect", "booking connect readiness")?,
+        }),
+        Some(_) => Err(bad("malformed booking readiness in PMS response")),
+    }
+}
+
+fn settings_page_of(body: &str) -> Result<SettingsPage, PmsError> {
+    let data = data_of(body)?;
+    let default_date = req_text(&data, &["defaultDate"], false, "default date")?.to_owned();
+    let properties = properties_of(&data)?;
+    let readiness = str_list_of(&data, "readiness", "readiness")?;
+    let booking_readiness = booking_readiness_of(&data)?;
+    let can_manage_setup = opt_bool_of(&data, "canManageSetup", "setup permission")?;
+    let permissions = permissions_of(&data)?;
+    let user_id = user_id_of(&data)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(SettingsPage {
+            properties,
+            property: None,
+            room_types: Vec::new(),
+            rooms: Vec::new(),
+            rates: Vec::new(),
+            readiness,
+            booking_readiness,
+            can_manage_setup,
+            permissions,
+            user_id,
+            default_date,
+        });
+    };
+    Ok(SettingsPage {
+        properties,
+        property: Some(property_settings_of(snapshot)?),
+        room_types: room_types_of(snapshot)?,
+        rooms: rooms_of(snapshot)?,
+        rates: rates_of(snapshot)?,
+        readiness,
+        booking_readiness,
+        can_manage_setup,
+        permissions,
+        user_id,
+        default_date,
+    })
+}
+
+fn settings_suffix(property_id: Option<&str>) -> Result<String, PmsError> {
+    match property_id {
+        None => Ok("?view=setup".to_owned()),
+        Some(raw) => {
+            let id = raw.trim();
+            if id.is_empty() {
+                Ok("?view=setup".to_owned())
+            } else if id.chars().count() > 200 || id.chars().any(char::is_control) {
+                Err(PmsError::Invalid("choose a valid hotel".into()))
+            } else {
+                Ok(format!("?view=setup&property={}", escape(id)))
+            }
+        }
+    }
+}
+
+fn property_receipt(data: &Value, expect_property: Option<&str>) -> Result<(), PmsError> {
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed hotel receipt in PMS response"))?;
+    let property_id = data
+        .get("propertyId")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed hotel receipt in PMS response"))?;
+    let version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .filter(|version| *version >= 1)
+        .ok_or_else(|| bad("malformed hotel receipt in PMS response"))?;
+    let _ = version;
+    if id != property_id {
+        return Err(bad("malformed hotel receipt in PMS response"));
+    }
+    if let Some(expected) = expect_property {
+        if property_id != expected {
+            return Err(bad("malformed hotel receipt in PMS response"));
+        }
+    }
+    Ok(())
+}
+
+fn block_receipt(
+    data: &Value,
+    property_id: &str,
+    property_version: i64,
+    expect_id: Option<&str>,
+) -> Result<(), PmsError> {
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed block receipt in PMS response"))?;
+    let receipt_property = data
+        .get("propertyId")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed block receipt in PMS response"))?;
+    let version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("malformed block receipt in PMS response"))?;
+    if receipt_property != property_id || version != property_version + 1 {
+        return Err(bad("malformed block receipt in PMS response"));
+    }
+    if let Some(expected) = expect_id {
+        if id != expected {
+            return Err(bad("malformed block receipt in PMS response"));
+        }
+    }
+    Ok(())
+}
+
+fn room_receipt(
+    data: &Value,
+    property_id: &str,
+    property_version: i64,
+    expect_id: Option<&str>,
+) -> Result<(), PmsError> {
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed room receipt in PMS response"))?;
+    let receipt_property = data
+        .get("propertyId")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed room receipt in PMS response"))?;
+    let version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("malformed room receipt in PMS response"))?;
+    if receipt_property != property_id || version != property_version + 1 {
+        return Err(bad("malformed room receipt in PMS response"));
+    }
+    if let Some(expected) = expect_id {
+        if id != expected {
+            return Err(bad("malformed room receipt in PMS response"));
+        }
+    }
+    Ok(())
+}
+
+fn setup_receipt(
+    data: &Value,
+    property_id: &str,
+    property_version: i64,
+    expect_id: Option<&str>,
+) -> Result<(), PmsError> {
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed setup receipt in PMS response"))?;
+    let receipt_property = data
+        .get("propertyId")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed setup receipt in PMS response"))?;
+    let version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("malformed setup receipt in PMS response"))?;
+    if receipt_property != property_id || version != property_version + 1 {
+        return Err(bad("malformed setup receipt in PMS response"));
+    }
+    if let Some(expected) = expect_id {
+        if id != expected {
+            return Err(bad("malformed setup receipt in PMS response"));
+        }
+    }
+    Ok(())
+}
+
+fn req_bool_of(data: &Value, key: &str, what: &str) -> Result<bool, PmsError> {
+    data.get(key)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| bad(&format!("missing {what} in PMS response")))
+}
+
+fn opt_string_of(data: &Value, key: &str, what: &str) -> Result<Option<String>, PmsError> {
+    match data.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(|text| Some(text.to_owned()))
+            .ok_or_else(|| bad(&format!("malformed {what} in PMS response"))),
+    }
+}
+
+fn report_totals_of(data: &Value) -> Result<ReportTotals, PmsError> {
+    let totals = data
+        .get("totals")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| bad("missing report totals in PMS response"))?;
+    Ok(ReportTotals {
+        capacity: req_int_of(totals, "capacity", "report capacity")?,
+        sold: req_int_of(totals, "sold", "report sold rooms")?,
+        room_revenue: req_int_of(totals, "roomRevenue", "report room revenue")?,
+        net_revenue: req_int_of(totals, "netRevenue", "report net revenue")?,
+        tax: req_int_of(totals, "tax", "report tax")?,
+        refunds: req_int_of(totals, "refunds", "report refunds")?,
+        cancellations: req_int_of(totals, "cancellations", "report cancellations")?,
+        no_shows: req_int_of(totals, "noShows", "report no-shows")?,
+        occupancy: totals
+            .get("occupancy")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| bad("missing report occupancy in PMS response"))?,
+        adr: req_int_of(totals, "adr", "report ADR")?,
+        revpar: req_int_of(totals, "revpar", "report RevPAR")?,
+    })
+}
+
+fn report_day_of(row: &Value) -> Result<ReportDay, PmsError> {
+    if !row.is_object() {
+        return Err(bad("malformed report day in PMS response"));
+    }
+    Ok(ReportDay {
+        date: req_text(row, &["date"], true, "report day date")?.to_owned(),
+        capacity: req_int_of(row, "capacity", "report capacity")?,
+        sold: req_int_of(row, "sold", "report sold rooms")?,
+        room_revenue: req_int_of(row, "roomRevenue", "report room revenue")?,
+        net_revenue: req_int_of(row, "netRevenue", "report net revenue")?,
+        tax: req_int_of(row, "tax", "report tax")?,
+        refunds: req_int_of(row, "refunds", "report refunds")?,
+        cancellations: req_int_of(row, "cancellations", "report cancellations")?,
+        no_shows: req_int_of(row, "noShows", "report no-shows")?,
+    })
+}
+
+fn report_days_of(data: &Value, from: &str, to: &str) -> Result<Vec<ReportDay>, PmsError> {
+    let rows = data
+        .get("days")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad("missing report days in PMS response"))?;
+    let mut days = Vec::with_capacity(rows.len());
+    for row in rows {
+        days.push(report_day_of(row)?);
+    }
+    let (Some(first), Some(last)) = (parse_day(from), parse_day(to)) else {
+        return Err(bad("malformed report range in PMS response"));
+    };
+    if days.len() != (last - first + 1) as usize {
+        return Err(bad("report days do not cover the range"));
+    }
+    let mut previous: Option<i64> = None;
+    for day in &days {
+        let Some(current) = parse_day(&day.date) else {
+            return Err(bad("malformed report day date in PMS response"));
+        };
+        if current < first || current > last || previous.is_some_and(|value| current <= value) {
+            return Err(bad("report days do not cover the range"));
+        }
+        previous = Some(current);
+    }
+    Ok(days)
+}
+
+fn pace_point_of(value: Option<&Value>) -> Result<Option<PacePoint>, PmsError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(point) if !point.is_object() => Err(bad("malformed report pace in PMS response")),
+        Some(point) => Ok(Some(PacePoint {
+            as_of: req_text(point, &["asOf"], true, "pace time")?.to_owned(),
+            coverage_since: opt_string_of(point, "coverageSince", "pace coverage")?,
+            covered: req_bool_of(point, "covered", "pace coverage flag")?,
+            reservations: req_int_of(point, "reservations", "pace reservations")?,
+            room_nights: req_int_of(point, "roomNights", "pace room nights")?,
+            quoted_total: req_int_of(point, "quotedTotal", "pace quoted total")?,
+        })),
+    }
+}
+
+fn pace_of(data: &Value) -> Result<ReportPace, PmsError> {
+    let pace = data
+        .get("pace")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| bad("missing report pace in PMS response"))?;
+    let pickup = match pace.get("netPickup") {
+        None | Some(Value::Null) => None,
+        Some(value) if !value.is_object() => {
+            return Err(bad("malformed report pace pickup in PMS response"));
+        }
+        Some(value) => Some(PacePickup {
+            reservations: req_int_of(value, "reservations", "pace pickup reservations")?,
+            room_nights: req_int_of(value, "roomNights", "pace pickup room nights")?,
+            quoted_total: req_int_of(value, "quotedTotal", "pace pickup quoted total")?,
+        }),
+    };
+    Ok(ReportPace {
+        current: pace_point_of(pace.get("current"))?,
+        previous: pace_point_of(pace.get("previous"))?,
+        net_pickup: pickup,
+    })
+}
+
+fn channel_of(row: &Value) -> Result<ChannelReport, PmsError> {
+    if !row.is_object() {
+        return Err(bad("malformed report channel in PMS response"));
+    }
+    Ok(ChannelReport {
+        source: req_text(row, &["source"], true, "channel source")?.to_owned(),
+        reservations: req_int_of(row, "reservations", "channel reservations")?,
+        room_nights: req_int_of(row, "roomNights", "channel room nights")?,
+        quoted_total: req_int_of(row, "quotedTotal", "channel quoted total")?,
+        cancelled: req_int_of(row, "cancelled", "channel cancellations")?,
+        no_shows: req_int_of(row, "noShows", "channel no-shows")?,
+        recent_pickup: req_int_of(row, "recentPickup", "channel pickup")?,
+        unknown_creation: req_int_of(row, "unknownCreation", "channel unknown creation")?,
+    })
+}
+
+fn range_report_of(data: &Value, from: &str, to: &str) -> Result<RangeReport, PmsError> {
+    let property = data
+        .get("property")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| bad("missing report hotel in PMS response"))?;
+    let flow = data
+        .get("flow")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| bad("missing report flow in PMS response"))?;
+    let balances = data
+        .get("balances")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| bad("missing report balances in PMS response"))?;
+    let finance = data
+        .get("financeBalances")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| bad("missing report finance balances in PMS response"))?;
+    let night = data
+        .get("nightAudit")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| bad("missing report night audit in PMS response"))?;
+    let channels = data
+        .get("channels")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad("missing report channels in PMS response"))?;
+    let mut channel_rows = Vec::with_capacity(channels.len());
+    for row in channels {
+        channel_rows.push(channel_of(row)?);
+    }
+    Ok(RangeReport {
+        property_id: req_text(property, &["id"], true, "report hotel id")?.to_owned(),
+        property_name: req_text(property, &["name"], false, "report hotel name")?.to_owned(),
+        branch_id: req_text(property, &["branchId"], true, "report branch")?.to_owned(),
+        property_state: req_text(property, &["state"], true, "report hotel state")?.to_owned(),
+        business_date: req_text(data, &["businessDate"], true, "report business date")?
+            .to_owned(),
+        property_business_date: req_text(property, &["businessDate"], true, "hotel business date")?
+            .to_owned(),
+        currency: req_text(data, &["currency"], true, "report currency")?.to_owned(),
+        from: req_text(data, &["from"], true, "report start")?.to_owned(),
+        to: req_text(data, &["to"], true, "report end")?.to_owned(),
+        days: report_days_of(data, from, to)?,
+        totals: report_totals_of(data)?,
+        flow: ReportFlow {
+            arrivals: req_int_of(flow, "arrivals", "report arrivals")?,
+            departures: req_int_of(flow, "departures", "report departures")?,
+            in_house: req_int_of(flow, "inHouse", "report in-house stays")?,
+        },
+        balances: ReportBalances {
+            source: req_text(balances, &["source"], true, "report balance source")?.to_owned(),
+            due: req_int_of(balances, "due", "report balances due")?,
+            advance: req_int_of(balances, "advance", "report balances advance")?,
+            deposit: req_int_of(balances, "deposit", "report balances deposit")?,
+            total_accounts: req_int_of(balances, "totalAccounts", "report total accounts")?,
+            open_accounts: req_int_of(balances, "openAccounts", "report open accounts")?,
+            credit_accounts: req_int_of(balances, "creditAccounts", "report credit accounts")?,
+            accounts_with_due: req_int_of(balances, "accountsWithDue", "report accounts with due")?,
+        },
+        finance_balances: FinanceBalances {
+            receivable: req_int_of(finance, "receivable", "finance receivable")?,
+            advance: req_int_of(finance, "advance", "finance advance")?,
+            deposit: req_int_of(finance, "deposit", "finance deposit")?,
+            refund_payable: req_int_of(finance, "refundPayable", "finance refund payable")?,
+            unallocated: req_int_of(finance, "unallocated", "finance unallocated")?,
+        },
+        night_audit: NightSummary {
+            business_date: req_text(night, &["businessDate"], true, "night audit date")?
+                .to_owned(),
+            night_state: opt_string_of(night, "nightState", "night audit state")?,
+            job_state: opt_string_of(night, "jobState", "night job state")?,
+            ready: req_bool_of(night, "ready", "night audit readiness")?,
+            blockers: str_list_of(night, "blockers", "night audit blockers")?,
+        },
+        as_of: req_text(data, &["asOf"], true, "report observation time")?.to_owned(),
+        pace: pace_of(data)?,
+        channels: channel_rows,
+    })
+}
+
+fn report_entry_of(row: &Value) -> Result<ReportEntry, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    let net = req_int_of(data, "net", "entry net")?;
+    let service = req_int_of(data, "service", "entry service")?;
+    let tax = req_int_of(data, "tax", "entry tax")?;
+    let total = req_int_of(data, "total", "entry total")?;
+    if net
+        .checked_add(service)
+        .and_then(|sum| sum.checked_add(tax))
+        != Some(total)
+    {
+        return Err(bad("malformed entry total in PMS response"));
+    }
+    Ok(ReportEntry {
+        id,
+        account_id: req_text(data, &["guestAccountId"], true, "entry account")?.to_owned(),
+        date: opt_text_of(data, "date", "entry date")?,
+        description: opt_text_of(data, "description", "entry description")?,
+        kind: req_text(data, &["kind"], true, "entry kind")?.to_owned(),
+        reference: opt_text_of(data, "reference", "entry reference")?,
+        total_minor: total,
+    })
+}
+
+fn report_entries_of(body: &str) -> Result<ReportEntries, PmsError> {
+    let data = data_of(body)?;
+    let rows = data
+        .get("rows")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad("missing report entry rows in PMS response"))?;
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in rows {
+        entries.push(report_entry_of(row)?);
+    }
+    Ok(ReportEntries {
+        date: req_text(&data, &["date"], true, "report entry date")?.to_owned(),
+        page: data
+            .get("page")
+            .and_then(Value::as_u64)
+            .and_then(|page| u32::try_from(page).ok())
+            .ok_or_else(|| bad("missing report page in PMS response"))?,
+        rows: entries,
+        has_next: req_bool_of(&data, "hasNext", "report entry next page flag")?,
+    })
+}
+
+fn document_of(body: &str) -> Result<Option<Document>, PmsError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|error| PmsError::Unavailable(error.to_string()))?;
+    match root.get("document") {
+        None => Err(bad("missing document in PMS response")),
+        Some(Value::Null) => Ok(None),
+        Some(row) if !row.is_object() => Err(bad("malformed document in PMS response")),
+        Some(row) => Ok(Some(Document {
+            id: req_text(row, &["id"], true, "document id")?.to_owned(),
+            property_id: req_text(row, &["property_id"], true, "document hotel")?.to_owned(),
+            guest_account_id: req_text(row, &["guest_account_id"], true, "document account")?
+                .to_owned(),
+            kind: req_text(row, &["kind"], true, "document type")?.to_owned(),
+            finance_id: opt_string_of(row, "finance_id", "document finance link")?,
+            snapshot_json: row
+                .get("snapshot_json")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| bad("missing document snapshot in PMS response"))?,
+            created_at: req_int_of(row, "created_at", "document created time")?,
+        })),
+    }
+}
+
+fn postings_of(body: &str) -> Result<Option<Vec<String>>, PmsError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|error| PmsError::Unavailable(error.to_string()))?;
+    match root.get("postings") {
+        None => Err(bad("missing postings in PMS response")),
+        Some(Value::Null) => Ok(None),
+        Some(Value::Array(rows)) => {
+            let mut ids = Vec::with_capacity(rows.len());
+            for row in rows {
+                if !row.is_object() {
+                    return Err(bad("malformed posting in PMS response"));
+                }
+                ids.push(req_text(row, &["journal_id"], true, "posting journal")?.to_owned());
+            }
+            Ok(Some(ids))
+        }
+        Some(_) => Err(bad("malformed postings in PMS response")),
+    }
 }
 
 impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
@@ -3421,12 +5882,45 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             }
             let permissions = permissions_of(&data)?;
             let guests = guests_of(snapshot)?;
+            let (property_id, property_version) = property_id_version(snapshot)?;
+            let (business_date, _) = property_view_of(snapshot)?;
+            let reservation_version = row
+                .get("version")
+                .and_then(Value::as_i64)
+                .filter(|version| *version >= 1)
+                .ok_or_else(|| bad("missing reservation version in PMS response"))?;
             Ok(Some(ReservationDetail {
                 reservation: reservation_of(row, &guests)?,
                 stays: stays_for_reservation(snapshot, id, &permissions)?,
                 rooms: rooms_of(snapshot)?,
                 permissions,
+                property_id,
+                property_version,
+                reservation_version: Some(reservation_version),
+                business_date,
+                room_types: room_types_of(snapshot)?,
+                rates: rates_of(snapshot)?,
             }))
+        })
+    }
+
+    fn reservation_change<'a>(
+        &'a self,
+        command: &'a crate::booking::ChangeCommand,
+        key: &'a str,
+    ) -> Fut<'a, crate::booking::ChangeReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(bad("this change cannot start safely on this device"));
+            }
+            let body = crate::booking::change_body(command).to_string();
+            let reply = self.post("/reservation", &body, key)?;
+            let data = data_of(&reply.body)?;
+            crate::booking::receipt_of(
+                &data,
+                &command.request.reservation_id,
+                &command.property_id,
+            )
         })
     }
 
@@ -3514,6 +6008,13 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
 
     fn section_action<'a>(&'a self, intent: &'a SectionIntent) -> Fut<'a, Value> {
         Box::pin(async move {
+            if matches!(intent.action, SectionAction::PropertyCreate { .. }) {
+                let command = build_section_command("", 0, None, intent)?;
+                let reply = self.post("", &command.to_string(), &intent.key)?;
+                let data = data_of(&reply.body)?;
+                property_receipt(&data, None)?;
+                return Ok(data);
+            }
             let (property_id, property_version, record_version) =
                 match intent.action.target_kind() {
                     Some(kind) => {
@@ -3531,6 +6032,31 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                             SectionAction::GuestSave { id: None, .. } => {
                                 section_suffix("guests", None, &[])?
                             }
+                            SectionAction::GuestAccountCreate { .. } => {
+                                section_suffix("guest-accounts", None, &[])?
+                            }
+                            SectionAction::RoomSave { id: None, .. } => {
+                                section_suffix("rooms", None, &[])?
+                            }
+                            SectionAction::RoomTypeSave { id: None, .. }
+                            | SectionAction::RateSave { id: None, .. } => {
+                                "?view=setup".to_owned()
+                            }
+                            SectionAction::ItemSave { id: None, .. }
+                            | SectionAction::LostSave { id: None, .. } => {
+                                section_suffix("inventory", None, &[])?
+                            }
+                            SectionAction::PropertySave { .. }
+                            | SectionAction::PropertyEnable
+                            | SectionAction::AccountingSave { .. }
+                            | SectionAction::AccountingApprove
+                            | SectionAction::AccountingBootstrap { .. }
+                            | SectionAction::BookingFeesPrepare { .. }
+                            | SectionAction::BookingFeesApprove
+                            | SectionAction::OnlineAccountingPrepare { .. }
+                            | SectionAction::OnlineAccountingApprove => {
+                                "?view=setup".to_owned()
+                            }
                             _ => section_suffix("reservations", None, &[])?,
                         };
                         let (property_id, property_version) =
@@ -3545,7 +6071,165 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 intent,
             )?;
             let reply = self.post("", &command.to_string(), &intent.key)?;
-            data_of(&reply.body)
+            let data = data_of(&reply.body)?;
+            if matches!(
+                intent.action,
+                SectionAction::PropertySave { .. }
+                    | SectionAction::PropertyEnable
+                    | SectionAction::AccountingSave { .. }
+                    | SectionAction::AccountingApprove
+                    | SectionAction::AccountingBootstrap { .. }
+                    | SectionAction::BookingFeesPrepare { .. }
+                    | SectionAction::BookingFeesApprove
+                    | SectionAction::OnlineAccountingPrepare { .. }
+                    | SectionAction::OnlineAccountingApprove
+            ) {
+                property_receipt(&data, Some(&property_id))?;
+            }
+            match &intent.action {
+                SectionAction::BlockCreate { .. } => {
+                    block_receipt(&data, &property_id, property_version, None)?;
+                }
+                SectionAction::BlockRelease { block_id } => {
+                    block_receipt(
+                        &data,
+                        &property_id,
+                        property_version,
+                        Some(block_id),
+                    )?;
+                }
+                SectionAction::RoomSave { id, .. } => {
+                    room_receipt(&data, &property_id, property_version, id.as_deref())?;
+                }
+                SectionAction::RoomDnd { room_id, .. } => {
+                    room_receipt(
+                        &data,
+                        &property_id,
+                        property_version,
+                        Some(room_id),
+                    )?;
+                }
+                SectionAction::RoomObserve { room_id, .. } => {
+                    room_receipt(
+                        &data,
+                        &property_id,
+                        property_version,
+                        Some(room_id),
+                    )?;
+                }
+                SectionAction::RoomTypeSave { id, .. } => {
+                    setup_receipt(&data, &property_id, property_version, id.as_deref())?;
+                }
+                SectionAction::RateSave { id, .. } => {
+                    setup_receipt(&data, &property_id, property_version, id.as_deref())?;
+                }
+                SectionAction::RateCalendar { id, .. } => {
+                    setup_receipt(&data, &property_id, property_version, Some(id))?;
+                }
+                _ => {}
+            }
+            Ok(data)
+        })
+    }
+
+    fn list_inventory_in<'a>(
+        &'a self,
+        filter: &'a InventoryFilter,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, InventoryPage> {
+        Box::pin(async move {
+            let suffix = list_suffix("inventory", "", &filter.q, &None, &None, cursor, &[])?;
+            let reply = self.get(&suffix)?;
+            inventory_page_of(&reply.body)
+        })
+    }
+
+    fn get_item<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Item>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(PmsError::Invalid("item id is required".into()));
+            }
+            let Some(data) = self.detail_opt(id)? else {
+                return Ok(None);
+            };
+            let Some(snapshot) = snapshot_of(&data)? else {
+                return Ok(None);
+            };
+            let Some(row) = row_by_id(snapshot, id)? else {
+                return Ok(None);
+            };
+            if row_kind(row)? != "item" {
+                return Ok(None);
+            }
+            Ok(Some(item_of(row)?))
+        })
+    }
+
+    fn report_range_in<'a>(&'a self, filter: &'a ReportFilter) -> Fut<'a, RangeReport> {
+        Box::pin(async move {
+            let suffix = format!(
+                "/reports/range?property={}&from={}&to={}",
+                escape(&filter.property_id),
+                escape(&filter.from),
+                escape(&filter.to)
+            );
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            range_report_of(&data, &filter.from, &filter.to)
+        })
+    }
+
+    fn report_entries_in<'a>(
+        &'a self,
+        filter: &'a ReportEntriesFilter,
+    ) -> Fut<'a, ReportEntries> {
+        Box::pin(async move {
+            let suffix = format!(
+                "/reports/entries?property={}&date={}&page={}",
+                escape(&filter.property_id),
+                escape(&filter.date),
+                filter.page
+            );
+            let reply = self.get(&suffix)?;
+            report_entries_of(&reply.body)
+        })
+    }
+
+    fn get_document<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Document>> {
+        Box::pin(async move {
+            if !valid_document_id(id) {
+                return Err(PmsError::Invalid("choose a valid document id".into()));
+            }
+            let suffix = format!("/native-documents/document?id={}", escape(id));
+            let reply = self.get(&suffix)?;
+            document_of(&reply.body)
+        })
+    }
+
+    fn list_document_postings<'a>(
+        &'a self,
+        property_id: &'a str,
+        document_id: &'a str,
+    ) -> Fut<'a, Option<Vec<String>>> {
+        Box::pin(async move {
+            if !valid_document_id(property_id) || !valid_document_id(document_id) {
+                return Err(PmsError::Invalid("choose a valid document id".into()));
+            }
+            let suffix = format!(
+                "/native-documents/postings?property={}&id={}",
+                escape(property_id),
+                escape(document_id)
+            );
+            let reply = self.get(&suffix)?;
+            postings_of(&reply.body)
+        })
+    }
+
+    fn get_settings<'a>(&'a self, property_id: Option<&'a str>) -> Fut<'a, SettingsPage> {
+        Box::pin(async move {
+            let suffix = settings_suffix(property_id)?;
+            let reply = self.get(&suffix)?;
+            settings_page_of(&reply.body)
         })
     }
 }

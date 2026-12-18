@@ -4,30 +4,43 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pms_product_ui::port::{
-    AccountFilter, CashierPage, Folio, Fut, Guest, GuestAccount, GuestAccountDetail,
-    GuestAccountPage, GuestFilter, GuestOption, GuestPage, HousekeepingPage, HttpPmsPort,
-    MaintenanceBlock, Night, NightAuditPage, PmsError, PmsPort, RateOption, Reservation,
-    ReservationDetail, ReservationFilter, ReservationGuestInput, ReservationLineInput,
-    ReservationPage, Room, RoomFilter, RoomPage, RoomTypeOption, SectionAction, SectionIntent,
-    ServiceRequest, Shift, StaffOption, Stay, StayAction, StayFilter, StayIntent, StayPage, Task,
-    TodayView, build_section_command, build_stay_command, can_approve, can_assign_room,
-    can_charge_add, can_edit_request, can_guest_save, can_guests_view, can_housekeeping,
-    can_inspect, can_maintenance, can_maintenance_close, can_night_resume, can_reservation_cancel,
-    can_reservation_no_show, can_reservations, can_service_request, can_shift_close,
-    can_shift_review, can_task_assign, can_task_complete, can_task_inspect, can_task_start,
-    can_audit, can_cancel, can_cashier, can_change_guest, can_check_in, can_checkout,
-    can_financial, can_frontdesk, can_move_room, can_no_show, can_route_guest_account, page_no,
-    parse_minor, parse_signed_minor, prev_cursor,
+    ACCOUNT_KEYS, AccountFilter, BookingReadiness, CashierPage, ChannelReport, Document, Folio,
+    Fut, Guest, GuestAccount, GuestAccountDetail, GuestAccountPage, GuestFilter, GuestOption,
+    GuestPage, HousekeepingPage, HttpPmsPort, InventoryFilter, InventoryPage, Item, LostItem,
+    MaintenanceBlock, Movement, Night, NightAuditPage, PacePoint, PmsError, PmsPort,
+    PropertySettings, RateOption, ReportDay, ReportEntriesFilter, ReportEntry, ReportFilter,
+    Reservation, ReservationDetail, ReservationFilter, ReservationGuestInput,
+    ReservationLineInput, ReservationPage, Room, RoomFilter, RoomPage, RoomTypeOption,
+    SectionAction, SectionIntent, ServiceRequest, SettingsPage, Shift, StaffOption, Stay,
+    StayAction, StayFilter, StayIntent, StayPage, Task, TodayView, build_section_command,
+    build_stay_command, can_accounting_approve, can_accounting_prepare, can_approve,
+    can_assign_room, can_audit, can_block, can_booking_fees_approve, can_booking_fees_prepare,
+    can_cancel,
+    can_cashier, can_charge_add, can_check_in, can_checkout, can_change_guest, can_configure,
+    can_document_view, can_edit_request, can_financial, can_frontdesk, can_guest_save,
+    can_guests_view, can_housekeeping, can_inspect, can_item_save, can_lost_release, can_lost_save,
+    can_maintenance, can_maintenance_close, can_minibar_charge, can_night_resume,
+    can_online_accounting_approve, can_online_accounting_prepare, can_property_create,
+    can_property_enable, can_property_save, can_reports, can_reservation_cancel,
+    can_reservation_no_show, can_reservations, can_room_dnd, can_room_observe, can_room_save,
+    can_service_request, can_shift_close,
+    can_shift_review, can_stock_move, can_task_assign, can_task_complete, can_task_inspect,
+    can_task_start, can_move_room, can_no_show, can_route_guest_account, page_no, parse_minor,
+    parse_signed_minor, prev_cursor,
 };
 use erpx_pms_product_ui::screens::{
-    Pick, account_due_line, active_maintenance, can_open_shift, can_start_night, error_line,
-    filter_tasks, find_guest, find_room, find_shift, find_stay, folio_due_line, guest_rows,
-    linked_stays, money, next_intent, next_section_intent, open_requests, own_open_shift,
-    pick_account, pick_guest, pick_night, pick_reservation, pick_room, pick_shift, pick_stay,
-    pick_task, rates_for_type, request_state_label, reservation_rows, retryable, room_label,
-    room_rows, route_account_label, route_account_options, section_terms_changed, shift_rows,
-    shift_state_label, staff_label, stay_rows, task_kind_label, task_rows, task_state_label,
-    terms_changed, today_counts, today_stays,
+    Pick, account_due_line, active_maintenance, block_row, can_open_shift, can_start_night,
+    channel_row, error_line, filter_tasks, find_guest, find_item, find_room, find_shift, find_stay,
+    folio_due_line, group_blocks, guest_rows, item_counts_line, item_rows, linked_stays, lost_rows,
+    money,
+    next_intent, next_section_intent, occupancy_line, open_requests, own_open_shift, pace_line,
+    pick_account, pick_guest, pick_item, pick_night, pick_reservation, pick_room, pick_shift,
+    pick_stay, pick_task, property_rows, rates_for_type, readiness_line, report_day_row,
+    report_entry_row, request_state_label, reservation_rows, retryable, room_label, room_rows,
+    route_account_label, setup_counts_line,
+    route_account_options, section_terms_changed, shift_rows, shift_state_label, staff_label,
+    stay_rows, task_kind_label, task_rows, task_state_label, terms_changed, today_counts,
+    today_stays,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -114,6 +127,9 @@ impl Transport for Rec {
 }
 
 struct Mock {
+    hk_permissions: Vec<String>,
+    document: Option<Document>,
+    postings: Option<Vec<String>>,
     rooms: Vec<Room>,
     stays: Vec<Stay>,
     tasks: Vec<Task>,
@@ -125,12 +141,92 @@ struct Mock {
     guests: Vec<GuestOption>,
     directory: Vec<Guest>,
     shifts: Vec<Shift>,
+    items: Vec<Item>,
+    movements: Vec<Movement>,
+    lost_items: Vec<LostItem>,
+    settings: SettingsPage,
     fail: Option<PmsError>,
+}
+
+fn sample_settings() -> SettingsPage {
+    SettingsPage {
+        properties: vec![erpx_pms_product_ui::port::PropertySummary {
+            id: "prop1".to_owned(),
+            name: "Seaside Hotel".to_owned(),
+            branch_id: "b1".to_owned(),
+            state: "setup".to_owned(),
+            business_date: "2026-01-01".to_owned(),
+        }],
+        property: Some(PropertySettings {
+            id: "prop1".to_owned(),
+            branch_id: "b1".to_owned(),
+            name: "Seaside Hotel".to_owned(),
+            business_date: "2026-01-01".to_owned(),
+            state: "setup".to_owned(),
+            version: 3,
+            country: "TH".to_owned(),
+            currency: "THB".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+            check_in: "14:00".to_owned(),
+            check_out: "12:00".to_owned(),
+            cancellation_policy: "Free cancellation".to_owned(),
+            chart_id: "chart1".to_owned(),
+            accounts: ACCOUNT_KEYS
+                .iter()
+                .map(|key| (key.to_string(), format!("acct-{key}")))
+                .collect(),
+            tax_bps: 700,
+            service_bps: 1000,
+            tax_inclusive: false,
+            advance_tax: true,
+            prepared_by: "preparer1".to_owned(),
+            approved_by: None,
+            booking_fees_prepared: true,
+            booking_fees_prepared_by: "preparer1".to_owned(),
+            online_prepared: false,
+            online_prepared_by: String::new(),
+        }),
+        room_types: vec![RoomTypeOption {
+            id: "deluxe".to_owned(),
+            name: "Deluxe".to_owned(),
+            capacity: 2,
+        }],
+        rooms: Vec::new(),
+        rates: Vec::new(),
+        readiness: vec!["Add room types".to_owned()],
+        booking_readiness: BookingReadiness {
+            email: false,
+            accounting: false,
+            online_accounting: false,
+            fees: false,
+            connect: false,
+        },
+        can_manage_setup: true,
+        permissions: vec![
+            "pms.read".to_owned(),
+            "pms.configure".to_owned(),
+            "pms.accounting.prepare".to_owned(),
+            "pms.accounting.approve".to_owned(),
+        ],
+        user_id: "approver1".to_owned(),
+        default_date: "2026-01-01".to_owned(),
+    }
 }
 
 impl Mock {
     fn sample() -> Self {
         Self {
+            hk_permissions: vec!["pms.housekeeping".to_owned(), "pms.inspect".to_owned()],
+            document: Some(Document {
+                id: "doc1".to_owned(),
+                property_id: "prop1".to_owned(),
+                guest_account_id: "ga1".to_owned(),
+                kind: "receipt".to_owned(),
+                finance_id: Some("finance-1".to_owned()),
+                snapshot_json: r#"{"total":1500}"#.to_owned(),
+                created_at: 1_767_225_600_000,
+            }),
+            postings: Some(vec!["journal-1".to_owned()]),
             rooms: vec![
                 Room {
                     id: "r1".to_owned(),
@@ -140,6 +236,7 @@ impl Mock {
                     floor: "1".to_owned(),
                     cleanliness: "clean".to_owned(),
                     active: true,
+                    dnd: false,
                 },
                 Room {
                     id: "r2".to_owned(),
@@ -149,6 +246,7 @@ impl Mock {
                     floor: "1".to_owned(),
                     cleanliness: "inspected".to_owned(),
                     active: true,
+                    dnd: true,
                 },
             ],
             stays: vec![Stay {
@@ -181,8 +279,11 @@ impl Mock {
                 id: "b1".to_owned(),
                 name: "Repair".to_owned(),
                 room_id: "r2".to_owned(),
+                type_id: String::new(),
                 from: "2026-01-01".to_owned(),
                 to: "2026-01-02".to_owned(),
+                release_date: String::new(),
+                quantity: 0,
                 kind: "maintenance".to_owned(),
                 state: "active".to_owned(),
             }],
@@ -260,6 +361,52 @@ impl Mock {
                 handover: String::new(),
                 reviewed_by: String::new(),
             }],
+            items: vec![
+                Item {
+                    id: "i1".to_owned(),
+                    name: "Cola".to_owned(),
+                    kind: "minibar".to_owned(),
+                    product_id: "prod-cola".to_owned(),
+                    warehouse_id: "wh1".to_owned(),
+                    price_minor: 5_000,
+                    clean: 10,
+                    issued: 0,
+                    laundry: 0,
+                    lost_count: 0,
+                },
+                Item {
+                    id: "i2".to_owned(),
+                    name: "Towel".to_owned(),
+                    kind: "linen".to_owned(),
+                    product_id: "prod-towel".to_owned(),
+                    warehouse_id: "wh1".to_owned(),
+                    price_minor: 0,
+                    clean: 10,
+                    issued: 4,
+                    laundry: 2,
+                    lost_count: 1,
+                },
+            ],
+            movements: vec![Movement {
+                id: "mv1".to_owned(),
+                item_id: "i2".to_owned(),
+                room_id: "r1".to_owned(),
+                kind: "linen.issue".to_owned(),
+                quantity: 2,
+                reason: String::new(),
+                date: "2026-01-01".to_owned(),
+            }],
+            lost_items: vec![LostItem {
+                id: "lost1".to_owned(),
+                description: "Wallet".to_owned(),
+                room_id: "r1".to_owned(),
+                guest_id: "g1".to_owned(),
+                location: "Lobby".to_owned(),
+                notes: String::new(),
+                found_date: "2026-01-01".to_owned(),
+                state: "stored".to_owned(),
+            }],
+            settings: sample_settings(),
             fail: None,
         }
     }
@@ -327,7 +474,7 @@ impl PmsPort for Mock {
             rooms: self.rooms.clone(),
             blocks: self.blocks.clone(),
             staff: self.staff.clone(),
-            permissions: vec!["pms.housekeeping".to_owned(), "pms.inspect".to_owned()],
+            permissions: self.hk_permissions.clone(),
             user_id: "u1".to_owned(),
             business_date: "2026-01-01".to_owned(),
             property_state: "open".to_owned(),
@@ -424,8 +571,10 @@ impl PmsPort for Mock {
                 type_id: "deluxe".to_owned(),
                 active: true,
             }],
+            blocks: self.blocks.clone(),
             permissions: vec!["pms.reservations".to_owned()],
             business_date: "2026-01-01".to_owned(),
+            property_state: "open".to_owned(),
         };
         let fail = self.fail.clone();
         Box::pin(async move {
@@ -451,6 +600,21 @@ impl PmsPort for Mock {
                     .collect(),
                 rooms: self.rooms.clone(),
                 permissions: vec!["pms.reservations".to_owned()],
+                property_id: "prop1".to_owned(),
+                property_version: 1,
+                reservation_version: Some(3),
+                business_date: "2026-01-01".to_owned(),
+                room_types: vec![RoomTypeOption {
+                    id: "deluxe".to_owned(),
+                    name: "Deluxe".to_owned(),
+                    capacity: 2,
+                }],
+                rates: vec![RateOption {
+                    id: "rate1".to_owned(),
+                    name: "Standard nightly".to_owned(),
+                    type_id: "deluxe".to_owned(),
+                    active: true,
+                }],
             });
         let fail = self.fail.clone();
         Box::pin(async move {
@@ -562,6 +726,89 @@ impl PmsPort for Mock {
             }
         })
     }
+
+    fn list_inventory_in<'a>(
+        &'a self,
+        _filter: &'a InventoryFilter,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, InventoryPage> {
+        let page = InventoryPage {
+            items: self.items.clone(),
+            next_cursor: None,
+            movements: self.movements.clone(),
+            lost_items: self.lost_items.clone(),
+            rooms: self.rooms.clone(),
+            accounts: self.accounts.clone(),
+            guests: self.guests.clone(),
+            permissions: vec![
+                "pms.housekeeping".to_owned(),
+                "pms.cashier".to_owned(),
+                "pms.configure".to_owned(),
+            ],
+            business_date: "2026-01-01".to_owned(),
+            property_state: "open".to_owned(),
+            currency: "THB".to_owned(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_item<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Item>> {
+        let found = self.items.iter().find(|item| item.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_document<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Document>> {
+        let found = self
+            .document
+            .as_ref()
+            .filter(|document| document.id == id)
+            .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_document_postings<'a>(
+        &'a self,
+        _property_id: &'a str,
+        _document_id: &'a str,
+    ) -> Fut<'a, Option<Vec<String>>> {
+        let found = self.postings.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_settings<'a>(&'a self, _property_id: Option<&'a str>) -> Fut<'a, SettingsPage> {
+        let page = self.settings.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
 }
 
 #[test]
@@ -638,6 +885,13 @@ fn error_lines_and_retry_flags() {
     );
     assert!(retryable(&PmsError::Unavailable("down".to_owned())));
     assert!(!retryable(&PmsError::Invalid("bad".to_owned())));
+    assert!(error_line(&PmsError::Forbidden).contains("Your role cannot do this"));
+    assert!(!retryable(&PmsError::Forbidden));
+    assert_eq!(
+        error_line(&PmsError::Conflict("PMS_CONFLICT: stale version".to_owned())),
+        "PMS_CONFLICT: stale version"
+    );
+    assert!(!retryable(&PmsError::Conflict("stale".to_owned())));
 }
 
 #[test]
@@ -933,7 +1187,7 @@ fn http_unauthorized_maps_to_error() {
         r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
     ));
     let err = run(port.get_stay("s1")).expect_err("must be unauthorized");
-    assert_eq!(err, PmsError::Unauthorized);
+    assert_eq!(err, PmsError::Forbidden);
 }
 
 #[test]
@@ -1322,7 +1576,7 @@ fn http_detail_denied_and_transport_fail() {
     ));
     assert_eq!(
         run(port.get_room("r1")).expect_err("must be unauthorized"),
-        PmsError::Unauthorized
+        PmsError::Forbidden
     );
     let port = http(Rec::down("connection refused"));
     assert_eq!(
@@ -1456,7 +1710,7 @@ fn http_list_guests_choices_reads() {
     let port = route_http(rec);
     assert_eq!(
         run(port.list_guests("s1")).expect_err("must be unauthorized"),
-        PmsError::Unauthorized
+        PmsError::Forbidden
     );
 }
 
@@ -1729,7 +1983,7 @@ fn stay_command_envelope_and_validation_hold() {
     assert_eq!(check_in["propertyId"], "prop1");
     assert_eq!(check_in["expectedVersion"], 3);
     assert_eq!(check_in["input"]["id"], "s1");
-    assert_eq!(check_in["input"].get("expectedStayVersion"), None);
+    assert_eq!(check_in["input"]["expectedStayVersion"], 2);
     let checkout = build_stay_command(
         "prop1",
         3,
@@ -1805,7 +2059,7 @@ fn stay_command_envelope_and_validation_hold() {
 
 #[test]
 fn parse_minor_bounds_hold() {
-    assert_eq!(parse_minor(""), Some(0));
+    assert_eq!(parse_minor(""), None);
     assert_eq!(parse_minor("0"), Some(0));
     assert_eq!(parse_minor("250"), Some(25_000));
     assert_eq!(parse_minor("250.5"), Some(25_050));
@@ -1941,7 +2195,7 @@ fn screens_lock_every_action_while_result_unknown() {
     assert_eq!(src.matches("disabled: submitting || uncertain").count(), 8);
     assert_eq!(
         src.matches("disabled: state.submitting || state.uncertain").count(),
-        20
+        40
     );
 }
 
@@ -2185,7 +2439,7 @@ fn section_command_envelope_and_validation_hold() {
         None,
         &section_intent(
             "",
-            SectionAction::ReservationCreate {
+            SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(),
                 guest_id: None,
                 guest: Some(ReservationGuestInput {
                     name: "Ada".to_owned(),
@@ -2222,9 +2476,9 @@ fn section_command_rejects_bad_terms() {
         (Some(1), section_intent("res1", SectionAction::ReservationCancel { reservation_id: "res1".to_owned(), reason: "no".to_owned() })),
         (Some(1), section_intent("res1", SectionAction::ReservationNoShow { reservation_id: "res1".to_owned(), reason: " ".to_owned() })),
         (Some(1), section_intent("ga1", SectionAction::ChargeAdd { account_id: "ga1".to_owned(), price_minor: 0, description: "Minibar".to_owned() })),
-        (None, section_intent("", SectionAction::ReservationCreate { guest_id: None, guest: None, source: "direct".to_owned(), rooms: vec![ReservationLineInput { type_id: "deluxe".to_owned(), rate_id: "rate1".to_owned(), arrival: "2026-01-10".to_owned(), departure: "2026-01-12".to_owned(), adults: 2, quantity: 1 }] })),
-        (None, section_intent("", SectionAction::ReservationCreate { guest_id: Some("g1".to_owned()), guest: None, source: "direct".to_owned(), rooms: vec![ReservationLineInput { type_id: "deluxe".to_owned(), rate_id: "rate1".to_owned(), arrival: "2026-01-12".to_owned(), departure: "2026-01-12".to_owned(), adults: 2, quantity: 1 }] })),
-        (None, section_intent("", SectionAction::ReservationCreate { guest_id: None, guest: Some(ReservationGuestInput { name: "Ada".to_owned(), email: "not-an-email".to_owned(), phone: "081".to_owned() }), source: "direct".to_owned(), rooms: vec![ReservationLineInput { type_id: "deluxe".to_owned(), rate_id: "rate1".to_owned(), arrival: "2026-01-10".to_owned(), departure: "2026-01-12".to_owned(), adults: 2, quantity: 1 }] })),
+        (None, section_intent("", SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(), guest_id: None, guest: None, source: "direct".to_owned(), rooms: vec![ReservationLineInput { type_id: "deluxe".to_owned(), rate_id: "rate1".to_owned(), arrival: "2026-01-10".to_owned(), departure: "2026-01-12".to_owned(), adults: 2, quantity: 1 }] })),
+        (None, section_intent("", SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(), guest_id: Some("g1".to_owned()), guest: None, source: "direct".to_owned(), rooms: vec![ReservationLineInput { type_id: "deluxe".to_owned(), rate_id: "rate1".to_owned(), arrival: "2026-01-12".to_owned(), departure: "2026-01-12".to_owned(), adults: 2, quantity: 1 }] })),
+        (None, section_intent("", SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(), guest_id: None, guest: Some(ReservationGuestInput { name: "Ada".to_owned(), email: "not-an-email".to_owned(), phone: "081".to_owned() }), source: "direct".to_owned(), rooms: vec![ReservationLineInput { type_id: "deluxe".to_owned(), rate_id: "rate1".to_owned(), arrival: "2026-01-10".to_owned(), departure: "2026-01-12".to_owned(), adults: 2, quantity: 1 }] })),
     ];
     for (version, intent) in bad {
         assert!(
@@ -2280,7 +2534,7 @@ fn http_list_tasks_parse_page() {
         "[{},{},{}]",
         task_json("t1"),
         room_row("r1", room_data()),
-        r#"{"id":"b1","kind":"block","version":1,"updatedAt":100,"data":{"name":"Repair","roomId":"r1","from":"2026-01-01","to":"2026-01-02","kind":"maintenance","state":"active"}}"#
+        r#"{"id":"b1","kind":"block","version":1,"updatedAt":100,"data":{"name":"Repair","roomId":"r1","from":"2026-01-01","to":"2026-01-02","kind":"maintenance","state":"active","quantity":1}}"#
     );
     let body = section_body(
         &records,
@@ -2644,7 +2898,7 @@ fn build_route_command_matches_server_wire_shape() {
             "operation": "stay.route_guest_account",
             "propertyId": "prop1",
             "expectedVersion": 3,
-            "input": {"id": "s1", "guestAccountId": "ga2"},
+            "input": {"id": "s1", "guestAccountId": "ga2", "expectedStayVersion": 2},
         })
     );
     for bad_id in ["", "ga\n2", "ga\u{1}2"] {
@@ -2784,7 +3038,7 @@ fn signed_minor_parses_cash_movements() {
     assert_eq!(parse_signed_minor("250.5"), Some(25_050));
     assert_eq!(parse_signed_minor("+3"), Some(300));
     assert_eq!(parse_signed_minor("-0"), Some(0));
-    assert_eq!(parse_signed_minor(""), Some(0));
+    assert_eq!(parse_signed_minor(""), None);
     assert_eq!(parse_signed_minor("abc"), None);
     assert_eq!(parse_signed_minor("1.234"), None);
     assert_eq!(parse_signed_minor("--5"), None);
@@ -2987,7 +3241,7 @@ fn http_section_action_cash_move_uses_shift_detail_facts() {
 
 #[test]
 fn mock_port_without_cashier_fails_closed() {
-    let mock = Mock::sample();
+    let mock = Bare;
     assert!(matches!(
         run(mock.list_cashier(None)),
         Err(PmsError::Invalid(_))
@@ -3403,7 +3657,7 @@ fn build_stay_move_room_and_preview_checkout_hold() {
             "operation": "stay.preview_checkout",
             "propertyId": "prop1",
             "expectedVersion": 3,
-            "input": {"id": "s1"},
+            "input": {"id": "s1", "expectedStayVersion": 2},
         })
     );
     let moved = intent(StayAction::MoveRoom {
@@ -3416,8 +3670,8 @@ fn build_stay_move_room_and_preview_checkout_hold() {
     assert_eq!(command["input"]["roomId"], "r9");
     assert_eq!(command["input"]["reason"], "guest asked");
     assert_eq!(command["input"]["expectedStayVersion"], 2);
-    let unversioned = build_stay_command("prop1", 3, None, &moved).expect("move without version");
-    assert_eq!(unversioned["input"].get("expectedStayVersion"), None);
+    let unversioned = build_stay_command("prop1", 3, None, &moved).expect_err("move requires version");
+    assert!(matches!(unversioned, PmsError::Unavailable(_)));
     for action in [
         StayAction::MoveRoom {
             room_id: String::new(),
@@ -3682,11 +3936,11 @@ fn build_section_reservation_no_show_existing_guest_hold() {
     assert_eq!(command["input"]["id"], "res1");
     assert_eq!(command["input"]["reason"], "guest never arrived");
     assert_eq!(command["input"]["fee"], 0);
-    assert_eq!(command["input"]["expectedVersion"], 4);
-    assert_eq!(command["input"].get("expectedReservationVersion"), None);
+    assert_eq!(command["input"]["expectedReservationVersion"], 4);
+    assert_eq!(command["input"].get("expectedVersion"), None);
     let created = section_intent(
         "",
-        SectionAction::ReservationCreate {
+        SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(),
             guest_id: Some("g1".to_owned()),
             guest: None,
             source: " direct ".to_owned(),
@@ -3718,7 +3972,7 @@ fn build_section_reservation_no_show_existing_guest_hold() {
     let bad: Vec<SectionIntent> = vec![
         section_intent(
             "",
-            SectionAction::ReservationCreate {
+            SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(),
                 guest_id: Some("g1".to_owned()),
                 guest: Some(guest),
                 source: "direct".to_owned(),
@@ -3727,7 +3981,7 @@ fn build_section_reservation_no_show_existing_guest_hold() {
         ),
         section_intent(
             "",
-            SectionAction::ReservationCreate {
+            SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(),
                 guest_id: Some(String::new()),
                 guest: None,
                 source: "direct".to_owned(),
@@ -3736,7 +3990,7 @@ fn build_section_reservation_no_show_existing_guest_hold() {
         ),
         section_intent(
             "",
-            SectionAction::ReservationCreate {
+            SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(),
                 guest_id: Some("g1".to_owned()),
                 guest: None,
                 source: " ".to_owned(),
@@ -3745,7 +3999,7 @@ fn build_section_reservation_no_show_existing_guest_hold() {
         ),
         section_intent(
             "",
-            SectionAction::ReservationCreate {
+            SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(),
                 guest_id: Some("g1".to_owned()),
                 guest: None,
                 source: "direct".to_owned(),
@@ -3754,7 +4008,7 @@ fn build_section_reservation_no_show_existing_guest_hold() {
         ),
         section_intent(
             "",
-            SectionAction::ReservationCreate {
+            SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(),
                 guest_id: Some("g1".to_owned()),
                 guest: None,
                 source: "direct".to_owned(),
@@ -3763,7 +4017,7 @@ fn build_section_reservation_no_show_existing_guest_hold() {
         ),
         section_intent(
             "",
-            SectionAction::ReservationCreate {
+            SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(),
                 guest_id: Some("g1".to_owned()),
                 guest: None,
                 source: "direct".to_owned(),
@@ -3772,7 +4026,7 @@ fn build_section_reservation_no_show_existing_guest_hold() {
         ),
         section_intent(
             "",
-            SectionAction::ReservationCreate {
+            SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(),
                 guest_id: Some("g1".to_owned()),
                 guest: None,
                 source: "direct".to_owned(),
@@ -3781,7 +4035,7 @@ fn build_section_reservation_no_show_existing_guest_hold() {
         ),
         section_intent(
             "",
-            SectionAction::ReservationCreate {
+            SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(),
                 guest_id: Some("g1".to_owned()),
                 guest: None,
                 source: "direct".to_owned(),
@@ -3908,7 +4162,7 @@ fn http_stay_action_move_room_posts_with_stay_version() {
 }
 
 #[test]
-fn http_stay_action_preview_checkout_posts_id_only() {
+fn http_stay_action_preview_checkout_posts_id_and_stay_version() {
     let detail = detail_body(&format!("[{}]", stay_row("s1", stay_data())), "[]");
     let rec = RouteRec::new(
         vec![("view=detail".to_owned(), ok(200, &detail))],
@@ -3931,7 +4185,11 @@ fn http_stay_action_preview_checkout_posts_id_only() {
     );
     assert!(calls[1].0.contains(r#""id":"s1""#), "{}", calls[1].0);
     assert!(!calls[1].0.contains("lateFee"), "{}", calls[1].0);
-    assert!(!calls[1].0.contains("expectedStayVersion"), "{}", calls[1].0);
+    assert!(
+        calls[1].0.contains(r#""expectedStayVersion":2"#),
+        "{}",
+        calls[1].0
+    );
     assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
 }
 
@@ -4084,7 +4342,7 @@ fn http_section_action_room_targets_use_detail_facts() {
 
 #[test]
 fn http_section_action_maintenance_close_uses_block_detail_facts() {
-    let block = r#"{"id":"b1","kind":"block","version":2,"updatedAt":100,"data":{"name":"Repair","roomId":"r1","from":"2026-01-01","to":"2026-01-02","kind":"maintenance","state":"active"}}"#;
+    let block = r#"{"id":"b1","kind":"block","version":2,"updatedAt":100,"data":{"name":"Repair","roomId":"r1","from":"2026-01-01","to":"2026-01-02","kind":"maintenance","state":"active","quantity":1}}"#;
     let detail = detail_body(&format!("[{block}]"), "[]");
     let rec = RouteRec::new(
         vec![("view=detail".to_owned(), ok(200, &detail))],
@@ -4202,9 +4460,13 @@ fn http_section_action_reservation_cancel_no_show_use_detail_facts() {
         "{}",
         calls[1].0
     );
-    assert!(calls[1].0.contains(r#""expectedVersion":3"#), "{}", calls[1].0);
     assert!(
-        !calls[1].0.contains("expectedReservationVersion"),
+        calls[1].0.contains(r#""expectedReservationVersion":3"#),
+        "{}",
+        calls[1].0
+    );
+    assert!(
+        !calls[1].0.contains(r#""expectedVersion":3"#),
         "{}",
         calls[1].0
     );
@@ -4263,7 +4525,7 @@ fn http_section_action_reservation_create_uses_list_facts() {
     let port = route_http(rec.clone());
     let want = section_intent(
         "",
-        SectionAction::ReservationCreate {
+        SectionAction::ReservationCreate { business_date: "2026-01-01".to_owned(),
             guest_id: Some("g1".to_owned()),
             guest: None,
             source: "direct".to_owned(),
@@ -4370,7 +4632,7 @@ fn http_write_post_failures_map_statuses() {
                 403,
                 r#"{"error":{"code":"PMS_UNAUTHORIZED","message":"denied"}}"#,
             ),
-            PmsError::Unauthorized,
+            PmsError::Forbidden,
         ),
         (
             ok(
@@ -4384,7 +4646,7 @@ fn http_write_post_failures_map_statuses() {
                 409,
                 r#"{"error":{"code":"PMS_CONFLICT","message":"stale version"}}"#,
             ),
-            PmsError::Invalid("stale version".to_owned()),
+            PmsError::Conflict("PMS_CONFLICT: stale version".to_owned()),
         ),
         (
             ok(
@@ -4451,11 +4713,455 @@ fn default_port_write_actions_fail_closed() {
     );
 }
 
+fn item_json(id: &str) -> String {
+    format!(
+        r##"{{"id":"{id}","kind":"item","version":2,"updatedAt":100,"data":{{"name":"Cola","kind":"minibar","productId":"prod-cola","warehouseId":"wh1","price":5000,"clean":10,"issued":0,"laundry":0,"lost":0}}}}"##
+    )
+}
+
+fn movement_json(id: &str) -> String {
+    format!(
+        r##"{{"id":"{id}","kind":"movement","version":1,"updatedAt":100,"data":{{"itemId":"i2","roomId":"r1","kind":"linen.issue","quantity":2,"reason":"","date":"2026-01-01"}}}}"##
+    )
+}
+
+fn lost_json(id: &str) -> String {
+    format!(
+        r##"{{"id":"{id}","kind":"lost","version":1,"updatedAt":100,"data":{{"description":"Wallet","roomId":"r1","guestId":"g1","location":"Lobby","notes":"","foundDate":"2026-01-01","state":"stored","releasedBy":""}}}}"##
+    )
+}
+
+fn movement_action(item_id: &str, quantity: i64) -> SectionAction {
+    SectionAction::LinenIssue {
+        item_id: item_id.to_owned(),
+        quantity,
+        room_id: "r1".to_owned(),
+        guest_account_id: String::new(),
+        reason: String::new(),
+    }
+}
+
+#[test]
+fn inventory_gates_match_server() {
+    assert!(can_configure(&["pms.configure".to_owned()]));
+    assert!(!can_configure(&["pms.housekeeping".to_owned()]));
+    assert!(can_item_save(&["pms.configure".to_owned()], "open"));
+    assert!(can_item_save(&["pms.configure".to_owned()], "setup"));
+    assert!(!can_item_save(&["pms.configure".to_owned()], "closing"));
+    assert!(!can_item_save(&["pms.housekeeping".to_owned()], "open"));
+    assert!(can_minibar_charge(&["pms.cashier".to_owned()], "open"));
+    assert!(!can_minibar_charge(&["pms.cashier".to_owned()], "setup"));
+    assert!(!can_minibar_charge(&["pms.housekeeping".to_owned()], "open"));
+    assert!(can_stock_move(&["pms.housekeeping".to_owned()], "open"));
+    assert!(!can_stock_move(&["pms.housekeeping".to_owned()], "setup"));
+    assert!(!can_stock_move(&["pms.cashier".to_owned()], "open"));
+    assert!(can_lost_save(&["pms.housekeeping".to_owned()], "setup"));
+    assert!(!can_lost_save(&["pms.housekeeping".to_owned()], "closing"));
+    assert!(can_lost_release(&["pms.housekeeping".to_owned()], "open", "stored"));
+    assert!(!can_lost_release(&["pms.housekeeping".to_owned()], "open", "returned"));
+    assert!(!can_lost_release(&["pms.housekeeping".to_owned()], "setup", "stored"));
+    let mock = Mock::sample();
+    let page = run(mock.list_inventory_in(&InventoryFilter::default(), None)).expect("inventory");
+    assert_eq!(pick_item(&page, "i2"), Pick::Show("i2".to_owned()));
+    assert_eq!(pick_item(&page, "gone"), Pick::Missing("gone".to_owned()));
+    assert_eq!(find_item(&page, "i1").expect("item").name, "Cola");
+    assert!(item_counts_line(&page.items[1]).contains("Issued 4"));
+    assert_eq!(item_rows(&page)[1].title, "Towel");
+    assert_eq!(lost_rows(&page)[0].title, "Wallet");
+    assert!(InventoryFilter::new(" Cola ".to_owned()).expect("filter").q == "Cola");
+    assert!(InventoryFilter::new("x".repeat(201)).is_err());
+}
+
+#[test]
+fn build_inventory_commands_envelope_and_validation_hold() {
+    let create = build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent(
+            "",
+            SectionAction::ItemSave {
+                id: None,
+                name: " Cola ".to_owned(),
+                kind: "minibar".to_owned(),
+                product_id: "prod-cola".to_owned(),
+                warehouse_id: "wh1".to_owned(),
+                price_minor: 5_000,
+            },
+        ),
+    )
+    .expect("item create");
+    assert_eq!(create["operation"], "item.save");
+    assert_eq!(create["propertyId"], "prop1");
+    assert_eq!(create["expectedVersion"], 3);
+    assert_eq!(create["input"]["name"], "Cola");
+    assert_eq!(create["input"]["kind"], "minibar");
+    assert_eq!(create["input"]["price"], 5_000);
+    assert!(create["input"].get("id").is_none());
+    let update = build_section_command(
+        "prop1",
+        3,
+        Some(2),
+        &section_intent(
+            "i1",
+            SectionAction::ItemSave {
+                id: Some("i1".to_owned()),
+                name: "Cola".to_owned(),
+                kind: "minibar".to_owned(),
+                product_id: "prod-cola".to_owned(),
+                warehouse_id: "wh1".to_owned(),
+                price_minor: 5_500,
+            },
+        ),
+    )
+    .expect("item update");
+    assert_eq!(update["input"]["id"], "i1");
+    let charge = build_section_command(
+        "prop1",
+        3,
+        Some(2),
+        &section_intent(
+            "i1",
+            SectionAction::MinibarCharge {
+                item_id: "i1".to_owned(),
+                quantity: 2,
+                room_id: " r1 ".to_owned(),
+                guest_account_id: "ga1".to_owned(),
+                reason: String::new(),
+            },
+        ),
+    )
+    .expect("minibar charge");
+    assert_eq!(charge["operation"], "minibar.charge");
+    assert_eq!(charge["input"]["itemId"], "i1");
+    assert_eq!(charge["input"]["quantity"], 2);
+    assert_eq!(charge["input"]["roomId"], "r1");
+    assert_eq!(charge["input"]["guestAccountId"], "ga1");
+    let loss = build_section_command(
+        "prop1",
+        3,
+        Some(2),
+        &section_intent(
+            "i2",
+            SectionAction::LinenLoss {
+                item_id: "i2".to_owned(),
+                quantity: 1,
+                room_id: String::new(),
+                guest_account_id: String::new(),
+                reason: " torn ".to_owned(),
+            },
+        ),
+    )
+    .expect("linen loss");
+    assert_eq!(loss["operation"], "linen.loss");
+    assert_eq!(loss["input"]["reason"], "torn");
+    let lost = build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent(
+            "",
+            SectionAction::LostSave {
+                id: None,
+                description: " Wallet ".to_owned(),
+                room_id: "r1".to_owned(),
+                guest_id: "g1".to_owned(),
+                location: " Lobby ".to_owned(),
+                notes: String::new(),
+                found_date: "2026-01-01".to_owned(),
+            },
+        ),
+    )
+    .expect("lost save");
+    assert_eq!(lost["operation"], "lost.save");
+    assert_eq!(lost["input"]["description"], "Wallet");
+    assert_eq!(lost["input"]["foundDate"], "2026-01-01");
+    let release = build_section_command(
+        "prop1",
+        3,
+        Some(1),
+        &section_intent(
+            "lost1",
+            SectionAction::LostRelease {
+                id: "lost1".to_owned(),
+                state: "returned".to_owned(),
+                notes: " handed over ".to_owned(),
+            },
+        ),
+    )
+    .expect("lost release");
+    assert_eq!(release["operation"], "lost.release");
+    assert_eq!(release["input"]["notes"], "handed over");
+}
+
+#[test]
+fn inventory_command_rejects_bad_terms() {
+    let bad: Vec<(Option<i64>, SectionIntent)> = vec![
+        (None, section_intent("", SectionAction::ItemSave { id: None, name: "Cola".to_owned(), kind: "food".to_owned(), product_id: "p1".to_owned(), warehouse_id: "wh1".to_owned(), price_minor: 0 })),
+        (None, section_intent("", SectionAction::ItemSave { id: None, name: String::new(), kind: "minibar".to_owned(), product_id: "p1".to_owned(), warehouse_id: "wh1".to_owned(), price_minor: 0 })),
+        (None, section_intent("", SectionAction::ItemSave { id: None, name: "Cola".to_owned(), kind: "minibar".to_owned(), product_id: String::new(), warehouse_id: "wh1".to_owned(), price_minor: 0 })),
+        (None, section_intent("", SectionAction::ItemSave { id: None, name: "Cola".to_owned(), kind: "minibar".to_owned(), product_id: "p1".to_owned(), warehouse_id: "wh1".to_owned(), price_minor: -1 })),
+        (Some(2), section_intent("i1", SectionAction::MinibarCharge { item_id: "i1".to_owned(), quantity: 1, room_id: "r1".to_owned(), guest_account_id: String::new(), reason: String::new() })),
+        (Some(2), section_intent("i1", SectionAction::MinibarCharge { item_id: "i1".to_owned(), quantity: 0, room_id: "r1".to_owned(), guest_account_id: "ga1".to_owned(), reason: String::new() })),
+        (Some(2), section_intent("i2", movement_action("i2", 100_001))),
+        (Some(2), section_intent("i2", movement_action("i2", -1))),
+        (Some(2), section_intent("i2", SectionAction::LinenLoss { item_id: "i2".to_owned(), quantity: 1, room_id: String::new(), guest_account_id: String::new(), reason: String::new() })),
+        (Some(2), section_intent("iX", movement_action("i2", 1))),
+        (None, section_intent("", SectionAction::LostSave { id: None, description: "Wallet".to_owned(), room_id: String::new(), guest_id: String::new(), location: "Lobby".to_owned(), notes: String::new(), found_date: "2026-01-01".to_owned() })),
+        (None, section_intent("", SectionAction::LostSave { id: None, description: "Wallet".to_owned(), room_id: "r1".to_owned(), guest_id: String::new(), location: String::new(), notes: String::new(), found_date: "2026-01-01".to_owned() })),
+        (None, section_intent("", SectionAction::LostSave { id: None, description: "Wallet".to_owned(), room_id: "r1".to_owned(), guest_id: String::new(), location: "Lobby".to_owned(), notes: String::new(), found_date: "2026-02-30".to_owned() })),
+        (Some(1), section_intent("lost1", SectionAction::LostRelease { id: "lost1".to_owned(), state: "lost".to_owned(), notes: "gone".to_owned() })),
+        (Some(1), section_intent("lost1", SectionAction::LostRelease { id: "lost1".to_owned(), state: "returned".to_owned(), notes: String::new() })),
+    ];
+    for (version, intent) in bad {
+        assert!(
+            matches!(
+                build_section_command("prop1", 3, version, &intent),
+                Err(PmsError::Invalid(_))
+            ),
+            "must be invalid: {intent:?}"
+        );
+    }
+}
+
+#[test]
+fn http_list_inventory_parses_page() {
+    let records = format!(
+        "[{},{},{},{},{},{}]",
+        item_json("i1"),
+        movement_json("mv1"),
+        lost_json("lost1"),
+        room_row("r1", room_data()),
+        account_row(
+            "ga1",
+            r#"{"name":"Ada bill","guestId":"g1","reservationId":"res1","state":"open","due":1500,"advance":500,"deposit":200}"#
+        ),
+        guest_row("g1", "Ada")
+    );
+    let body = section_body(
+        &records,
+        &meta(r#"["i1"]"#, false),
+        r#","permissions":["pms.housekeeping","pms.cashier"],"userId":"u1""#,
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let page = run(port.list_inventory_in(&InventoryFilter::default(), None)).expect("inventory");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].name, "Cola");
+    assert_eq!(page.items[0].price_minor, 5_000);
+    assert_eq!(page.movements.len(), 1);
+    assert_eq!(page.movements[0].kind, "linen.issue");
+    assert_eq!(page.lost_items.len(), 1);
+    assert_eq!(page.lost_items[0].state, "stored");
+    assert_eq!(page.rooms.len(), 1);
+    assert_eq!(page.accounts[0].due_minor, Some(1500));
+    assert_eq!(page.guests[0].name, "Ada");
+    assert_eq!(page.business_date, "2026-01-01");
+    assert_eq!(page.currency, "THB");
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=list&section=inventory"
+    );
+    let bad_item = item_json("i1").replace(r#""clean":10,"#, "");
+    let broken = section_body(
+        &format!("[{bad_item}]"),
+        &meta(r#"["i1"]"#, false),
+        r#","permissions":[],"userId":"u1""#,
+    );
+    let port = http(Rec::new(200, &broken));
+    assert!(matches!(unavailable(run(port.list_inventory_in(&InventoryFilter::default(), None))), PmsError::Unavailable(_)));
+}
+
+#[test]
+fn http_get_item_detail_and_wrong_kind() {
+    let body = detail_body(&format!("[{}]", item_json("i1")), "[]");
+    let port = http(Rec::new(200, &body));
+    let item = run(port.get_item("i1")).expect("item").expect("some item");
+    assert_eq!(item.kind, "minibar");
+    assert_eq!(item.clean, 10);
+    let port = http(Rec::new(200, &body));
+    assert_eq!(run(port.get_item("r1")).expect("wrong kind"), None);
+}
+
+#[test]
+fn http_section_action_minibar_uses_item_detail_facts() {
+    let detail = detail_body(&format!("[{}]", item_json("i1")), "[]");
+    let receipt = r#"{"data":{"id":"mv9","propertyId":"prop1","version":2},"context":{}}"#;
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(200, receipt),
+    );
+    let port = route_http(rec.clone());
+    let want = section_intent(
+        "i1",
+        SectionAction::MinibarCharge {
+            item_id: "i1".to_owned(),
+            quantity: 2,
+            room_id: "r1".to_owned(),
+            guest_account_id: "ga1".to_owned(),
+            reason: String::new(),
+        },
+    );
+    let data = run(port.section_action(&want)).expect("minibar charge");
+    assert_eq!(data["id"], "mv9");
+    assert_eq!(data["version"], 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=i1"
+    );
+    assert!(calls[1].0.contains(r#""operation":"minibar.charge""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""guestAccountId":"ga1""#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_section_action_lost_and_item_create_use_inventory_list_facts() {
+    let list_body = section_body(
+        &format!("[{}]", item_json("i1")),
+        &meta(r#"["i1"]"#, false),
+        r#","permissions":["pms.housekeeping"],"userId":"u1""#,
+    );
+    let rec = RouteRec::new(
+        vec![("section=inventory".to_owned(), ok(200, &list_body))],
+        ok(200, r#"{"data":{"id":"lost9","propertyId":"prop1","version":2},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let want = section_intent(
+        "",
+        SectionAction::LostSave {
+            id: None,
+            description: "Wallet".to_owned(),
+            room_id: "r1".to_owned(),
+            guest_id: String::new(),
+            location: "Lobby".to_owned(),
+            notes: String::new(),
+            found_date: "2026-01-01".to_owned(),
+        },
+    );
+    let data = run(port.section_action(&want)).expect("lost save");
+    assert_eq!(data["id"], "lost9");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].1.contains("section=inventory"), "{}", calls[0].1);
+    assert!(calls[1].0.contains(r#""operation":"lost.save""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""propertyId":"prop1""#), "{}", calls[1].0);
+    let rec = RouteRec::new(
+        vec![("section=inventory".to_owned(), ok(200, &list_body))],
+        ok(200, r#"{"data":{"id":"i9","propertyId":"prop1","version":2},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let want = section_intent(
+        "",
+        SectionAction::ItemSave {
+            id: None,
+            name: "Soap".to_owned(),
+            kind: "supply".to_owned(),
+            product_id: "prod-soap".to_owned(),
+            warehouse_id: "wh1".to_owned(),
+            price_minor: 0,
+        },
+    );
+    let data = run(port.section_action(&want)).expect("item save");
+    assert_eq!(data["id"], "i9");
+    let calls = rec.calls();
+    assert!(calls[1].0.contains(r#""operation":"item.save""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""kind":"supply""#), "{}", calls[1].0);
+}
+
+#[test]
+fn http_section_action_linen_and_lost_release_use_detail_facts() {
+    let detail = detail_body(&format!("[{}]", item_json("i2")), "[]");
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(200, r#"{"data":{"id":"mv10","propertyId":"prop1","version":2},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let data = run(port.section_action(&section_intent("i2", movement_action("i2", 3)))).expect("linen issue");
+    assert_eq!(data["id"], "mv10");
+    let calls = rec.calls();
+    assert!(calls[1].0.contains(r#""operation":"linen.issue""#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    let detail = detail_body(&format!("[{}]", lost_json("lost1")), "[]");
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(200, r#"{"data":{"id":"lost1","propertyId":"prop1","version":2},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let want = section_intent(
+        "lost1",
+        SectionAction::LostRelease {
+            id: "lost1".to_owned(),
+            state: "returned".to_owned(),
+            notes: "handed over".to_owned(),
+        },
+    );
+    let data = run(port.section_action(&want)).expect("lost release");
+    assert_eq!(data["id"], "lost1");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=lost1"
+    );
+    assert!(calls[1].0.contains(r#""operation":"lost.release""#), "{}", calls[1].0);
+}
+
+#[test]
+fn inventory_write_forbidden_and_replay_hold_same_key() {
+    let detail = detail_body(&format!("[{}]", item_json("i1")), "[]");
+    let want = section_intent("i1", movement_action("i1", 1));
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+        ),
+    );
+    let port = route_http(rec.clone());
+    assert_eq!(run(port.section_action(&want)), Err(PmsError::Forbidden));
+    assert_eq!(rec.calls().len(), 2);
+    let receipt = r#"{"data":{"id":"mv11","propertyId":"prop1","version":2},"context":{}}"#;
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(200, receipt),
+    );
+    let port = route_http(rec.clone());
+    let first = run(port.section_action(&want)).expect("first post");
+    let second = run(port.section_action(&want)).expect("replay post");
+    assert_eq!(first, second);
+    assert_eq!(first["id"], "mv11");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[1].0, calls[3].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    assert_eq!(header(&calls[3].2, "idempotency-key"), Some("key-12345678"));
+    let prev = want.clone();
+    let changed = movement_action("i1", 2);
+    assert_eq!(next_section_intent(Some(prev.clone()), "i1", changed.clone(), true), None);
+    assert!(section_terms_changed(Some(&prev), "i1", &changed, true));
+    assert_eq!(
+        next_section_intent(Some(prev.clone()), "i1", prev.action.clone(), true),
+        Some(prev)
+    );
+}
+
+#[test]
+fn rendered_inventory_rows() {
+    let text = screen_text(Inventory, Mock::sample());
+    assert!(text.contains("Cola"), "{text}");
+    assert!(text.contains("Towel"), "{text}");
+    assert!(text.contains("Wallet"), "{text}");
+    assert!(text.contains("Add item"), "{text}");
+}
+
 use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::{Element, VirtualDom};
 use erpx_pms_product_ui::screens::{
-    Cashier, GuestAccounts, Guests, Housekeeping, NightAudit, PmsHome, ReservationRecord,
-    Reservations, RoomList, RoomRecord, StayList, StayRecord, Today,
+    Cashier, DocumentRecord, GuestAccounts, Guests, Housekeeping, Inventory, NightAudit, PmsHome,
+    Reports, ReservationRecord, Reservations, RoomList, RoomRecord, Settings, StayList,
+    StayRecord, Today,
 };
 
 #[derive(Clone)]
@@ -4505,11 +5211,16 @@ fn mutation_text(mutations: &Mutations) -> String {
 }
 
 fn render_text(mut dom: VirtualDom) -> String {
-    dom.rebuild_in_place();
     let mut out = String::new();
-    for _ in 0..8 {
-        run(dom.wait_for_suspense());
-        out.push_str(&mutation_text(&dom.render_immediate_to_vec()));
+    out.push_str(&mutation_text(&dom.rebuild_to_vec()));
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        out.push_str(&mutation_text(&mutations));
+        if done {
+            break;
+        }
     }
     out
 }
@@ -4703,4 +5414,1863 @@ fn rendered_room_list_empty() {
     mock.rooms.clear();
     let text = screen_text(RoomList, mock);
     assert!(text.contains("No rooms yet"), "empty state missing:\n{text}");
+}
+
+fn range_body() -> String {
+    r##"{"data":{"property":{"id":"prop1","name":"Hotel One","branchId":"br1","state":"open","businessDate":"2026-01-02"},"businessDate":"2026-01-02","currency":"THB","from":"2026-01-01","to":"2026-01-02","days":[{"date":"2026-01-01","capacity":10,"sold":5,"roomRevenue":500000,"netRevenue":540000,"tax":37800,"refunds":0,"cancellations":1,"noShows":0},{"date":"2026-01-02","capacity":10,"sold":8,"roomRevenue":800000,"netRevenue":860000,"tax":60200,"refunds":12000,"cancellations":0,"noShows":1}],"totals":{"capacity":20,"sold":13,"roomRevenue":1300000,"netRevenue":1400000,"tax":98000,"refunds":12000,"cancellations":1,"noShows":1,"occupancy":0.65,"adr":100000,"revpar":65000},"flow":{"arrivals":3,"departures":2,"inHouse":7},"balances":{"source":"pms_guest_accounts","due":250000,"advance":40000,"deposit":30000,"totalAccounts":9,"openAccounts":4,"creditAccounts":1,"accountsWithDue":2},"financeBalances":{"receivable":250000,"advance":-40000,"deposit":-30000,"refundPayable":-12000,"unallocated":0},"nightAudit":{"businessDate":"2026-01-02","nightState":null,"jobState":"completed","ready":true,"blockers":[]},"asOf":"2026-01-03T00:00:00Z","pace":{"current":{"asOf":"2026-01-03T00:00:00Z","coverageSince":null,"covered":true,"reservations":12,"roomNights":30,"quotedTotal":3000000},"previous":{"asOf":"2025-12-27T00:00:00Z","coverageSince":"2025-12-01T00:00:00Z","covered":true,"reservations":10,"roomNights":25,"quotedTotal":2400000},"netPickup":{"reservations":2,"roomNights":5,"quotedTotal":600000}},"channels":[{"source":"direct","reservations":8,"roomNights":20,"quotedTotal":2000000,"cancelled":1,"noShows":0,"recentPickup":2,"unknownCreation":0}]},"context":{}}"##.to_owned()
+}
+
+fn entries_body() -> String {
+    r##"{"data":{"date":"2026-01-02","page":2,"rows":[{"id":"e1","data":{"guestAccountId":"ga1","date":"2026-01-02","description":"Room charge","kind":"charge","reference":"R-1","net":100000,"service":10000,"tax":7700,"total":117700}}],"hasNext":true},"context":{}}"##.to_owned()
+}
+
+fn document_body() -> String {
+    r##"{"document":{"id":"doc1","property_id":"prop1","guest_account_id":"ga1","kind":"receipt","finance_id":"finance-1","snapshot_json":"{\"total\":1500}","created_at":1767225600000}}"##.to_owned()
+}
+
+#[test]
+fn http_report_range_parses_report() {
+    let rec = Rec::new(200, &range_body());
+    let port = http(rec.clone());
+    let filter = ReportFilter::new(
+        " prop1 ".to_owned(),
+        "2026-01-01".to_owned(),
+        "2026-01-02".to_owned(),
+    )
+    .expect("filter");
+    let report = run(port.report_range_in(&filter)).expect("range report");
+    assert_eq!(report.property_id, "prop1");
+    assert_eq!(report.property_name, "Hotel One");
+    assert_eq!(report.business_date, "2026-01-02");
+    assert_eq!(report.currency, "THB");
+    assert_eq!(report.days.len(), 2);
+    assert_eq!(report.days[1].sold, 8);
+    assert_eq!(report.totals.capacity, 20);
+    assert_eq!(report.totals.sold, 13);
+    assert_eq!(report.totals.room_revenue, 1_300_000);
+    assert!((report.totals.occupancy - 0.65).abs() < f64::EPSILON);
+    assert_eq!(report.totals.adr, 100_000);
+    assert_eq!(report.totals.revpar, 65_000);
+    assert_eq!(report.flow.in_house, 7);
+    assert_eq!(report.balances.due, 250_000);
+    assert_eq!(report.balances.source, "pms_guest_accounts");
+    assert_eq!(report.finance_balances.receivable, 250_000);
+    assert_eq!(report.finance_balances.refund_payable, -12_000);
+    assert!(report.night_audit.ready);
+    assert_eq!(report.night_audit.night_state, None);
+    assert_eq!(report.night_audit.job_state.as_deref(), Some("completed"));
+    assert_eq!(report.pace.current.expect("pace").reservations, 12);
+    assert_eq!(report.pace.net_pickup.expect("pickup").room_nights, 5);
+    assert_eq!(report.channels[0].source, "direct");
+    assert_eq!(report.channels[0].recent_pickup, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms/reports/range?property=prop1&from=2026-01-01&to=2026-01-02"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+}
+
+#[test]
+fn http_report_entries_parses_page() {
+    let rec = Rec::new(200, &entries_body());
+    let port = http(rec.clone());
+    let filter =
+        ReportEntriesFilter::new("prop1".to_owned(), "2026-01-02".to_owned(), 2).expect("filter");
+    let page = run(port.report_entries_in(&filter)).expect("entries");
+    assert_eq!(page.date, "2026-01-02");
+    assert_eq!(page.page, 2);
+    assert!(page.has_next);
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].description, "Room charge");
+    assert_eq!(page.rows[0].kind, "charge");
+    assert_eq!(page.rows[0].total_minor, 117_700);
+    assert_eq!(page.rows[0].account_id, "ga1");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms/reports/entries?property=prop1&date=2026-01-02&page=2"
+    );
+}
+
+#[test]
+fn report_filter_validation_holds() {
+    assert!(ReportFilter::new(
+        "prop1".to_owned(),
+        "2026-01-01".to_owned(),
+        "2026-04-03".to_owned()
+    )
+    .is_ok());
+    assert!(matches!(
+        ReportFilter::new(
+            "prop1".to_owned(),
+            "2026-01-01".to_owned(),
+            "2026-04-04".to_owned()
+        ),
+        Err(PmsError::Invalid(_))
+    ));
+    assert!(ReportFilter::new(
+        "prop1".to_owned(),
+        "2026-01-02".to_owned(),
+        "2026-01-01".to_owned()
+    )
+    .is_err());
+    assert!(ReportFilter::new(
+        "prop1".to_owned(),
+        "2026-02-30".to_owned(),
+        "2026-03-01".to_owned()
+    )
+    .is_err());
+    assert!(ReportFilter::new(
+        "  ".to_owned(),
+        "2026-01-01".to_owned(),
+        "2026-01-02".to_owned()
+    )
+    .is_err());
+    assert!(ReportFilter::new(
+        "x".repeat(201),
+        "2026-01-01".to_owned(),
+        "2026-01-02".to_owned()
+    )
+    .is_err());
+    assert!(ReportEntriesFilter::new("prop1".to_owned(), "2026-01-02".to_owned(), 1).is_ok());
+    assert!(ReportEntriesFilter::new("prop1".to_owned(), "2026-01-02".to_owned(), 10_000).is_ok());
+    assert!(ReportEntriesFilter::new("prop1".to_owned(), "2026-01-02".to_owned(), 0).is_err());
+    assert!(ReportEntriesFilter::new("prop1".to_owned(), "2026-01-02".to_owned(), 10_001).is_err());
+    assert!(ReportEntriesFilter::new("prop1".to_owned(), "01/02/2026".to_owned(), 1).is_err());
+    let rec = Rec::new(200, &document_body());
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.get_document("bad id!")),
+        Err(PmsError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.get_document("")),
+        Err(PmsError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.list_document_postings("prop1", "bad id!")),
+        Err(PmsError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_report_forbidden_and_not_found_map() {
+    let filter = ReportFilter::new(
+        "prop1".to_owned(),
+        "2026-01-01".to_owned(),
+        "2026-01-02".to_owned(),
+    )
+    .expect("filter");
+    let denied = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#;
+    let port = http(Rec::new(403, denied));
+    assert_eq!(run(port.report_range_in(&filter)), Err(PmsError::Forbidden));
+    let missing = r#"{"error":{"code":"PMS_NOT_FOUND","message":"Hotel not found in this workspace."}}"#;
+    let port = http(Rec::new(404, missing));
+    assert_eq!(run(port.report_range_in(&filter)), Err(PmsError::NotFound));
+    let entries = ReportEntriesFilter::new("prop1".to_owned(), "2026-01-02".to_owned(), 1)
+        .expect("filter");
+    let port = http(Rec::new(401, denied));
+    assert_eq!(
+        run(port.report_entries_in(&entries)),
+        Err(PmsError::Unauthorized)
+    );
+    let port = http(Rec::new(403, denied));
+    assert_eq!(run(port.get_document("doc1")), Err(PmsError::Forbidden));
+    let port = http(Rec::down("socket closed"));
+    assert!(matches!(
+        unavailable(run(port.report_range_in(&filter))),
+        PmsError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_report_malformed_fails_closed() {
+    let filter = ReportFilter::new(
+        "prop1".to_owned(),
+        "2026-01-01".to_owned(),
+        "2026-01-02".to_owned(),
+    )
+    .expect("filter");
+    let no_adr = range_body().replace(r#""adr":100000,"#, "");
+    let port = http(Rec::new(200, &no_adr));
+    assert!(matches!(
+        unavailable(run(port.report_range_in(&filter))),
+        PmsError::Unavailable(_)
+    ));
+    let short = ReportFilter::new(
+        "prop1".to_owned(),
+        "2026-01-01".to_owned(),
+        "2026-01-03".to_owned(),
+    )
+    .expect("filter");
+    let port = http(Rec::new(200, &range_body()));
+    assert!(matches!(
+        unavailable(run(port.report_range_in(&short))),
+        PmsError::Unavailable(_)
+    ));
+    let port = http(Rec::new(200, "not json"));
+    assert!(matches!(
+        unavailable(run(port.report_range_in(&filter))),
+        PmsError::Unavailable(_)
+    ));
+    let entries = ReportEntriesFilter::new("prop1".to_owned(), "2026-01-02".to_owned(), 2)
+        .expect("filter");
+    let bad_total = entries_body().replace(r#""total":117700"#, r#""total":1"#);
+    let port = http(Rec::new(200, &bad_total));
+    assert!(matches!(
+        unavailable(run(port.report_entries_in(&entries))),
+        PmsError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_get_document_and_postings_parse() {
+    let rec = Rec::new(200, &document_body());
+    let port = http(rec.clone());
+    let document = run(port.get_document("doc1")).expect("document").expect("some");
+    assert_eq!(document.kind, "receipt");
+    assert_eq!(document.property_id, "prop1");
+    assert_eq!(document.guest_account_id, "ga1");
+    assert_eq!(document.finance_id.as_deref(), Some("finance-1"));
+    assert_eq!(document.created_at, 1_767_225_600_000);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms/native-documents/document?id=doc1"
+    );
+    let port = http(Rec::new(200, r#"{"document":null}"#));
+    assert_eq!(run(port.get_document("gone")).expect("absent"), None);
+    let port = http(Rec::new(200, "{}"));
+    assert!(matches!(
+        unavailable(run(port.get_document("doc1"))),
+        PmsError::Unavailable(_)
+    ));
+    let port = http(Rec::new(
+        200,
+        r#"{"postings":[{"journal_id":"journal-1"},{"journal_id":"journal-2"}]}"#,
+    ));
+    assert_eq!(
+        run(port.list_document_postings("prop1", "doc1")).expect("postings"),
+        Some(vec!["journal-1".to_owned(), "journal-2".to_owned()])
+    );
+    let rec = Rec::new(200, r#"{"postings":null}"#);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.list_document_postings("prop1", "doc1")).expect("scoped"),
+        None
+    );
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms/native-documents/postings?property=prop1&id=doc1"
+    );
+}
+
+struct Bare;
+
+impl PmsPort for Bare {
+    fn list_rooms<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, RoomPage> {
+        Box::pin(async move { Ok(RoomPage { items: Vec::new(), next_cursor: None }) })
+    }
+    fn get_room<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Room>> {
+        Box::pin(async move { Ok(None) })
+    }
+    fn list_stays<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, StayPage> {
+        Box::pin(async move { Ok(StayPage { items: Vec::new(), next_cursor: None }) })
+    }
+    fn get_stay<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Stay>> {
+        Box::pin(async move { Ok(None) })
+    }
+}
+
+#[test]
+fn default_port_report_and_document_reads_fail_closed() {
+    let bare = Bare;
+    let filter = ReportFilter::new(
+        "prop1".to_owned(),
+        "2026-01-01".to_owned(),
+        "2026-01-02".to_owned(),
+    )
+    .expect("filter");
+    assert_eq!(
+        run(bare.report_range_in(&filter)),
+        Err(PmsError::Invalid(
+            "reports are not supported by this port".to_owned()
+        ))
+    );
+    let entries =
+        ReportEntriesFilter::new("prop1".to_owned(), "2026-01-02".to_owned(), 1).expect("filter");
+    assert_eq!(
+        run(bare.report_entries_in(&entries)),
+        Err(PmsError::Invalid(
+            "reports are not supported by this port".to_owned()
+        ))
+    );
+    assert_eq!(
+        run(bare.get_document("doc1")),
+        Err(PmsError::Invalid(
+            "documents are not supported by this port".to_owned()
+        ))
+    );
+    assert_eq!(
+        run(bare.list_document_postings("prop1", "doc1")),
+        Err(PmsError::Invalid(
+            "documents are not supported by this port".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn report_gates_and_helpers_match_server() {
+    let both = vec!["pms.read".to_owned(), "pms.reports".to_owned()];
+    assert!(can_reports(&both));
+    assert!(!can_reports(&["pms.reports".to_owned()]));
+    assert!(!can_reports(&["pms.read".to_owned()]));
+    assert!(!can_reports(&[]));
+    assert!(can_document_view(&["pms.cashier".to_owned()]));
+    assert!(can_document_view(&["pms.reports".to_owned()]));
+    assert!(!can_document_view(&["pms.audit".to_owned()]));
+    assert!(!can_document_view(&[]));
+    assert_eq!(occupancy_line(0.375), "37.5%");
+    assert_eq!(occupancy_line(0.0), "0.0%");
+    let day = ReportDay {
+        date: "2026-01-01".to_owned(),
+        capacity: 10,
+        sold: 5,
+        room_revenue: 500_000,
+        net_revenue: 540_000,
+        tax: 37_800,
+        refunds: 0,
+        cancellations: 1,
+        no_shows: 0,
+    };
+    let row = report_day_row(&day, "THB");
+    assert_eq!(row.title, "2026-01-01");
+    assert_eq!(row.sub, "Sold 5 of 10");
+    assert_eq!(row.amount, "5,000.00 THB");
+    let channel = ChannelReport {
+        source: "direct".to_owned(),
+        reservations: 8,
+        room_nights: 20,
+        quoted_total: 2_000_000,
+        cancelled: 1,
+        no_shows: 0,
+        recent_pickup: 2,
+        unknown_creation: 0,
+    };
+    let row = channel_row(&channel, "THB");
+    assert_eq!(row.title, "direct");
+    assert_eq!(row.sub, "8 reservations · 20 nights");
+    let entry = ReportEntry {
+        id: "e1".to_owned(),
+        account_id: "ga1".to_owned(),
+        date: "2026-01-02".to_owned(),
+        description: String::new(),
+        kind: "charge".to_owned(),
+        reference: "R-1".to_owned(),
+        total_minor: 117_700,
+    };
+    let row = report_entry_row(&entry);
+    assert_eq!(row.title, "charge");
+    assert_eq!(row.sub, "2026-01-02 · charge · R-1");
+    assert_eq!(row.amount, "1,177.00");
+    let point = PacePoint {
+        as_of: "2026-01-03T00:00:00Z".to_owned(),
+        coverage_since: None,
+        covered: true,
+        reservations: 12,
+        room_nights: 30,
+        quoted_total: 3_000_000,
+    };
+    assert_eq!(pace_line(&point), "12 reservations · 30 nights · 30,000.00");
+}
+
+#[test]
+fn rendered_reports_form() {
+    let text = screen_text(Reports, Mock::sample());
+    assert!(text.contains("Hotel report"), "form missing:\n{text}");
+    assert!(text.contains("Load report"), "submit missing:\n{text}");
+    assert!(text.contains("Reports"), "title missing:\n{text}");
+}
+
+#[test]
+fn rendered_document_record_detail() {
+    let text = record_text(DocumentRecord, Mock::sample(), "doc1");
+    assert!(text.contains("receipt"), "kind missing:\n{text}");
+    assert!(text.contains("finance-1"), "finance link missing:\n{text}");
+    assert!(text.contains("journal-1"), "posting missing:\n{text}");
+    assert!(text.contains("Related postings"), "postings missing:\n{text}");
+}
+
+fn full_accounts() -> Vec<(String, String)> {
+    ACCOUNT_KEYS
+        .iter()
+        .map(|key| (key.to_string(), format!("acct-{key}")))
+        .collect()
+}
+
+fn setup_body() -> String {
+    let mut accounts = serde_json::Map::new();
+    for key in ACCOUNT_KEYS {
+        accounts.insert(
+            key.to_owned(),
+            serde_json::Value::String(format!("acct-{key}")),
+        );
+    }
+    serde_json::json!({
+        "data": {
+            "properties": [{
+                "id": "prop1",
+                "name": "Seaside Hotel",
+                "branchId": "b1",
+                "state": "setup",
+                "businessDate": "2026-01-01"
+            }],
+            "snapshot": {
+                "property": {
+                    "id": "prop1",
+                    "companyId": "co1",
+                    "branchId": "b1",
+                    "name": "Seaside Hotel",
+                    "businessDate": "2026-01-01",
+                    "state": "setup",
+                    "version": 3,
+                    "config": {
+                        "country": "TH",
+                        "currency": "THB",
+                        "timezone": "Asia/Bangkok",
+                        "checkIn": "14:00",
+                        "checkOut": "12:00",
+                        "cancellationPolicy": "Free cancellation",
+                        "chartId": "chart1",
+                        "accounts": accounts,
+                        "taxBps": 700,
+                        "serviceBps": 1000,
+                        "taxInclusive": false,
+                        "advanceTax": true,
+                        "preparedBy": "preparer1",
+                        "approvedBy": null,
+                        "bookingFees": {"account": "fees1", "preparedBy": "preparer1", "approvedBy": null}
+                    }
+                },
+                "records": [
+                    {"id": "deluxe", "kind": "room_type", "version": 1, "updatedAt": 100, "data": {"name": "Deluxe", "capacity": 2}},
+                    {"id": "r1", "kind": "room", "version": 1, "updatedAt": 100, "data": {"number": "101", "typeId": "deluxe", "building": "A", "floor": "1", "active": true, "cleanliness": "clean"}}
+                ]
+            },
+            "defaultDate": "2026-01-01",
+            "readiness": ["Add room types"],
+            "bookingReadiness": {"email": false, "accounting": false, "onlineAccounting": false, "fees": false, "connect": false},
+            "canManageSetup": true,
+            "permissions": ["pms.read", "pms.configure", "pms.accounting.prepare", "pms.accounting.approve"],
+            "userId": "approver1"
+        },
+        "context": {}
+    })
+    .to_string()
+}
+
+#[test]
+fn settings_gates_match_server() {
+    let configure = vec!["pms.configure".to_owned()];
+    let prepare = vec!["pms.accounting.prepare".to_owned()];
+    let approve = vec!["pms.accounting.approve".to_owned()];
+    assert!(can_property_create(&configure));
+    assert!(!can_property_create(&prepare));
+    assert!(can_property_save(&configure, "setup"));
+    assert!(can_property_save(&configure, "open"));
+    assert!(!can_property_save(&configure, "closing"));
+    assert!(can_property_enable(&configure, "setup"));
+    assert!(!can_property_enable(&configure, "open"));
+    assert!(can_accounting_prepare(&prepare, "setup"));
+    assert!(!can_accounting_prepare(&prepare, "closing"));
+    assert!(!can_accounting_prepare(&configure, "setup"));
+    assert!(can_accounting_approve(&approve, "setup", "preparer1", "approver1"));
+    assert!(!can_accounting_approve(&approve, "setup", "approver1", "approver1"));
+    assert!(!can_accounting_approve(&approve, "setup", "", "approver1"));
+    assert!(!can_accounting_approve(&prepare, "setup", "preparer1", "approver1"));
+    assert!(can_booking_fees_prepare(&prepare, "open"));
+    assert!(can_booking_fees_approve(&approve, "setup", true, "preparer1", "approver1"));
+    assert!(!can_booking_fees_approve(&approve, "setup", false, "", "approver1"));
+    assert!(!can_booking_fees_approve(&approve, "setup", true, "approver1", "approver1"));
+    assert!(can_online_accounting_prepare(&prepare, "setup"));
+    assert!(can_online_accounting_approve(&approve, "open", true, "", "approver1"));
+    assert!(!can_online_accounting_approve(&approve, "closing", true, "", "approver1"));
+    let mock = Mock::sample();
+    let page = run(mock.get_settings(None)).expect("settings");
+    assert_eq!(property_rows(&page).len(), 1);
+    assert_eq!(property_rows(&page)[0].title, "Seaside Hotel");
+    assert!(readiness_line(&page).contains("Add room types"));
+    assert_eq!(setup_counts_line(&page), "1 room types · 0 rooms · 0 rates");
+    let mut ready = sample_settings();
+    ready.readiness.clear();
+    assert!(readiness_line(&ready).contains("Ready to open"));
+    ready.property.as_mut().expect("property").state = "open".to_owned();
+    assert!(readiness_line(&ready).contains("open and ready"));
+    let mut empty = sample_settings();
+    empty.property = None;
+    assert!(readiness_line(&empty).contains("No hotel yet"));
+}
+
+#[test]
+fn build_settings_commands_envelope_and_validation_hold() {
+    let create = build_section_command(
+        "",
+        0,
+        None,
+        &section_intent(
+            "",
+            SectionAction::PropertyCreate {
+                name: " Seaside ".to_owned(),
+                branch_id: "b1".to_owned(),
+                business_date: "2026-01-01".to_owned(),
+            },
+        ),
+    )
+    .expect("property create");
+    assert_eq!(create["operation"], "property.create");
+    assert_eq!(create["propertyId"], "");
+    assert_eq!(create["expectedVersion"], 0);
+    assert_eq!(create["input"]["name"], "Seaside");
+    assert_eq!(create["input"]["branchId"], "b1");
+    let save = build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent(
+            "",
+            SectionAction::PropertySave {
+                name: " Seaside Hotel ".to_owned(),
+                country: "TH".to_owned(),
+                timezone: " Asia/Bangkok ".to_owned(),
+                check_in: "14:00".to_owned(),
+                check_out: "12:00".to_owned(),
+                cancellation_policy: " Free ".to_owned(),
+            },
+        ),
+    )
+    .expect("property save");
+    assert_eq!(save["operation"], "property.save");
+    assert_eq!(save["expectedVersion"], 3);
+    assert_eq!(save["input"]["timezone"], "Asia/Bangkok");
+    assert_eq!(save["input"]["cancellationPolicy"], "Free");
+    let enable = build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent("", SectionAction::PropertyEnable),
+    )
+    .expect("property enable");
+    assert_eq!(enable["operation"], "property.enable");
+    assert_eq!(enable["input"], serde_json::json!({}));
+    let accounting = build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent(
+            "",
+            SectionAction::AccountingSave {
+                chart_id: "chart1".to_owned(),
+                accounts: full_accounts(),
+                tax_bps: 700,
+                service_bps: 1000,
+                tax_inclusive: false,
+                advance_tax: true,
+            },
+        ),
+    )
+    .expect("accounting save");
+    assert_eq!(accounting["operation"], "accounting.save");
+    assert_eq!(accounting["input"]["accounts"]["cash"], "acct-cash");
+    assert_eq!(accounting["input"]["accounts"]["cashDifference"], "acct-cashDifference");
+    assert_eq!(accounting["input"]["taxBps"], 700);
+    let bootstrap = build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent(
+            "",
+            SectionAction::AccountingBootstrap {
+                chart_id: "chart1".to_owned(),
+                accounts: vec![("cash".to_owned(), "acct-cash".to_owned())],
+                tax_bps: 0,
+                service_bps: 0,
+                tax_inclusive: false,
+                advance_tax: true,
+                finance_reviewed: true,
+            },
+        ),
+    )
+    .expect("accounting bootstrap");
+    assert_eq!(bootstrap["operation"], "accounting.bootstrap");
+    assert_eq!(bootstrap["input"]["financeReviewed"], true);
+    let fees = build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent(
+            "",
+            SectionAction::BookingFeesPrepare {
+                account: "fees1".to_owned(),
+            },
+        ),
+    )
+    .expect("fees prepare");
+    assert_eq!(fees["operation"], "booking_fees.prepare");
+    assert_eq!(fees["input"]["account"], "fees1");
+    let online = build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent(
+            "",
+            SectionAction::OnlineAccountingPrepare {
+                refund_payable: "refund1".to_owned(),
+                unallocated: "unalloc1".to_owned(),
+            },
+        ),
+    )
+    .expect("online prepare");
+    assert_eq!(online["operation"], "online_accounting.prepare");
+    assert_eq!(online["input"]["unallocated"], "unalloc1");
+    let approve = build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent("", SectionAction::AccountingApprove),
+    )
+    .expect("accounting approve");
+    assert_eq!(approve["operation"], "accounting.approve");
+    assert_eq!(approve["input"], serde_json::json!({}));
+}
+
+#[test]
+fn settings_command_rejects_bad_terms() {
+    let mut short_accounts = full_accounts();
+    short_accounts.pop();
+    let mut blank_account = full_accounts();
+    blank_account[0].1 = String::new();
+    let mut unknown_account = full_accounts();
+    unknown_account.push(("bogus".to_owned(), "acct-bogus".to_owned()));
+    let bad: Vec<(&str, i64, SectionIntent)> = vec![
+        ("", 0, section_intent("", SectionAction::PropertyCreate { name: String::new(), branch_id: "b1".to_owned(), business_date: "2026-01-01".to_owned() })),
+        ("", 0, section_intent("", SectionAction::PropertyCreate { name: "x".repeat(201), branch_id: "b1".to_owned(), business_date: "2026-01-01".to_owned() })),
+        ("", 0, section_intent("", SectionAction::PropertyCreate { name: "Hotel".to_owned(), branch_id: String::new(), business_date: "2026-01-01".to_owned() })),
+        ("", 0, section_intent("", SectionAction::PropertyCreate { name: "Hotel".to_owned(), branch_id: "b1".to_owned(), business_date: "2026-02-30".to_owned() })),
+        ("prop1", 3, section_intent("", SectionAction::PropertySave { name: "Hotel".to_owned(), country: "THA".to_owned(), timezone: "Asia/Bangkok".to_owned(), check_in: "14:00".to_owned(), check_out: "12:00".to_owned(), cancellation_policy: String::new() })),
+        ("prop1", 3, section_intent("", SectionAction::PropertySave { name: "Hotel".to_owned(), country: "TH".to_owned(), timezone: String::new(), check_in: "14:00".to_owned(), check_out: "12:00".to_owned(), cancellation_policy: String::new() })),
+        ("prop1", 3, section_intent("", SectionAction::PropertySave { name: "Hotel".to_owned(), country: "TH".to_owned(), timezone: "Asia/Bangkok".to_owned(), check_in: "2pm".to_owned(), check_out: "12:00".to_owned(), cancellation_policy: String::new() })),
+        ("prop1", 3, section_intent("", SectionAction::PropertySave { name: "Hotel".to_owned(), country: "TH".to_owned(), timezone: "Asia/Bangkok".to_owned(), check_in: "14:00".to_owned(), check_out: "12:00".to_owned(), cancellation_policy: "x".repeat(2001) })),
+        ("prop1", 3, section_intent("", SectionAction::AccountingSave { chart_id: String::new(), accounts: full_accounts(), tax_bps: 0, service_bps: 0, tax_inclusive: false, advance_tax: true })),
+        ("prop1", 3, section_intent("", SectionAction::AccountingSave { chart_id: "chart1".to_owned(), accounts: short_accounts.clone(), tax_bps: 0, service_bps: 0, tax_inclusive: false, advance_tax: true })),
+        ("prop1", 3, section_intent("", SectionAction::AccountingSave { chart_id: "chart1".to_owned(), accounts: blank_account.clone(), tax_bps: 0, service_bps: 0, tax_inclusive: false, advance_tax: true })),
+        ("prop1", 3, section_intent("", SectionAction::AccountingSave { chart_id: "chart1".to_owned(), accounts: unknown_account.clone(), tax_bps: 0, service_bps: 0, tax_inclusive: false, advance_tax: true })),
+        ("prop1", 3, section_intent("", SectionAction::AccountingSave { chart_id: "chart1".to_owned(), accounts: full_accounts(), tax_bps: 10_001, service_bps: 0, tax_inclusive: false, advance_tax: true })),
+        ("prop1", 3, section_intent("", SectionAction::AccountingSave { chart_id: "chart1".to_owned(), accounts: full_accounts(), tax_bps: 0, service_bps: -1, tax_inclusive: false, advance_tax: true })),
+        ("prop1", 3, section_intent("", SectionAction::AccountingBootstrap { chart_id: "chart1".to_owned(), accounts: vec![("bogus".to_owned(), "a1".to_owned())], tax_bps: 0, service_bps: 0, tax_inclusive: false, advance_tax: true, finance_reviewed: true })),
+        ("prop1", 3, section_intent("", SectionAction::AccountingBootstrap { chart_id: "chart1".to_owned(), accounts: full_accounts(), tax_bps: 0, service_bps: 0, tax_inclusive: false, advance_tax: true, finance_reviewed: false })),
+        ("prop1", 3, section_intent("", SectionAction::BookingFeesPrepare { account: String::new() })),
+        ("prop1", 3, section_intent("", SectionAction::OnlineAccountingPrepare { refund_payable: "same1".to_owned(), unallocated: "same1".to_owned() })),
+        ("prop1", 3, section_intent("", SectionAction::OnlineAccountingPrepare { refund_payable: String::new(), unallocated: "unalloc1".to_owned() })),
+        ("prop1", 3, section_intent("prop1", SectionAction::PropertyEnable)),
+    ];
+    for (property_id, version, intent) in bad {
+        assert!(
+            matches!(
+                build_section_command(property_id, version, None, &intent),
+                Err(PmsError::Invalid(_))
+            ),
+            "must be invalid: {intent:?}"
+        );
+    }
+    assert!(build_section_command(
+        "prop1",
+        0,
+        None,
+        &section_intent("", SectionAction::PropertyEnable)
+    )
+    .is_err());
+    assert!(build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent(
+            "",
+            SectionAction::PropertyCreate {
+                name: "Hotel".to_owned(),
+                branch_id: "b1".to_owned(),
+                business_date: "2026-01-01".to_owned(),
+            }
+        )
+    )
+    .is_err());
+}
+
+#[test]
+fn http_get_settings_parses_setup_page() {
+    let rec = Rec::new(200, &setup_body());
+    let port = http(rec.clone());
+    let page = run(port.get_settings(None)).expect("settings");
+    assert_eq!(page.properties.len(), 1);
+    assert_eq!(page.properties[0].name, "Seaside Hotel");
+    let property = page.property.expect("property");
+    assert_eq!(property.id, "prop1");
+    assert_eq!(property.version, 3);
+    assert_eq!(property.state, "setup");
+    assert_eq!(property.country, "TH");
+    assert_eq!(property.currency, "THB");
+    assert_eq!(property.timezone, "Asia/Bangkok");
+    assert_eq!(property.check_in, "14:00");
+    assert_eq!(property.chart_id, "chart1");
+    assert_eq!(property.accounts.len(), 14);
+    assert_eq!(property.accounts[0], ("cash".to_owned(), "acct-cash".to_owned()));
+    assert_eq!(property.tax_bps, 700);
+    assert_eq!(property.service_bps, 1000);
+    assert!(!property.tax_inclusive);
+    assert!(property.advance_tax);
+    assert_eq!(property.prepared_by, "preparer1");
+    assert_eq!(property.approved_by, None);
+    assert!(property.booking_fees_prepared);
+    assert_eq!(property.booking_fees_prepared_by, "preparer1");
+    assert!(!property.online_prepared);
+    assert_eq!(page.room_types.len(), 1);
+    assert_eq!(page.rooms.len(), 1);
+    assert_eq!(page.rates.len(), 0);
+    assert_eq!(page.readiness, vec!["Add room types".to_owned()]);
+    assert!(page.can_manage_setup);
+    assert_eq!(page.user_id, "approver1");
+    assert_eq!(page.default_date, "2026-01-01");
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=setup"
+    );
+    let rec = Rec::new(200, &setup_body());
+    let port = http(rec.clone());
+    let _ = run(port.get_settings(Some(" prop1 "))).expect("settings by property");
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=setup&property=prop1"
+    );
+    let rec = Rec::new(200, &setup_body());
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.get_settings(Some(&"x".repeat(201)))),
+        Err(PmsError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_settings_forbidden_malformed_and_absent() {
+    let denied = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#;
+    let port = http(Rec::new(403, denied));
+    assert_eq!(run(port.get_settings(None)), Err(PmsError::Forbidden));
+    let port = http(Rec::new(401, denied));
+    assert_eq!(run(port.get_settings(None)), Err(PmsError::Unauthorized));
+    let port = http(Rec::down("socket closed"));
+    assert!(matches!(
+        unavailable(run(port.get_settings(None))),
+        PmsError::Unavailable(_)
+    ));
+    let bad_accounts = setup_body().replace(r#""taxBps":700"#, r#""taxBps":"700""#);
+    let port = http(Rec::new(200, &bad_accounts));
+    assert!(matches!(
+        unavailable(run(port.get_settings(None))),
+        PmsError::Unavailable(_)
+    ));
+    let port = http(Rec::new(200, "not json"));
+    assert!(matches!(
+        unavailable(run(port.get_settings(None))),
+        PmsError::Unavailable(_)
+    ));
+    let absent = r#"{"data":{"properties":[],"snapshot":null,"defaultDate":"2026-01-01","readiness":[],"canManageSetup":false,"permissions":[],"userId":"u1"},"context":{}}"#;
+    let port = http(Rec::new(200, absent));
+    let page = run(port.get_settings(None)).expect("absent settings");
+    assert!(page.property.is_none());
+    assert!(page.properties.is_empty());
+    assert_eq!(page.default_date, "2026-01-01");
+}
+
+#[test]
+fn http_section_action_property_ops_use_setup_facts() {
+    let body = setup_body();
+    let rec = RouteRec::new(
+        vec![("view=setup".to_owned(), ok(200, &body))],
+        ok(200, r#"{"data":{"id":"prop1","propertyId":"prop1","version":4},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let want = section_intent(
+        "",
+        SectionAction::PropertySave {
+            name: "Seaside Hotel".to_owned(),
+            country: "TH".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+            check_in: "14:00".to_owned(),
+            check_out: "12:00".to_owned(),
+            cancellation_policy: "Free".to_owned(),
+        },
+    );
+    let data = run(port.section_action(&want)).expect("property save");
+    assert_eq!(data["version"], 4);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=setup"
+    );
+    assert!(calls[1].0.contains(r#""operation":"property.save""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""expectedVersion":3"#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    let rec = RouteRec::new(
+        vec![("view=setup".to_owned(), ok(200, &body))],
+        ok(200, r#"{"data":{"id":"prop1","propertyId":"prop1","version":4},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let want = section_intent("", SectionAction::AccountingApprove);
+    let data = run(port.section_action(&want)).expect("accounting approve");
+    assert_eq!(data["id"], "prop1");
+    let calls = rec.calls();
+    assert!(calls[1].0.contains(r#""operation":"accounting.approve""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""input":{}"#), "{}", calls[1].0);
+    let rec = RouteRec::new(
+        Vec::new(),
+        ok(200, r#"{"data":{"id":"prop-new","propertyId":"prop-new","version":1},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let want = section_intent(
+        "",
+        SectionAction::PropertyCreate {
+            name: "New Hotel".to_owned(),
+            branch_id: "b1".to_owned(),
+            business_date: "2026-01-01".to_owned(),
+        },
+    );
+    let data = run(port.section_action(&want)).expect("property create");
+    assert_eq!(data["id"], "prop-new");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""operation":"property.create""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""propertyId":"""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""expectedVersion":0"#), "{}", calls[0].0);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn settings_write_forbidden_replay_and_bad_receipt_hold() {
+    let body = setup_body();
+    let want = section_intent("", SectionAction::PropertyEnable);
+    let rec = RouteRec::new(
+        vec![("view=setup".to_owned(), ok(200, &body))],
+        ok(403, r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#),
+    );
+    let port = route_http(rec.clone());
+    assert_eq!(run(port.section_action(&want)), Err(PmsError::Forbidden));
+    assert_eq!(rec.calls().len(), 2);
+    let receipt = r#"{"data":{"id":"prop1","propertyId":"prop1","version":4},"context":{}}"#;
+    let rec = RouteRec::new(
+        vec![("view=setup".to_owned(), ok(200, &body))],
+        ok(200, receipt),
+    );
+    let port = route_http(rec.clone());
+    let first = run(port.section_action(&want)).expect("first enable");
+    let second = run(port.section_action(&want)).expect("replay enable");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[1].0, calls[3].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    assert_eq!(header(&calls[3].2, "idempotency-key"), Some("key-12345678"));
+    let rec = RouteRec::new(
+        vec![("view=setup".to_owned(), ok(200, &body))],
+        ok(200, r#"{"data":{"id":"prop1","propertyId":"prop1"},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    assert!(matches!(
+        unavailable(run(port.section_action(&want))),
+        PmsError::Unavailable(_)
+    ));
+    let rec = RouteRec::new(
+        vec![("view=setup".to_owned(), ok(200, &body))],
+        ok(200, r#"{"data":{"id":"other1","propertyId":"other1","version":4},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    assert!(matches!(
+        unavailable(run(port.section_action(&want))),
+        PmsError::Unavailable(_)
+    ));
+    let changed = SectionAction::PropertySave {
+        name: "Other Hotel".to_owned(),
+        country: "TH".to_owned(),
+        timezone: "Asia/Bangkok".to_owned(),
+        check_in: "14:00".to_owned(),
+        check_out: "12:00".to_owned(),
+        cancellation_policy: String::new(),
+    };
+    let save_want = section_intent(
+        "",
+        SectionAction::PropertySave {
+            name: "Seaside Hotel".to_owned(),
+            country: "TH".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+            check_in: "14:00".to_owned(),
+            check_out: "12:00".to_owned(),
+            cancellation_policy: String::new(),
+        },
+    );
+    assert_eq!(
+        next_section_intent(Some(save_want.clone()), "", changed.clone(), true),
+        None
+    );
+    assert!(section_terms_changed(Some(&save_want), "", &changed, true));
+    assert_eq!(
+        next_section_intent(Some(save_want.clone()), "", save_want.action.clone(), true),
+        Some(save_want)
+    );
+}
+
+#[test]
+fn default_port_settings_read_fails_closed() {
+    let bare = Bare;
+    assert_eq!(
+        run(bare.get_settings(None)),
+        Err(PmsError::Invalid(
+            "settings are not supported by this port".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn rendered_settings_form() {
+    let text = screen_text(Settings, Mock::sample());
+    assert!(text.contains("Hotel settings and setup"), "title missing:\n{text}");
+    assert!(text.contains("Seaside Hotel"), "hotel missing:\n{text}");
+    assert!(text.contains("Add room types"), "readiness missing:\n{text}");
+    assert!(text.contains("Save hotel"), "save missing:\n{text}");
+    assert!(text.contains("Accounting setup"), "accounting missing:\n{text}");
+    assert!(text.contains("Open hotel"), "enable missing:\n{text}");
+}
+
+fn blk_create() -> SectionAction {
+    SectionAction::BlockCreate {
+        name: "Tour group".to_owned(),
+        type_id: "deluxe".to_owned(),
+        from: "2026-02-01".to_owned(),
+        to: "2026-02-05".to_owned(),
+        release_date: "2026-01-20".to_owned(),
+        quantity: 12,
+    }
+}
+
+fn blk_release() -> SectionAction {
+    SectionAction::BlockRelease {
+        block_id: "blk1".to_owned(),
+    }
+}
+
+fn blk_block(id: &str, kind: &str, state: &str) -> MaintenanceBlock {
+    MaintenanceBlock {
+        id: id.to_owned(),
+        name: "Tour group".to_owned(),
+        room_id: String::new(),
+        type_id: "deluxe".to_owned(),
+        from: "2026-02-01".to_owned(),
+        to: "2026-02-05".to_owned(),
+        release_date: "2026-01-20".to_owned(),
+        quantity: 12,
+        kind: kind.to_owned(),
+        state: state.to_owned(),
+    }
+}
+
+fn blk_json() -> String {
+    r#"{"id":"blk1","kind":"block","version":1,"updatedAt":100,"data":{"name":"Tour group","typeId":"deluxe","from":"2026-02-01","to":"2026-02-05","releaseDate":"2026-01-20","quantity":12,"roomId":"","state":"active","kind":"group","pickedStayIds":[]}}"#.to_owned()
+}
+
+#[test]
+fn block_gates_and_group_filter_hold() {
+    let reservations = vec!["pms.reservations".to_owned()];
+    assert!(can_block(&reservations, "open"));
+    assert!(!can_block(&reservations, "setup"));
+    assert!(!can_block(&reservations, "closing"));
+    assert!(!can_block(&reservations, ""));
+    assert!(!can_block(&["pms.frontdesk".to_owned()], "open"));
+    assert!(!can_block(&["pms.cashier".to_owned()], "open"));
+    assert!(!can_block(&[], "open"));
+    let blocks = vec![
+        blk_block("blk1", "group", "active"),
+        blk_block("blk2", "group", "released"),
+        blk_block("b1", "maintenance", "active"),
+    ];
+    let active = group_blocks(&blocks);
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].id, "blk1");
+    let row = block_row(&active[0]);
+    assert_eq!(row.title, "Tour group");
+    assert!(row.sub.contains("2026-02-01"), "{}", row.sub);
+    assert!(row.sub.contains("2026-01-20"), "{}", row.sub);
+    assert_eq!(row.amount, "12 rooms");
+}
+
+#[test]
+fn build_block_commands_envelope_and_validation_hold() {
+    let mut create_action = blk_create();
+    if let SectionAction::BlockCreate { name, .. } = &mut create_action {
+        *name = "  Tour group  ".to_owned();
+    }
+    let create = section_intent("", create_action);
+    assert_eq!(create.action.operation(), "block.create");
+    assert_eq!(create.action.target_id(), None);
+    assert_eq!(create.action.target_kind(), None);
+    let command = build_section_command("prop1", 3, None, &create).expect("block create");
+    assert_eq!(command["operation"], "block.create");
+    assert_eq!(command["propertyId"], "prop1");
+    assert_eq!(command["expectedVersion"], 3);
+    let input = &command["input"];
+    assert_eq!(input.as_object().expect("input object").len(), 6);
+    assert_eq!(input["name"], "Tour group");
+    assert_eq!(input["typeId"], "deluxe");
+    assert_eq!(input["from"], "2026-02-01");
+    assert_eq!(input["to"], "2026-02-05");
+    assert_eq!(input["releaseDate"], "2026-01-20");
+    assert_eq!(input["quantity"], 12);
+    let release = section_intent("blk1", blk_release());
+    assert_eq!(release.action.operation(), "block.release");
+    assert_eq!(release.action.target_id(), Some("blk1"));
+    assert_eq!(release.action.target_kind(), Some("block"));
+    let command = build_section_command("prop1", 3, Some(2), &release).expect("block release");
+    assert_eq!(command["operation"], "block.release");
+    assert_eq!(command["expectedVersion"], 3);
+    assert_eq!(command["input"], serde_json::json!({"id": "blk1"}));
+    let bad_create = |action: SectionAction| {
+        let want = section_intent("", action);
+        assert!(
+            matches!(
+                build_section_command("prop1", 3, None, &want),
+                Err(PmsError::Invalid(_))
+            ),
+            "must reject locally"
+        );
+    };
+    let mut blank = blk_create();
+    if let SectionAction::BlockCreate { name, .. } = &mut blank {
+        *name = "  ".to_owned();
+    }
+    bad_create(blank);
+    let mut long = blk_create();
+    if let SectionAction::BlockCreate { name, .. } = &mut long {
+        *name = "x".repeat(2001);
+    }
+    bad_create(long);
+    let mut no_type = blk_create();
+    if let SectionAction::BlockCreate { type_id, .. } = &mut no_type {
+        *type_id = String::new();
+    }
+    bad_create(no_type);
+    let mut bad_date = blk_create();
+    if let SectionAction::BlockCreate { from, .. } = &mut bad_date {
+        *from = "2026-13-01".to_owned();
+    }
+    bad_create(bad_date);
+    let mut same_day = blk_create();
+    if let SectionAction::BlockCreate { to, .. } = &mut same_day {
+        *to = "2026-02-01".to_owned();
+    }
+    bad_create(same_day);
+    let mut backwards = blk_create();
+    if let SectionAction::BlockCreate { to, .. } = &mut backwards {
+        *to = "2026-01-31".to_owned();
+    }
+    bad_create(backwards);
+    let mut late_release = blk_create();
+    if let SectionAction::BlockCreate { release_date, .. } = &mut late_release {
+        *release_date = "2026-02-02".to_owned();
+    }
+    bad_create(late_release);
+    for quantity in [0, -1, 1_001] {
+        let mut action = blk_create();
+        if let SectionAction::BlockCreate { quantity: held, .. } = &mut action {
+            *held = quantity;
+        }
+        bad_create(action);
+    }
+    let wrong_target = section_intent("other", blk_release());
+    assert!(matches!(
+        build_section_command("prop1", 3, Some(2), &wrong_target),
+        Err(PmsError::Invalid(_))
+    ));
+    let blank_target = section_intent("", blk_release());
+    assert!(matches!(
+        build_section_command("prop1", 3, Some(2), &blank_target),
+        Err(PmsError::Invalid(_))
+    ));
+    let mut bad_key = section_intent("", blk_create());
+    bad_key.key = "short".to_owned();
+    assert!(matches!(
+        build_section_command("prop1", 3, None, &bad_key),
+        Err(PmsError::Invalid(_))
+    ));
+    assert!(matches!(
+        build_section_command("", 3, None, &section_intent("", blk_create())),
+        Err(PmsError::Unavailable(_))
+    ));
+}
+
+#[test]
+fn block_intent_reuse_rules_hold() {
+    let prev = section_intent("", blk_create());
+    assert_eq!(
+        next_section_intent(Some(prev.clone()), "", prev.action.clone(), true),
+        Some(prev.clone())
+    );
+    let mut changed = blk_create();
+    if let SectionAction::BlockCreate { quantity, .. } = &mut changed {
+        *quantity = 13;
+    }
+    assert_eq!(next_section_intent(Some(prev.clone()), "", changed.clone(), true), None);
+    assert!(section_terms_changed(Some(&prev), "", &changed, true));
+    assert!(!section_terms_changed(Some(&prev), "", &changed, false));
+    let fresh = next_section_intent(Some(prev.clone()), "", changed, false).expect("certain change mints");
+    assert_ne!(fresh.key, prev.key);
+    let held_release = section_intent("blk1", blk_release());
+    assert_eq!(
+        next_section_intent(Some(held_release.clone()), "blk1", blk_release(), true),
+        Some(held_release.clone())
+    );
+    assert!(section_terms_changed(Some(&held_release), "blk2", &blk_release(), true));
+}
+
+#[test]
+fn http_list_reservations_parses_blocks_and_state() {
+    let maintenance = r#"{"id":"b1","kind":"block","version":1,"updatedAt":100,"data":{"name":"Repair","roomId":"r2","from":"2026-01-01","to":"2026-01-02","kind":"maintenance","state":"active","quantity":1}}"#;
+    let records = format!("[{},{},{}]", reservation_json("res1"), blk_json(), maintenance);
+    let body = section_body(
+        &records,
+        &meta(r#"["res1"]"#, false),
+        r#","permissions":["pms.reservations"],"userId":"u1""#,
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let page = run(port.list_reservations_in(&ReservationFilter::default(), None))
+        .expect("reservations");
+    assert_eq!(page.property_state, "open");
+    assert_eq!(page.blocks.len(), 2);
+    assert_eq!(page.blocks[0].id, "blk1");
+    assert_eq!(page.blocks[0].type_id, "deluxe");
+    assert_eq!(page.blocks[0].release_date, "2026-01-20");
+    assert_eq!(page.blocks[0].quantity, 12);
+    assert_eq!(page.blocks[0].kind, "group");
+    assert_eq!(page.blocks[1].quantity, 1);
+    assert_eq!(group_blocks(&page.blocks).len(), 1);
+    assert!(rec.calls()[0].1.contains("section=reservations"), "{}", rec.calls()[0].1);
+}
+
+#[test]
+fn http_section_action_block_create_uses_list_facts() {
+    let list_body = section_body(
+        &format!("[{}]", reservation_json("res1")),
+        &meta(r#"["res1"]"#, false),
+        r#","permissions":["pms.reservations"],"userId":"u1""#,
+    );
+    let rec = RouteRec::new(
+        vec![("section=reservations".to_owned(), ok(200, &list_body))],
+        ok(
+            200,
+            r#"{"data":{"id":"blk1","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
+    );
+    let port = route_http(rec.clone());
+    let want = section_intent("", blk_create());
+    let data = run(port.section_action(&want)).expect("block create");
+    assert_eq!(data["id"], "blk1");
+    assert_eq!(data["propertyId"], "prop1");
+    assert_eq!(data["version"], 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].1.contains("section=reservations"), "{}", calls[0].1);
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms"
+    );
+    assert!(calls[1].0.contains(r#""operation":"block.create""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""propertyId":"prop1""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""name":"Tour group""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""typeId":"deluxe""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""releaseDate":"2026-01-20""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""quantity":12"#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_section_action_block_release_uses_detail_facts() {
+    let detail = detail_body(&format!("[{}]", blk_json()), "[]");
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(
+            200,
+            r#"{"data":{"id":"blk1","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
+    );
+    let port = route_http(rec.clone());
+    let want = section_intent("blk1", blk_release());
+    let data = run(port.section_action(&want)).expect("block release");
+    assert_eq!(data["id"], "blk1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=blk1"
+    );
+    assert!(calls[1].0.contains(r#""operation":"block.release""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""input":{"id":"blk1"}"#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn block_write_forbidden_replay_and_bad_receipt_hold() {
+    let detail = detail_body(&format!("[{}]", blk_json()), "[]");
+    let want = section_intent("blk1", blk_release());
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.section_action(&want)),
+        Err(PmsError::Invalid(
+            "section actions are not supported by this port".to_owned()
+        ))
+    );
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+        ),
+    );
+    let port = route_http(rec.clone());
+    assert_eq!(run(port.section_action(&want)), Err(PmsError::Forbidden));
+    assert_eq!(rec.calls().len(), 2);
+    let receipt = r#"{"data":{"id":"blk1","propertyId":"prop1","version":2},"context":{}}"#;
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(200, receipt),
+    );
+    let port = route_http(rec.clone());
+    let first = run(port.section_action(&want)).expect("first post");
+    let second = run(port.section_action(&want)).expect("replay post");
+    assert_eq!(first, second);
+    assert_eq!(first["id"], "blk1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[1].0, calls[3].0);
+    assert!(calls[1].0.contains(r#""operation":"block.release""#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    assert_eq!(header(&calls[3].2, "idempotency-key"), Some("key-12345678"));
+    for body in [
+        r#"{"data":{"ok":true},"context":{}}"#,
+        r#"{"data":{"id":"blk1","propertyId":"other","version":2},"context":{}}"#,
+        r#"{"data":{"id":"blk1","propertyId":"prop1","version":9},"context":{}}"#,
+        r#"{"data":{"id":"other","propertyId":"prop1","version":2},"context":{}}"#,
+    ] {
+        let rec = RouteRec::new(
+            vec![("view=detail".to_owned(), ok(200, &detail))],
+            ok(200, body),
+        );
+        let port = route_http(rec);
+        assert!(
+            matches!(run(port.section_action(&want)), Err(PmsError::Unavailable(_))),
+            "bad receipt must fail closed: {body}"
+        );
+    }
+}
+
+#[test]
+fn rendered_reservations_group_block_form() {
+    let mut mock = Mock::sample();
+    mock.blocks.push(blk_block("blk1", "group", "active"));
+    let text = screen_text(Reservations, mock);
+    assert!(text.contains("Group blocks"), "block heading missing:\n{text}");
+    assert!(text.contains("Tour group"), "group block row missing:\n{text}");
+    assert!(text.contains("12 rooms"), "group block quantity missing:\n{text}");
+    assert!(text.contains("Release block"), "release action missing:\n{text}");
+    assert!(text.contains("Hold group block"), "create action missing:\n{text}");
+}
+
+fn change_command() -> erpx_pms_product_ui::booking::ChangeCommand {
+    erpx_pms_product_ui::booking::ChangeCommand {
+        property_id: "prop1".to_owned(),
+        expected_version: 1,
+        expected_reservation_version: Some(3),
+        request: erpx_pms_product_ui::booking::ChangeRequest {
+            reservation_id: "res1".to_owned(),
+            reason: "Guest moved later".to_owned(),
+            notes: Some("Quiet".to_owned()),
+            group_name: None,
+            campaign_code: None,
+            rooms: vec![erpx_pms_product_ui::booking::ChangeLine {
+                type_id: "deluxe".to_owned(),
+                rate_id: "rate1".to_owned(),
+                arrival: "2026-02-01".to_owned(),
+                departure: "2026-02-03".to_owned(),
+                adults: 2,
+                child_ages: vec![5],
+                quantity: 1,
+            }],
+        },
+    }
+}
+
+#[test]
+fn http_get_reservation_detail_carries_change_facts() {
+    let records = format!(
+        "[{},{},{},{},{}]",
+        reservation_json("res1"),
+        stay_row(
+            "s1",
+            r#"{"reservationId":"res1","guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"reserved","prices":[{"date":"2026-01-01","net":100,"service":10,"tax":7,"total":117}]}"#
+        ),
+        guest_row("g1", "Ada"),
+        r#"{"id":"deluxe","kind":"room_type","version":1,"updatedAt":100,"data":{"name":"Deluxe","capacity":2,"amenities":""}}"#,
+        r#"{"id":"rate1","kind":"rate","version":1,"updatedAt":100,"data":{"name":"Standard nightly","typeId":"deluxe","active":true}}"#
+    );
+    let body = detail_body(&records, r#"["pms.reservations"]"#);
+    let port = http(Rec::new(200, &body));
+    let detail = run(port.get_reservation("res1"))
+        .expect("detail")
+        .expect("some detail");
+    assert_eq!(detail.property_id, "prop1");
+    assert_eq!(detail.property_version, 1);
+    assert_eq!(detail.reservation_version, Some(3));
+    assert_eq!(detail.business_date, "2026-01-01");
+    assert_eq!(detail.room_types.len(), 1);
+    assert_eq!(detail.room_types[0].id, "deluxe");
+    assert_eq!(detail.rates.len(), 1);
+    assert_eq!(detail.rates[0].id, "rate1");
+    assert_eq!(detail.rates[0].type_id, "deluxe");
+    assert_eq!(detail.stays.len(), 1);
+    assert_eq!(detail.stays[0].state, "reserved");
+}
+
+#[test]
+fn http_reservation_change_posts_flat_and_replays() {
+    let receipt = r#"{"data":{"id":"res1","propertyId":"prop1","version":2},"context":{}}"#;
+    let rec = RouteRec::new(vec![], ok(200, receipt));
+    let port = route_http(rec.clone());
+    let command = change_command();
+    let first = run(port.reservation_change(&command, "change-key-0001")).expect("change");
+    assert_eq!(first.reservation_id, "res1");
+    assert_eq!(first.property_id, "prop1");
+    assert_eq!(first.version, 2);
+    let second = run(port.reservation_change(&command, "change-key-0001")).expect("replay");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms/reservation"
+    );
+    assert_eq!(calls[0].0, calls[1].0);
+    assert!(calls[0].0.contains(r#""operation":"reservation.change""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""propertyId":"prop1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""reservationId":"res1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""expectedReservationVersion":3"#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""typeId":"deluxe""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""rateId":"rate1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""childAges":[5]"#), "{}", calls[0].0);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("change-key-0001"));
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("change-key-0001"));
+}
+
+#[test]
+fn http_reservation_change_denied_bad_receipt_and_bad_key_hold() {
+    let command = change_command();
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.reservation_change(&command, "change-key-0001")),
+        Err(PmsError::Invalid(
+            "reservation changes are not supported by this port".to_owned()
+        ))
+    );
+    let rec = RouteRec::new(
+        vec![],
+        ok(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+        ),
+    );
+    let port = route_http(rec.clone());
+    assert_eq!(
+        run(port.reservation_change(&command, "change-key-0001")),
+        Err(PmsError::Forbidden)
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let rec = RouteRec::new(
+        vec![],
+        ok(
+            200,
+            r#"{"data":{"id":"other","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
+    );
+    let port = route_http(rec.clone());
+    assert!(matches!(
+        run(port.reservation_change(&command, "change-key-0001")),
+        Err(PmsError::Invalid(_))
+    ));
+    let rec = RouteRec::new(vec![], ok(200, "{}"));
+    let port = route_http(rec.clone());
+    assert!(matches!(
+        run(port.reservation_change(&command, "not a key")),
+        Err(PmsError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn rendered_reservation_record_change_form_allowed() {
+    let mut mock = Mock::sample();
+    mock.stays[0].state = "reserved".to_owned();
+    let text = record_text(ReservationRecord, mock, "res1");
+    assert!(text.contains("Change reservation"), "change heading missing:\n{text}");
+    assert!(text.contains("Change reason"), "change reason missing:\n{text}");
+    assert!(text.contains("Deluxe"), "room type choice missing:\n{text}");
+}
+
+#[test]
+fn rendered_reservation_record_change_denied_when_stay_moved() {
+    let text = record_text(ReservationRecord, Mock::sample(), "res1");
+    assert!(
+        text.contains("moved beyond reserved"),
+        "change denial missing:\n{text}"
+    );
+    assert!(!text.contains("Change reason"), "change form must stay closed:\n{text}");
+}
+
+fn room_save(id: Option<&str>) -> SectionAction {
+    SectionAction::RoomSave {
+        id: id.map(|value| value.to_owned()),
+        number: "103".to_owned(),
+        type_id: "deluxe".to_owned(),
+        building: "B".to_owned(),
+        floor: "2".to_owned(),
+        active: true,
+    }
+}
+
+fn room_detail_body() -> String {
+    detail_body(&format!("[{}]", room_row("r1", room_data())), "[]")
+}
+
+#[test]
+fn room_gates_match_server() {
+    let configure = vec!["pms.configure".to_owned()];
+    let housekeeping = vec!["pms.housekeeping".to_owned()];
+    assert!(can_room_save(&configure, "open"));
+    assert!(can_room_save(&configure, "setup"));
+    assert!(!can_room_save(&configure, "closing"));
+    assert!(!can_room_save(&housekeeping, "open"));
+    assert!(!can_room_save(&[], "open"));
+    assert!(can_room_dnd(&housekeeping, "open"));
+    assert!(can_room_observe(&housekeeping, "open"));
+    assert!(!can_room_dnd(&housekeeping, "setup"));
+    assert!(!can_room_dnd(&housekeeping, "closing"));
+    assert!(!can_room_observe(&configure, "open"));
+    assert!(!can_room_observe(&[], "open"));
+}
+
+#[test]
+fn build_room_commands_envelope_and_validation_hold() {
+    let create = section_intent("", room_save(None));
+    assert_eq!(create.action.operation(), "room.save");
+    assert_eq!(create.action.target_id(), None);
+    assert_eq!(create.action.target_kind(), None);
+    let command = build_section_command("prop1", 3, None, &create).expect("room create");
+    assert_eq!(command["operation"], "room.save");
+    assert_eq!(command["propertyId"], "prop1");
+    assert_eq!(command["expectedVersion"], 3);
+    let input = &command["input"];
+    assert_eq!(input.as_object().expect("input object").len(), 5);
+    assert_eq!(
+        *input,
+        serde_json::json!({"number":"103","typeId":"deluxe","building":"B","floor":"2","active":true})
+    );
+    let mut update_action = room_save(Some("r1"));
+    if let SectionAction::RoomSave { number, .. } = &mut update_action {
+        *number = " 103 ".to_owned();
+    }
+    let update = section_intent("r1", update_action);
+    assert_eq!(update.action.target_id(), Some("r1"));
+    assert_eq!(update.action.target_kind(), Some("room"));
+    let command = build_section_command("prop1", 3, Some(2), &update).expect("room update");
+    assert_eq!(command["input"]["id"], "r1");
+    assert_eq!(command["input"]["number"], "103");
+    let dnd = section_intent(
+        "r1",
+        SectionAction::RoomDnd {
+            room_id: "r1".to_owned(),
+            dnd: true,
+        },
+    );
+    assert_eq!(dnd.action.operation(), "room.dnd");
+    assert_eq!(dnd.action.target_id(), Some("r1"));
+    assert_eq!(dnd.action.target_kind(), Some("room"));
+    let command = build_section_command("prop1", 3, Some(2), &dnd).expect("room dnd");
+    assert_eq!(command["input"], serde_json::json!({"id":"r1","dnd":true}));
+    let observe = section_intent(
+        "r1",
+        SectionAction::RoomObserve {
+            room_id: "r1".to_owned(),
+            occupied: false,
+        },
+    );
+    assert_eq!(observe.action.operation(), "room.observe");
+    let command = build_section_command("prop1", 3, Some(2), &observe).expect("room observe");
+    assert_eq!(
+        command["input"],
+        serde_json::json!({"id":"r1","occupied":false})
+    );
+    let bad_create = |action: SectionAction| {
+        let want = section_intent("", action);
+        assert!(
+            matches!(
+                build_section_command("prop1", 3, None, &want),
+                Err(PmsError::Invalid(_))
+            ),
+            "must reject locally"
+        );
+    };
+    let mut blank_number = room_save(None);
+    if let SectionAction::RoomSave { number, .. } = &mut blank_number {
+        *number = "  ".to_owned();
+    }
+    bad_create(blank_number);
+    let mut long_number = room_save(None);
+    if let SectionAction::RoomSave { number, .. } = &mut long_number {
+        *number = "x".repeat(2001);
+    }
+    bad_create(long_number);
+    let mut no_type = room_save(None);
+    if let SectionAction::RoomSave { type_id, .. } = &mut no_type {
+        *type_id = String::new();
+    }
+    bad_create(no_type);
+    let mut long_type = room_save(None);
+    if let SectionAction::RoomSave { type_id, .. } = &mut long_type {
+        *type_id = "x".repeat(129);
+    }
+    bad_create(long_type);
+    let mut long_building = room_save(None);
+    if let SectionAction::RoomSave { building, .. } = &mut long_building {
+        *building = "x".repeat(2001);
+    }
+    bad_create(long_building);
+    let mut long_floor = room_save(None);
+    if let SectionAction::RoomSave { floor, .. } = &mut long_floor {
+        *floor = "x".repeat(2001);
+    }
+    bad_create(long_floor);
+    let wrong_target = section_intent("r2", room_save(Some("r1")));
+    assert!(matches!(
+        build_section_command("prop1", 3, Some(2), &wrong_target),
+        Err(PmsError::Invalid(_))
+    ));
+    let wrong_dnd = section_intent(
+        "r2",
+        SectionAction::RoomDnd {
+            room_id: "r1".to_owned(),
+            dnd: true,
+        },
+    );
+    assert!(matches!(
+        build_section_command("prop1", 3, Some(2), &wrong_dnd),
+        Err(PmsError::Invalid(_))
+    ));
+    let mut bad_key = section_intent("", room_save(None));
+    bad_key.key = "short".to_owned();
+    assert!(matches!(
+        build_section_command("prop1", 3, None, &bad_key),
+        Err(PmsError::Invalid(_))
+    ));
+    assert!(matches!(
+        build_section_command("", 3, None, &create),
+        Err(PmsError::Unavailable(_))
+    ));
+}
+
+#[test]
+fn http_list_room_parses_dnd_and_fails_closed() {
+    let on = r#"{"number":"101","typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":"clean","dnd":true}"#;
+    let body = board(
+        &format!("[{}]", room_row("r1", on)),
+        &meta(r#"["r1"]"#, false),
+    );
+    let port = http(Rec::new(200, &body));
+    let page = run(port.list_rooms(None)).expect("rooms");
+    assert!(page.items[0].dnd);
+    let body = board(
+        &format!("[{}]", room_row("r1", room_data())),
+        &meta(r#"["r1"]"#, false),
+    );
+    let port = http(Rec::new(200, &body));
+    let page = run(port.list_rooms(None)).expect("rooms");
+    assert!(!page.items[0].dnd);
+    let bad = r#"{"number":"101","typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":"clean","dnd":"on"}"#;
+    let body = board(
+        &format!("[{}]", room_row("r1", bad)),
+        &meta(r#"["r1"]"#, false),
+    );
+    let port = http(Rec::new(200, &body));
+    assert!(matches!(
+        unavailable(run(port.list_rooms(None))),
+        PmsError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_section_action_room_dnd_uses_detail_facts() {
+    let detail = room_detail_body();
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(
+            200,
+            r#"{"data":{"id":"r1","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
+    );
+    let port = route_http(rec.clone());
+    let want = section_intent(
+        "r1",
+        SectionAction::RoomDnd {
+            room_id: "r1".to_owned(),
+            dnd: true,
+        },
+    );
+    let data = run(port.section_action(&want)).expect("room dnd");
+    assert_eq!(data["id"], "r1");
+    assert_eq!(data["propertyId"], "prop1");
+    assert_eq!(data["version"], 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=r1"
+    );
+    assert!(calls[1].0.contains(r#""operation":"room.dnd""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""input":{"id":"r1","dnd":true}"#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_section_action_room_observe_uses_detail_facts() {
+    let detail = room_detail_body();
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(
+            200,
+            r#"{"data":{"id":"r1","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
+    );
+    let port = route_http(rec.clone());
+    let want = section_intent(
+        "r1",
+        SectionAction::RoomObserve {
+            room_id: "r1".to_owned(),
+            occupied: false,
+        },
+    );
+    let data = run(port.section_action(&want)).expect("room observe");
+    assert_eq!(data["id"], "r1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[1].0.contains(r#""operation":"room.observe""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""input":{"id":"r1","occupied":false}"#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_section_action_room_save_update_uses_detail_facts() {
+    let detail = room_detail_body();
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(
+            200,
+            r#"{"data":{"id":"r1","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
+    );
+    let port = route_http(rec.clone());
+    let want = section_intent("r1", room_save(Some("r1")));
+    let data = run(port.section_action(&want)).expect("room save");
+    assert_eq!(data["id"], "r1");
+    assert_eq!(data["version"], 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=r1"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[1].0).expect("post body");
+    assert_eq!(body["operation"], "room.save");
+    assert_eq!(body["propertyId"], "prop1");
+    assert_eq!(body["expectedVersion"], 1);
+    assert_eq!(
+        body["input"],
+        serde_json::json!({"id":"r1","number":"103","typeId":"deluxe","building":"B","floor":"2","active":true})
+    );
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_section_action_room_create_uses_list_facts() {
+    let list_body = section_body(
+        &format!("[{}]", room_row("r1", room_data())),
+        &meta(r#"["r1"]"#, false),
+        r#","permissions":["pms.configure"],"userId":"u1""#,
+    );
+    let rec = RouteRec::new(
+        vec![("section=rooms".to_owned(), ok(200, &list_body))],
+        ok(
+            200,
+            r#"{"data":{"id":"r3","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
+    );
+    let port = route_http(rec.clone());
+    let want = section_intent("", room_save(None));
+    let data = run(port.section_action(&want)).expect("room create");
+    assert_eq!(data["id"], "r3");
+    assert_eq!(data["version"], 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].1.contains("section=rooms"), "{}", calls[0].1);
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[1].0).expect("post body");
+    assert_eq!(body["operation"], "room.save");
+    assert_eq!(body["expectedVersion"], 1);
+    assert_eq!(
+        body["input"],
+        serde_json::json!({"number":"103","typeId":"deluxe","building":"B","floor":"2","active":true})
+    );
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_room_save_validation_posts_nothing() {
+    let list_body = section_body(
+        &format!("[{}]", room_row("r1", room_data())),
+        &meta(r#"["r1"]"#, false),
+        r#","permissions":["pms.configure"],"userId":"u1""#,
+    );
+    let rec = RouteRec::new(
+        vec![("section=rooms".to_owned(), ok(200, &list_body))],
+        ok(
+            200,
+            r#"{"data":{"id":"r3","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
+    );
+    let port = route_http(rec.clone());
+    let mut bad = room_save(None);
+    if let SectionAction::RoomSave { number, .. } = &mut bad {
+        *number = "  ".to_owned();
+    }
+    let want = section_intent("", bad);
+    assert!(matches!(
+        run(port.section_action(&want)),
+        Err(PmsError::Invalid(_))
+    ));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn room_write_forbidden_replay_and_bad_receipt_hold() {
+    let want = section_intent(
+        "r1",
+        SectionAction::RoomDnd {
+            room_id: "r1".to_owned(),
+            dnd: true,
+        },
+    );
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.section_action(&want)),
+        Err(PmsError::Invalid(
+            "section actions are not supported by this port".to_owned()
+        ))
+    );
+    let detail = room_detail_body();
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+        ),
+    );
+    let port = route_http(rec.clone());
+    assert_eq!(run(port.section_action(&want)), Err(PmsError::Forbidden));
+    assert_eq!(rec.calls().len(), 2);
+    let receipt = r#"{"data":{"id":"r1","propertyId":"prop1","version":2},"context":{}}"#;
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(200, receipt),
+    );
+    let port = route_http(rec.clone());
+    let first = run(port.section_action(&want)).expect("first post");
+    let second = run(port.section_action(&want)).expect("replay post");
+    assert_eq!(first, second);
+    assert_eq!(first["id"], "r1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[1].0, calls[3].0);
+    assert!(calls[1].0.contains(r#""operation":"room.dnd""#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    assert_eq!(header(&calls[3].2, "idempotency-key"), Some("key-12345678"));
+    for body in [
+        r#"{"data":{"ok":true},"context":{}}"#,
+        r#"{"data":{"id":"r1","propertyId":"other","version":2},"context":{}}"#,
+        r#"{"data":{"id":"r1","propertyId":"prop1","version":9},"context":{}}"#,
+        r#"{"data":{"id":"r9","propertyId":"prop1","version":2},"context":{}}"#,
+    ] {
+        let rec = RouteRec::new(
+            vec![("view=detail".to_owned(), ok(200, &detail))],
+            ok(200, body),
+        );
+        let port = route_http(rec);
+        assert!(
+            matches!(run(port.section_action(&want)), Err(PmsError::Unavailable(_))),
+            "bad receipt must fail closed: {body}"
+        );
+    }
+}
+
+#[test]
+fn rendered_housekeeping_room_panel() {
+    let text = screen_text(Housekeeping, Mock::sample());
+    assert!(text.contains("Room 101"), "room row missing:\n{text}");
+    assert!(text.contains("Room 102"), "room row missing:\n{text}");
+    assert!(text.contains("Turn on do-not-disturb"), "dnd start missing:\n{text}");
+    assert!(text.contains("Clear do-not-disturb"), "dnd clear missing:\n{text}");
+    assert!(text.contains("Looks occupied"), "observe occupied missing:\n{text}");
+    assert!(text.contains("Looks vacant"), "observe vacant missing:\n{text}");
+    assert!(text.contains("Edit room"), "edit room action missing:\n{text}");
+    assert!(text.contains("Add room"), "create room action missing:\n{text}");
+    assert!(
+        text.contains("Saving rooms needs the configure permission"),
+        "configure denial missing:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_housekeeping_rooms_forbidden() {
+    let mut mock = Mock::sample();
+    mock.hk_permissions = Vec::new();
+    let text = screen_text(Housekeeping, mock);
+    assert!(text.contains("Room 101"), "rooms stay readable:\n{text}");
+    assert!(
+        text.contains("need the housekeeping permission while the hotel day is open"),
+        "housekeeping denial missing:\n{text}"
+    );
+    assert!(!text.contains("Turn on do-not-disturb"), "dnd must stay closed:\n{text}");
+    assert!(!text.contains("Clear do-not-disturb"), "dnd must stay closed:\n{text}");
+    assert!(!text.contains("Looks occupied"), "observe must stay closed:\n{text}");
+    assert!(!text.contains("Looks vacant"), "observe must stay closed:\n{text}");
 }
