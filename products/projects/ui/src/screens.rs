@@ -7,10 +7,12 @@ use crate::port::{
     CompleteAttachmentUpload, CostAllocation, CostAllocationPage, CostSource, CostSourcePage,
     CreateAttachmentSet, CreateCost, CreateMilestone, DecideCost, DecideHandoff, DecideWorkLog,
     GraphActual, GraphPackage, GraphTask, HandoffPage, HandoffView, LinkActual, MemberPage,
-    Milestone, MilestonePage, PrepareHandoff, Project, ProjectGraph, ProjectMember, ProjectPage,
-    ProjectsError, ProjectsPort, ReserveAttachmentFile, ReserveReceipt, ReviseMilestone,
-    SaveProject, SaveWorkLog, TransitionMilestone, UnassignTask, UploadStatus, Wbs, WorkLog,
-    WorkLogPage, amount_minor_of, js_trim,
+    Milestone, MilestonePage, PlacementPreview, PrepareHandoff, PrepareWorker, Project,
+    ProjectGraph, ProjectMember, ProjectPage, ProjectsError, ProjectsPort, ReserveAttachmentFile,
+    ReserveReceipt, ReviseMilestone, SaveProject, SaveWorkLog, TransitionMilestone, UnassignTask,
+    UploadStatus, Wbs, WorkLog, WorkLogPage, WorkerAccount, WorkerAccountsPage,
+    WorkerPeoplePage, WorkerPersonOption, WorkerPlacement, WorkerProfile, WorkerSelection,
+    WorkerStartupView, amount_minor_of, js_trim,
 };
 
 const CSS: &str = include_str!("projects.css");
@@ -745,6 +747,380 @@ pub fn decide_handoff_draft(
         expected_version,
         action: action.to_owned(),
         reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
+pub fn worker_account_row(account: &WorkerAccount) -> Row {
+    Row {
+        id: account.id.clone(),
+        title: account.name.clone(),
+        sub: account.email.clone(),
+    }
+}
+
+pub fn worker_account_rows(page: &WorkerAccountsPage) -> Vec<Row> {
+    page.items.iter().map(worker_account_row).collect()
+}
+
+pub fn find_worker_account<'a>(
+    page: &'a WorkerAccountsPage,
+    id: &str,
+) -> Option<&'a WorkerAccount> {
+    page.items.iter().find(|account| account.id == id)
+}
+
+pub fn pick_worker_account(page: &WorkerAccountsPage, id: &str) -> Pick {
+    match find_worker_account(page, id) {
+        Some(account) => Pick::Show(account.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn worker_person_row(person: &WorkerPersonOption) -> Row {
+    Row {
+        id: person.id.clone(),
+        title: person.legal_name.clone(),
+        sub: join_bits(&[
+            &person.engagement_id,
+            &format!("Engagement version {}", person.engagement_version),
+        ]),
+    }
+}
+
+pub fn worker_person_rows(page: &WorkerPeoplePage) -> Vec<Row> {
+    page.items.iter().map(worker_person_row).collect()
+}
+
+pub fn find_worker_person<'a>(
+    page: &'a WorkerPeoplePage,
+    id: &str,
+) -> Option<&'a WorkerPersonOption> {
+    page.items.iter().find(|person| person.id == id)
+}
+
+pub fn pick_worker_person(page: &WorkerPeoplePage, id: &str) -> Pick {
+    match find_worker_person(page, id) {
+        Some(person) => Pick::Show(person.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn worker_actions(view: &WorkerStartupView) -> Vec<&'static str> {
+    if !view.available {
+        return Vec::new();
+    }
+    let mut actions = Vec::new();
+    if view.can_prepare {
+        actions.push("create-worker");
+    }
+    if view.can_link {
+        actions.push("link-worker");
+    }
+    if view.can_preview_placement {
+        actions.push("preview-placement");
+    }
+    if view.can_cancel_placement {
+        actions.push("cancel-placement");
+    }
+    actions
+}
+
+pub fn worker_action_label(action: &str) -> &'static str {
+    match action {
+        "create-worker" => "Prepare employee profile",
+        "link-worker" => "Link original employee profile",
+        "preview-placement" => "Prepare placement",
+        "cancel-placement" => "Cancel future placement",
+        _ => "Worker action",
+    }
+}
+
+pub fn worker_readiness_text(readiness: &str) -> &'static str {
+    match readiness {
+        "selection-required" => "Choose and review an actual Company account.",
+        "account-required" => {
+            "The selected Company account is unavailable. Ask its authorized administrator to prepare it normally."
+        }
+        "schema-required" => "Worker preparation is not ready. Contact your administrator to finish setup.",
+        "person-required" => "This account needs its reviewed employee profile.",
+        "link-required" => "Explicitly review and link the original employee profile before placement.",
+        "placement-required" => {
+            "Prepare and preview the employee placement with original HR authority."
+        }
+        "placement-pending" => "The placement is scheduled. Refresh to check its actual effective state.",
+        "ready" => "The worker is ready for Projects.",
+        "ambiguous" => {
+            "The owner must review ambiguous records. No duplicate profile or automatic replacement is created."
+        }
+        "unsupported-person" => "The original worker profile needs HR review.",
+        "authority-required" => {
+            "Ask a current Company HR and organization administrator to prepare the worker. An ordinary Project role cannot edit personnel records."
+        }
+        "purchase-required" => "Current Projects and included worker-reference purchases are required.",
+        _ => "Review the current worker status.",
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkerFields {
+    pub legal_name: String,
+    pub preferred_name: String,
+    pub phone: String,
+    pub work_email: String,
+    pub work_phone: String,
+    pub country_code: String,
+    pub branch_id: String,
+    pub department_id: String,
+    pub job_title: String,
+    pub employment_type: String,
+    pub start_date: String,
+    pub currency: String,
+    pub manager_person_id: String,
+    pub level_id: String,
+    pub position_id: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerCancelDraft {
+    pub person_id: String,
+    pub case_id: String,
+    pub expected_version: i64,
+    pub key: String,
+}
+
+pub fn prepare_worker_key(nonce: &str) -> String {
+    format!("proj-worker-prep-{nonce}")
+}
+
+pub fn link_worker_key(nonce: &str) -> String {
+    format!("proj-worker-link-{nonce}")
+}
+
+pub fn cancel_worker_key(nonce: &str, expected_version: i64) -> String {
+    format!("proj-worker-cancel-{nonce}-v{expected_version}")
+}
+
+fn worker_trim_len(value: &str) -> usize {
+    js_trim(value).len()
+}
+
+fn worker_opt(value: &str) -> Option<String> {
+    let trimmed = js_trim(value);
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn worker_hex64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+pub fn create_worker_draft(
+    view: &WorkerStartupView,
+    fields: &WorkerFields,
+    key: &str,
+) -> Result<PrepareWorker, String> {
+    let Some(account) = &view.account else {
+        return Err("Explicitly review the selected Company account first.".to_owned());
+    };
+    let Some(context_key) = &view.context_key else {
+        return Err("Explicitly review the selected Company account first.".to_owned());
+    };
+    if !view.can_prepare {
+        return Err("This worker cannot be prepared yet. Reload the worker status and try again.".to_owned());
+    }
+    if !worker_actions(view).iter().any(|seen| *seen == "create-worker") {
+        return Err("This worker cannot be prepared yet. Reload the worker status and try again.".to_owned());
+    }
+    if !(2..=200).contains(&worker_trim_len(&fields.legal_name))
+        || !(2..=160).contains(&worker_trim_len(&fields.job_title))
+        || fields.country_code.len() != 2
+        || !fields.country_code.bytes().all(|byte| byte.is_ascii_uppercase())
+        || fields.branch_id.is_empty()
+        || !view.branches.iter().any(|seen| seen.id == fields.branch_id)
+        || due_iso(&fields.start_date).is_none()
+    {
+        return Err("Complete the legal name, country, branch, job title and start date.".to_owned());
+    }
+    if !matches!(
+        fields.employment_type.as_str(),
+        "salaried" | "daily" | "hourly" | "shift" | "contractor"
+    ) || !matches!(fields.currency.as_str(), "USD" | "EUR" | "GBP" | "THB" | "SGD" | "CAD")
+    {
+        return Err("Choose actual employment terms and currency.".to_owned());
+    }
+    if worker_trim_len(&fields.preferred_name) > 160
+        || worker_trim_len(&fields.phone) > 60
+        || worker_trim_len(&fields.work_phone) > 60
+        || worker_opt(&fields.department_id)
+            .is_some_and(|found| !view.departments.iter().any(|seen| seen.id == found))
+        || worker_opt(&fields.manager_person_id)
+            .is_some_and(|found| !view.managers.iter().any(|seen| seen.id == found))
+        || worker_opt(&fields.level_id)
+            .is_some_and(|found| !view.levels.iter().any(|seen| seen.id == found))
+        || worker_opt(&fields.position_id)
+            .is_some_and(|found| !view.positions.iter().any(|seen| seen.id == found))
+        || worker_opt(&fields.reason)
+            .is_some_and(|found| !(3..=1000).contains(&found.len()))
+    {
+        return Err("Review the optional worker details and try again.".to_owned());
+    }
+    if !handoff_key_ok(key) {
+        return Err("Reload the worker status and try again.".to_owned());
+    }
+    Ok(PrepareWorker {
+        mode: "create".to_owned(),
+        account_id: account.id.clone(),
+        person_id: None,
+        expected_version: 0,
+        expected_engagement_version: None,
+        context_key: context_key.clone(),
+        reason: None,
+        input: Some(WorkerProfile {
+            legal_name: fields.legal_name.clone(),
+            preferred_name: worker_opt(&fields.preferred_name),
+            email: account.email.clone(),
+            phone: worker_opt(&fields.phone),
+            work_email: worker_opt(&fields.work_email),
+            work_phone: worker_opt(&fields.work_phone),
+            country_code: fields.country_code.clone(),
+            branch_id: fields.branch_id.clone(),
+            department_id: worker_opt(&fields.department_id),
+            job_title: fields.job_title.clone(),
+            worker_type: "employee".to_owned(),
+            employment_type: fields.employment_type.clone(),
+            start_date: fields.start_date.clone(),
+            currency: fields.currency.clone(),
+            manager_person_id: worker_opt(&fields.manager_person_id),
+            level_id: worker_opt(&fields.level_id),
+            position_id: worker_opt(&fields.position_id),
+            reason: worker_opt(&fields.reason),
+        }),
+        key: key.to_owned(),
+    })
+}
+
+pub fn link_worker_draft(
+    view: &WorkerStartupView,
+    reason: &str,
+    key: &str,
+) -> Result<PrepareWorker, String> {
+    let (Some(account), Some(context_key), Some(person), Some(engagement)) = (
+        &view.account,
+        &view.context_key,
+        &view.person,
+        &view.engagement,
+    ) else {
+        return Err("Select the original employee profile.".to_owned());
+    };
+    if !view.can_link {
+        return Err("This worker cannot be linked yet. Reload the worker status and try again.".to_owned());
+    }
+    if !(3..=1000).contains(&worker_trim_len(reason)) {
+        return Err("Enter a reason of 3 to 1000 characters.".to_owned());
+    }
+    if !handoff_key_ok(key) {
+        return Err("Reload the worker status and try again.".to_owned());
+    }
+    Ok(PrepareWorker {
+        mode: "link".to_owned(),
+        account_id: account.id.clone(),
+        person_id: Some(person.id.clone()),
+        expected_version: person.version,
+        expected_engagement_version: Some(engagement.version),
+        context_key: context_key.clone(),
+        reason: Some(js_trim(reason).to_owned()),
+        input: None,
+        key: key.to_owned(),
+    })
+}
+
+pub fn placement_draft(
+    view: &WorkerStartupView,
+    position_id: &str,
+    manager_person_id: &str,
+    effective_at: i64,
+    timezone: &str,
+    reason: &str,
+) -> Result<WorkerPlacement, String> {
+    let Some(context_key) = &view.context_key else {
+        return Err("Review this actual worker before preparing placement.".to_owned());
+    };
+    if view.person.is_none() || !view.can_preview_placement {
+        return Err("Review this actual worker before preparing placement.".to_owned());
+    }
+    if position_id.is_empty() || !view.positions.iter().any(|seen| seen.id == position_id) {
+        return Err("Choose an active position from the worker options.".to_owned());
+    }
+    if effective_at < 1 {
+        return Err("Choose a valid effective time for the placement.".to_owned());
+    }
+    if !(3..=1000).contains(&worker_trim_len(reason)) {
+        return Err("Enter a reason of 3 to 1000 characters.".to_owned());
+    }
+    let timezone = worker_opt(timezone);
+    if timezone.as_deref().is_some_and(|found| found.len() > 80) {
+        return Err("Review the placement timezone and try again.".to_owned());
+    }
+    Ok(WorkerPlacement {
+        position_id: position_id.to_owned(),
+        manager_person_id: worker_opt(manager_person_id),
+        effective_at,
+        timezone,
+        reason: js_trim(reason).to_owned(),
+        expected_version: 0,
+        context_key: context_key.clone(),
+        token: None,
+    })
+}
+
+pub fn submit_placement_draft(
+    view: &WorkerStartupView,
+    preview: &PlacementPreview,
+    draft: &WorkerPlacement,
+) -> Result<WorkerPlacement, String> {
+    if !view.can_submit_placement {
+        return Err("Preview the exact current placement before submitting.".to_owned());
+    }
+    if !preview.ready || !worker_hex64(&preview.token) {
+        return Err("Preview the exact current placement before submitting.".to_owned());
+    }
+    if view
+        .context_key
+        .as_deref()
+        .is_some_and(|found| found != draft.context_key)
+    {
+        return Err("Preview the exact current placement before submitting.".to_owned());
+    }
+    let mut submit = draft.clone();
+    submit.token = Some(preview.token.clone());
+    Ok(submit)
+}
+
+pub fn cancel_worker_draft(
+    view: &WorkerStartupView,
+    key: &str,
+) -> Result<WorkerCancelDraft, String> {
+    let (Some(person), Some(placement)) = (&view.person, &view.placement) else {
+        return Err("Reload the worker placement and try again.".to_owned());
+    };
+    if !view.can_cancel_placement {
+        return Err("Reload the worker placement and try again.".to_owned());
+    }
+    if !handoff_key_ok(key) {
+        return Err("Reload the worker placement and try again.".to_owned());
+    }
+    Ok(WorkerCancelDraft {
+        person_id: person.id.clone(),
+        case_id: placement.id.clone(),
+        expected_version: placement.version,
         key: key.to_owned(),
     })
 }
@@ -1726,6 +2102,30 @@ fn member_detail(member: &ProjectMember, owner_id: Option<&str>) -> Element {
             if !role.is_empty() {
                 div { class: "proj-field", dt { "Role" } dd { "{role}" } }
             }
+        }
+    }
+}
+
+fn worker_startup_detail(view: &WorkerStartupView) -> Element {
+    rsx! {
+        dl { class: "proj-fields",
+            div { class: "proj-field", dt { "Readiness" } dd { "{worker_readiness_text(&view.readiness)}" } }
+            div { class: "proj-field", dt { "Schema ready" } dd { "{view.schema_available}" } }
+            if let Some(account) = &view.account {
+                div { class: "proj-field", dt { "Account" } dd { "{account.name} · {account.email}" } }
+            }
+            if let Some(person) = &view.person {
+                div { class: "proj-field", dt { "Employee" } dd { "{person.legal_name} (version {person.version})" } }
+            }
+            if let Some(engagement) = &view.engagement {
+                div { class: "proj-field", dt { "Engagement" } dd { "{engagement.job_title} · {engagement.status} · starts {engagement.start_date} · {engagement.currency}" } }
+            }
+            if let Some(placement) = &view.placement {
+                div { class: "proj-field", dt { "Placement" } dd { "{placement.status} · version {placement.version} · effective {day_text(placement.effective_at)}" } }
+            }
+            div { class: "proj-field", dt { "Branches" } dd { "{view.branches.len()}" } }
+            div { class: "proj-field", dt { "Positions" } dd { "{view.positions.len()}" } }
+            div { class: "proj-field", dt { "Managers" } dd { "{view.managers.len()}" } }
         }
     }
 }
@@ -5309,6 +5709,847 @@ fn AttachmentStage(
 }
 
 #[component]
+fn WorkerOptionTabs(
+    options: Vec<(String, String)>,
+    selected: String,
+    label: String,
+    disabled: bool,
+    on_pick: Callback<String>,
+) -> Element {
+    WorkerOptions(options, selected, label, disabled, on_pick)
+}
+
+#[allow(non_snake_case)]
+fn WorkerOptions(
+    options: Vec<(String, String)>,
+    selected: String,
+    label: String,
+    disabled: bool,
+    on_pick: Callback<String>,
+) -> Element {
+    rsx! {
+        div { class: "proj-tabs", role: "group", aria_label: "{label}",
+            for (value, text) in options {
+                button {
+                    key: "{value}",
+                    class: if selected == value { "proj-tab proj-tab-active" } else { "proj-tab" },
+                    aria_pressed: if selected == value { "true" } else { "false" },
+                    disabled: disabled,
+                    onclick: move |_| on_pick.call(value.clone()),
+                    "{text}"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn WorkerCreatePanel(
+    port: EditorPort,
+    view: WorkerStartupView,
+    on_saved: Callback<()>,
+) -> Element {
+    WorkerCreate(port.0, view, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn WorkerCreate(
+    port: Arc<dyn ProjectsPort>,
+    view: WorkerStartupView,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut fields = use_signal(WorkerFields::default);
+    let mut intent = use_signal(|| None::<PrepareWorker>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.prepare_worker(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let now = fields.read().clone();
+    let validation_now = validation.read().clone();
+    let fields_blocked = submitting || held || receipt.is_some();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_view = Arc::new(view.clone());
+    let branch_options: Vec<(String, String)> = view
+        .branches
+        .iter()
+        .map(|seen| (seen.id.clone(), seen.name.clone()))
+        .collect();
+    let mut department_options = vec![(String::new(), "None".to_owned())];
+    department_options.extend(
+        view.departments
+            .iter()
+            .map(|seen| (seen.id.clone(), seen.name.clone())),
+    );
+    let mut manager_options = vec![(String::new(), "None".to_owned())];
+    manager_options.extend(
+        view.managers
+            .iter()
+            .map(|seen| (seen.id.clone(), seen.name.clone())),
+    );
+    let mut level_options = vec![(String::new(), "None".to_owned())];
+    level_options.extend(
+        view.levels
+            .iter()
+            .map(|seen| (seen.id.clone(), seen.name.clone())),
+    );
+    let mut position_options = vec![(String::new(), "None".to_owned())];
+    position_options.extend(
+        view.positions
+            .iter()
+            .map(|seen| (seen.id.clone(), seen.title.clone())),
+    );
+    let employment_options: Vec<(String, String)> = ["salaried", "daily", "hourly", "shift", "contractor"]
+        .iter()
+        .map(|seen| (seen.to_string(), seen.to_string()))
+        .collect();
+    let currency_options: Vec<(String, String)> = ["USD", "EUR", "GBP", "THB", "SGD", "CAD"]
+        .iter()
+        .map(|seen| (seen.to_string(), seen.to_string()))
+        .collect();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Prepare employee profile",
+            h3 { class: "proj-h3", "Prepare employee profile" }
+            p { class: "proj-muted", "Creates a new employee profile for the reviewed Company account. Placement is HR-only; it grants no system access, compensation, pay group or leave entitlement. The server re-checks HR authority and purchase." }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Worker profile prepared" }
+                    p { class: "proj-muted", "Profile {done.id} is version {done.version}. Reload the worker status to review it." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload worker status"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload worker status"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "worker-create-legal", "Legal name" }
+                input {
+                    id: "worker-create-legal",
+                    class: "proj-input",
+                    value: "{now.legal_name}",
+                    disabled: fields_blocked,
+                    oninput: move |event| { let mut next = fields.read().clone(); next.legal_name = event.value(); fields.set(next); },
+                }
+                label { class: "proj-label", r#for: "worker-create-preferred", "Preferred name" }
+                input {
+                    id: "worker-create-preferred",
+                    class: "proj-input",
+                    value: "{now.preferred_name}",
+                    disabled: fields_blocked,
+                    oninput: move |event| { let mut next = fields.read().clone(); next.preferred_name = event.value(); fields.set(next); },
+                }
+                label { class: "proj-label", r#for: "worker-create-phone", "Phone" }
+                input {
+                    id: "worker-create-phone",
+                    class: "proj-input",
+                    value: "{now.phone}",
+                    disabled: fields_blocked,
+                    oninput: move |event| { let mut next = fields.read().clone(); next.phone = event.value(); fields.set(next); },
+                }
+                label { class: "proj-label", r#for: "worker-create-work-email", "Work email" }
+                input {
+                    id: "worker-create-work-email",
+                    class: "proj-input",
+                    value: "{now.work_email}",
+                    disabled: fields_blocked,
+                    oninput: move |event| { let mut next = fields.read().clone(); next.work_email = event.value(); fields.set(next); },
+                }
+                label { class: "proj-label", r#for: "worker-create-work-phone", "Work phone" }
+                input {
+                    id: "worker-create-work-phone",
+                    class: "proj-input",
+                    value: "{now.work_phone}",
+                    disabled: fields_blocked,
+                    oninput: move |event| { let mut next = fields.read().clone(); next.work_phone = event.value(); fields.set(next); },
+                }
+                label { class: "proj-label", r#for: "worker-create-country", "Country code" }
+                input {
+                    id: "worker-create-country",
+                    class: "proj-input",
+                    value: "{now.country_code}",
+                    disabled: fields_blocked,
+                    oninput: move |event| { let mut next = fields.read().clone(); next.country_code = event.value(); fields.set(next); },
+                }
+                span { class: "proj-label", "Branch" }
+                WorkerOptionTabs {
+                    options: branch_options,
+                    selected: now.branch_id.clone(),
+                    label: "Worker branches".to_owned(),
+                    disabled: fields_blocked,
+                    on_pick: Callback::new(move |value: String| { let mut next = fields.read().clone(); next.branch_id = value; next.department_id = String::new(); fields.set(next); }),
+                }
+                span { class: "proj-label", "Department" }
+                WorkerOptionTabs {
+                    options: department_options,
+                    selected: now.department_id.clone(),
+                    label: "Worker departments".to_owned(),
+                    disabled: fields_blocked,
+                    on_pick: Callback::new(move |value: String| { let mut next = fields.read().clone(); next.department_id = value; fields.set(next); }),
+                }
+                label { class: "proj-label", r#for: "worker-create-title", "Job title" }
+                input {
+                    id: "worker-create-title",
+                    class: "proj-input",
+                    value: "{now.job_title}",
+                    disabled: fields_blocked,
+                    oninput: move |event| { let mut next = fields.read().clone(); next.job_title = event.value(); fields.set(next); },
+                }
+                span { class: "proj-label", "Employment type" }
+                WorkerOptionTabs {
+                    options: employment_options,
+                    selected: now.employment_type.clone(),
+                    label: "Employment types".to_owned(),
+                    disabled: fields_blocked,
+                    on_pick: Callback::new(move |value: String| { let mut next = fields.read().clone(); next.employment_type = value; fields.set(next); }),
+                }
+                label { class: "proj-label", r#for: "worker-create-start", "Start date" }
+                input {
+                    id: "worker-create-start",
+                    class: "proj-input",
+                    r#type: "date",
+                    value: "{now.start_date}",
+                    disabled: fields_blocked,
+                    oninput: move |event| { let mut next = fields.read().clone(); next.start_date = event.value(); fields.set(next); },
+                }
+                span { class: "proj-label", "Currency" }
+                WorkerOptionTabs {
+                    options: currency_options,
+                    selected: now.currency.clone(),
+                    label: "Currencies".to_owned(),
+                    disabled: fields_blocked,
+                    on_pick: Callback::new(move |value: String| { let mut next = fields.read().clone(); next.currency = value; fields.set(next); }),
+                }
+                span { class: "proj-label", "Manager" }
+                WorkerOptionTabs {
+                    options: manager_options,
+                    selected: now.manager_person_id.clone(),
+                    label: "Managers".to_owned(),
+                    disabled: fields_blocked,
+                    on_pick: Callback::new(move |value: String| { let mut next = fields.read().clone(); next.manager_person_id = value; fields.set(next); }),
+                }
+                span { class: "proj-label", "Level" }
+                WorkerOptionTabs {
+                    options: level_options,
+                    selected: now.level_id.clone(),
+                    label: "Levels".to_owned(),
+                    disabled: fields_blocked,
+                    on_pick: Callback::new(move |value: String| { let mut next = fields.read().clone(); next.level_id = value; fields.set(next); }),
+                }
+                span { class: "proj-label", "Position" }
+                WorkerOptionTabs {
+                    options: position_options,
+                    selected: now.position_id.clone(),
+                    label: "Positions".to_owned(),
+                    disabled: fields_blocked,
+                    on_pick: Callback::new(move |value: String| { let mut next = fields.read().clone(); next.position_id = value; fields.set(next); }),
+                }
+                label { class: "proj-label", r#for: "worker-create-reason", "Reason" }
+                textarea {
+                    id: "worker-create-reason",
+                    class: "proj-input",
+                    value: "{now.reason}",
+                    disabled: fields_blocked,
+                    oninput: move |event| { let mut next = fields.read().clone(); next.reason = event.value(); fields.set(next); },
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = prepare_worker_key(&nonce);
+                                match create_worker_draft(&draft_view, &fields.read().clone(), &key) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => validation.set(Some(message)),
+                                }
+                            }
+                            None => validation.set(Some("Refresh the page and try again.".to_owned())),
+                        }
+                    },
+                    if submitting { "Preparing…" } else { "Prepare employee profile" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn WorkerLinkPanel(
+    port: EditorPort,
+    view: WorkerStartupView,
+    on_saved: Callback<()>,
+) -> Element {
+    WorkerLink(port.0, view, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn WorkerLink(
+    port: Arc<dyn ProjectsPort>,
+    view: WorkerStartupView,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<PrepareWorker>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.prepare_worker(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let fields_blocked = submitting || held || receipt.is_some();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_view = Arc::new(view.clone());
+    let person_text = view
+        .person
+        .as_ref()
+        .map(|seen| format!("{} (version {})", seen.legal_name, seen.version))
+        .unwrap_or_default();
+    let engagement_text = view
+        .engagement
+        .as_ref()
+        .map(|seen| format!("{} version {}", seen.id, seen.version))
+        .unwrap_or_default();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Link original employee profile",
+            h3 { class: "proj-h3", "Link original employee profile" }
+            p { class: "proj-muted", "Links the reviewed employee profile {person_text} and engagement {engagement_text} to the selected Company account. The server re-checks HR authority, versions and purchase." }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Worker profile linked" }
+                    p { class: "proj-muted", "Profile {done.id} is now version {done.version}. Reload the worker status to review it." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload worker status"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload worker status"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "worker-link-reason", "Reason" }
+                textarea {
+                    id: "worker-link-reason",
+                    class: "proj-input",
+                    value: "{reason_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| reason.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = link_worker_key(&nonce);
+                                match link_worker_draft(&draft_view, &reason.read().clone(), &key) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => validation.set(Some(message)),
+                                }
+                            }
+                            None => validation.set(Some("Refresh the page and try again.".to_owned())),
+                        }
+                    },
+                    if submitting { "Linking…" } else { "Link employee profile" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn WorkerCancelPanel(
+    port: EditorPort,
+    view: WorkerStartupView,
+    on_saved: Callback<()>,
+) -> Element {
+    WorkerCancel(port.0, view, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn WorkerCancel(
+    port: Arc<dyn ProjectsPort>,
+    view: WorkerStartupView,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut intent = use_signal(|| None::<WorkerCancelDraft>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => {
+                    p.cancel_worker_placement(
+                        &draft.person_id,
+                        &draft.case_id,
+                        draft.expected_version,
+                        &draft.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let validation_now = validation.read().clone();
+    let fields_blocked = submitting || held || receipt.is_some();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_view = Arc::new(view.clone());
+    let placement_text = view
+        .placement
+        .as_ref()
+        .map(|seen| format!("{} · {} · version {}", seen.id, seen.status, seen.version))
+        .unwrap_or_default();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Cancel future placement",
+            h3 { class: "proj-h3", "Cancel future placement" }
+            p { class: "proj-muted", "Cancels the scheduled placement {placement_text} before it takes effect. The server re-checks HR authority and the expected version." }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Placement cancelled" }
+                    p { class: "proj-muted", "Placement {done.id} is {done.status}. Reload the worker status to review it." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload worker status"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload worker status"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let version = draft_view.placement.as_ref().map(|seen| seen.version).unwrap_or(0);
+                                let key = cancel_worker_key(&nonce, version);
+                                match cancel_worker_draft(&draft_view, &key) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => validation.set(Some(message)),
+                                }
+                            }
+                            None => validation.set(Some("Refresh the page and try again.".to_owned())),
+                        }
+                    },
+                    if submitting { "Cancelling…" } else { "Cancel future placement" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn WorkerPlacementPanel(
+    port: EditorPort,
+    view: WorkerStartupView,
+    on_saved: Callback<()>,
+) -> Element {
+    WorkerPlacementStep(port.0, view, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn WorkerPlacementStep(
+    port: Arc<dyn ProjectsPort>,
+    view: WorkerStartupView,
+    on_saved: Callback<()>,
+) -> Element {
+    let person_id = view
+        .person
+        .as_ref()
+        .map(|seen| seen.id.clone())
+        .unwrap_or_default();
+    let mut position_id = use_signal(String::new);
+    let mut manager_person_id = use_signal(String::new);
+    let mut effective_text = use_signal(String::new);
+    let mut timezone = use_signal(|| "Asia/Bangkok".to_owned());
+    let mut reason = use_signal(String::new);
+    let mut preview_intent = use_signal(|| None::<WorkerPlacement>);
+    let mut submit_intent = use_signal(|| None::<WorkerPlacement>);
+    let mut validation = use_signal(|| None::<String>);
+    let preview_port = port.clone();
+    let preview_person = person_id.clone();
+    let preview = use_resource(move || {
+        let p = preview_port.clone();
+        let person = preview_person.clone();
+        async move {
+            match preview_intent.read().clone() {
+                Some(draft) => {
+                    p.preview_worker_placement(&person, &draft).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let submit_port = port.clone();
+    let submit_person = person_id.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        let person = submit_person.clone();
+        async move {
+            match submit_intent.read().clone() {
+                Some(draft) => {
+                    p.submit_worker_placement(&person, &draft).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_preview = preview.read();
+    let (preview_done, preview_error) = match ((*got_preview).as_ref(), preview_intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), submit_intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let previewing = preview_intent.read().is_some() && (*got_preview).is_none();
+    let submitting = submit_intent.read().is_some() && (*got_submit).is_none();
+    let held = preview_intent.read().is_some() || submit_intent.read().is_some();
+    let validation_now = validation.read().clone();
+    let fields_blocked = previewing || submitting || held || receipt.is_some();
+    let retry_preview = Callback::new(move |_: ()| {
+        let mut r = preview;
+        r.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut r = submit;
+        r.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        preview_intent.set(None);
+        submit_intent.set(None);
+        validation.set(None);
+        let mut r = preview;
+        r.restart();
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_view = Arc::new(view.clone());
+    let submit_view = draft_view.clone();
+    let mut position_options: Vec<(String, String)> = view
+        .positions
+        .iter()
+        .map(|seen| (seen.id.clone(), seen.title.clone()))
+        .collect();
+    if position_options.is_empty() {
+        position_options.push((String::new(), "No positions".to_owned()));
+    }
+    let mut manager_options = vec![(String::new(), "None".to_owned())];
+    manager_options.extend(
+        view.managers
+            .iter()
+            .map(|seen| (seen.id.clone(), seen.name.clone())),
+    );
+    let position_now = position_id.read().clone();
+    let manager_now = manager_person_id.read().clone();
+    let effective_now = effective_text.read().clone();
+    let timezone_now = timezone.read().clone();
+    let reason_now = reason.read().clone();
+    let can_submit = preview_done.as_ref().is_some_and(|seen| seen.ready)
+        && view.can_submit_placement
+        && preview_intent.read().is_some();
+    let submit_preview = preview_done.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Prepare placement",
+            h3 { class: "proj-h3", "Prepare placement" }
+            p { class: "proj-muted", "Previews the exact placement first. Submit uses the preview token for this reviewed worker only; the server re-checks HR authority, purchase and blockers." }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Placement submitted" }
+                    p { class: "proj-muted", "Placement {done.id} is {done.status} (version {done.version}). Reload the worker status to review it." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload worker status"
+                    }
+                }
+            }
+            if let Some(error) = &preview_error {
+                {fail_block(error, retry_preview)}
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_submit)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload worker status"
+                }
+            }
+            if let Some(done) = &preview_done {
+                div { class: "proj-empty", role: "status",
+                    if done.ready {
+                        p { class: "proj-empty-title", "Placement ready to submit" }
+                        p { class: "proj-muted", "No blockers. Submit sends this exact previewed placement." }
+                    }
+                    if !done.ready {
+                        p { class: "proj-empty-title", "Placement has blockers" }
+                        p { class: "proj-muted", "{done.blockers.join(\" · \")}" }
+                        button {
+                            class: "proj-btn proj-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Edit placement"
+                        }
+                    }
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                span { class: "proj-label", "Position" }
+                WorkerOptionTabs {
+                    options: position_options,
+                    selected: position_now.clone(),
+                    label: "Placement positions".to_owned(),
+                    disabled: fields_blocked,
+                    on_pick: Callback::new(move |value: String| position_id.set(value)),
+                }
+                span { class: "proj-label", "Manager" }
+                WorkerOptionTabs {
+                    options: manager_options,
+                    selected: manager_now.clone(),
+                    label: "Placement managers".to_owned(),
+                    disabled: fields_blocked,
+                    on_pick: Callback::new(move |value: String| manager_person_id.set(value)),
+                }
+                label { class: "proj-label", r#for: "worker-placement-effective", "Effective time (milliseconds since epoch)" }
+                input {
+                    id: "worker-placement-effective",
+                    class: "proj-input",
+                    r#type: "number",
+                    value: "{effective_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| effective_text.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "worker-placement-timezone", "Timezone" }
+                input {
+                    id: "worker-placement-timezone",
+                    class: "proj-input",
+                    value: "{timezone_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| timezone.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "worker-placement-reason", "Reason" }
+                textarea {
+                    id: "worker-placement-reason",
+                    class: "proj-input",
+                    value: "{reason_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| reason.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if preview_intent.read().is_some() {
+                            let mut r = preview;
+                            r.restart();
+                            return;
+                        }
+                        let effective_at = effective_text.read().clone().trim().parse::<i64>().unwrap_or(0);
+                        match placement_draft(
+                            &draft_view,
+                            &position_id.read().clone(),
+                            &manager_person_id.read().clone(),
+                            effective_at,
+                            &timezone.read().clone(),
+                            &reason.read().clone(),
+                        ) {
+                            Ok(draft) => {
+                                validation.set(None);
+                                preview_intent.set(Some(draft));
+                                let mut r = preview;
+                                r.restart();
+                            }
+                            Err(message) => validation.set(Some(message)),
+                        }
+                    },
+                    if previewing { "Previewing…" } else { "Preview placement" }
+                }
+                if can_submit {
+                    button {
+                        class: "proj-btn",
+                        type: "button",
+                        disabled: submitting || receipt.is_some(),
+                        onclick: move |_| {
+                            if submit_intent.read().is_some() {
+                                let mut s = submit;
+                                s.restart();
+                                return;
+                            }
+                            let held_view = submit_view.clone();
+                            let held_preview = submit_preview.clone();
+                            let held_draft = preview_intent.read().clone();
+                            match (held_preview, held_draft) {
+                                (Some(done), Some(draft)) => {
+                                    match submit_placement_draft(&held_view, &done, &draft) {
+                                        Ok(next) => {
+                                            validation.set(None);
+                                            submit_intent.set(Some(next));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                        Err(message) => validation.set(Some(message)),
+                                    }
+                                }
+                                _ => validation.set(Some("Preview the exact current placement before submitting.".to_owned())),
+                            }
+                        },
+                        if submitting { "Submitting…" } else { "Submit placement" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn ActualsPanel(
     port: EditorPort,
     project_id: String,
@@ -7345,6 +8586,249 @@ pub fn ProjectAttachments(
     }
 }
 
+#[allow(non_snake_case)]
+pub fn ProjectWorkers(
+    port: Arc<dyn ProjectsPort>,
+    holding_slug: String,
+    person_id: String,
+) -> Element {
+    let mut account_pick = use_signal(|| None::<String>);
+    let mut person_pick = use_signal(|| {
+        if person_id.is_empty() {
+            None
+        } else {
+            Some(person_id.clone())
+        }
+    });
+    let mut account_query = use_signal(String::new);
+    let mut people_query = use_signal(String::new);
+    let mut account_intent = use_signal(|| None::<String>);
+    let mut people_intent = use_signal(|| None::<String>);
+    let view_port = port.clone();
+    let record = use_resource(move || {
+        let p = view_port.clone();
+        async move {
+            let selection = WorkerSelection {
+                account_id: account_pick.read().clone(),
+                person_id: person_pick.read().clone(),
+            };
+            p.get_worker_startup(&selection).await
+        }
+    });
+    let accounts_port = port.clone();
+    let accounts = use_resource(move || {
+        let p = accounts_port.clone();
+        async move {
+            match account_intent.read().clone() {
+                Some(query) => p.list_worker_accounts(&query).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let people_port = port.clone();
+    let people = use_resource(move || {
+        let p = people_port.clone();
+        async move {
+            match people_intent.read().clone() {
+                Some(query) => p.list_worker_people(&query).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got = record.read();
+    let got_accounts = accounts.read();
+    let got_people = people.read();
+    let view_ready = match (*got).as_ref() {
+        Some(Ok(view)) => Some(view.clone()),
+        _ => None,
+    };
+    let actions = view_ready
+        .as_ref()
+        .map(worker_actions)
+        .unwrap_or_default();
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let reload_view = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let retry_accounts = Callback::new(move |_: ()| {
+        let mut r = accounts;
+        r.restart();
+    });
+    let retry_people = Callback::new(move |_: ()| {
+        let mut r = people;
+        r.restart();
+    });
+    let want_account = account_pick.read().clone();
+    let want_person = person_pick.read().clone();
+    let account_query_now = account_query.read().clone();
+    let people_query_now = people_query.read().clone();
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Project workers", &holding_slug)}
+            section { class: "proj-card", aria_label: "Worker preparation",
+                h2 { class: "proj-h2", "Prepare a Project worker" }
+                p { class: "proj-muted", "Use an existing Company account and a real employee profile. Placement is HR-only; it grants no system access, compensation, pay group or leave entitlement. Ordinary Project roles cannot edit personnel records; the server refuses without HR authority." }
+                h3 { class: "proj-h3", "Company accounts" }
+                div { class: "proj-form",
+                    label { class: "proj-label", r#for: "worker-account-query", "Search Company accounts" }
+                    input {
+                        id: "worker-account-query",
+                        class: "proj-input",
+                        value: "{account_query_now}",
+                        oninput: move |event| account_query.set(event.value()),
+                    }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            account_intent.set(Some(account_query.read().clone()));
+                            let mut r = accounts;
+                            r.restart();
+                        },
+                        "Search eligible accounts"
+                    }
+                }
+                match view((*got_accounts).as_ref()) {
+                    View::Wait => rsx! { p { class: "proj-muted", "Search to list eligible accounts." } },
+                    View::Fail(error) => fail_block(error, retry_accounts),
+                    View::Ready(None) => rsx! { p { class: "proj-muted", "Search to list eligible accounts." } },
+                    View::Ready(Some(page)) => rsx! {
+                        if page.items.is_empty() {
+                            div { class: "proj-empty",
+                                p { class: "proj-empty-title", "No eligible accounts" }
+                                p { class: "proj-muted", "No Company account matches this search." }
+                            }
+                        }
+                        div { class: "proj-rows",
+                            for row in worker_account_rows(page) {
+                                button {
+                                    key: "{row.id}",
+                                    class: if want_account.as_ref() == Some(&row.id) { "proj-row proj-row-active" } else { "proj-row" },
+                                    aria_pressed: if want_account.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                    onclick: move |_| {
+                                        person_pick.set(None);
+                                        account_pick.set(Some(row.id.clone()));
+                                        let mut r = record;
+                                        r.restart();
+                                    },
+                                    span {
+                                        span { class: "proj-row-title", "{row.title}" }
+                                        span { class: "proj-row-sub", "{row.sub}" }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+                h3 { class: "proj-h3", "Employee profiles" }
+                div { class: "proj-form",
+                    label { class: "proj-label", r#for: "worker-people-query", "Search employee profiles" }
+                    input {
+                        id: "worker-people-query",
+                        class: "proj-input",
+                        value: "{people_query_now}",
+                        oninput: move |event| people_query.set(event.value()),
+                    }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            people_intent.set(Some(people_query.read().clone()));
+                            let mut r = people;
+                            r.restart();
+                        },
+                        "Search eligible employee profiles"
+                    }
+                }
+                match view((*got_people).as_ref()) {
+                    View::Wait => rsx! { p { class: "proj-muted", "Search to list eligible employee profiles." } },
+                    View::Fail(error) => fail_block(error, retry_people),
+                    View::Ready(None) => rsx! { p { class: "proj-muted", "Search to list eligible employee profiles." } },
+                    View::Ready(Some(page)) => rsx! {
+                        if page.items.is_empty() {
+                            div { class: "proj-empty",
+                                p { class: "proj-empty-title", "No eligible employee profiles" }
+                                p { class: "proj-muted", "No employee profile matches this search." }
+                            }
+                        }
+                        div { class: "proj-rows",
+                            for row in worker_person_rows(page) {
+                                button {
+                                    key: "{row.id}",
+                                    class: if want_person.as_ref() == Some(&row.id) { "proj-row proj-row-active" } else { "proj-row" },
+                                    aria_pressed: if want_person.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                    onclick: move |_| {
+                                        account_pick.set(None);
+                                        person_pick.set(Some(row.id.clone()));
+                                        let mut r = record;
+                                        r.restart();
+                                    },
+                                    span {
+                                        span { class: "proj-row-title", "{row.title}" }
+                                        span { class: "proj-row-sub", "{row.sub}" }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+            section { class: "proj-card", aria_label: "Worker status",
+                h2 { class: "proj-h2", "Worker status" }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_view),
+                    View::Ready(view) => rsx! {
+                        {worker_startup_detail(view)}
+                        div { class: "proj-tabs", role: "group", aria_label: "Available worker actions",
+                            for action in actions.clone() {
+                                span { key: "{action}", class: "proj-tab proj-tab-active", "{worker_action_label(action)}" }
+                            }
+                        }
+                        if view.can_prepare {
+                            WorkerCreatePanel {
+                                key: "worker-create-{view.company_id}-{view.context_key.as_deref().unwrap_or_default()}",
+                                port: EditorPort(port.clone()),
+                                view: view.clone(),
+                                on_saved: reload_view,
+                            }
+                        }
+                        if view.can_link {
+                            WorkerLinkPanel {
+                                key: "worker-link-{view.company_id}-{view.person.as_ref().map(|seen| seen.id.clone()).unwrap_or_default()}-v{view.person.as_ref().map(|seen| seen.version).unwrap_or(0)}",
+                                port: EditorPort(port.clone()),
+                                view: view.clone(),
+                                on_saved: reload_view,
+                            }
+                        }
+                        if view.can_preview_placement {
+                            WorkerPlacementPanel {
+                                key: "worker-placement-{view.company_id}-{view.person.as_ref().map(|seen| seen.id.clone()).unwrap_or_default()}-v{view.person.as_ref().map(|seen| seen.version).unwrap_or(0)}-{view.context_key.as_deref().unwrap_or_default()}",
+                                port: EditorPort(port.clone()),
+                                view: view.clone(),
+                                on_saved: reload_view,
+                            }
+                        }
+                        if view.can_cancel_placement {
+                            WorkerCancelPanel {
+                                key: "worker-cancel-{view.placement.as_ref().map(|seen| seen.id.clone()).unwrap_or_default()}-v{view.placement.as_ref().map(|seen| seen.version).unwrap_or(0)}",
+                                port: EditorPort(port.clone()),
+                                view: view.clone(),
+                                on_saved: reload_view,
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8143,5 +9627,216 @@ mod tests {
             revise_cost_draft("", &own, "1", &key).expect_err("missing project"),
             "Reload the cost allocation and try again."
         );
+    }
+
+    fn worker_view() -> WorkerStartupView {
+        WorkerStartupView {
+            company_id: "company-1".to_owned(),
+            available: true,
+            schema_available: true,
+            context_key: Some("a".repeat(64)),
+            account: Some(WorkerAccount {
+                id: "account-1".to_owned(),
+                name: "Ada Lovelace".to_owned(),
+                email: "ada@example.com".to_owned(),
+            }),
+            person: Some(crate::port::WorkerPersonRef {
+                id: "person-1".to_owned(),
+                legal_name: "Ada Lovelace".to_owned(),
+                version: 2,
+            }),
+            engagement: Some(crate::port::WorkerEngagement {
+                id: "engagement-1".to_owned(),
+                version: 3,
+                status: "active".to_owned(),
+                branch_id: Some("branch-1".to_owned()),
+                department_id: None,
+                position_id: None,
+                level_id: None,
+                manager_person_id: None,
+                start_date: "2026-01-05".to_owned(),
+                currency: "THB".to_owned(),
+                job_title: "Builder".to_owned(),
+            }),
+            placement: Some(crate::port::WorkerPlacementRef {
+                id: "case-1".to_owned(),
+                status: "scheduled".to_owned(),
+                version: 2,
+                effective_at: 1_768_435_200_000,
+            }),
+            readiness: "placement-pending".to_owned(),
+            can_prepare: true,
+            can_link: true,
+            can_preview_placement: true,
+            can_submit_placement: true,
+            can_cancel_placement: true,
+            branches: vec![crate::port::WorkerBranch {
+                id: "branch-1".to_owned(),
+                name: "Bangkok".to_owned(),
+            }],
+            departments: vec![crate::port::WorkerDepartment {
+                id: "department-1".to_owned(),
+                branch_id: Some("branch-1".to_owned()),
+                name: "Operations".to_owned(),
+            }],
+            levels: vec![crate::port::WorkerLevel {
+                id: "level-1".to_owned(),
+                name: "Level 1".to_owned(),
+            }],
+            positions: vec![crate::port::WorkerPosition {
+                id: "position-1".to_owned(),
+                title: "Builder".to_owned(),
+                branch_id: Some("branch-1".to_owned()),
+                department_id: None,
+                level_id: "level-1".to_owned(),
+                is_ceo: false,
+            }],
+            managers: vec![crate::port::WorkerManager {
+                id: "manager-1".to_owned(),
+                name: "Grace Hopper".to_owned(),
+            }],
+        }
+    }
+
+    fn worker_fields() -> WorkerFields {
+        WorkerFields {
+            legal_name: "Ada Lovelace".to_owned(),
+            country_code: "TH".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            job_title: "Builder".to_owned(),
+            employment_type: "salaried".to_owned(),
+            start_date: "2026-01-05".to_owned(),
+            currency: "THB".to_owned(),
+            ..WorkerFields::default()
+        }
+    }
+
+    #[test]
+    fn worker_rows_actions_and_readiness_follow_flags() {
+        let accounts = WorkerAccountsPage {
+            company_id: "company-1".to_owned(),
+            items: vec![WorkerAccount {
+                id: "account-1".to_owned(),
+                name: "Ada".to_owned(),
+                email: "ada@example.com".to_owned(),
+            }],
+        };
+        assert_eq!(worker_account_rows(&accounts)[0].sub, "ada@example.com");
+        assert_eq!(pick_worker_account(&accounts, "account-1"), Pick::Show("account-1".to_owned()));
+        assert_eq!(pick_worker_account(&accounts, "gone"), Pick::Missing("gone".to_owned()));
+        let people = WorkerPeoplePage {
+            company_id: "company-1".to_owned(),
+            items: vec![WorkerPersonOption {
+                id: "person-1".to_owned(),
+                legal_name: "Ada Lovelace".to_owned(),
+                version: 2,
+                engagement_id: "engagement-1".to_owned(),
+                engagement_version: 3,
+            }],
+        };
+        assert!(worker_person_rows(&people)[0].sub.contains("engagement-1"));
+        assert_eq!(pick_worker_person(&people, "person-1"), Pick::Show("person-1".to_owned()));
+        let view = worker_view();
+        assert_eq!(
+            worker_actions(&view),
+            vec!["create-worker", "link-worker", "preview-placement", "cancel-placement"]
+        );
+        assert_eq!(worker_action_label("create-worker"), "Prepare employee profile");
+        let mut denied = worker_view();
+        denied.available = false;
+        denied.can_prepare = false;
+        denied.can_link = false;
+        denied.can_preview_placement = false;
+        denied.can_submit_placement = false;
+        denied.can_cancel_placement = false;
+        assert!(worker_actions(&denied).is_empty());
+        assert!(worker_readiness_text("ready").contains("ready for Projects"));
+        assert_eq!(worker_readiness_text("mystery"), "Review the current worker status.");
+    }
+
+    #[test]
+    fn create_worker_draft_builds_from_reviewed_account() {
+        let key = prepare_worker_key("0123456789abcdef0123456789abcdef");
+        let draft = create_worker_draft(&worker_view(), &worker_fields(), &key).expect("draft");
+        assert_eq!(draft.mode, "create");
+        assert_eq!(draft.expected_version, 0);
+        let profile = draft.input.expect("profile");
+        assert_eq!(profile.email, "ada@example.com");
+        assert_eq!(profile.worker_type, "employee");
+        assert_eq!(profile.preferred_name, None);
+        let mut no_account = worker_view();
+        no_account.account = None;
+        assert_eq!(
+            create_worker_draft(&no_account, &worker_fields(), &key).expect_err("account"),
+            "Explicitly review the selected Company account first."
+        );
+        let mut denied = worker_view();
+        denied.can_prepare = false;
+        assert!(create_worker_draft(&denied, &worker_fields(), &key).is_err());
+        let mut bad_branch = worker_fields();
+        bad_branch.branch_id = "branch-9".to_owned();
+        assert!(create_worker_draft(&worker_view(), &bad_branch, &key).is_err());
+        let mut bad_terms = worker_fields();
+        bad_terms.employment_type = "volunteer".to_owned();
+        assert_eq!(
+            create_worker_draft(&worker_view(), &bad_terms, &key).expect_err("terms"),
+            "Choose actual employment terms and currency."
+        );
+        let mut bad_date = worker_fields();
+        bad_date.start_date = "2026-02-30".to_owned();
+        assert!(create_worker_draft(&worker_view(), &bad_date, &key).is_err());
+        let mut bad_department = worker_fields();
+        bad_department.department_id = "department-9".to_owned();
+        assert!(create_worker_draft(&worker_view(), &bad_department, &key).is_err());
+    }
+
+    #[test]
+    fn link_placement_and_cancel_drafts_follow_view() {
+        let link_key = link_worker_key("0123456789abcdef0123456789abcdef");
+        let link = link_worker_draft(&worker_view(), "Original profile.", &link_key).expect("link");
+        assert_eq!(link.person_id.as_deref(), Some("person-1"));
+        assert_eq!(link.expected_version, 2);
+        assert_eq!(link.expected_engagement_version, Some(3));
+        assert!(link_worker_draft(&worker_view(), "no", &link_key).is_err());
+        let mut denied = worker_view();
+        denied.can_link = false;
+        assert!(link_worker_draft(&denied, "Original profile.", &link_key).is_err());
+        let draft = placement_draft(
+            &worker_view(),
+            "position-1",
+            "manager-1",
+            1_768_435_200_000,
+            "Asia/Bangkok",
+            "Start the placement.",
+        )
+        .expect("placement");
+        assert_eq!(draft.token, None);
+        assert_eq!(draft.expected_version, 0);
+        assert!(placement_draft(&worker_view(), "position-9", "", 1, "", "Start the placement.").is_err());
+        assert!(placement_draft(&worker_view(), "position-1", "", 0, "", "Start the placement.").is_err());
+        let token = "b".repeat(64);
+        let ready = PlacementPreview {
+            token: token.clone(),
+            ready: true,
+            blockers: Vec::new(),
+        };
+        let submit = submit_placement_draft(&worker_view(), &ready, &draft).expect("submit");
+        assert_eq!(submit.token.as_deref(), Some(token.as_str()));
+        let blocked = PlacementPreview {
+            token: token.clone(),
+            ready: false,
+            blockers: vec!["Assign a manager.".to_owned()],
+        };
+        assert!(submit_placement_draft(&worker_view(), &blocked, &draft).is_err());
+        let mut no_submit = worker_view();
+        no_submit.can_submit_placement = false;
+        assert!(submit_placement_draft(&no_submit, &ready, &draft).is_err());
+        let cancel_key = cancel_worker_key("0123456789abcdef0123456789abcdef", 2);
+        let cancel = cancel_worker_draft(&worker_view(), &cancel_key).expect("cancel");
+        assert_eq!(cancel.case_id, "case-1");
+        assert_eq!(cancel.expected_version, 2);
+        let mut no_placement = worker_view();
+        no_placement.placement = None;
+        assert!(cancel_worker_draft(&no_placement, &cancel_key).is_err());
     }
 }

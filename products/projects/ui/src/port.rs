@@ -553,6 +553,201 @@ pub struct UploadStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerAccount {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerAccountsPage {
+    pub company_id: String,
+    pub items: Vec<WorkerAccount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerPersonOption {
+    pub id: String,
+    pub legal_name: String,
+    pub version: i64,
+    pub engagement_id: String,
+    pub engagement_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerPeoplePage {
+    pub company_id: String,
+    pub items: Vec<WorkerPersonOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerBranch {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerDepartment {
+    pub id: String,
+    pub branch_id: Option<String>,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerLevel {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerPosition {
+    pub id: String,
+    pub title: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub level_id: String,
+    pub is_ceo: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerManager {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerPersonRef {
+    pub id: String,
+    pub legal_name: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerEngagement {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub position_id: Option<String>,
+    pub level_id: Option<String>,
+    pub manager_person_id: Option<String>,
+    pub start_date: String,
+    pub currency: String,
+    pub job_title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerPlacementRef {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub effective_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerStartupView {
+    pub company_id: String,
+    pub available: bool,
+    pub schema_available: bool,
+    pub context_key: Option<String>,
+    pub account: Option<WorkerAccount>,
+    pub person: Option<WorkerPersonRef>,
+    pub engagement: Option<WorkerEngagement>,
+    pub placement: Option<WorkerPlacementRef>,
+    pub readiness: String,
+    pub can_prepare: bool,
+    pub can_link: bool,
+    pub can_preview_placement: bool,
+    pub can_submit_placement: bool,
+    pub can_cancel_placement: bool,
+    pub branches: Vec<WorkerBranch>,
+    pub departments: Vec<WorkerDepartment>,
+    pub levels: Vec<WorkerLevel>,
+    pub positions: Vec<WorkerPosition>,
+    pub managers: Vec<WorkerManager>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkerSelection {
+    pub account_id: Option<String>,
+    pub person_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerProfile {
+    pub legal_name: String,
+    pub preferred_name: Option<String>,
+    pub email: String,
+    pub phone: Option<String>,
+    pub work_email: Option<String>,
+    pub work_phone: Option<String>,
+    pub country_code: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub job_title: String,
+    pub worker_type: String,
+    pub employment_type: String,
+    pub start_date: String,
+    pub currency: String,
+    pub manager_person_id: Option<String>,
+    pub level_id: Option<String>,
+    pub position_id: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareWorker {
+    pub mode: String,
+    pub account_id: String,
+    pub person_id: Option<String>,
+    pub expected_version: i64,
+    pub expected_engagement_version: Option<i64>,
+    pub context_key: String,
+    pub reason: Option<String>,
+    pub input: Option<WorkerProfile>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareWorkerReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerPlacement {
+    pub position_id: String,
+    pub manager_person_id: Option<String>,
+    pub effective_at: i64,
+    pub timezone: Option<String>,
+    pub reason: String,
+    pub expected_version: i64,
+    pub context_key: String,
+    pub token: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacementPreview {
+    pub token: String,
+    pub ready: bool,
+    pub blockers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacementReceipt {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CancelWorkerReceipt {
+    pub id: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectsError {
     Unauthorized,
     Forbidden(String),
@@ -837,6 +1032,78 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
+    fn get_worker_startup<'a>(
+        &'a self,
+        _selection: &'a WorkerSelection,
+    ) -> Fut<'a, WorkerStartupView> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "worker startup is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn list_worker_accounts<'a>(
+        &'a self,
+        _query: &'a str,
+    ) -> Fut<'a, WorkerAccountsPage> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "worker accounts are unavailable".to_owned(),
+            ))
+        })
+    }
+    fn list_worker_people<'a>(&'a self, _query: &'a str) -> Fut<'a, WorkerPeoplePage> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "worker profiles are unavailable".to_owned(),
+            ))
+        })
+    }
+    fn prepare_worker<'a>(
+        &'a self,
+        _input: &'a PrepareWorker,
+    ) -> Fut<'a, PrepareWorkerReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "worker preparation is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn preview_worker_placement<'a>(
+        &'a self,
+        _person_id: &'a str,
+        _input: &'a WorkerPlacement,
+    ) -> Fut<'a, PlacementPreview> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "placement preview is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn submit_worker_placement<'a>(
+        &'a self,
+        _person_id: &'a str,
+        _input: &'a WorkerPlacement,
+    ) -> Fut<'a, PlacementReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "placement submission is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn cancel_worker_placement<'a>(
+        &'a self,
+        _person_id: &'a str,
+        _case_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, CancelWorkerReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "placement cancellation is unavailable".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -982,6 +1249,47 @@ impl<T: Transport> HttpProjectsPort<T> {
             escape(&self.slug),
             suffix
         )
+    }
+
+    fn startup_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/people/project-worker-startup{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn get_at(&self, url: &str) -> Result<TransportResponse, ProjectsError> {
+        if self.slug.is_empty() {
+            return Err(ProjectsError::Invalid("holding slug is required".into()));
+        }
+        let reply = self
+            .transport
+            .get(url, &self.send_headers())
+            .map_err(ProjectsError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
+    fn post_no_key(&self, url: &str, body: &str) -> Result<TransportResponse, ProjectsError> {
+        if self.slug.is_empty() {
+            return Err(ProjectsError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("idempotency-key"));
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let reply = self
+            .transport
+            .post(url, &headers, body)
+            .map_err(ProjectsError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
     }
 
     fn put_at(
@@ -3106,6 +3414,647 @@ fn upload_status_of(data: &Value, upload_id: &str) -> Result<UploadStatus, Proje
     })
 }
 
+fn worker_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 180
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+}
+
+fn worker_hex64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn worker_account_of(row: &Value, kind: &str) -> Result<WorkerAccount, ProjectsError> {
+    Ok(WorkerAccount {
+        id: req_nonempty(row, "id", kind)?,
+        name: req_nonempty(row, "name", kind)?,
+        email: req_nonempty(row, "email", kind)?,
+    })
+}
+
+fn worker_accounts_of(data: &Value) -> Result<WorkerAccountsPage, ProjectsError> {
+    let kind = "worker account";
+    let company_id = req_nonempty(data, "companyId", kind)?;
+    let items = worker_rows(data, "accounts", kind)?
+    .iter()
+    .map(|row| worker_account_of(row, kind))
+    .collect::<Result<Vec<WorkerAccount>, ProjectsError>>()?;
+    let mut seen = BTreeSet::new();
+    if items.len() > 50 || items.iter().any(|found| !seen.insert(found.id.clone())) {
+        return Err(malformed(kind));
+    }
+    Ok(WorkerAccountsPage { company_id, items })
+}
+
+fn worker_people_of(data: &Value) -> Result<WorkerPeoplePage, ProjectsError> {
+    let kind = "worker profile";
+    let company_id = req_nonempty(data, "companyId", kind)?;
+    let rows = data
+        .get("people")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed(kind))?;
+    let mut items = Vec::with_capacity(rows.len());
+    let mut seen = BTreeSet::new();
+    for row in rows {
+        let version = req_num(row, "version", kind)?;
+        let engagement_version = req_num(row, "engagementVersion", kind)?;
+        if version < 1 || engagement_version < 1 {
+            return Err(malformed(kind));
+        }
+        let item = WorkerPersonOption {
+            id: req_nonempty(row, "id", kind)?,
+            legal_name: req_nonempty(row, "legalName", kind)?,
+            version,
+            engagement_id: req_nonempty(row, "engagementId", kind)?,
+            engagement_version,
+        };
+        if !seen.insert(item.id.clone()) {
+            return Err(malformed(kind));
+        }
+        items.push(item);
+    }
+    if items.len() > 50 {
+        return Err(malformed(kind));
+    }
+    Ok(WorkerPeoplePage { company_id, items })
+}
+
+fn worker_rows<'a>(row: &'a Value, key: &str, kind: &str) -> Result<&'a [Value], ProjectsError> {
+    row.get(key)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .ok_or_else(|| malformed(kind))
+}
+
+fn worker_startup_of(data: &Value) -> Result<WorkerStartupView, ProjectsError> {
+    let kind = "worker startup";
+    let readiness = req_text(data, "readiness", kind)?;
+    if !matches!(
+        readiness.as_str(),
+        "selection-required"
+            | "account-required"
+            | "schema-required"
+            | "person-required"
+            | "link-required"
+            | "placement-required"
+            | "placement-pending"
+            | "ready"
+            | "ambiguous"
+            | "unsupported-person"
+            | "authority-required"
+            | "purchase-required"
+    ) {
+        return Err(malformed(kind));
+    }
+    let context_key = match data.get("contextKey") {
+        Some(Value::Null) => None,
+        Some(Value::String(found)) if worker_hex64(found) => Some(found.clone()),
+        _ => return Err(malformed(kind)),
+    };
+    let account = match data.get("account") {
+        Some(Value::Null) => None,
+        Some(row) => Some(worker_account_of(row, kind)?),
+        None => return Err(malformed(kind)),
+    };
+    let person = match data.get("person") {
+        Some(Value::Null) => None,
+        Some(row) => {
+            let version = req_num(row, "version", kind)?;
+            if version < 1 {
+                return Err(malformed(kind));
+            }
+            Some(WorkerPersonRef {
+                id: req_nonempty(row, "id", kind)?,
+                legal_name: req_nonempty(row, "legalName", kind)?,
+                version,
+            })
+        }
+        None => return Err(malformed(kind)),
+    };
+    let engagement = match data.get("engagement") {
+        Some(Value::Null) => None,
+        Some(row) => {
+            let version = req_num(row, "version", kind)?;
+            if version < 1 {
+                return Err(malformed(kind));
+            }
+            Some(WorkerEngagement {
+                id: req_nonempty(row, "id", kind)?,
+                version,
+                status: req_nonempty(row, "status", kind)?,
+                branch_id: opt_nonempty(row, "branchId", kind)?,
+                department_id: opt_nonempty(row, "departmentId", kind)?,
+                position_id: opt_nonempty(row, "positionId", kind)?,
+                level_id: opt_nonempty(row, "levelId", kind)?,
+                manager_person_id: opt_nonempty(row, "managerPersonId", kind)?,
+                start_date: req_nonempty(row, "startDate", kind)?,
+                currency: req_nonempty(row, "currency", kind)?,
+                job_title: req_nonempty(row, "jobTitle", kind)?,
+            })
+        }
+        None => return Err(malformed(kind)),
+    };
+    let placement = match data.get("placement") {
+        Some(Value::Null) => None,
+        Some(row) => Some(WorkerPlacementRef {
+            id: req_nonempty(row, "id", kind)?,
+            status: req_nonempty(row, "status", kind)?,
+            version: {
+                let version = req_num(row, "version", kind)?;
+                if version < 1 {
+                    return Err(malformed(kind));
+                }
+                version
+            },
+            effective_at: req_num(row, "effectiveAt", kind)?,
+        }),
+        None => return Err(malformed(kind)),
+    };
+    let available = req_bool(data, "available", kind)?;
+    let can_prepare = req_bool(data, "canPrepare", kind)?;
+    let can_link = req_bool(data, "canLink", kind)?;
+    let can_preview_placement = req_bool(data, "canPreviewPlacement", kind)?;
+    let can_submit_placement = req_bool(data, "canSubmitPlacement", kind)?;
+    let can_cancel_placement = req_bool(data, "canCancelPlacement", kind)?;
+    let mut seen = BTreeSet::new();
+    let mut branches = Vec::new();
+    for row in worker_rows(data, "branches", kind)? {
+        let item = WorkerBranch {
+            id: req_nonempty(row, "id", kind)?,
+            name: req_nonempty(row, "name", kind)?,
+        };
+        if !seen.insert(item.id.clone()) {
+            return Err(malformed(kind));
+        }
+        branches.push(item);
+    }
+    let mut seen = BTreeSet::new();
+    let mut departments = Vec::new();
+    for row in worker_rows(data, "departments", kind)? {
+        let item = WorkerDepartment {
+            id: req_nonempty(row, "id", kind)?,
+            branch_id: opt_nonempty(row, "branchId", kind)?,
+            name: req_nonempty(row, "name", kind)?,
+        };
+        if !seen.insert(item.id.clone()) {
+            return Err(malformed(kind));
+        }
+        departments.push(item);
+    }
+    let mut seen = BTreeSet::new();
+    let mut levels = Vec::new();
+    for row in worker_rows(data, "levels", kind)? {
+        let item = WorkerLevel {
+            id: req_nonempty(row, "id", kind)?,
+            name: req_nonempty(row, "name", kind)?,
+        };
+        if !seen.insert(item.id.clone()) {
+            return Err(malformed(kind));
+        }
+        levels.push(item);
+    }
+    let mut seen = BTreeSet::new();
+    let mut positions = Vec::new();
+    for row in worker_rows(data, "positions", kind)? {
+        let item = WorkerPosition {
+            id: req_nonempty(row, "id", kind)?,
+            title: req_nonempty(row, "title", kind)?,
+            branch_id: opt_nonempty(row, "branchId", kind)?,
+            department_id: opt_nonempty(row, "departmentId", kind)?,
+            level_id: req_nonempty(row, "levelId", kind)?,
+            is_ceo: req_bool(row, "isCeo", kind)?,
+        };
+        if !seen.insert(item.id.clone()) {
+            return Err(malformed(kind));
+        }
+        positions.push(item);
+    }
+    let mut seen = BTreeSet::new();
+    let mut managers = Vec::new();
+    for row in worker_rows(data, "managers", kind)? {
+        let item = WorkerManager {
+            id: req_nonempty(row, "id", kind)?,
+            name: req_nonempty(row, "name", kind)?,
+        };
+        if !seen.insert(item.id.clone()) {
+            return Err(malformed(kind));
+        }
+        managers.push(item);
+    }
+    let view = WorkerStartupView {
+        company_id: req_nonempty(data, "companyId", kind)?,
+        available,
+        schema_available: req_bool(data, "schemaAvailable", kind)?,
+        context_key,
+        account,
+        person,
+        engagement,
+        placement,
+        readiness,
+        can_prepare,
+        can_link,
+        can_preview_placement,
+        can_submit_placement,
+        can_cancel_placement,
+        branches,
+        departments,
+        levels,
+        positions,
+        managers,
+    };
+    if !view.available
+        && (view.context_key.is_some()
+            || view.account.is_some()
+            || view.person.is_some()
+            || view.engagement.is_some()
+            || view.placement.is_some()
+            || view.can_prepare
+            || view.can_link
+            || view.can_preview_placement
+            || view.can_submit_placement
+            || view.can_cancel_placement
+            || !view.branches.is_empty()
+            || !view.departments.is_empty()
+            || !view.levels.is_empty()
+            || !view.positions.is_empty()
+            || !view.managers.is_empty())
+    {
+        return Err(malformed(kind));
+    }
+    Ok(view)
+}
+
+fn worker_invalid(message: &str) -> ProjectsError {
+    ProjectsError::Invalid(message.to_owned())
+}
+
+fn worker_email_ok(value: &str) -> bool {
+    let mut parts = value.split('@');
+    let local = parts.next();
+    let domain = parts.next();
+    if parts.next().is_some() {
+        return false;
+    }
+    match (local, domain) {
+        (Some(local), Some(domain)) => {
+            !local.is_empty()
+                && local.len() <= 64
+                && !domain.is_empty()
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+                && value.len() <= 254
+                && !value
+                    .bytes()
+                    .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+        }
+        _ => false,
+    }
+}
+
+fn worker_date_ok(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(|byte| byte.is_ascii_digit());
+    if !digits(0..4) || !digits(5..7) || !digits(8..10) {
+        return false;
+    }
+    let month: u32 = value[5..7].parse().unwrap_or(0);
+    let day: u32 = value[8..10].parse().unwrap_or(0);
+    (1..=12).contains(&month) && (1..=31).contains(&day)
+}
+
+fn worker_reason_len(value: &str) -> usize {
+    js_trim(value).len()
+}
+
+pub fn validate_worker_selection(selection: &WorkerSelection) -> Result<(), ProjectsError> {
+    if selection
+        .account_id
+        .as_deref()
+        .is_some_and(|found| !worker_id(found))
+        || selection
+            .person_id
+            .as_deref()
+            .is_some_and(|found| !worker_id(found))
+    {
+        return Err(worker_invalid("Use one exact Account or Person selection."));
+    }
+    Ok(())
+}
+
+pub fn validate_worker_query(query: &str) -> Result<(), ProjectsError> {
+    if query.trim().len() > 120 {
+        return Err(worker_invalid("Use one bounded query."));
+    }
+    Ok(())
+}
+
+pub fn validate_worker_profile(input: &WorkerProfile) -> Result<(), ProjectsError> {
+    let message = "Review the worker profile and try again.";
+    if !(2..=200).contains(&worker_reason_len(&input.legal_name))
+        || !worker_email_ok(&input.email)
+        || input.country_code.len() != 2
+        || !input.country_code.bytes().all(|byte| byte.is_ascii_uppercase())
+        || !worker_id(&input.branch_id)
+        || !(2..=160).contains(&worker_reason_len(&input.job_title))
+        || input.worker_type != "employee"
+        || !matches!(
+            input.employment_type.as_str(),
+            "salaried" | "daily" | "hourly" | "shift" | "contractor"
+        )
+        || !worker_date_ok(&input.start_date)
+        || !matches!(input.currency.as_str(), "USD" | "EUR" | "GBP" | "THB" | "SGD" | "CAD")
+    {
+        return Err(worker_invalid(message));
+    }
+    if input
+        .preferred_name
+        .as_deref()
+        .is_some_and(|found| worker_reason_len(found) > 160)
+        || input
+            .phone
+            .as_deref()
+            .is_some_and(|found| worker_reason_len(found) > 60)
+        || input
+            .work_phone
+            .as_deref()
+            .is_some_and(|found| worker_reason_len(found) > 60)
+        || input
+            .work_email
+            .as_deref()
+            .is_some_and(|found| !(found.is_empty() || worker_email_ok(found)))
+        || input
+            .department_id
+            .as_deref()
+            .is_some_and(|found| !worker_id(found))
+        || input
+            .manager_person_id
+            .as_deref()
+            .is_some_and(|found| !worker_id(found))
+        || input
+            .level_id
+            .as_deref()
+            .is_some_and(|found| !worker_id(found))
+        || input
+            .position_id
+            .as_deref()
+            .is_some_and(|found| !worker_id(found))
+        || input
+            .reason
+            .as_deref()
+            .is_some_and(|found| !(3..=1000).contains(&worker_reason_len(found)))
+    {
+        return Err(worker_invalid(message));
+    }
+    Ok(())
+}
+
+pub fn validate_prepare_worker(input: &PrepareWorker) -> Result<(), ProjectsError> {
+    if !worker_id(&input.account_id) || !worker_hex64(&input.context_key) || !key_ok(&input.key) {
+        return Err(worker_invalid(
+            "Review the selected Company account and try again.",
+        ));
+    }
+    match input.mode.as_str() {
+        "create" => {
+            if input.expected_version != 0
+                || input.person_id.is_some()
+                || input.expected_engagement_version.is_some()
+                || input.reason.is_some()
+            {
+                return Err(worker_invalid("Review the worker preparation and try again."));
+            }
+            let profile = input
+                .input
+                .as_ref()
+                .ok_or_else(|| worker_invalid("Review the worker profile and try again."))?;
+            validate_worker_profile(profile)
+        }
+        "link" => {
+            let person_ok = input
+                .person_id
+                .as_deref()
+                .is_some_and(|found| worker_id(found));
+            let reason_ok = input
+                .reason
+                .as_deref()
+                .is_some_and(|found| (3..=1000).contains(&worker_reason_len(found)));
+            if !person_ok
+                || input.expected_version < 1
+                || !input.expected_engagement_version.is_some_and(|found| found >= 1)
+                || !reason_ok
+                || input.input.is_some()
+            {
+                return Err(worker_invalid("Review the worker preparation and try again."));
+            }
+            Ok(())
+        }
+        _ => Err(worker_invalid("Review the worker preparation and try again.")),
+    }
+}
+
+pub fn validate_worker_placement(
+    person_id: &str,
+    input: &WorkerPlacement,
+    submit: bool,
+) -> Result<(), ProjectsError> {
+    let token_ok = if submit {
+        input
+            .token
+            .as_deref()
+            .is_some_and(|found| worker_hex64(found))
+    } else {
+        input.token.is_none()
+    };
+    if !worker_id(person_id)
+        || !worker_id(&input.position_id)
+        || input
+            .manager_person_id
+            .as_deref()
+            .is_some_and(|found| !worker_id(found))
+        || input.effective_at < 1
+        || input.expected_version != 0
+        || !worker_hex64(&input.context_key)
+        || !(3..=1000).contains(&worker_reason_len(&input.reason))
+        || input
+            .timezone
+            .as_deref()
+            .is_some_and(|found| found.is_empty() || found.len() > 80)
+        || !token_ok
+    {
+        return Err(worker_invalid("Review the placement and try again."));
+    }
+    Ok(())
+}
+
+pub fn validate_cancel_worker_placement(
+    person_id: &str,
+    case_id: &str,
+    expected_version: i64,
+    key: &str,
+) -> Result<(), ProjectsError> {
+    if !worker_id(person_id)
+        || !worker_id(case_id)
+        || expected_version < 1
+        || !key_ok(key)
+    {
+        return Err(worker_invalid("Reload the worker placement and try again."));
+    }
+    Ok(())
+}
+
+fn worker_put_text(map: &mut serde_json::Map<String, Value>, name: &str, value: &str) {
+    map.insert(name.to_owned(), Value::String(js_trim(value).to_owned()));
+}
+
+fn worker_put_opt(map: &mut serde_json::Map<String, Value>, name: &str, value: &Option<String>) {
+    if let Some(found) = value {
+        let trimmed = js_trim(found);
+        if !trimmed.is_empty() {
+            map.insert(name.to_owned(), Value::String(trimmed.to_owned()));
+        }
+    }
+}
+
+fn worker_profile_body(input: &WorkerProfile) -> Value {
+    let mut map = serde_json::Map::new();
+    worker_put_text(&mut map, "legalName", &input.legal_name);
+    worker_put_opt(&mut map, "preferredName", &input.preferred_name);
+    worker_put_text(&mut map, "email", &input.email);
+    worker_put_opt(&mut map, "phone", &input.phone);
+    worker_put_opt(&mut map, "workEmail", &input.work_email);
+    worker_put_opt(&mut map, "workPhone", &input.work_phone);
+    worker_put_text(&mut map, "countryCode", &input.country_code);
+    worker_put_text(&mut map, "branchId", &input.branch_id);
+    worker_put_opt(&mut map, "departmentId", &input.department_id);
+    worker_put_text(&mut map, "jobTitle", &input.job_title);
+    worker_put_text(&mut map, "workerType", &input.worker_type);
+    worker_put_text(&mut map, "employmentType", &input.employment_type);
+    worker_put_text(&mut map, "startDate", &input.start_date);
+    worker_put_text(&mut map, "currency", &input.currency);
+    worker_put_opt(&mut map, "managerPersonId", &input.manager_person_id);
+    worker_put_opt(&mut map, "levelId", &input.level_id);
+    worker_put_opt(&mut map, "positionId", &input.position_id);
+    map.insert("acceptRecommendedPay".to_owned(), Value::Bool(false));
+    map.insert("acceptRecommendedLeave".to_owned(), Value::Bool(false));
+    worker_put_opt(&mut map, "reason", &input.reason);
+    Value::Object(map)
+}
+
+fn prepare_worker_body(input: &PrepareWorker) -> String {
+    match input.mode.as_str() {
+        "link" => serde_json::json!({
+            "mode": "link",
+            "accountId": input.account_id,
+            "personId": input.person_id.as_deref().unwrap_or_default(),
+            "expectedVersion": input.expected_version,
+            "expectedEngagementVersion": input.expected_engagement_version.unwrap_or_default(),
+            "contextKey": input.context_key,
+            "reason": js_trim(input.reason.as_deref().unwrap_or_default()),
+        })
+        .to_string(),
+        _ => serde_json::json!({
+            "mode": "create",
+            "accountId": input.account_id,
+            "expectedVersion": input.expected_version,
+            "contextKey": input.context_key,
+            "input": input.input.as_ref().map(worker_profile_body).unwrap_or(Value::Null),
+        })
+        .to_string(),
+    }
+}
+
+fn worker_placement_body(input: &WorkerPlacement) -> String {
+    let mut map = serde_json::Map::new();
+    map.insert("positionId".to_owned(), Value::String(input.position_id.clone()));
+    if let Some(found) = &input.manager_person_id {
+        map.insert("managerPersonId".to_owned(), Value::String(found.clone()));
+    }
+    map.insert("effectiveAt".to_owned(), Value::from(input.effective_at));
+    if let Some(found) = &input.timezone {
+        map.insert("timezone".to_owned(), Value::String(found.clone()));
+    }
+    map.insert(
+        "reason".to_owned(),
+        Value::String(js_trim(&input.reason).to_owned()),
+    );
+    map.insert("expectedVersion".to_owned(), Value::from(input.expected_version));
+    map.insert("contextKey".to_owned(), Value::String(input.context_key.clone()));
+    if let Some(found) = &input.token {
+        map.insert("token".to_owned(), Value::String(found.clone()));
+    }
+    Value::Object(map).to_string()
+}
+
+fn cancel_worker_body(expected_version: i64) -> String {
+    serde_json::json!({ "expectedVersion": expected_version }).to_string()
+}
+
+fn prepare_worker_receipt_of(
+    data: &Value,
+    input: &PrepareWorker,
+) -> Result<PrepareWorkerReceipt, ProjectsError> {
+    let kind = "worker preparation";
+    let id = req_nonempty(data, "id", kind)?;
+    let version = req_num(data, "version", kind)?;
+    let want = match input.mode.as_str() {
+        "link" => (
+            input.person_id.as_deref().unwrap_or_default().to_owned(),
+            input.expected_version + 1,
+        ),
+        _ => (format!("person-{}", input.key), 1),
+    };
+    if id != want.0 || version != want.1 {
+        return Err(malformed(kind));
+    }
+    Ok(PrepareWorkerReceipt { id, version })
+}
+
+fn placement_preview_of(data: &Value) -> Result<PlacementPreview, ProjectsError> {
+    let kind = "placement preview";
+    let token = req_text(data, "token", kind)?;
+    if !worker_hex64(&token) {
+        return Err(malformed(kind));
+    }
+    Ok(PlacementPreview {
+        token,
+        ready: req_bool(data, "ready", kind)?,
+        blockers: req_list(data, "blockers", kind)?,
+    })
+}
+
+fn placement_receipt_of(data: &Value, key: &str) -> Result<PlacementReceipt, ProjectsError> {
+    let kind = "placement";
+    let id = req_nonempty(data, "id", kind)?;
+    let version = req_num(data, "version", kind)?;
+    let status = req_nonempty(data, "status", kind)?;
+    if id != format!("lifecycle-{key}") || version != 1 || status != "scheduled" {
+        return Err(malformed(kind));
+    }
+    Ok(PlacementReceipt { id, version, status })
+}
+
+fn cancel_worker_receipt_of(
+    data: &Value,
+    case_id: &str,
+) -> Result<CancelWorkerReceipt, ProjectsError> {
+    let kind = "placement cancellation";
+    let id = req_nonempty(data, "id", kind)?;
+    let status = req_nonempty(data, "status", kind)?;
+    if id != case_id || status != "cancelled" {
+        return Err(malformed(kind));
+    }
+    Ok(CancelWorkerReceipt { id, status })
+}
+
 impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
     fn list_projects<'a>(&'a self) -> Fut<'a, ProjectPage> {
         Box::pin(async move {
@@ -3642,6 +4591,151 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             Ok(Some(project_graph_of(&data, project_id)?))
         })
     }
+
+    fn get_worker_startup<'a>(
+        &'a self,
+        selection: &'a WorkerSelection,
+    ) -> Fut<'a, WorkerStartupView> {
+        Box::pin(async move {
+            validate_worker_selection(selection)?;
+            let mut suffix = String::new();
+            if let Some(account_id) = &selection.account_id {
+                suffix.push_str("?accountId=");
+                suffix.push_str(&escape(account_id));
+            }
+            if let Some(person_id) = &selection.person_id {
+                suffix.push(if suffix.is_empty() { '?' } else { '&' });
+                suffix.push_str("personId=");
+                suffix.push_str(&escape(person_id));
+            }
+            let url = self.startup_url(&suffix);
+            let reply = self.get_at(&url)?;
+            let data = data_of(&reply.body)?;
+            let view = worker_startup_of(&data)?;
+            if let Some(person_id) = &selection.person_id {
+                if view.person.as_ref().map(|found| found.id.as_str()) != Some(person_id.as_str()) {
+                    return Err(malformed("worker startup"));
+                }
+            }
+            if let Some(account_id) = &selection.account_id {
+                if view.account.as_ref().map(|found| found.id.as_str())
+                    != Some(account_id.as_str())
+                {
+                    return Err(malformed("worker startup"));
+                }
+            }
+            Ok(view)
+        })
+    }
+
+    fn list_worker_accounts<'a>(&'a self, query: &'a str) -> Fut<'a, WorkerAccountsPage> {
+        Box::pin(async move {
+            validate_worker_query(query)?;
+            let trimmed = js_trim(query);
+            let suffix = if trimmed.is_empty() {
+                String::new()
+            } else {
+                format!("?query={}", escape(trimmed))
+            };
+            let url = self.startup_url(&format!("/accounts{suffix}"));
+            let reply = self.get_at(&url)?;
+            let data = data_of(&reply.body)?;
+            worker_accounts_of(&data)
+        })
+    }
+
+    fn list_worker_people<'a>(&'a self, query: &'a str) -> Fut<'a, WorkerPeoplePage> {
+        Box::pin(async move {
+            validate_worker_query(query)?;
+            let trimmed = js_trim(query);
+            let suffix = if trimmed.is_empty() {
+                String::new()
+            } else {
+                format!("?query={}", escape(trimmed))
+            };
+            let url = self.startup_url(&format!("/people{suffix}"));
+            let reply = self.get_at(&url)?;
+            let data = data_of(&reply.body)?;
+            worker_people_of(&data)
+        })
+    }
+
+    fn prepare_worker<'a>(
+        &'a self,
+        input: &'a PrepareWorker,
+    ) -> Fut<'a, PrepareWorkerReceipt> {
+        Box::pin(async move {
+            validate_prepare_worker(input)?;
+            let url = self.startup_url("/prepare");
+            let reply = self.post_at(&url, &prepare_worker_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            prepare_worker_receipt_of(&data, input)
+        })
+    }
+
+    fn preview_worker_placement<'a>(
+        &'a self,
+        person_id: &'a str,
+        input: &'a WorkerPlacement,
+    ) -> Fut<'a, PlacementPreview> {
+        Box::pin(async move {
+            validate_worker_placement(person_id, input, false)?;
+            let suffix = format!("/{}/placement/preview", escape(person_id));
+            let url = self.startup_url(&suffix);
+            let reply = self.post_no_key(&url, &worker_placement_body(input))?;
+            let data = data_of(&reply.body)?;
+            placement_preview_of(&data)
+        })
+    }
+
+    fn submit_worker_placement<'a>(
+        &'a self,
+        person_id: &'a str,
+        input: &'a WorkerPlacement,
+    ) -> Fut<'a, PlacementReceipt> {
+        Box::pin(async move {
+            validate_worker_placement(person_id, input, true)?;
+            let key = placement_submit_key_of(input);
+            let suffix = format!("/{}/placement/submit", escape(person_id));
+            let url = self.startup_url(&suffix);
+            let reply = self.post_at(&url, &worker_placement_body(input), &key)?;
+            let data = data_of(&reply.body)?;
+            placement_receipt_of(&data, &key)
+        })
+    }
+
+    fn cancel_worker_placement<'a>(
+        &'a self,
+        person_id: &'a str,
+        case_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, CancelWorkerReceipt> {
+        Box::pin(async move {
+            validate_cancel_worker_placement(person_id, case_id, expected_version, key)?;
+            let suffix = format!(
+                "/{}/placements/{}/cancel",
+                escape(person_id),
+                escape(case_id)
+            );
+            let url = self.startup_url(&suffix);
+            let reply = self.post_at(&url, &cancel_worker_body(expected_version), key)?;
+            let data = data_of(&reply.body)?;
+            cancel_worker_receipt_of(&data, case_id)
+        })
+    }
+}
+
+fn placement_submit_key_of(input: &WorkerPlacement) -> String {
+    command_key(
+        "projects-worker-placement",
+        &[
+            &input.position_id,
+            &input.manager_person_id.clone().unwrap_or_default(),
+            &input.effective_at.to_string(),
+            &input.token.clone().unwrap_or_default(),
+        ],
+    )
 }
 
 #[cfg(test)]
@@ -5707,5 +6801,300 @@ mod tests {
             err,
             ProjectsError::Invalid("project id is required".to_owned())
         );
+    }
+
+    fn worker_view_json() -> String {
+        let key = "a".repeat(64);
+        format!(
+            r#"{{"data":{{"companyId":"company-1","available":true,"schemaAvailable":true,"contextKey":"{key}","account":{{"id":"account-1","name":"Ada Lovelace","email":"ada@example.com"}},"person":{{"id":"person-1","legalName":"Ada Lovelace","version":2}},"engagement":{{"id":"engagement-1","version":3,"status":"active","branchId":"branch-1","departmentId":null,"positionId":null,"levelId":null,"managerPersonId":null,"startDate":"2026-01-05","currency":"THB","jobTitle":"Builder"}},"placement":null,"readiness":"link-required","canPrepare":false,"canLink":true,"canPreviewPlacement":false,"canSubmitPlacement":false,"canCancelPlacement":false,"branches":[{{"id":"branch-1","name":"Bangkok"}}],"departments":[],"levels":[{{"id":"level-1","name":"Level 1"}}],"positions":[{{"id":"position-1","title":"Builder","branchId":"branch-1","departmentId":null,"levelId":"level-1","isCeo":false}}],"managers":[{{"id":"manager-1","name":"Grace Hopper"}}]}}}}"#
+        )
+    }
+
+    const WORKER_CONTEXT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn worker_profile_w() -> WorkerProfile {
+        WorkerProfile {
+            legal_name: "Ada Lovelace".to_owned(),
+            preferred_name: None,
+            email: "ada@example.com".to_owned(),
+            phone: None,
+            work_email: None,
+            work_phone: None,
+            country_code: "TH".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            department_id: None,
+            job_title: "Builder".to_owned(),
+            worker_type: "employee".to_owned(),
+            employment_type: "salaried".to_owned(),
+            start_date: "2026-01-05".to_owned(),
+            currency: "THB".to_owned(),
+            manager_person_id: None,
+            level_id: None,
+            position_id: None,
+            reason: None,
+        }
+    }
+
+    fn worker_create_w() -> PrepareWorker {
+        PrepareWorker {
+            mode: "create".to_owned(),
+            account_id: "account-1".to_owned(),
+            person_id: None,
+            expected_version: 0,
+            expected_engagement_version: None,
+            context_key: WORKER_CONTEXT.to_owned(),
+            reason: None,
+            input: Some(worker_profile_w()),
+            key: "proj-worker-prep-nonce-1".to_owned(),
+        }
+    }
+
+    fn worker_link_w() -> PrepareWorker {
+        PrepareWorker {
+            mode: "link".to_owned(),
+            account_id: "account-1".to_owned(),
+            person_id: Some("person-1".to_owned()),
+            expected_version: 2,
+            expected_engagement_version: Some(3),
+            context_key: WORKER_CONTEXT.to_owned(),
+            reason: Some("Original employee profile.".to_owned()),
+            input: None,
+            key: "proj-worker-link-nonce-1".to_owned(),
+        }
+    }
+
+    fn worker_placement_w() -> WorkerPlacement {
+        WorkerPlacement {
+            position_id: "position-1".to_owned(),
+            manager_person_id: Some("manager-1".to_owned()),
+            effective_at: 1_768_435_200_000,
+            timezone: Some("Asia/Bangkok".to_owned()),
+            reason: "Start the placement.".to_owned(),
+            expected_version: 0,
+            context_key: WORKER_CONTEXT.to_owned(),
+            token: None,
+        }
+    }
+
+    #[test]
+    fn worker_startup_reads_view_with_selection_binding() {
+        let rec = rec(200, &worker_view_json());
+        let log = rec.log.clone();
+        let selection = WorkerSelection {
+            account_id: Some("account-1".to_owned()),
+            person_id: Some("person-1".to_owned()),
+        };
+        let view = run(http(rec).get_worker_startup(&selection)).expect("worker view");
+        assert_eq!(view.company_id, "company-1");
+        assert_eq!(view.readiness, "link-required");
+        assert!(view.can_link && !view.can_prepare);
+        assert_eq!(view.positions[0].title, "Builder");
+        assert!(!view.positions[0].is_ceo);
+        assert_eq!(view.engagement.expect("engagement").version, 3);
+        let calls = log.lock().expect("log lock").clone();
+        assert_eq!(
+            calls,
+            vec![
+                "http://127.0.0.1:4100/api/v1/holdings/acme/people/project-worker-startup?accountId=account-1&personId=person-1"
+                    .to_owned()
+            ]
+        );
+        let wrong_person = WorkerSelection {
+            account_id: None,
+            person_id: Some("person-2".to_owned()),
+        };
+        let err = run(http(rec(200, &worker_view_json())).get_worker_startup(&wrong_person))
+            .expect_err("person binding");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed worker startup row in projects response".to_owned()
+            )
+        );
+        let bad = worker_view_json().replace("link-required", "mystery");
+        assert!(matches!(
+            run(http(rec(200, &bad)).get_worker_startup(&WorkerSelection::default()))
+                .expect_err("readiness"),
+            ProjectsError::Unavailable(_)
+        ));
+        let err = run(http(rec(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+        ))
+        .get_worker_startup(&WorkerSelection::default()))
+        .expect_err("denied");
+        assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
+        let rec = rec(200, &worker_view_json());
+        let log = rec.log.clone();
+        let bad_selection = WorkerSelection {
+            account_id: Some("bad account".to_owned()),
+            person_id: None,
+        };
+        assert!(run(http(rec).get_worker_startup(&bad_selection)).is_err());
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn worker_accounts_and_people_read_pages() {
+        let body = r#"{"data":{"companyId":"company-1","accounts":[{"id":"account-1","name":"Ada","email":"ada@example.com"}]}}"#;
+        let rec = rec(200, body);
+        let log = rec.log.clone();
+        let page = run(http(rec).list_worker_accounts(" ada ")).expect("accounts");
+        assert_eq!(page.items[0].email, "ada@example.com");
+        let calls = log.lock().expect("log lock").clone();
+        assert!(calls[0].ends_with("/people/project-worker-startup/accounts?query=ada"), "{calls:?}");
+        let body = r#"{"data":{"companyId":"company-1","people":[{"id":"person-1","legalName":"Ada","version":2,"engagementId":"engagement-1","engagementVersion":3}]}}"#;
+        let page = run(http(rec(200, body)).list_worker_people("")).expect("people");
+        assert_eq!(page.items[0].engagement_version, 3);
+        let dup = r#"{"data":{"companyId":"company-1","accounts":[{"id":"account-1","name":"Ada","email":"ada@example.com"},{"id":"account-1","name":"Ada Again","email":"ada2@example.com"}]}}"#;
+        assert!(matches!(
+            run(http(rec(200, dup)).list_worker_accounts("")).expect_err("duplicate"),
+            ProjectsError::Unavailable(_)
+        ));
+        let err = run(http(rec(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+        ))
+        .list_worker_people(""))
+        .expect_err("denied people");
+        assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
+        let rec = rec(200, body);
+        let log = rec.log.clone();
+        let long = "x".repeat(121);
+        assert!(run(http(rec).list_worker_accounts(&long)).is_err());
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn prepare_worker_create_posts_and_replay_same_key() {
+        let receipt =
+            r#"{"data":{"id":"person-proj-worker-prep-nonce-1","version":1}}"#.to_owned();
+        let rec = rec(201, &receipt);
+        let log = rec.log.clone();
+        let port = http(rec);
+        let input = worker_create_w();
+        let got = run(port.prepare_worker(&input)).expect("create receipt");
+        assert_eq!(got.id, "person-proj-worker-prep-nonce-1");
+        assert_eq!(got.version, 1);
+        let again = run(port.prepare_worker(&input)).expect("replay receipt");
+        assert_eq!(again, got);
+        let calls = log.lock().expect("log lock").clone();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], calls[1]);
+        assert!(calls[0].contains("/people/project-worker-startup/prepare"), "{calls:?}");
+        assert!(calls[0].contains(r#""mode":"create""#), "{calls:?}");
+        assert!(calls[0].contains(r#""workerType":"employee""#), "{calls:?}");
+        assert!(calls[0].contains(r#""acceptRecommendedPay":false"#), "{calls:?}");
+        assert!(!calls[0].contains("preferredName"), "{calls:?}");
+        assert!(calls[0].contains("idempotency-key:proj-worker-prep-nonce-1"), "{calls:?}");
+        let mut bad = worker_create_w();
+        bad.expected_version = 1;
+        let rec = rec(201, &receipt);
+        let log = rec.log.clone();
+        assert!(run(http(rec).prepare_worker(&bad)).is_err());
+        assert!(log.lock().expect("log lock").is_empty());
+        let mut bad_profile = worker_create_w();
+        bad_profile.input.expect("profile").email = "not-an-email".to_owned();
+        assert!(validate_prepare_worker(&bad_profile).is_err());
+        let err = run(http(rec(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+        ))
+        .prepare_worker(&worker_create_w()))
+        .expect_err("denied create");
+        assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
+        let wrong = r#"{"data":{"id":"person-other","version":1}}"#;
+        assert!(matches!(
+            run(http(rec(201, wrong)).prepare_worker(&worker_create_w())).expect_err("receipt"),
+            ProjectsError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn prepare_worker_link_posts_and_checks_version() {
+        let receipt = r#"{"data":{"id":"person-1","version":3}}"#;
+        let rec = rec(201, receipt);
+        let log = rec.log.clone();
+        let got = run(http(rec).prepare_worker(&worker_link_w())).expect("link receipt");
+        assert_eq!(got.version, 3);
+        let calls = log.lock().expect("log lock").clone();
+        assert!(calls[0].contains(r#""expectedEngagementVersion":3"#), "{calls:?}");
+        assert!(calls[0].contains(r#""personId":"person-1""#), "{calls:?}");
+        let wrong = r#"{"data":{"id":"person-1","version":2}}"#;
+        assert!(matches!(
+            run(http(rec(201, wrong)).prepare_worker(&worker_link_w())).expect_err("version"),
+            ProjectsError::Unavailable(_)
+        ));
+        let conflict = run(http(rec(
+            409,
+            r#"{"error":{"code":"PROJECT_WORKER_SOURCE_CHANGED","message":"Changed"}}"#,
+        ))
+        .prepare_worker(&worker_link_w()))
+        .expect_err("conflict");
+        assert_eq!(conflict, ProjectsError::Conflict("Changed".to_owned()));
+    }
+
+    #[test]
+    fn worker_placement_preview_submit_and_cancel() {
+        let token = "b".repeat(64);
+        let preview_body = format!(r#"{{"data":{{"token":"{token}","ready":true,"blockers":[]}}}}"#);
+        let rec = rec(200, &preview_body);
+        let log = rec.log.clone();
+        let preview = run(http(rec).preview_worker_placement("person-1", &worker_placement_w()))
+            .expect("preview");
+        assert!(preview.ready);
+        assert_eq!(preview.token, token);
+        let calls = log.lock().expect("log lock").clone();
+        assert!(calls[0].contains("/person-1/placement/preview"), "{calls:?}");
+        assert!(!calls[0].contains("idempotency-key"), "{calls:?}");
+        assert!(!calls[0].contains(r#""token""#), "{calls:?}");
+        let mut submit = worker_placement_w();
+        submit.token = Some(token.clone());
+        let key = placement_submit_key_of(&submit);
+        let receipt = format!(r#"{{"data":{{"id":"lifecycle-{key}","version":1,"status":"scheduled"}}}}"#);
+        let rec = rec(201, &receipt);
+        let log = rec.log.clone();
+        let got = run(http(rec).submit_worker_placement("person-1", &submit)).expect("submit");
+        assert_eq!(got.id, format!("lifecycle-{key}"));
+        assert_eq!(got.status, "scheduled");
+        let calls = log.lock().expect("log lock").clone();
+        assert!(calls[0].contains(&format!("idempotency-key:{key}")), "{calls:?}");
+        assert!(calls[0].contains(&format!(r#""token":"{token}""#)), "{calls:?}");
+        let rec = rec(200, &preview_body);
+        let log = rec.log.clone();
+        assert!(run(http(rec).submit_worker_placement("person-1", &worker_placement_w())).is_err());
+        assert!(log.lock().expect("log lock").is_empty());
+        let mut bad_preview = worker_placement_w();
+        bad_preview.token = Some(token.clone());
+        let rec = rec(200, &preview_body);
+        let log = rec.log.clone();
+        assert!(run(http(rec).preview_worker_placement("person-1", &bad_preview)).is_err());
+        assert!(log.lock().expect("log lock").is_empty());
+        let cancel_body = r#"{"data":{"id":"case-1","status":"cancelled"}}"#;
+        let rec = rec(200, cancel_body);
+        let log = rec.log.clone();
+        let got = run(http(rec).cancel_worker_placement(
+            "person-1",
+            "case-1",
+            2,
+            "proj-worker-cancel-nonce-1-v2",
+        ))
+        .expect("cancel");
+        assert_eq!(got.status, "cancelled");
+        let calls = log.lock().expect("log lock").clone();
+        assert!(calls[0].contains("/person-1/placements/case-1/cancel"), "{calls:?}");
+        assert!(calls[0].contains(r#""expectedVersion":2"#), "{calls:?}");
+        let err = run(http(rec(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+        ))
+        .cancel_worker_placement("person-1", "case-1", 2, "proj-worker-cancel-nonce-1-v2"))
+        .expect_err("denied cancel");
+        assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
+        let blocked = format!(r#"{{"data":{{"token":"{token}","ready":false,"blockers":["Assign a manager."]}}}}"#);
+        let preview = run(http(rec(200, &blocked)).preview_worker_placement("person-1", &worker_placement_w()))
+            .expect("blocked preview");
+        assert!(!preview.ready);
+        assert_eq!(preview.blockers, vec!["Assign a manager.".to_owned()]);
     }
 }
