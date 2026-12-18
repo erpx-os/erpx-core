@@ -62,7 +62,7 @@ impl Access {
     }
 
     pub fn can_approve(&self) -> bool {
-        self.write && self.approve
+        self.approve
     }
 
     pub fn can_pay(&self) -> bool {
@@ -295,6 +295,46 @@ pub struct RefundDetail {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovedRefund {
     pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefundAccountRef {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub category: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefundPayoutContext {
+    pub refund_id: String,
+    pub status: String,
+    pub version: i64,
+    pub outstanding_minor: i64,
+    pub currency: String,
+    pub return_date: Option<String>,
+    pub can_pay: bool,
+    pub accounts: Vec<RefundAccountRef>,
+    pub fx_accounts: Vec<RefundAccountRef>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefundInstructionInput {
+    pub expected_version: i64,
+    pub amount: String,
+    pub planned_date: String,
+    pub cash_account_id: String,
+    pub fx_gain_account_id: Option<String>,
+    pub fx_loss_account_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedRefundInstruction {
+    pub id: String,
+    pub obligation_id: String,
     pub status: String,
     pub version: i64,
 }
@@ -673,6 +713,68 @@ pub struct PostedAccrualRun {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YearClosing {
+    pub id: String,
+    pub chart_id: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub period_id: String,
+    pub retained_earnings_account_id: String,
+    pub profit_minor: i64,
+    pub status: String,
+    pub journal_id: Option<String>,
+    pub reason: String,
+    pub prepared_by: String,
+    pub reviewed_by: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YearClosingAccount {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YearClosingWorkspace {
+    pub closings: Vec<YearClosing>,
+    pub accounts: Vec<YearClosingAccount>,
+    pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YearClosingPrepareInput {
+    pub chart_id: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub period_id: String,
+    pub retained_earnings_account_id: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedYearClosing {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub profit_minor: i64,
+    pub source_fingerprint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedYearClosing {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub profit_minor: i64,
+    pub journal_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FinanceError {
     Unauthorized,
     Forbidden(String),
@@ -870,10 +972,38 @@ pub trait FinancePort: Send + Sync {
         beneficiary_account: &'a str,
         key: &'a str,
     ) -> Fut<'a, ApprovedRefund> {
-        let _ = (id, expected_version, reason, beneficiary_name, beneficiary_account, key);
+        let _ = (
+            id,
+            expected_version,
+            reason,
+            beneficiary_name,
+            beneficiary_account,
+            key,
+        );
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "refund approval is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_refund_payout_context<'a>(&'a self, id: &'a str) -> Fut<'a, Option<RefundPayoutContext>> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "refund payout options are not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_refund_instruction<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a RefundInstructionInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedRefundInstruction> {
+        let _ = (id, input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "refund instruction prepare is not available on this connection".into(),
             ))
         })
     }
@@ -1124,7 +1254,11 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
-    fn prepare_accrual_run<'a>(&'a self, schedule_id: &'a str, key: &'a str) -> Fut<'a, PreparedAccrualRun> {
+    fn prepare_accrual_run<'a>(
+        &'a self,
+        schedule_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PreparedAccrualRun> {
         let _ = (schedule_id, key);
         Box::pin(async move {
             Err(FinanceError::Unavailable(
@@ -1143,6 +1277,44 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "accrual run post is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_year_closing_workspace<'a>(
+        &'a self,
+        chart_id: &'a str,
+    ) -> Fut<'a, YearClosingWorkspace> {
+        let _ = chart_id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "year closing workspace is not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_year_closing<'a>(
+        &'a self,
+        input: &'a YearClosingPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedYearClosing> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "year closing prepare is not available on this connection".into(),
+            ))
+        })
+    }
+    fn decide_year_closing<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedYearClosing> {
+        let _ = (id, action, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "year closing decision is not available on this connection".into(),
             ))
         })
     }
@@ -1185,6 +1357,9 @@ impl<T: Transport> HttpFinancePort<T> {
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        if let Ok(mut slot) = self.seen.lock() {
+            *slot = Access::none();
+        }
         self
     }
 
@@ -1241,8 +1416,10 @@ impl<T: Transport> HttpFinancePort<T> {
             .get(&self.url(suffix), &self.send_headers())
             .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
-            if let Ok(mut slot) = self.seen.lock() {
-                *slot = access_of_body(&reply.body).unwrap_or_default();
+            if let Some(access) = access_of_body(&reply.body) {
+                if let Ok(mut slot) = self.seen.lock() {
+                    *slot = access;
+                }
             }
             return Ok(reply);
         }
@@ -1449,6 +1626,43 @@ impl<T: Transport> HttpFinancePort<T> {
         Ok(Some(detail))
     }
 
+    fn refund_payout_by_id(&self, id: &str) -> Result<Option<RefundPayoutContext>, FinanceError> {
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("refund id is required".into()));
+        }
+        let suffix = format!("/refunds/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["REFUND_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        let mut context = refund_payout_context_of(&data, id)?;
+        context.access = access_of_body(&reply.body).unwrap_or_default();
+        Ok(Some(context))
+    }
+
+    fn refund_prepare(
+        &self,
+        id: &str,
+        input: &RefundInstructionInput,
+        key: &str,
+    ) -> Result<PreparedRefundInstruction, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("refund id is required".into()));
+        }
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = refund_instruction_body(input).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/refunds/{}/instructions", escape(id));
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        prepared_refund_instruction_of(&data_of(&reply.body)?, id)
+    }
+
     fn payment_page(&self) -> Result<PaymentPage, FinanceError> {
         let reply = self.get("/payments")?;
         let data = data_of(&reply.body)?;
@@ -1498,7 +1712,8 @@ impl<T: Transport> HttpFinancePort<T> {
         if !valid_command_key(key) {
             return Err(FinanceError::Invalid("idempotency key is required".into()));
         }
-        let body = decision_body(expected_version, proof, approve).map_err(FinanceError::Invalid)?;
+        let body =
+            decision_body(expected_version, proof, approve).map_err(FinanceError::Invalid)?;
         let suffix = format!(
             "/payments/{}/{}",
             escape(id),
@@ -1520,10 +1735,7 @@ impl<T: Transport> HttpFinancePort<T> {
     fn book_workspace(&self) -> Result<BookWorkspace, FinanceError> {
         let reply = self.get("/book-mappings")?;
         let data = data_of(&reply.body)?;
-        book_workspace_of(
-            &data,
-            access_of_body(&reply.body).unwrap_or_default(),
-        )
+        book_workspace_of(&data, access_of_body(&reply.body).unwrap_or_default())
     }
 
     fn create_book(
@@ -1646,8 +1858,9 @@ impl<T: Transport> HttpFinancePort<T> {
         let items = rows
             .iter()
             .map(|row| {
-                book_adjustment_of(row)
-                    .ok_or_else(|| FinanceError::Unavailable("malformed book adjustment row".into()))
+                book_adjustment_of(row).ok_or_else(|| {
+                    FinanceError::Unavailable("malformed book adjustment row".into())
+                })
             })
             .collect::<Result<Vec<BookAdjustment>, FinanceError>>()?;
         Ok(BookAdjustmentPage {
@@ -1771,12 +1984,15 @@ impl<T: Transport> HttpFinancePort<T> {
     ) -> Result<DecidedAccrual, FinanceError> {
         let id = id.trim();
         if id.is_empty() {
-            return Err(FinanceError::Invalid("accrual schedule id is required".into()));
+            return Err(FinanceError::Invalid(
+                "accrual schedule id is required".into(),
+            ));
         }
         if !valid_command_key(key) {
             return Err(FinanceError::Invalid("idempotency key is required".into()));
         }
-        let body = accrual_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let body =
+            accrual_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
         let suffix = format!(
             "/accrual-schedules/{}/{}",
             escape(id),
@@ -1790,10 +2006,16 @@ impl<T: Transport> HttpFinancePort<T> {
         decided_accrual_of(&data_of(&reply.body)?, id, expected_version, approve)
     }
 
-    fn prepare_run(&self, schedule_id: &str, key: &str) -> Result<PreparedAccrualRun, FinanceError> {
+    fn prepare_run(
+        &self,
+        schedule_id: &str,
+        key: &str,
+    ) -> Result<PreparedAccrualRun, FinanceError> {
         let id = schedule_id.trim();
         if id.is_empty() {
-            return Err(FinanceError::Invalid("accrual schedule id is required".into()));
+            return Err(FinanceError::Invalid(
+                "accrual schedule id is required".into(),
+            ));
         }
         if !valid_command_key(key) {
             return Err(FinanceError::Invalid("idempotency key is required".into()));
@@ -1821,7 +2043,8 @@ impl<T: Transport> HttpFinancePort<T> {
         if !valid_command_key(key) {
             return Err(FinanceError::Invalid("idempotency key is required".into()));
         }
-        let body = accrual_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let body =
+            accrual_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
         let suffix = format!("/accrual-runs/{}/post", escape(id));
         let extra = [
             ("content-type".to_owned(), "application/json".to_owned()),
@@ -1829,6 +2052,67 @@ impl<T: Transport> HttpFinancePort<T> {
         ];
         let reply = self.post(&suffix, &body, &extra)?;
         posted_run_of(&data_of(&reply.body)?, id, expected_version)
+    }
+
+    fn year_workspace(&self, chart_id: &str) -> Result<YearClosingWorkspace, FinanceError> {
+        let chart_id = chart_id.trim();
+        if chart_id.is_empty() {
+            return Err(FinanceError::Invalid("chart is required".into()));
+        }
+        let suffix = format!("/year-closings?chartId={}", escape(chart_id));
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        year_closing_workspace_of(
+            &data,
+            chart_id,
+            access_of_body(&reply.body).unwrap_or_default(),
+            context_user_id(&reply.body),
+        )
+    }
+
+    fn year_prepare(
+        &self,
+        input: &YearClosingPrepareInput,
+        key: &str,
+    ) -> Result<PreparedYearClosing, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = year_closing_prepare_body(input).map_err(FinanceError::Invalid)?;
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post("/year-closings", &body, &extra)?;
+        prepared_year_closing_of(&data_of(&reply.body)?)
+    }
+
+    fn year_decide(
+        &self,
+        id: &str,
+        action: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<DecidedYearClosing, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("year closing id is required".into()));
+        }
+        let action = year_action(action)
+            .ok_or_else(|| FinanceError::Invalid("unknown year closing action".into()))?;
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body =
+            year_closing_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/year-closings/{}/{action}", escape(id));
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        decided_year_closing_of(&data_of(&reply.body)?, id, action, expected_version)
     }
 }
 
@@ -2769,9 +3053,7 @@ fn refund_detail_of(data: &Value, id: &str) -> Result<RefundDetail, FinanceError
         .map(|row| instruction_of(row).ok_or_else(malformed))
         .collect::<Result<Vec<RefundInstruction>, FinanceError>>()?;
     let flag = |key: &str| -> Result<bool, FinanceError> {
-        data.get(key)
-            .and_then(Value::as_bool)
-            .ok_or_else(malformed)
+        data.get(key).and_then(Value::as_bool).ok_or_else(malformed)
     };
     Ok(RefundDetail {
         refund,
@@ -2783,17 +3065,90 @@ fn refund_detail_of(data: &Value, id: &str) -> Result<RefundDetail, FinanceError
     })
 }
 
+fn refund_account_of(row: &Value) -> Option<RefundAccountRef> {
+    Some(RefundAccountRef {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        code: opt_str(row, "code")?,
+        name: opt_str(row, "name")?,
+        category: opt_text(row, "category")?,
+    })
+}
+
+fn refund_payout_context_of(data: &Value, id: &str) -> Result<RefundPayoutContext, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed refund workspace".into());
+    let raw = data
+        .get("owner")
+        .filter(|value| !value.is_null())
+        .ok_or_else(malformed)?;
+    let refund = refund_of(raw).ok_or_else(malformed)?;
+    if refund.id != id {
+        return Err(malformed());
+    }
+    let return_date = match opt_text(raw, "return_date").ok_or_else(malformed)? {
+        None => None,
+        Some(date) if valid_date(&date) => Some(date),
+        Some(_) => return Err(malformed()),
+    };
+    let accounts = rows_of(data, "accounts", "refund cash account")?
+        .iter()
+        .map(|row| refund_account_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<RefundAccountRef>, FinanceError>>()?;
+    let fx_accounts = rows_of(data, "fxAccounts", "refund fx account")?
+        .iter()
+        .map(|row| refund_account_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<RefundAccountRef>, FinanceError>>()?;
+    let can_pay = data
+        .get("canPay")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    Ok(RefundPayoutContext {
+        refund_id: refund.id,
+        status: refund.status,
+        version: refund.version,
+        outstanding_minor: refund.outstanding_minor,
+        currency: refund.currency,
+        return_date,
+        can_pay,
+        accounts,
+        fx_accounts,
+        access: Access::none(),
+    })
+}
+
+fn prepared_refund_instruction_of(
+    data: &Value,
+    obligation_id: &str,
+) -> Result<PreparedRefundInstruction, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed prepared refund instruction".into());
+    let prepared = PreparedRefundInstruction {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        obligation_id: req_text(data, "obligationId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    if prepared.obligation_id != obligation_id || prepared.status != "prepared" || prepared.version != 1 {
+        return Err(malformed());
+    }
+    Ok(prepared)
+}
+
 fn book_rule_of(row: &Value) -> Option<BookRule> {
     let id = req_text(row, "id").filter(|value| !value.is_empty())?;
-    let primary_chart_id =
-        req_text(row, "primary_chart_id").filter(|value| !value.is_empty())?;
+    let primary_chart_id = req_text(row, "primary_chart_id").filter(|value| !value.is_empty())?;
     let secondary_chart_id =
         req_text(row, "secondary_chart_id").filter(|value| !value.is_empty())?;
     if primary_chart_id == secondary_chart_id {
         return None;
     }
-    let effective_date =
-        req_text(row, "effective_date").filter(|value| valid_date(value))?;
+    let effective_date = req_text(row, "effective_date").filter(|value| valid_date(value))?;
     let status = req_text(row, "status")?;
     if !matches!(status.as_str(), "draft" | "approved" | "rejected") {
         return None;
@@ -2874,9 +3229,7 @@ fn dimension_value_of(row: &Value) -> Option<DimensionValue> {
 
 fn book_chart_of(row: &Value) -> Option<BookChart> {
     let base_currency = req_text(row, "base_currency")?;
-    if base_currency.len() != 3
-        || !base_currency.bytes().all(|byte| byte.is_ascii_alphabetic())
-    {
+    if base_currency.len() != 3 || !base_currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
         return None;
     }
     Some(BookChart {
@@ -2963,7 +3316,11 @@ fn book_workspace_of(data: &Value, access: Access) -> Result<BookWorkspace, Fina
     })
 }
 
-fn approved_of(data: &Value, id: &str, expected_version: i64) -> Result<ApprovedRefund, FinanceError> {
+fn approved_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+) -> Result<ApprovedRefund, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed approved refund".into());
     let approved = ApprovedRefund {
         id: req_text(data, "id")
@@ -3010,7 +3367,12 @@ pub fn approve_body(
     beneficiary_name: &str,
     beneficiary_account: &str,
 ) -> Result<String, String> {
-    validate_approve(expected_version, reason, beneficiary_name, beneficiary_account)?;
+    validate_approve(
+        expected_version,
+        reason,
+        beneficiary_name,
+        beneficiary_account,
+    )?;
     Ok(serde_json::json!({
         "expectedVersion": expected_version,
         "reason": reason.trim(),
@@ -3025,6 +3387,79 @@ pub fn approve_key(nonce: &str) -> Option<String> {
         return None;
     }
     Some(wire_command_key("finance-refund-approve", &[nonce]))
+}
+
+fn valid_refund_decimal(value: &str) -> bool {
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (value, None),
+    };
+    !whole.is_empty()
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && fraction.is_none_or(|fraction| {
+            (1..=2).contains(&fraction.chars().count())
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+pub fn validate_refund_instruction(input: &RefundInstructionInput) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&input.expected_version) {
+        return Err("Refresh the refund, then prepare the payout again.".into());
+    }
+    let amount = input.amount.trim();
+    if !valid_refund_decimal(amount) {
+        return Err("Enter the payout amount with at most two decimal places.".into());
+    }
+    if parse_minor(amount).is_none_or(|minor| minor <= 0) {
+        return Err("Enter a positive payout amount.".into());
+    }
+    if !valid_date(input.planned_date.trim()) {
+        return Err("Use a valid planned date (YYYY-MM-DD).".into());
+    }
+    if !(1..=160).contains(&input.cash_account_id.trim().encode_utf16().count()) {
+        return Err("Choose the cash account for this payout.".into());
+    }
+    if input
+        .fx_gain_account_id
+        .as_ref()
+        .is_some_and(|value| value.trim().is_empty())
+    {
+        return Err("Choose an FX gain account, or leave it empty.".into());
+    }
+    if input
+        .fx_loss_account_id
+        .as_ref()
+        .is_some_and(|value| value.trim().is_empty())
+    {
+        return Err("Choose an FX loss account, or leave it empty.".into());
+    }
+    Ok(())
+}
+
+pub fn refund_instruction_body(input: &RefundInstructionInput) -> Result<String, String> {
+    validate_refund_instruction(input)?;
+    let cash_account_id = input.cash_account_id.trim();
+    let mut value = serde_json::json!({
+        "expectedVersion": input.expected_version,
+        "amount": input.amount.trim(),
+        "plannedDate": input.planned_date.trim(),
+        "bankAccount": cash_account_id,
+        "cashAccountId": cash_account_id,
+    });
+    if let Some(gain) = &input.fx_gain_account_id {
+        value["fxGainAccountId"] = serde_json::json!(gain.trim());
+    }
+    if let Some(loss) = &input.fx_loss_account_id {
+        value["fxLossAccountId"] = serde_json::json!(loss.trim());
+    }
+    Ok(value.to_string())
+}
+
+pub fn refund_instruction_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-refund-prepare", &[nonce]))
 }
 
 fn prepared_book_of(data: &Value) -> Result<PreparedBookRule, FinanceError> {
@@ -3341,7 +3776,10 @@ pub fn due_decision_key(retry: bool, nonce: &str) -> Option<String> {
 
 fn book_adjustment_of(row: &Value) -> Option<BookAdjustment> {
     let status = req_text(row, "status")?;
-    if !matches!(status.as_str(), "draft" | "posted" | "rejected" | "reversed") {
+    if !matches!(
+        status.as_str(),
+        "draft" | "posted" | "rejected" | "reversed"
+    ) {
         return None;
     }
     Some(BookAdjustment {
@@ -3475,7 +3913,9 @@ pub fn validate_book_adjustment_prepare(input: &BookAdjustmentPrepareInput) -> R
             return Err(bad());
         }
         debit_total = debit_total.checked_add(line.debit_minor).ok_or_else(bad)?;
-        credit_total = credit_total.checked_add(line.credit_minor).ok_or_else(bad)?;
+        credit_total = credit_total
+            .checked_add(line.credit_minor)
+            .ok_or_else(bad)?;
         has_debit = has_debit || line.debit_minor > 0;
         has_credit = has_credit || line.credit_minor > 0;
     }
@@ -3520,7 +3960,10 @@ pub fn adjustment_prepare_key(nonce: &str) -> Option<String> {
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    Some(wire_command_key("finance-book-adjustment-prepare", &[nonce]))
+    Some(wire_command_key(
+        "finance-book-adjustment-prepare",
+        &[nonce],
+    ))
 }
 
 pub fn validate_adjustment_decision(expected_version: i64, reason: &str) -> Result<(), String> {
@@ -3597,12 +4040,18 @@ pub fn adjustment_reverse_key(nonce: &str) -> Option<String> {
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    Some(wire_command_key("finance-book-adjustment-reverse", &[nonce]))
+    Some(wire_command_key(
+        "finance-book-adjustment-reverse",
+        &[nonce],
+    ))
 }
 
 fn accrual_schedule_of(row: &Value) -> Option<AccrualSchedule> {
     let status = req_text(row, "status")?;
-    if !matches!(status.as_str(), "draft" | "active" | "completed" | "cancelled") {
+    if !matches!(
+        status.as_str(),
+        "draft" | "active" | "completed" | "cancelled"
+    ) {
         return None;
     }
     let frequency = req_text(row, "frequency")?;
@@ -3780,7 +4229,8 @@ fn prepared_run_of(data: &Value, schedule_id: &str) -> Result<PreparedAccrualRun
             .filter(|value| *value >= 1)
             .ok_or_else(malformed)?,
     };
-    if prepared.schedule_id != schedule_id || prepared.status != "prepared" || prepared.version != 1 {
+    if prepared.schedule_id != schedule_id || prepared.status != "prepared" || prepared.version != 1
+    {
         return Err(malformed());
     }
     Ok(prepared)
@@ -3831,9 +4281,16 @@ pub fn validate_accrual_create(input: &AccrualScheduleInput) -> Result<(), Strin
     if total < 1 {
         return Err(bad());
     }
-    if input.total.trim().split_once('.').is_some_and(|(_, fraction)| {
-        fraction.is_empty() || fraction.len() > 2 || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-    }) {
+    if input
+        .total
+        .trim()
+        .split_once('.')
+        .is_some_and(|(_, fraction)| {
+            fraction.is_empty()
+                || fraction.len() > 2
+                || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
         return Err(bad());
     }
     if !valid_date(input.start_date.trim()) || !valid_date(input.end_date.trim()) {
@@ -3915,6 +4372,214 @@ pub fn accrual_post_key(nonce: &str) -> Option<String> {
         return None;
     }
     Some(wire_command_key("finance-accrual-post", &[nonce]))
+}
+
+pub fn year_action(action: &str) -> Option<&'static str> {
+    match action.trim() {
+        "post" => Some("post"),
+        "reject" => Some("reject"),
+        "cancel" => Some("cancel"),
+        _ => None,
+    }
+}
+
+fn year_closing_of(row: &Value) -> Option<YearClosing> {
+    let status = req_text(row, "status")?;
+    if !matches!(
+        status.as_str(),
+        "draft" | "posted" | "rejected" | "cancelled"
+    ) {
+        return None;
+    }
+    Some(YearClosing {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        chart_id: req_text(row, "chart_id").filter(|value| !value.is_empty())?,
+        start_date: req_text(row, "start_date").filter(|value| valid_date(value))?,
+        end_date: req_text(row, "end_date").filter(|value| valid_date(value))?,
+        period_id: req_text(row, "period_id").filter(|value| !value.is_empty())?,
+        retained_earnings_account_id: req_text(row, "retained_earnings_account_id")
+            .filter(|value| !value.is_empty())?,
+        profit_minor: req_minor(row, "profit_minor")?,
+        status,
+        journal_id: opt_text(row, "journal_id")?,
+        reason: req_text(row, "reason")?,
+        prepared_by: req_text(row, "prepared_by").filter(|value| !value.is_empty())?,
+        reviewed_by: opt_text(row, "reviewed_by")?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+    })
+}
+
+fn year_closing_account_of(row: &Value) -> Option<YearClosingAccount> {
+    Some(YearClosingAccount {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        code: req_text(row, "code")?,
+        name: req_text(row, "name")?,
+        category: req_text(row, "category")?,
+        status: req_text(row, "status")?,
+    })
+}
+
+fn year_closing_workspace_of(
+    data: &Value,
+    chart_id: &str,
+    access: Access,
+    current_user_id: Option<String>,
+) -> Result<YearClosingWorkspace, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed year closing workspace".into());
+    let rows = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(|| FinanceError::Unavailable(format!("missing year closing {key} list")))
+    };
+    let closings = rows("closings")?
+        .iter()
+        .map(|row| year_closing_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<YearClosing>, FinanceError>>()?;
+    if closings.iter().any(|item| item.chart_id != chart_id) {
+        return Err(malformed());
+    }
+    let accounts = rows("accounts")?
+        .iter()
+        .map(|row| year_closing_account_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<YearClosingAccount>, FinanceError>>()?;
+    Ok(YearClosingWorkspace {
+        closings,
+        accounts,
+        access,
+        current_user_id,
+    })
+}
+
+fn prepared_year_closing_of(data: &Value) -> Result<PreparedYearClosing, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed prepared year closing".into());
+    let prepared = PreparedYearClosing {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        profit_minor: req_minor(data, "profitMinor").ok_or_else(malformed)?,
+        source_fingerprint: req_text(data, "sourceFingerprint")
+            .filter(|value| value.len() == 64)
+            .ok_or_else(malformed)?,
+    };
+    if prepared.status != "draft" || prepared.version != 1 {
+        return Err(malformed());
+    }
+    Ok(prepared)
+}
+
+fn decided_year_closing_of(
+    data: &Value,
+    id: &str,
+    action: &'static str,
+    expected_version: i64,
+) -> Result<DecidedYearClosing, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed year closing decision".into());
+    let decided = DecidedYearClosing {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        profit_minor: req_minor(data, "profitMinor").ok_or_else(malformed)?,
+        journal_id: opt_text(data, "journalId").ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let (status, posted) = match action {
+        "post" => ("posted", true),
+        "reject" => ("rejected", false),
+        _ => ("cancelled", false),
+    };
+    if decided.id != id
+        || decided.status != status
+        || decided.version != wanted
+        || decided
+            .journal_id
+            .as_deref()
+            .is_some_and(|value| value.is_empty())
+        || posted != decided.journal_id.is_some()
+    {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+fn year_reason(reason: &str) -> Result<String, String> {
+    let trimmed = reason.trim();
+    if !(10..=4000).contains(&trimmed.encode_utf16().count()) {
+        return Err("Give a reason of at least 10 characters (at most 4,000).".into());
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn validate_year_closing_prepare(input: &YearClosingPrepareInput) -> Result<(), String> {
+    let bad = || "Review the fiscal closing details.".to_owned();
+    if input.chart_id.trim().is_empty()
+        || input.period_id.trim().is_empty()
+        || input.retained_earnings_account_id.trim().is_empty()
+    {
+        return Err(bad());
+    }
+    if !valid_date(input.start_date.trim()) || !valid_date(input.end_date.trim()) {
+        return Err(bad());
+    }
+    if input.end_date.trim() <= input.start_date.trim() {
+        return Err("The fiscal closing end date must follow its start date.".into());
+    }
+    year_reason(&input.reason).map(|_| ()).map_err(|_| bad())
+}
+
+pub fn year_closing_prepare_body(input: &YearClosingPrepareInput) -> Result<String, String> {
+    validate_year_closing_prepare(input)?;
+    Ok(serde_json::json!({
+        "chartId": input.chart_id.trim(),
+        "startDate": input.start_date.trim(),
+        "endDate": input.end_date.trim(),
+        "periodId": input.period_id.trim(),
+        "retainedEarningsAccountId": input.retained_earnings_account_id.trim(),
+        "reason": year_reason(&input.reason)?,
+    })
+    .to_string())
+}
+
+pub fn year_closing_prepare_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-year-closing-prepare", &[nonce]))
+}
+
+pub fn validate_year_closing_decision(expected_version: i64, reason: &str) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the fiscal closing, then decide it again.".into());
+    }
+    year_reason(reason).map(|_| ())
+}
+
+pub fn year_closing_decision_body(expected_version: i64, reason: &str) -> Result<String, String> {
+    validate_year_closing_decision(expected_version, reason)?;
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "reason": year_reason(reason)?,
+    })
+    .to_string())
+}
+
+pub fn year_closing_decision_key(action: &str, nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let scope = match year_action(action)? {
+        "post" => "finance-year-closing-post",
+        "reject" => "finance-year-closing-reject",
+        _ => "finance-year-closing-cancel",
+    };
+    Some(wire_command_key(scope, &[nonce]))
 }
 
 pub fn validate_journal_edit(
@@ -4010,7 +4675,11 @@ fn reversed_of(data: &Value, id: &str, key: &str) -> Result<ReversedJournal, Fin
     Ok(reversed)
 }
 
-pub fn validate_reverse(expected_version: i64, period_id: &str, entry_date: &str) -> Result<(), String> {
+pub fn validate_reverse(
+    expected_version: i64,
+    period_id: &str,
+    entry_date: &str,
+) -> Result<(), String> {
     if !(1..=9_007_199_254_740_990).contains(&expected_version) {
         return Err("Refresh the journal, then reverse it again.".into());
     }
@@ -4417,8 +5086,13 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
             if !valid_command_key(key) {
                 return Err(FinanceError::Invalid("idempotency key is required".into()));
             }
-            let body = approve_body(expected_version, reason, beneficiary_name, beneficiary_account)
-                .map_err(FinanceError::Invalid)?;
+            let body = approve_body(
+                expected_version,
+                reason,
+                beneficiary_name,
+                beneficiary_account,
+            )
+            .map_err(FinanceError::Invalid)?;
             let extra = [
                 ("content-type".to_owned(), "application/json".to_owned()),
                 ("idempotency-key".to_owned(), key.to_owned()),
@@ -4427,6 +5101,19 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
             let reply = self.post(&suffix, &body, &extra)?;
             approved_of(&data_of(&reply.body)?, id.trim(), expected_version)
         })
+    }
+
+    fn get_refund_payout_context<'a>(&'a self, id: &'a str) -> Fut<'a, Option<RefundPayoutContext>> {
+        Box::pin(async move { self.refund_payout_by_id(id) })
+    }
+
+    fn prepare_refund_instruction<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a RefundInstructionInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedRefundInstruction> {
+        Box::pin(async move { self.refund_prepare(id, input, key) })
     }
 
     fn list_payments<'a>(&'a self) -> Fut<'a, PaymentPage> {
@@ -4616,6 +5303,32 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
     ) -> Fut<'a, PostedAccrualRun> {
         Box::pin(async move { self.post_run(id, expected_version, reason, key) })
     }
+
+    fn get_year_closing_workspace<'a>(
+        &'a self,
+        chart_id: &'a str,
+    ) -> Fut<'a, YearClosingWorkspace> {
+        Box::pin(async move { self.year_workspace(chart_id) })
+    }
+
+    fn prepare_year_closing<'a>(
+        &'a self,
+        input: &'a YearClosingPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedYearClosing> {
+        Box::pin(async move { self.year_prepare(input, key) })
+    }
+
+    fn decide_year_closing<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedYearClosing> {
+        Box::pin(async move { self.year_decide(id, action, expected_version, reason, key) })
+    }
 }
 
 #[cfg(test)]
@@ -4639,10 +5352,15 @@ mod detail_tests {
         )
         .expect("access");
         assert!(viewer.read && !viewer.write && !viewer.can_approve());
-        let padded = access_of_body(
-            r#"{"data":{},"context":{"permissions":["finance.read "]}}"#,
+        let approver = access_of_body(
+            r#"{"data":{},"context":{"role":"reviewer","permissions":["finance.read","finance.approve"]}}"#,
         )
         .expect("access");
+        assert!(
+            approver.read && !approver.write && approver.approve && approver.can_approve()
+        );
+        let padded = access_of_body(r#"{"data":{},"context":{"permissions":["finance.read "]}}"#)
+            .expect("access");
         assert!(!padded.read);
         assert_eq!(access_of_body(r#"{"data":{},"context":{}}"#), None);
         assert_eq!(
@@ -4839,10 +5557,7 @@ mod detail_tests {
             headers: &[(String, String)],
             _body: &str,
         ) -> Result<TransportResponse, String> {
-            self.seen
-                .lock()
-                .expect("lock")
-                .push(headers.to_vec());
+            self.seen.lock().expect("lock").push(headers.to_vec());
             Ok(TransportResponse {
                 status: 200,
                 body: r#"{"data":{"id":"inv1","status":"voided","version":4},"context":{}}"#
@@ -4881,10 +5596,7 @@ mod detail_tests {
         let port_a = HttpFinancePort::new(
             "http://bank.test",
             "acme",
-            vec![(
-                "x-erpx-context-company".to_owned(),
-                "stale".to_owned(),
-            )],
+            vec![("x-erpx-context-company".to_owned(), "stale".to_owned())],
             FakeH {
                 seen: seen_a.clone(),
             },
@@ -4924,10 +5636,7 @@ mod detail_tests {
         assert_eq!(head(&a[0], "x-erpx-workspace-branch"), Some("bkk"));
         assert_eq!(head(&a[0], "x-erpx-workspace-department"), Some("fin"));
         assert_eq!(head(&a[0], "x-erpx-context-revision"), Some("1"));
-        assert_eq!(
-            head(&a[0], "x-erpx-context-assignment-version"),
-            Some("1")
-        );
+        assert_eq!(head(&a[0], "x-erpx-context-assignment-version"), Some("1"));
         assert_eq!(head_count(&b[0], "x-erpx-context-company"), 1);
         assert_eq!(head(&b[0], "x-erpx-context-company"), Some("co-b"));
         assert_eq!(head(&b[0], "x-erpx-workspace-branch"), Some("hkt"));
@@ -5533,9 +6242,11 @@ mod detail_tests {
         assert_eq!(done.version, 3);
         let calls = seen.lock().expect("lock");
         assert_eq!(calls.len(), 1);
-        assert!(calls[0]
-            .0
-            .ends_with("/finance/bank/transactions/bt1/reconcile"));
+        assert!(
+            calls[0]
+                .0
+                .ends_with("/finance/bank/transactions/bt1/reconcile")
+        );
         let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
         assert_eq!(sent["matchedType"], "payment");
         assert_eq!(sent["matchedId"], "pay1");
@@ -5600,7 +6311,8 @@ mod detail_tests {
 
     #[test]
     fn reverse_body_is_strict_wire_shape() {
-        let body = reverse_body(3, " period-2 ", "2026-02-01", " Correction posted ").expect("body");
+        let body =
+            reverse_body(3, " period-2 ", "2026-02-01", " Correction posted ").expect("body");
         let sent: Value = serde_json::from_str(&body).expect("sent json");
         assert_eq!(
             sent,
@@ -5656,15 +6368,9 @@ mod detail_tests {
                 seen: seen.clone(),
             },
         );
-        let done = run(port.reverse_journal(
-            "j1",
-            3,
-            "period-2",
-            "2026-02-01",
-            "Correction posted",
-            &key,
-        ))
-        .expect("reversed");
+        let done =
+            run(port.reverse_journal("j1", 3, "period-2", "2026-02-01", "Correction posted", &key))
+                .expect("reversed");
         assert_eq!(done.reversed_journal_id, "j1");
         assert_eq!(done.reversal_journal_id, format!("reversal-{key}"));
         let calls = seen.lock().expect("lock");
@@ -6079,8 +6785,9 @@ mod detail_tests {
     }
 
     #[test]
-    fn privileged_then_context_less_get_downgrades_access() {
-        let privileged = r#"{"data":[],"context":{"permissions":["finance.read","finance.write"]}}"#;
+    fn privileged_then_context_less_get_keeps_seen_access() {
+        let privileged =
+            r#"{"data":[],"context":{"permissions":["finance.read","finance.write"]}}"#;
         let plain = r#"{"data":[],"context":{}}"#;
         let (port, _seen) = get_port(vec![
             reply(privileged),
@@ -6092,11 +6799,29 @@ mod detail_tests {
         assert!(due.access.can_write());
         let due = run(port.list_due_drafts()).expect("due");
         assert_eq!(due.access, Access::none());
-        assert_eq!(run(port.access()).expect("access"), Access::none());
+        assert_eq!(
+            run(port.access()).expect("access"),
+            Access {
+                read: true,
+                write: true,
+                approve: false,
+                pay: false,
+                role: None,
+            }
+        );
         let adjustments = run(port.list_book_adjustments()).expect("adjustments");
         assert!(adjustments.access.can_write());
         let adjustments = run(port.list_book_adjustments()).expect("adjustments");
         assert_eq!(adjustments.access, Access::none());
+        assert!(
+            run(port.access())
+                .expect("access")
+                .can_write()
+        );
+        let port = port.with_context(
+            erpx_client::Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"),
+        );
+        assert_eq!(run(port.access()).expect("access"), Access::none());
     }
 
     #[test]
@@ -6117,7 +6842,7 @@ mod detail_tests {
     #[test]
     fn amounts_over_max_minor_are_malformed() {
         let mut row = invoice_row("inv1");
-        row["total_minor"] = serde_json::json!(9_007_199_254_740_992);
+        row["total_minor"] = serde_json::json!(9_007_199_254_740_992i64);
         assert!(invoice_detail_of(&row, "inv1").is_err());
         let body = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","currency":"THB"},"lines":[{"account_id":"cash","debit_minor":9007199254740992,"credit_minor":0}]},"context":{}}"#;
         assert!(journal_detail_of(&data(body), "j1").is_err());
@@ -6235,8 +6960,11 @@ mod detail_tests {
 
     #[test]
     fn refund_detail_not_found_and_malformed_states() {
-        let (port, _seen) =
-            get_port(vec![err_reply(404, "REFUND_NOT_FOUND", "Refund obligation not found.")]);
+        let (port, _seen) = get_port(vec![err_reply(
+            404,
+            "REFUND_NOT_FOUND",
+            "Refund obligation not found.",
+        )]);
         assert_eq!(run(port.get_refund_detail("gone")).expect("missing"), None);
         let (port, _seen) = get_port(vec![err_reply(404, "NOT_FOUND", "Not found.")]);
         assert_eq!(
@@ -6303,8 +7031,14 @@ mod detail_tests {
     fn approve_key_uses_nonce_shape() {
         let key = approve_key("0123456789abcdef0123456789abcdef").expect("key");
         assert!(valid_command_key(&key));
-        assert_eq!(key, approve_key("0123456789abcdef0123456789abcdef").expect("key"));
-        assert_ne!(key, approve_key("fedcba9876543210fedcba9876543210").expect("key"));
+        assert_eq!(
+            key,
+            approve_key("0123456789abcdef0123456789abcdef").expect("key")
+        );
+        assert_ne!(
+            key,
+            approve_key("fedcba9876543210fedcba9876543210").expect("key")
+        );
         assert_eq!(approve_key("short"), None);
         assert_eq!(approve_key("0123456789abcdef0123456789abcdeg"), None);
     }
@@ -6324,8 +7058,9 @@ mod detail_tests {
             },
         );
         let key = approve_key("0123456789abcdef0123456789abcdef").expect("key");
-        let done = run(port.approve_refund("rf1", 2, "Verified return", "Acme Co", "123-456", &key))
-            .expect("approved");
+        let done =
+            run(port.approve_refund("rf1", 2, "Verified return", "Acme Co", "123-456", &key))
+                .expect("approved");
         assert_eq!(done.status, "approved");
         assert_eq!(done.version, 3);
         let calls = seen.lock().expect("lock");
@@ -6351,11 +7086,13 @@ mod detail_tests {
             },
         );
         let key = approve_key("0123456789abcdef0123456789abcdef").expect("key");
-        let error = run(port.approve_refund("rf1", 0, "Verified return", "Acme Co", "123-456", &key))
-            .expect_err("rejected");
+        let error =
+            run(port.approve_refund("rf1", 0, "Verified return", "Acme Co", "123-456", &key))
+                .expect_err("rejected");
         assert!(matches!(error, FinanceError::Invalid(_)));
-        let error = run(port.approve_refund("rf1", 2, "Verified return", "Acme Co", "123-456", "bad"))
-            .expect_err("rejected");
+        let error =
+            run(port.approve_refund("rf1", 2, "Verified return", "Acme Co", "123-456", "bad"))
+                .expect_err("rejected");
         assert!(matches!(error, FinanceError::Invalid(_)));
         assert!(seen.lock().expect("lock").is_empty());
     }
@@ -6375,12 +7112,233 @@ mod detail_tests {
             },
         );
         let key = approve_key("0123456789abcdef0123456789abcdef").expect("key");
-        let error = run(port.approve_refund("rf1", 2, "Verified return", "Acme Co", "123-456", &key))
-            .expect_err("denied");
+        let error =
+            run(port.approve_refund("rf1", 2, "Verified return", "Acme Co", "123-456", &key))
+                .expect_err("denied");
         assert_eq!(
             error,
             FinanceError::Forbidden("The refund requires independent review.".to_owned())
         );
+    }
+
+    fn refund_instruction_input() -> RefundInstructionInput {
+        RefundInstructionInput {
+            expected_version: 2,
+            amount: "100.00".to_owned(),
+            planned_date: "2026-01-15".to_owned(),
+            cash_account_id: "cash-1".to_owned(),
+            fx_gain_account_id: None,
+            fx_loss_account_id: None,
+        }
+    }
+
+    #[test]
+    fn refund_instruction_body_and_validation_mirror_server() {
+        let body = refund_instruction_body(&refund_instruction_input()).expect("body");
+        let sent: Value = serde_json::from_str(&body).expect("sent json");
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "expectedVersion": 2,
+                "amount": "100.00",
+                "plannedDate": "2026-01-15",
+                "bankAccount": "cash-1",
+                "cashAccountId": "cash-1"
+            })
+        );
+        let mut with_fx = refund_instruction_input();
+        with_fx.fx_gain_account_id = Some("fx-gain-1".to_owned());
+        with_fx.fx_loss_account_id = Some("fx-loss-1".to_owned());
+        let body = refund_instruction_body(&with_fx).expect("body");
+        let sent: Value = serde_json::from_str(&body).expect("sent json");
+        assert_eq!(sent["fxGainAccountId"], "fx-gain-1");
+        assert_eq!(sent["fxLossAccountId"], "fx-loss-1");
+        let mut bad = refund_instruction_input();
+        bad.expected_version = 0;
+        assert!(validate_refund_instruction(&bad).is_err());
+        let mut bad = refund_instruction_input();
+        bad.amount = "10.005".to_owned();
+        assert!(validate_refund_instruction(&bad).is_err());
+        let mut bad = refund_instruction_input();
+        bad.amount = "-100.00".to_owned();
+        assert!(validate_refund_instruction(&bad).is_err());
+        let mut bad = refund_instruction_input();
+        bad.amount = "0.00".to_owned();
+        assert!(validate_refund_instruction(&bad).is_err());
+        let mut bad = refund_instruction_input();
+        bad.planned_date = "2026-13-01".to_owned();
+        assert!(validate_refund_instruction(&bad).is_err());
+        let mut bad = refund_instruction_input();
+        bad.cash_account_id = String::new();
+        assert!(validate_refund_instruction(&bad).is_err());
+        let mut bad = refund_instruction_input();
+        bad.cash_account_id = "c".repeat(161);
+        assert!(validate_refund_instruction(&bad).is_err());
+        let mut bad = refund_instruction_input();
+        bad.fx_gain_account_id = Some(" ".to_owned());
+        assert!(validate_refund_instruction(&bad).is_err());
+    }
+
+    #[test]
+    fn refund_instruction_key_uses_nonce_shape() {
+        let key = refund_instruction_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(valid_command_key(&key));
+        assert_eq!(
+            key,
+            refund_instruction_key("0123456789abcdef0123456789abcdef").expect("key")
+        );
+        assert_ne!(
+            key,
+            refund_instruction_key("fedcba9876543210fedcba9876543210").expect("key")
+        );
+        assert_eq!(refund_instruction_key("short"), None);
+        let approve = approve_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert_ne!(key, approve);
+    }
+
+    #[test]
+    fn refund_prepare_posts_body_and_key() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"refund-instruction-1","obligationId":"rf1","status":"prepared","version":1},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = refund_instruction_key("0123456789abcdef0123456789abcdef").expect("key");
+        let done = run(
+            port.prepare_refund_instruction("rf1", &refund_instruction_input(), &key),
+        )
+        .expect("prepared");
+        assert_eq!(done.id, "refund-instruction-1");
+        assert_eq!(done.obligation_id, "rf1");
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/refunds/rf1/instructions"));
+        let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(sent["expectedVersion"], 2);
+        assert_eq!(sent["bankAccount"], "cash-1");
+        assert_eq!(sent["cashAccountId"], "cash-1");
+        assert_eq!(calls[0].2, key);
+    }
+
+    #[test]
+    fn refund_prepare_rejections_stay_local_and_denied() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: String::new(),
+                seen: seen.clone(),
+            },
+        );
+        let key = refund_instruction_key("0123456789abcdef0123456789abcdef").expect("key");
+        let mut bad = refund_instruction_input();
+        bad.amount = "0.00".to_owned();
+        let error = run(port.prepare_refund_instruction("rf1", &bad, &key)).expect_err("rejected");
+        assert!(matches!(error, FinanceError::Invalid(_)));
+        let error = run(
+            port.prepare_refund_instruction("rf1", &refund_instruction_input(), "bad"),
+        )
+        .expect_err("rejected");
+        assert!(matches!(error, FinanceError::Invalid(_)));
+        assert!(seen.lock().expect("lock").is_empty());
+        let denied = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 403,
+                body: r#"{"error":{"code":"INDEPENDENT_PAYER_REQUIRED","message":"A different treasury officer must execute the approved obligation."},"context":{}}"#
+                    .to_owned(),
+                seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        );
+        let error = run(
+            denied.prepare_refund_instruction("rf1", &refund_instruction_input(), &key),
+        )
+        .expect_err("denied");
+        assert_eq!(
+            error,
+            FinanceError::Forbidden(
+                "A different treasury officer must execute the approved obligation.".to_owned()
+            )
+        );
+        let mismatched = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"refund-instruction-1","obligationId":"other","status":"prepared","version":1},"context":{}}"#
+                    .to_owned(),
+                seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        );
+        let error = run(
+            mismatched.prepare_refund_instruction("rf1", &refund_instruction_input(), &key),
+        )
+        .expect_err("mismatched");
+        assert!(matches!(error, FinanceError::Unavailable(_)));
+    }
+
+    fn refund_payout_workspace_body() -> String {
+        r#"{"data":{"owner":{"id":"rf1","version":2,"amount_minor":25000,"outstanding_minor":25000,"direction":"outgoing","party_name":"Acme Co","currency":"THB","status":"approved","return_number":"RT-1","beneficiary_name":"Niran","beneficiary_account":"123-4","return_date":"2026-01-10"},"instructions":[],"accounts":[{"id":"cash-1","code":"1010","name":"Cash THB"}],"fxAccounts":[{"id":"fx-gain-1","code":"8010","name":"FX gain","category":"other_income"},{"id":"fx-loss-1","code":"8020","name":"FX loss","category":"other_expense"}],"canApprove":false,"canPay":true,"canReviewException":false},"context":{"role":"treasurer","permissions":["finance.read","finance.pay"]}}"#
+            .to_owned()
+    }
+
+    #[test]
+    fn refund_payout_context_parses_workspace() {
+        let body = refund_payout_workspace_body();
+        let parsed = data(&body);
+        let context = refund_payout_context_of(&parsed, "rf1").expect("context");
+        assert_eq!(context.status, "approved");
+        assert_eq!(context.version, 2);
+        assert_eq!(context.outstanding_minor, 25_000);
+        assert_eq!(context.return_date.as_deref(), Some("2026-01-10"));
+        assert!(context.can_pay);
+        assert_eq!(context.accounts.len(), 1);
+        assert_eq!(context.accounts[0].id, "cash-1");
+        assert_eq!(context.accounts[0].category, None);
+        assert_eq!(context.fx_accounts.len(), 2);
+        assert_eq!(context.fx_accounts[0].category.as_deref(), Some("other_income"));
+        assert!(refund_payout_context_of(&parsed, "other").is_err());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            YearGetFake {
+                status: 200,
+                body,
+                seen: seen.clone(),
+            },
+        );
+        let fetched = run(port.get_refund_payout_context("rf1"))
+            .expect("fetched")
+            .expect("found");
+        assert!(fetched.access.read && fetched.access.pay);
+        assert!(seen.lock().expect("lock")[0].ends_with("/finance/refunds/rf1"));
+        let missing = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            YearGetFake {
+                status: 404,
+                body: r#"{"error":{"code":"REFUND_NOT_FOUND","message":"Refund obligation not found."},"context":{}}"#
+                    .to_owned(),
+                seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        );
+        assert_eq!(run(missing.get_refund_payout_context("rf1")).expect("missing"), None);
     }
 
     fn book_rule_row(id: &str) -> Value {
@@ -6506,11 +7464,8 @@ mod detail_tests {
 
     #[test]
     fn book_workspace_rejects_malformed_sections() {
-        let missing = book_workspace_of(
-            &serde_json::json!({"definitions": []}),
-            Access::none(),
-        )
-        .expect_err("missing sections must fail");
+        let missing = book_workspace_of(&serde_json::json!({"definitions": []}), Access::none())
+            .expect_err("missing sections must fail");
         assert!(matches!(missing, FinanceError::Unavailable(_)));
         let mut orphan_mapping = book_workspace_data();
         orphan_mapping["mappings"][0]["rule_id"] = serde_json::json!("gone");
@@ -6552,8 +7507,11 @@ mod detail_tests {
 
     #[test]
     fn book_workspace_denied_and_unauthorized() {
-        let (port, _seen) =
-            get_port(vec![err_reply(403, "PACKAGE_REQUIRED", "An accounting product is required.")]);
+        let (port, _seen) = get_port(vec![err_reply(
+            403,
+            "PACKAGE_REQUIRED",
+            "An accounting product is required.",
+        )]);
         assert_eq!(
             run(port.get_book_workspace()).expect_err("denied"),
             FinanceError::Forbidden("An accounting product is required.".to_owned())
@@ -6678,7 +7636,8 @@ mod detail_tests {
     #[test]
     fn accrual_create_body_and_validation() {
         let input = accrual_input();
-        let body: Value = serde_json::from_str(&accrual_create_body(&input).expect("body")).expect("json");
+        let body: Value =
+            serde_json::from_str(&accrual_create_body(&input).expect("body")).expect("json");
         assert_eq!(body["description"], "Monthly rent accrual");
         assert_eq!(body["debitAccountId"], "acct-debit");
         assert_eq!(body["currency"], "THB");
@@ -6717,7 +7676,8 @@ mod detail_tests {
         assert!(validate_accrual_decision(1, "no").is_err());
         assert!(validate_accrual_decision(1, &"x".repeat(1001)).is_err());
         let body: Value =
-            serde_json::from_str(&accrual_decision_body(2, "  Reviewed it.  ").expect("body")).expect("json");
+            serde_json::from_str(&accrual_decision_body(2, "  Reviewed it.  ").expect("body"))
+                .expect("json");
         assert_eq!(body["expectedVersion"], 2);
         assert_eq!(body["reason"], "Reviewed it.");
         let nonce = "0123456789abcdef0123456789abcdef";
@@ -6725,7 +7685,10 @@ mod detail_tests {
         let cancel = accrual_decision_key(false, nonce).expect("cancel key");
         assert!(valid_command_key(&approve) && valid_command_key(&cancel));
         assert_ne!(approve, cancel);
-        assert_eq!(approve, accrual_decision_key(true, nonce).expect("deterministic"));
+        assert_eq!(
+            approve,
+            accrual_decision_key(true, nonce).expect("deterministic")
+        );
         assert!(accrual_decision_key(true, "short").is_none());
         assert!(accrual_create_key("short").is_none());
         assert!(accrual_prepare_key("short").is_none());
@@ -6751,12 +7714,21 @@ mod detail_tests {
             },
         );
         let key = accrual_create_key("0123456789abcdef0123456789abcdef").expect("key");
-        let created = run(port.create_accrual(&accrual_input(), &key)).expect("created");
+        let created = run(<HttpFinancePort<Fake> as FinancePort>::create_accrual(
+            &port,
+            &accrual_input(),
+            &key,
+        ))
+        .expect("created");
         assert_eq!(created.period_count, 12);
         {
             let calls = seen.lock().expect("lock");
             assert_eq!(calls.len(), 1);
-            assert!(calls[0].0.ends_with("/finance/accrual-schedules"), "{}", calls[0].0);
+            assert!(
+                calls[0].0.ends_with("/finance/accrual-schedules"),
+                "{}",
+                calls[0].0
+            );
             assert_eq!(calls[0].2, key);
             let body: Value = serde_json::from_str(&calls[0].1).expect("posted json");
             assert_eq!(body["debitAccountId"], "acct-debit");
@@ -6768,7 +7740,8 @@ mod detail_tests {
             Vec::new(),
             Fake {
                 status: 200,
-                body: r#"{"data":{"id":"sched-1","status":"active","version":2},"context":{}}"#.to_owned(),
+                body: r#"{"data":{"id":"sched-1","status":"active","version":2},"context":{}}"#
+                    .to_owned(),
                 seen: seen2.clone(),
             },
         );
@@ -6777,8 +7750,17 @@ mod detail_tests {
             .expect("decided");
         assert_eq!(decided.status, "active");
         let calls2 = seen2.lock().expect("lock2");
-        assert!(calls2[0].0.ends_with("/finance/accrual-schedules/sched-1/approve"), "{}", calls2[0].0);
-        assert_eq!(calls2[0].1, r#"{"expectedVersion":1,"reason":"Reviewed the schedule."}"#);
+        assert!(
+            calls2[0]
+                .0
+                .ends_with("/finance/accrual-schedules/sched-1/approve"),
+            "{}",
+            calls2[0].0
+        );
+        assert_eq!(
+            calls2[0].1,
+            r#"{"expectedVersion":1,"reason":"Reviewed the schedule."}"#
+        );
         assert_eq!(calls2[0].2, key2);
     }
 
@@ -6801,7 +7783,13 @@ mod detail_tests {
         assert_eq!(prepared.journal_id, "journal-1");
         {
             let calls = seen.lock().expect("lock");
-            assert!(calls[0].0.ends_with("/finance/accrual-schedules/sched-1/prepare"), "{}", calls[0].0);
+            assert!(
+                calls[0]
+                    .0
+                    .ends_with("/finance/accrual-schedules/sched-1/prepare"),
+                "{}",
+                calls[0].0
+            );
             assert_eq!(calls[0].1, "{}");
             assert_eq!(calls[0].2, key);
         }
@@ -6818,10 +7806,15 @@ mod detail_tests {
             },
         );
         let key2 = accrual_post_key("0123456789abcdef0123456789abcdef").expect("key2");
-        let posted = run(port2.post_accrual_run("run-1", 1, "Posted after review.", &key2)).expect("posted");
+        let posted =
+            run(port2.post_accrual_run("run-1", 1, "Posted after review.", &key2)).expect("posted");
         assert_eq!(posted.status, "posted");
         let calls2 = seen2.lock().expect("lock2");
-        assert!(calls2[0].0.ends_with("/finance/accrual-runs/run-1/post"), "{}", calls2[0].0);
+        assert!(
+            calls2[0].0.ends_with("/finance/accrual-runs/run-1/post"),
+            "{}",
+            calls2[0].0
+        );
         assert_eq!(calls2[0].2, key2);
     }
 
@@ -6841,7 +7834,11 @@ mod detail_tests {
         let mut bad = accrual_input();
         bad.credit_account_id = bad.debit_account_id.clone();
         assert!(matches!(
-            run(port.create_accrual(&bad, &accrual_create_key("0123456789abcdef0123456789abcdef").expect("key"))),
+            run(<HttpFinancePort<Fake> as FinancePort>::create_accrual(
+                &port,
+                &bad,
+                &accrual_create_key("0123456789abcdef0123456789abcdef").expect("key")
+            )),
             Err(FinanceError::Invalid(_))
         ));
         assert!(matches!(
@@ -6849,7 +7846,10 @@ mod detail_tests {
             Err(FinanceError::Invalid(_))
         ));
         assert!(matches!(
-            run(port.prepare_accrual_run("  ", &accrual_prepare_key("0123456789abcdef0123456789abcdef").expect("key"))),
+            run(port.prepare_accrual_run(
+                "  ",
+                &accrual_prepare_key("0123456789abcdef0123456789abcdef").expect("key")
+            )),
             Err(FinanceError::Invalid(_))
         ));
         assert_eq!(seen.lock().expect("lock").len(), 0);
@@ -6865,5 +7865,364 @@ mod detail_tests {
         ))
         .expect_err("default create must fail");
         assert!(matches!(error, FinanceError::Unavailable(_)));
+    }
+
+    fn year_input() -> YearClosingPrepareInput {
+        YearClosingPrepareInput {
+            chart_id: "chart-1".to_owned(),
+            start_date: "2026-04-01".to_owned(),
+            end_date: "2027-03-31".to_owned(),
+            period_id: "period-1".to_owned(),
+            retained_earnings_account_id: "account-1".to_owned(),
+            reason: "Close the fiscal year now".to_owned(),
+        }
+    }
+
+    fn year_workspace_body() -> String {
+        serde_json::json!({
+            "data": {
+                "packages": [],
+                "closings": [{
+                    "id": "closing-1",
+                    "company_id": "company-1",
+                    "chart_id": "chart-1",
+                    "profile_id": "profile-1",
+                    "profile_version": 1,
+                    "start_date": "2026-04-01",
+                    "end_date": "2027-03-31",
+                    "period_id": "period-1",
+                    "retained_earnings_account_id": "account-1",
+                    "source_revision": 3,
+                    "source_fingerprint": "a".repeat(64),
+                    "snapshot_json": "{}",
+                    "profit_minor": 12500,
+                    "status": "draft",
+                    "journal_id": null,
+                    "reason": "Close the fiscal year now",
+                    "prepared_by": "user-1",
+                    "reviewed_by": null,
+                    "review_reason": null,
+                    "reviewed_at": null,
+                    "version": 1,
+                    "created_at": 10,
+                    "updated_at": 10
+                }],
+                "accounts": [
+                    {"id": "account-1", "code": "3200", "name": "Retained earnings", "category": "equity", "status": "active"},
+                    {"id": "account-2", "code": "4000", "name": "Revenue", "category": "revenue", "status": "active"}
+                ]
+            },
+            "context": {"role": "accountant", "userId": "user-2", "permissions": ["finance.read", "finance.write", "finance.approve"]}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn year_workspace_parses_rows_and_rejects_malformed() {
+        let body = year_workspace_body();
+        let workspace = year_closing_workspace_of(
+            &data(&body),
+            "chart-1",
+            access_of_body(&body).expect("access"),
+            context_user_id(&body),
+        )
+        .expect("workspace");
+        assert_eq!(workspace.closings.len(), 1);
+        assert_eq!(workspace.closings[0].profit_minor, 12500);
+        assert_eq!(workspace.closings[0].journal_id, None);
+        assert_eq!(workspace.closings[0].prepared_by, "user-1");
+        assert_eq!(workspace.accounts.len(), 2);
+        assert!(workspace.access.read && workspace.access.write && workspace.access.approve);
+        assert_eq!(workspace.current_user_id.as_deref(), Some("user-2"));
+        let mut bad = data(&body);
+        bad["closings"][0]["status"] = serde_json::json!("bogus");
+        assert!(matches!(
+            year_closing_workspace_of(&bad, "chart-1", Access::none(), None)
+                .expect_err("bad status"),
+            FinanceError::Unavailable(_)
+        ));
+        let mut wrong_chart = data(&body);
+        wrong_chart["closings"][0]["chart_id"] = serde_json::json!("chart-2");
+        assert!(matches!(
+            year_closing_workspace_of(&wrong_chart, "chart-1", Access::none(), None)
+                .expect_err("wrong chart"),
+            FinanceError::Unavailable(_)
+        ));
+        let mut missing = data(&body);
+        missing.as_object_mut().expect("object").remove("accounts");
+        assert!(matches!(
+            year_closing_workspace_of(&missing, "chart-1", Access::none(), None)
+                .expect_err("missing accounts"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
+    struct YearGetFake {
+        status: u16,
+        body: String,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl Transport for YearGetFake {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.seen.lock().expect("lock").push(url.to_owned());
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("post is not used here".into())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used here".into())
+        }
+    }
+
+    #[test]
+    fn year_workspace_gets_chart_query_and_parses() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            YearGetFake {
+                status: 200,
+                body: year_workspace_body(),
+                seen: seen.clone(),
+            },
+        );
+        let workspace = run(port.get_year_closing_workspace("chart-1")).expect("workspace");
+        assert_eq!(workspace.closings.len(), 1);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].ends_with("/finance/year-closings?chartId=chart-1"));
+        assert!(matches!(
+            run(port.get_year_closing_workspace("  ")).expect_err("empty chart"),
+            FinanceError::Invalid(_)
+        ));
+    }
+
+    #[test]
+    fn year_prepare_body_validation_and_key() {
+        let input = year_input();
+        assert_eq!(
+            year_closing_prepare_body(&input).expect("body"),
+            r#"{"chartId":"chart-1","endDate":"2027-03-31","periodId":"period-1","reason":"Close the fiscal year now","retainedEarningsAccountId":"account-1","startDate":"2026-04-01"}"#
+        );
+        let mut short_reason = year_input();
+        short_reason.reason = "Too short".to_owned();
+        assert!(year_closing_prepare_body(&short_reason).is_err());
+        let mut same_range = year_input();
+        same_range.end_date = same_range.start_date.clone();
+        assert!(year_closing_prepare_body(&same_range).is_err());
+        let mut bad_date = year_input();
+        bad_date.start_date = "2026-02-30".to_owned();
+        assert!(year_closing_prepare_body(&bad_date).is_err());
+        let mut no_period = year_input();
+        no_period.period_id = String::new();
+        assert!(year_closing_prepare_body(&no_period).is_err());
+        let key = year_closing_prepare_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(valid_command_key(&key));
+        assert!(year_closing_prepare_key("short").is_none());
+    }
+
+    #[test]
+    fn year_decision_body_key_and_action() {
+        assert_eq!(
+            year_closing_decision_body(1, "  Independent review complete  ").expect("body"),
+            r#"{"expectedVersion":1,"reason":"Independent review complete"}"#
+        );
+        assert!(year_closing_decision_body(0, "Independent review complete").is_err());
+        assert!(year_closing_decision_body(1, "Short").is_err());
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let post = year_closing_decision_key("post", nonce).expect("post key");
+        let reject = year_closing_decision_key("reject", nonce).expect("reject key");
+        let cancel = year_closing_decision_key("cancel", nonce).expect("cancel key");
+        assert_ne!(post, reject);
+        assert_ne!(reject, cancel);
+        assert!(year_closing_decision_key("bogus", nonce).is_none());
+        assert!(year_closing_decision_key("post", "short").is_none());
+        assert_eq!(year_action(" post "), Some("post"));
+        assert_eq!(year_action("bogus"), None);
+    }
+
+    #[test]
+    fn year_prepare_posts_body_and_key() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let body = format!(
+            r#"{{"data":{{"id":"closing-1","status":"draft","version":1,"profitMinor":12500,"sourceFingerprint":"{}"}},"context":{{}}}}"#,
+            "a".repeat(64)
+        );
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body,
+                seen: seen.clone(),
+            },
+        );
+        let key = year_closing_prepare_key("0123456789abcdef0123456789abcdef").expect("key");
+        let prepared = run(port.prepare_year_closing(&year_input(), &key)).expect("prepared");
+        assert_eq!(prepared.status, "draft");
+        assert_eq!(prepared.profit_minor, 12500);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/year-closings"));
+        assert_eq!(calls[0].2, key);
+        let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(sent["chartId"], "chart-1");
+        assert_eq!(sent["retainedEarningsAccountId"], "account-1");
+    }
+
+    #[test]
+    fn year_prepare_rejections_stay_local_and_denied() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 403,
+                body: r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"No write permission."}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = year_closing_prepare_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(matches!(
+            run(port.prepare_year_closing(&year_input(), &key)).expect_err("denied"),
+            FinanceError::Forbidden(_)
+        ));
+        let mut bad = year_input();
+        bad.reason = "Short".to_owned();
+        assert!(matches!(
+            run(port.prepare_year_closing(&bad, &key)).expect_err("invalid stays local"),
+            FinanceError::Invalid(_)
+        ));
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn year_decide_posts_each_action_and_rejects_mismatch() {
+        for (action, status, journal) in [
+            ("post", "posted", r#""journal-1""#),
+            ("reject", "rejected", "null"),
+            ("cancel", "cancelled", "null"),
+        ] {
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let port = HttpFinancePort::new(
+                "http://bank.test",
+                "acme",
+                Vec::new(),
+                Fake {
+                    status: 200,
+                    body: format!(
+                        r#"{{"data":{{"id":"closing-1","status":"{status}","version":2,"profitMinor":12500,"journalId":{journal}}},"context":{{}}}}"#
+                    ),
+                    seen: seen.clone(),
+                },
+            );
+            let key =
+                year_closing_decision_key(action, "0123456789abcdef0123456789abcdef").expect("key");
+            let decided = run(port.decide_year_closing(
+                "closing-1",
+                action,
+                1,
+                "Independent review complete",
+                &key,
+            ))
+            .expect("decided");
+            assert_eq!(decided.status, status);
+            assert_eq!(decided.version, 2);
+            let calls = seen.lock().expect("lock");
+            assert_eq!(calls.len(), 1);
+            assert!(
+                calls[0]
+                    .0
+                    .ends_with(&format!("/finance/year-closings/closing-1/{action}"))
+            );
+            assert_eq!(calls[0].2, key);
+        }
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"closing-1","status":"posted","version":2,"profitMinor":12500,"journalId":null},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key =
+            year_closing_decision_key("post", "0123456789abcdef0123456789abcdef").expect("key");
+        assert!(matches!(
+            run(port.decide_year_closing(
+                "closing-1",
+                "post",
+                1,
+                "Independent review complete",
+                &key,
+            ))
+            .expect_err("posted without journal is malformed"),
+            FinanceError::Unavailable(_)
+        ));
+        assert!(matches!(
+            run(port.decide_year_closing(
+                "closing-1",
+                "bogus",
+                1,
+                "Independent review complete",
+                &key,
+            ))
+            .expect_err("bogus action stays local"),
+            FinanceError::Invalid(_)
+        ));
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn year_defaults_unavailable_not_fabricated() {
+        let key = year_closing_prepare_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(matches!(
+            run(SummaryOnly.get_year_closing_workspace("chart-1")).expect_err("default workspace"),
+            FinanceError::Unavailable(_)
+        ));
+        assert!(matches!(
+            run(SummaryOnly.prepare_year_closing(&year_input(), &key))
+                .expect_err("default prepare"),
+            FinanceError::Unavailable(_)
+        ));
+        assert!(matches!(
+            run(SummaryOnly.decide_year_closing(
+                "closing-1",
+                "post",
+                1,
+                "Independent review complete",
+                &key,
+            ))
+            .expect_err("default decide"),
+            FinanceError::Unavailable(_)
+        ));
     }
 }

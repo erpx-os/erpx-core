@@ -3,26 +3,32 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
+    Access, AccountRef, AccrualAccount, AccrualRun, AccrualSchedule, AccrualScheduleInput,
+    AccrualWorkspace, ApprovedRefund, BankPage, BankTransaction, BookAdjustment,
+    BookAdjustmentLineInput, BookAdjustmentPage, BookAdjustmentPrepareInput, BookMapping, BookRule,
+    BookRuleMappingInput, BookRulePrepareInput, BookWorkspace, ChartRef, CreatedAccrual,
+    CreatedJournal, DecidedAccrual, DecidedBookAdjustment, DecidedBookRule, DecidedDueDraft,
+    DecidedPayment, DecidedYearClosing, DueDraft, DueDraftPage, DueDraftScheduleInput,
+    EditedJournal, FinanceError, FinancePort, Invoice, InvoiceDetail, InvoicePage, Journal,
+    JournalDetail, JournalDraftInput, JournalLine, JournalLineDraft, JournalPage, Payment,
+    PaymentCandidate, PaymentDetail, PaymentPage, PeriodRef, PostedAccrualRun, PostedJournal,
+    PreparedAccrualRun, PreparedBookAdjustment, PreparedBookRule, PreparedRefundInstruction,
+    PreparedYearClosing, Reconciled, Refund, RefundAccountRef, RefundDetail, RefundInstructionInput,
+    RefundPage, RefundPayoutContext, ReversedBookAdjustment, ReversedJournal, ScheduledDueDraft,
+    Voided, YearClosing, YearClosingAccount, YearClosingPrepareInput, YearClosingWorkspace,
     accrual_create_key, accrual_decision_key, accrual_post_key, accrual_prepare_key,
     adjustment_decision_key, adjustment_prepare_key, adjustment_reverse_key, approve_key,
     book_decision_key, book_prepare_key, command_key, create_key, draft_totals, due_decision_key,
     due_schedule_key, edit_key, minor_text, parse_fx_micros, parse_minor, payment_decision_key,
-    post_command_key, reconcile_key, reverse_key, valid_date, validate_accrual_create,
+    post_command_key, reconcile_key, refund_instruction_key, reverse_key, valid_date,
+    validate_accrual_create,
     validate_accrual_decision, validate_adjustment_decision, validate_adjustment_reverse,
     validate_approve, validate_book_adjustment_prepare, validate_book_decision,
     validate_book_prepare, validate_decision, validate_due_decision, validate_due_schedule,
-    validate_journal, validate_journal_edit, Access, AccountRef, AccrualAccount, AccrualRun,
-    AccrualSchedule, AccrualScheduleInput, AccrualWorkspace, ApprovedRefund, BankPage,
-    BankTransaction,
-    BookAdjustment, BookAdjustmentLineInput, BookAdjustmentPage, BookAdjustmentPrepareInput,
-    BookMapping, BookRule, BookRuleMappingInput, BookRulePrepareInput, BookWorkspace, ChartRef,
-    CreatedAccrual, CreatedJournal, DecidedAccrual, DecidedBookAdjustment, DecidedBookRule,
-    DecidedDueDraft, DecidedPayment, DueDraft, DueDraftPage, DueDraftScheduleInput,
-    EditedJournal, FinanceError, FinancePort, Invoice, InvoiceDetail, InvoicePage, Journal,
-    JournalDetail, JournalDraftInput, JournalLine, JournalLineDraft, JournalPage, Payment,
-    PaymentCandidate, PaymentDetail, PaymentPage, PeriodRef, PostedAccrualRun, PostedJournal,
-    PreparedAccrualRun, PreparedBookAdjustment, PreparedBookRule, Reconciled, Refund,
-    RefundDetail, RefundPage, ReversedBookAdjustment, ReversedJournal, ScheduledDueDraft, Voided,
+    validate_journal, validate_journal_edit, validate_refund_instruction,
+    validate_year_closing_decision,
+    validate_year_closing_prepare, year_action, year_closing_decision_key,
+    year_closing_prepare_key,
 };
 
 const CSS: &str = include_str!("finance.css");
@@ -953,13 +959,17 @@ pub fn post_basis(detail: &JournalDetail) -> Option<PostBasis> {
 }
 
 pub fn can_post(detail: &JournalDetail) -> bool {
-    post_basis(detail).is_some() && detail.access.can_approve()
+    post_basis(detail).is_some()
+        && detail.access.can_write()
+        && detail.access.can_approve()
 }
 
 pub fn post_note(detail: &JournalDetail) -> Option<String> {
     if can_post(detail) {
         None
-    } else if post_basis(detail).is_some() && !detail.access.can_approve() {
+    } else if post_basis(detail).is_some()
+        && (!detail.access.can_write() || !detail.access.can_approve())
+    {
         Some(
             "Your role can view this journal but cannot post it. Posting needs the finance.write and finance.approve permissions."
                 .to_owned(),
@@ -1136,7 +1146,7 @@ pub fn reconcile_perm_note(access: &Access) -> Option<String> {
         None
     } else {
         Some(
-            "Your role can view bank rows but cannot match them. Matching needs the finance.write and finance.approve permissions."
+            "Your role can view bank rows but cannot match them. Matching needs the finance.approve permission."
                 .to_owned(),
         )
     }
@@ -1293,7 +1303,7 @@ pub fn approve_basis(detail: &RefundDetail) -> Option<i64> {
 }
 
 pub fn can_approve_refund(detail: &RefundDetail) -> bool {
-    approve_basis(detail).is_some() && detail.access.can_approve()
+    approve_basis(detail).is_some() && detail.access.read && detail.access.can_approve()
 }
 
 pub fn approve_note(detail: &RefundDetail) -> Option<String> {
@@ -1308,9 +1318,11 @@ pub fn approve_note(detail: &RefundDetail) -> Option<String> {
             "Only a reviewer other than the refund creator or return requester can approve this refund."
                 .to_owned(),
         )
-    } else if detail.refund.status == "pending" && !detail.access.can_approve() {
+    } else if detail.refund.status == "pending"
+        && !(detail.access.read && detail.access.can_approve())
+    {
         Some(
-            "Your role can view this refund but cannot approve it. Approving needs the finance.write and finance.approve permissions."
+            "Your role can view this refund but cannot approve it. Approving needs the finance.read and finance.approve permissions."
                 .to_owned(),
         )
     } else if detail.refund.status == "pending" {
@@ -1405,6 +1417,249 @@ pub fn confirm_approve(
     }
     if found.refund.beneficiary_account.as_deref() != Some(draft.beneficiary_account.as_str()) {
         return Err("Confirmation mismatch: the refund beneficiary account differs.".into());
+    }
+    Ok(())
+}
+
+pub fn refund_prepare_basis(detail: &RefundDetail) -> Option<i64> {
+    if detail.refund.status != "approved" || !detail.can_pay {
+        return None;
+    }
+    let version = detail.refund.version;
+    if !(1..=9_007_199_254_740_990).contains(&version) {
+        return None;
+    }
+    Some(version)
+}
+
+pub fn can_prepare_refund(detail: &RefundDetail) -> bool {
+    refund_prepare_basis(detail).is_some() && detail.access.read && detail.access.pay
+}
+
+pub fn refund_prepare_note(detail: &RefundDetail) -> Option<String> {
+    if can_prepare_refund(detail) {
+        None
+    } else if detail.refund.status == "settled" {
+        Some("This refund is settled.".to_owned())
+    } else if detail.refund.status == "pending" {
+        Some("Approve this refund first, then prepare its payout instruction.".to_owned())
+    } else if detail.refund.status == "approved" && !detail.can_pay {
+        Some(
+            "Only a treasury officer other than the refund creator or approver can prepare this payout. Preparing needs the finance.pay permission on a company assignment."
+                .to_owned(),
+        )
+    } else if detail.refund.status == "approved" && !(detail.access.read && detail.access.pay) {
+        Some(
+            "Your role can view this refund but cannot prepare its payout. Preparing needs the finance.read and finance.pay permissions."
+                .to_owned(),
+        )
+    } else if detail.refund.status == "approved" {
+        Some("Only an approved refund with a recorded version can be prepared here.".to_owned())
+    } else {
+        Some("Only approved refunds can have a payout prepared here.".to_owned())
+    }
+}
+
+pub fn refund_account_label(account: &RefundAccountRef) -> String {
+    let code = account.code.trim();
+    let name = account.name.trim();
+    if !code.is_empty() && !name.is_empty() {
+        format!("{code} · {name}")
+    } else if !code.is_empty() {
+        code.to_owned()
+    } else if !name.is_empty() {
+        name.to_owned()
+    } else {
+        account.id.clone()
+    }
+}
+
+pub fn refund_fx_gain_candidates(context: &RefundPayoutContext) -> Vec<&RefundAccountRef> {
+    context
+        .fx_accounts
+        .iter()
+        .filter(|account| account.category.as_deref() != Some("other_expense"))
+        .collect()
+}
+
+pub fn refund_fx_loss_candidates(context: &RefundPayoutContext) -> Vec<&RefundAccountRef> {
+    context
+        .fx_accounts
+        .iter()
+        .filter(|account| account.category.as_deref() != Some("other_income"))
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefundPrepareDraft {
+    pub refund_id: String,
+    pub expected_version: i64,
+    pub amount_minor: i64,
+    pub planned_date: String,
+    pub cash_account_id: String,
+    pub fx_gain_account_id: Option<String>,
+    pub fx_loss_account_id: Option<String>,
+    pub currency: String,
+    pub number: String,
+    pub return_date: Option<String>,
+}
+
+pub fn build_refund_prepare(
+    detail: &RefundDetail,
+    context: &RefundPayoutContext,
+    amount_text: &str,
+    planned_date: &str,
+    cash_account_id: &str,
+    fx_gain_account_id: &str,
+    fx_loss_account_id: &str,
+) -> Result<RefundPrepareDraft, String> {
+    if !can_prepare_refund(detail) {
+        return Err(refund_prepare_note(detail)
+            .unwrap_or_else(|| "Refresh the refund, then prepare the payout again.".to_owned()));
+    }
+    let version = refund_prepare_basis(detail)
+        .ok_or_else(|| "Refresh the refund, then prepare the payout again.".to_owned())?;
+    if context.refund_id != detail.refund.id
+        || context.status != "approved"
+        || context.version != version
+        || !context.can_pay
+        || context.outstanding_minor != detail.refund.outstanding_minor
+        || !context.currency.eq_ignore_ascii_case(&detail.refund.currency)
+    {
+        return Err(
+            "The refund changed since it was loaded. Refresh the refund, then prepare the payout again."
+                .to_owned(),
+        );
+    }
+    let amount_minor = parse_minor(amount_text)
+        .ok_or_else(|| "Enter the payout amount with at most two decimal places.".to_owned())?;
+    if amount_minor <= 0 {
+        return Err("Enter a positive payout amount.".to_owned());
+    }
+    if amount_minor > detail.refund.outstanding_minor {
+        return Err(format!(
+            "The payout cannot exceed the outstanding amount {}.",
+            money(detail.refund.outstanding_minor, &detail.refund.currency)
+        ));
+    }
+    let date = planned_date.trim();
+    if !valid_date(date) {
+        return Err("Use a valid planned date (YYYY-MM-DD).".to_owned());
+    }
+    if let Some(return_date) = &context.return_date {
+        if date < return_date.as_str() {
+            return Err(format!(
+                "Choose a planned date on or after the return date ({return_date})."
+            ));
+        }
+    }
+    let cash = cash_account_id.trim();
+    if cash.is_empty() || !context.accounts.iter().any(|account| account.id == cash) {
+        return Err("Choose the cash account for this payout.".to_owned());
+    }
+    let gain = fx_gain_account_id.trim();
+    if !gain.is_empty()
+        && !refund_fx_gain_candidates(context)
+            .iter()
+            .any(|account| account.id == gain)
+    {
+        return Err("Choose an FX gain account from the list, or leave it empty.".to_owned());
+    }
+    let loss = fx_loss_account_id.trim();
+    if !loss.is_empty()
+        && !refund_fx_loss_candidates(context)
+            .iter()
+            .any(|account| account.id == loss)
+    {
+        return Err("Choose an FX loss account from the list, or leave it empty.".to_owned());
+    }
+    let input = RefundInstructionInput {
+        expected_version: version,
+        amount: minor_text(amount_minor),
+        planned_date: date.to_owned(),
+        cash_account_id: cash.to_owned(),
+        fx_gain_account_id: if gain.is_empty() {
+            None
+        } else {
+            Some(gain.to_owned())
+        },
+        fx_loss_account_id: if loss.is_empty() {
+            None
+        } else {
+            Some(loss.to_owned())
+        },
+    };
+    validate_refund_instruction(&input)?;
+    Ok(RefundPrepareDraft {
+        refund_id: detail.refund.id.clone(),
+        expected_version: version,
+        amount_minor,
+        planned_date: date.to_owned(),
+        cash_account_id: cash.to_owned(),
+        fx_gain_account_id: input.fx_gain_account_id,
+        fx_loss_account_id: input.fx_loss_account_id,
+        currency: detail.refund.currency.clone(),
+        number: detail.refund.number.clone(),
+        return_date: context.return_date.clone(),
+    })
+}
+
+fn refund_instruction_input(draft: &RefundPrepareDraft) -> RefundInstructionInput {
+    RefundInstructionInput {
+        expected_version: draft.expected_version,
+        amount: minor_text(draft.amount_minor),
+        planned_date: draft.planned_date.clone(),
+        cash_account_id: draft.cash_account_id.clone(),
+        fx_gain_account_id: draft.fx_gain_account_id.clone(),
+        fx_loss_account_id: draft.fx_loss_account_id.clone(),
+    }
+}
+
+pub fn refund_prepare_notice(
+    prepared: &PreparedRefundInstruction,
+    draft: &RefundPrepareDraft,
+) -> String {
+    format!(
+        "Payout for refund {} prepared — server confirms status {} (version {}), amount {}.",
+        draft.number,
+        prepared.status,
+        prepared.version,
+        money(draft.amount_minor, &draft.currency)
+    )
+}
+
+pub fn confirm_refund_prepare(
+    prepared: &PreparedRefundInstruction,
+    draft: &RefundPrepareDraft,
+    found: &RefundDetail,
+) -> Result<(), String> {
+    if prepared.obligation_id != draft.refund_id {
+        return Err(
+            "Confirmation mismatch: the prepared instruction is for a different refund.".into(),
+        );
+    }
+    if prepared.status != "prepared" || prepared.version != 1 {
+        return Err("Confirmation mismatch: the prepared instruction is not in prepared state.".into());
+    }
+    if found.refund.id != draft.refund_id {
+        return Err("Confirmation mismatch: the refund record is a different refund.".into());
+    }
+    let instruction = found
+        .instructions
+        .iter()
+        .find(|item| item.id == prepared.id)
+        .ok_or("Confirmation mismatch: the prepared instruction is not on the refund record.")?;
+    if instruction.amount_minor != draft.amount_minor {
+        return Err("Confirmation mismatch: the instruction amount differs.".into());
+    }
+    if instruction.planned_date != draft.planned_date {
+        return Err("Confirmation mismatch: the instruction planned date differs.".into());
+    }
+    if instruction.bank_account != draft.cash_account_id {
+        return Err("Confirmation mismatch: the instruction cash account differs.".into());
+    }
+    if instruction.status != prepared.status || instruction.version != prepared.version {
+        return Err("Confirmation mismatch: the instruction state differs.".into());
     }
     Ok(())
 }
@@ -1510,7 +1765,7 @@ pub fn book_decide_note(rule: &BookRule, access: &Access) -> Option<String> {
         Some("This book rule was rejected.".to_owned())
     } else if rule.status == "draft" && !access.can_approve() {
         Some(
-            "Your role can view this book rule but cannot decide it. Deciding needs the finance.write and finance.approve permissions."
+            "Your role can view this book rule but cannot decide it. Deciding needs the finance.approve permission."
                 .to_owned(),
         )
     } else if rule.status == "draft" {
@@ -1558,7 +1813,11 @@ pub fn book_decision_notice(decided: &DecidedBookRule, draft: &BookDecisionDraft
         "Book rule {} → {} {} — server confirms status {} (version {}).",
         draft.primary_name,
         draft.secondary_name,
-        if draft.approve { "approved" } else { "rejected" },
+        if draft.approve {
+            "approved"
+        } else {
+            "rejected"
+        },
         decided.status,
         decided.version
     )
@@ -1642,16 +1901,14 @@ pub fn build_book_prepare(
             .iter()
             .any(|account| &account.id == primary_account && account.chart_id == primary.id)
         {
-            return Err(
-                "Each primary account must belong to the primary chart.".to_owned(),
-            );
+            return Err("Each primary account must belong to the primary chart.".to_owned());
         }
-        if !workspace.accounts.iter().any(|account| {
-            &account.id == secondary_account && account.chart_id == secondary.id
-        }) {
-            return Err(
-                "Each secondary account must belong to the secondary chart.".to_owned(),
-            );
+        if !workspace
+            .accounts
+            .iter()
+            .any(|account| &account.id == secondary_account && account.chart_id == secondary.id)
+        {
+            return Err("Each secondary account must belong to the secondary chart.".to_owned());
         }
     }
     let input = BookRulePrepareInput {
@@ -1662,10 +1919,12 @@ pub fn build_book_prepare(
         reason: reason.trim().to_owned(),
         mappings: mappings
             .iter()
-            .map(|(primary_account_id, secondary_account_id)| BookRuleMappingInput {
-                primary_account_id: primary_account_id.clone(),
-                secondary_account_id: secondary_account_id.clone(),
-            })
+            .map(
+                |(primary_account_id, secondary_account_id)| BookRuleMappingInput {
+                    primary_account_id: primary_account_id.clone(),
+                    secondary_account_id: secondary_account_id.clone(),
+                },
+            )
             .collect(),
     };
     validate_book_prepare(&input)?;
@@ -1995,10 +2254,7 @@ pub fn can_decide_adjustment(adjustment: &BookAdjustment, access: &Access) -> bo
     adjustment_decide_basis(adjustment).is_some() && access.can_approve()
 }
 
-pub fn adjustment_decide_note(
-    adjustment: &BookAdjustment,
-    access: &Access,
-) -> Option<String> {
+pub fn adjustment_decide_note(adjustment: &BookAdjustment, access: &Access) -> Option<String> {
     if can_decide_adjustment(adjustment, access) {
         None
     } else if adjustment.status == "posted" {
@@ -2009,14 +2265,11 @@ pub fn adjustment_decide_note(
         Some("This book adjustment was reversed and is closed.".to_owned())
     } else if adjustment.status == "draft" && !access.can_approve() {
         Some(
-            "Your role can view this book adjustment but cannot decide it. Deciding needs the finance.write and finance.approve permissions."
+            "Your role can view this book adjustment but cannot decide it. Deciding needs the finance.approve permission."
                 .to_owned(),
         )
     } else if adjustment.status == "draft" {
-        Some(
-            "Only a draft book adjustment with a recorded version can be decided here."
-                .to_owned(),
-        )
+        Some("Only a draft book adjustment with a recorded version can be decided here.".to_owned())
     } else {
         Some("Only draft book adjustments can be posted or rejected here.".to_owned())
     }
@@ -2077,7 +2330,11 @@ pub fn confirm_adjustment_decision(
                 .into(),
         );
     }
-    let Some(item) = found.items.iter().find(|item| item.id == draft.adjustment_id) else {
+    let Some(item) = found
+        .items
+        .iter()
+        .find(|item| item.id == draft.adjustment_id)
+    else {
         return Err("Confirmation mismatch: the book adjustment was not found on re-read.".into());
     };
     if item.status != decided.status {
@@ -2107,10 +2364,7 @@ pub fn can_reverse_adjustment(adjustment: &BookAdjustment, access: &Access) -> b
     adjustment_reverse_basis(adjustment).is_some() && access.can_approve()
 }
 
-pub fn adjustment_reverse_note(
-    adjustment: &BookAdjustment,
-    access: &Access,
-) -> Option<String> {
+pub fn adjustment_reverse_note(adjustment: &BookAdjustment, access: &Access) -> Option<String> {
     if can_reverse_adjustment(adjustment, access) {
         None
     } else if adjustment.status == "draft" {
@@ -2121,7 +2375,7 @@ pub fn adjustment_reverse_note(
         Some("This book adjustment was already reversed and is closed.".to_owned())
     } else if adjustment.status == "posted" && !access.can_approve() {
         Some(
-            "Your role can view this book adjustment but cannot reverse it. Reversing needs the finance.write and finance.approve permissions."
+            "Your role can view this book adjustment but cannot reverse it. Reversing needs the finance.approve permission."
                 .to_owned(),
         )
     } else if adjustment.status == "posted" {
@@ -2189,7 +2443,11 @@ pub fn confirm_adjustment_reverse(
                 .into(),
         );
     }
-    let Some(item) = found.items.iter().find(|item| item.id == draft.adjustment_id) else {
+    let Some(item) = found
+        .items
+        .iter()
+        .find(|item| item.id == draft.adjustment_id)
+    else {
         return Err("Confirmation mismatch: the book adjustment was not found on re-read.".into());
     };
     if item.status != reversed.status {
@@ -2361,7 +2619,10 @@ pub fn accrual_rows(workspace: &AccrualWorkspace) -> Vec<Row> {
     workspace.schedules.iter().map(accrual_row).collect()
 }
 
-pub fn accrual_runs_for<'a>(workspace: &'a AccrualWorkspace, schedule_id: &str) -> Vec<&'a AccrualRun> {
+pub fn accrual_runs_for<'a>(
+    workspace: &'a AccrualWorkspace,
+    schedule_id: &str,
+) -> Vec<&'a AccrualRun> {
     workspace
         .runs
         .iter()
@@ -2436,7 +2697,10 @@ fn accrual_version(version: i64) -> Option<i64> {
     }
 }
 
-pub fn accrual_approve_basis(schedule: &AccrualSchedule, current_user_id: Option<&str>) -> Option<i64> {
+pub fn accrual_approve_basis(
+    schedule: &AccrualSchedule,
+    current_user_id: Option<&str>,
+) -> Option<i64> {
     if schedule.status != "draft" {
         return None;
     }
@@ -2451,7 +2715,10 @@ pub fn can_approve_accrual(schedule: &AccrualSchedule, workspace: &AccrualWorksp
         && workspace.access.can_approve()
 }
 
-pub fn accrual_approve_note(schedule: &AccrualSchedule, workspace: &AccrualWorkspace) -> Option<String> {
+pub fn accrual_approve_note(
+    schedule: &AccrualSchedule,
+    workspace: &AccrualWorkspace,
+) -> Option<String> {
     if can_approve_accrual(schedule, workspace) {
         None
     } else if schedule.status == "active" {
@@ -2469,11 +2736,14 @@ pub fn accrual_approve_note(schedule: &AccrualSchedule, workspace: &AccrualWorks
         )
     } else if schedule.status == "draft" && !workspace.access.can_approve() {
         Some(
-            "Your role can view this accrual schedule but cannot approve it. Approving needs the finance.write and finance.approve permissions."
+            "Your role can view this accrual schedule but cannot approve it. Approving needs the finance.approve permission."
                 .to_owned(),
         )
     } else if schedule.status == "draft" {
-        Some("Only a draft accrual schedule with a recorded version can be approved here.".to_owned())
+        Some(
+            "Only a draft accrual schedule with a recorded version can be approved here."
+                .to_owned(),
+        )
     } else {
         Some("Only draft accrual schedules can be approved here.".to_owned())
     }
@@ -2490,14 +2760,19 @@ pub fn can_cancel_accrual(schedule: &AccrualSchedule, workspace: &AccrualWorkspa
     accrual_cancel_basis(schedule).is_some() && workspace.access.can_write()
 }
 
-pub fn accrual_cancel_note(schedule: &AccrualSchedule, workspace: &AccrualWorkspace) -> Option<String> {
+pub fn accrual_cancel_note(
+    schedule: &AccrualSchedule,
+    workspace: &AccrualWorkspace,
+) -> Option<String> {
     if can_cancel_accrual(schedule, workspace) {
         None
     } else if schedule.status == "cancelled" {
         Some("This accrual schedule was already cancelled.".to_owned())
     } else if schedule.status == "completed" {
         Some("This accrual schedule is completed and cannot be cancelled.".to_owned())
-    } else if matches!(schedule.status.as_str(), "draft" | "active") && !workspace.access.can_write() {
+    } else if matches!(schedule.status.as_str(), "draft" | "active")
+        && !workspace.access.can_write()
+    {
         Some(
             "Your role can view this accrual schedule but cannot cancel it. Cancelling needs the finance.write permission."
                 .to_owned(),
@@ -2526,14 +2801,18 @@ pub fn build_accrual_decision(
 ) -> Result<AccrualDecisionDraft, String> {
     let version = if approve {
         if !can_approve_accrual(schedule, workspace) {
-            return Err(accrual_approve_note(schedule, workspace)
-                .unwrap_or_else(|| "Refresh the accrual schedule, then decide it again.".to_owned()));
+            return Err(
+                accrual_approve_note(schedule, workspace).unwrap_or_else(|| {
+                    "Refresh the accrual schedule, then decide it again.".to_owned()
+                }),
+            );
         }
         accrual_approve_basis(schedule, workspace.current_user_id.as_deref())
     } else {
         if !can_cancel_accrual(schedule, workspace) {
-            return Err(accrual_cancel_note(schedule, workspace)
-                .unwrap_or_else(|| "Refresh the accrual schedule, then decide it again.".to_owned()));
+            return Err(accrual_cancel_note(schedule, workspace).unwrap_or_else(|| {
+                "Refresh the accrual schedule, then decide it again.".to_owned()
+            }));
         }
         accrual_cancel_basis(schedule)
     }
@@ -2552,7 +2831,11 @@ pub fn accrual_decision_notice(decided: &DecidedAccrual, draft: &AccrualDecision
     format!(
         "Accrual schedule {} {} — server confirms status {} (version {}).",
         draft.description,
-        if draft.approve { "approved" } else { "cancelled" },
+        if draft.approve {
+            "approved"
+        } else {
+            "cancelled"
+        },
         decided.status,
         decided.version
     )
@@ -2564,9 +2847,16 @@ pub fn confirm_accrual_decision(
     found: &AccrualWorkspace,
 ) -> Result<(), String> {
     if decided.id != draft.schedule_id {
-        return Err("Confirmation mismatch: the confirmed decision is for a different accrual schedule.".into());
+        return Err(
+            "Confirmation mismatch: the confirmed decision is for a different accrual schedule."
+                .into(),
+        );
     }
-    let Some(item) = found.schedules.iter().find(|item| item.id == draft.schedule_id) else {
+    let Some(item) = found
+        .schedules
+        .iter()
+        .find(|item| item.id == draft.schedule_id)
+    else {
         return Err("Confirmation mismatch: the accrual schedule was not found on re-read.".into());
     };
     if item.status != decided.status {
@@ -2587,7 +2877,10 @@ pub fn can_prepare_accrual(schedule: &AccrualSchedule, workspace: &AccrualWorksp
             .any(|run| run.schedule_id == schedule.id && run.status == "prepared")
 }
 
-pub fn accrual_prepare_note(schedule: &AccrualSchedule, workspace: &AccrualWorkspace) -> Option<String> {
+pub fn accrual_prepare_note(
+    schedule: &AccrualSchedule,
+    workspace: &AccrualWorkspace,
+) -> Option<String> {
     if can_prepare_accrual(schedule, workspace) {
         None
     } else if schedule.status == "draft" {
@@ -2627,8 +2920,11 @@ pub fn build_accrual_prepare(
     workspace: &AccrualWorkspace,
 ) -> Result<AccrualPrepareDraft, String> {
     if !can_prepare_accrual(schedule, workspace) {
-        return Err(accrual_prepare_note(schedule, workspace)
-            .unwrap_or_else(|| "Refresh the accrual schedule, then prepare its run again.".to_owned()));
+        return Err(
+            accrual_prepare_note(schedule, workspace).unwrap_or_else(|| {
+                "Refresh the accrual schedule, then prepare its run again.".to_owned()
+            }),
+        );
     }
     Ok(AccrualPrepareDraft {
         schedule_id: schedule.id.clone(),
@@ -2636,7 +2932,10 @@ pub fn build_accrual_prepare(
     })
 }
 
-pub fn accrual_prepare_notice(prepared: &PreparedAccrualRun, draft: &AccrualPrepareDraft) -> String {
+pub fn accrual_prepare_notice(
+    prepared: &PreparedAccrualRun,
+    draft: &AccrualPrepareDraft,
+) -> String {
     format!(
         "Accrual run for {} prepared — server confirms status {} (version {}), period {} to {}, amount {}.",
         draft.description,
@@ -2654,7 +2953,9 @@ pub fn confirm_accrual_prepare(
     found: &AccrualWorkspace,
 ) -> Result<(), String> {
     if prepared.schedule_id != draft.schedule_id {
-        return Err("Confirmation mismatch: the prepared run is for a different accrual schedule.".into());
+        return Err(
+            "Confirmation mismatch: the prepared run is for a different accrual schedule.".into(),
+        );
     }
     let Some(item) = found.runs.iter().find(|item| item.id == prepared.id) else {
         return Err("Confirmation mismatch: the accrual run was not found on re-read.".into());
@@ -2679,7 +2980,10 @@ pub fn accrual_post_basis(run: &AccrualRun, workspace: &AccrualWorkspace) -> Opt
     if !accrual_different_user(workspace.current_user_id.as_deref(), &run.prepared_by) {
         return None;
     }
-    let schedule = workspace.schedules.iter().find(|item| item.id == run.schedule_id)?;
+    let schedule = workspace
+        .schedules
+        .iter()
+        .find(|item| item.id == run.schedule_id)?;
     if schedule.status != "active" || schedule.version != run.schedule_version {
         return None;
     }
@@ -2706,7 +3010,7 @@ pub fn accrual_post_note(run: &AccrualRun, workspace: &AccrualWorkspace) -> Opti
         )
     } else if run.status == "prepared" && !workspace.access.can_approve() {
         Some(
-            "Your role can view this accrual run but cannot post it. Posting needs the finance.write and finance.approve permissions."
+            "Your role can view this accrual run but cannot post it. Posting needs the finance.approve permission."
                 .to_owned(),
         )
     } else if run.status == "prepared" {
@@ -2770,12 +3074,17 @@ pub fn confirm_accrual_post(
     found: &AccrualWorkspace,
 ) -> Result<(), String> {
     if posted.id != draft.run_id {
-        return Err("Confirmation mismatch: the confirmed post is for a different accrual run.".into());
+        return Err(
+            "Confirmation mismatch: the confirmed post is for a different accrual run.".into(),
+        );
     }
     let Some(item) = found.runs.iter().find(|item| item.id == draft.run_id) else {
         return Err("Confirmation mismatch: the accrual run was not found on re-read.".into());
     };
-    if item.status != posted.status || item.version != posted.version || item.journal_id != posted.journal_id {
+    if item.status != posted.status
+        || item.version != posted.version
+        || item.journal_id != posted.journal_id
+    {
         return Err("Confirmation mismatch: the accrual run differs.".into());
     }
     if item.period_start != draft.period_start || item.amount_minor != draft.amount_minor {
@@ -2844,7 +3153,9 @@ pub fn confirm_accrual_create(
         || item.description != draft.input.description.trim()
         || item.debit_account_id != draft.input.debit_account_id
         || item.credit_account_id != draft.input.credit_account_id
-        || !item.currency.eq_ignore_ascii_case(draft.input.currency.trim())
+        || !item
+            .currency
+            .eq_ignore_ascii_case(draft.input.currency.trim())
         || wanted_minor.is_none()
         || Some(item.total_minor) != wanted_minor
         || item.start_date != draft.input.start_date.trim()
@@ -2856,9 +3167,324 @@ pub fn confirm_accrual_create(
     Ok(())
 }
 
+pub fn year_row(closing: &YearClosing, currency: &str) -> Row {
+    Row {
+        id: closing.id.clone(),
+        title: format!("{} to {}", closing.start_date, closing.end_date),
+        sub: join_bits(&[&closing.status, &closing.reason]),
+        amount: money(closing.profit_minor, currency),
+    }
+}
+
+pub fn year_rows(workspace: &YearClosingWorkspace, currency: &str) -> Vec<Row> {
+    workspace
+        .closings
+        .iter()
+        .map(|item| year_row(item, currency))
+        .collect()
+}
+
+pub fn year_summary(workspace: &YearClosingWorkspace) -> String {
+    join_bits(&[
+        &format!("{} closings", workspace.closings.len()),
+        &format!(
+            "{} draft",
+            workspace
+                .closings
+                .iter()
+                .filter(|item| item.status == "draft")
+                .count()
+        ),
+        &format!(
+            "{} posted",
+            workspace
+                .closings
+                .iter()
+                .filter(|item| item.status == "posted")
+                .count()
+        ),
+    ])
+}
+
+pub fn year_account_label(workspace: &YearClosingWorkspace, account_id: &str) -> String {
+    workspace
+        .accounts
+        .iter()
+        .find(|account| account.id == account_id)
+        .map(|account| join_bits(&[&account.code, &account.name]))
+        .unwrap_or_else(|| account_id.to_owned())
+}
+
+pub fn year_retained_accounts<'a>(
+    workspace: &'a YearClosingWorkspace,
+) -> Vec<&'a YearClosingAccount> {
+    workspace
+        .accounts
+        .iter()
+        .filter(|account| account.category == "equity" && account.status == "active")
+        .collect()
+}
+
+pub fn year_write_note(access: &Access) -> Option<String> {
+    if access.can_write() {
+        None
+    } else {
+        Some(
+            "Your role can view fiscal closings but cannot prepare one. Preparing needs the finance.write permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn year_decide_basis(
+    closing: &YearClosing,
+    workspace: &YearClosingWorkspace,
+    action: &str,
+) -> Option<i64> {
+    let action = year_action(action)?;
+    if closing.status != "draft" {
+        return None;
+    }
+    let current = workspace.current_user_id.as_deref();
+    let permitted = match action {
+        "post" | "reject" => {
+            workspace.access.approve && accrual_different_user(current, &closing.prepared_by)
+        }
+        _ => {
+            workspace.access.write
+                && (accrual_same_user(current, &closing.prepared_by) || workspace.access.approve)
+        }
+    };
+    if !permitted {
+        return None;
+    }
+    accrual_version(closing.version)
+}
+
+pub fn can_decide_year(
+    closing: &YearClosing,
+    workspace: &YearClosingWorkspace,
+    action: &str,
+) -> bool {
+    year_decide_basis(closing, workspace, action).is_some()
+}
+
+pub fn year_decide_note(
+    closing: &YearClosing,
+    workspace: &YearClosingWorkspace,
+    action: &str,
+) -> Option<String> {
+    if can_decide_year(closing, workspace, action) {
+        return None;
+    }
+    let label = match year_action(action) {
+        Some("post") => "post",
+        Some("reject") => "reject",
+        _ => "cancel",
+    };
+    if closing.status == "posted" {
+        return Some("This fiscal closing is already posted.".to_owned());
+    }
+    if closing.status == "rejected" {
+        return Some("This fiscal closing was rejected and is closed.".to_owned());
+    }
+    if closing.status == "cancelled" {
+        return Some("This fiscal closing was cancelled and is closed.".to_owned());
+    }
+    if closing.status != "draft" {
+        return Some("Only a draft fiscal closing can be decided here.".to_owned());
+    }
+    let current = workspace.current_user_id.as_deref();
+    if label != "cancel" && accrual_same_user(current, &closing.prepared_by) {
+        return Some(
+            "Only a reviewer other than the preparer can post or reject this fiscal closing. The server refuses self-approval."
+                .to_owned(),
+        );
+    }
+    if label == "cancel"
+        && !accrual_same_user(current, &closing.prepared_by)
+        && !workspace.access.approve
+    {
+        return Some(
+            "Your role can view this fiscal closing but cannot cancel it. Cancelling another preparer's closing needs the finance.write and finance.approve permissions."
+                .to_owned(),
+        );
+    }
+    if label != "cancel" && !workspace.access.approve {
+        return Some(
+            "Your role can view this fiscal closing but cannot decide it. Posting or rejecting needs the finance.approve permission."
+                .to_owned(),
+        );
+    }
+    if label == "cancel" && !workspace.access.write {
+        return Some(
+            "Your role can view this fiscal closing but cannot cancel it. Cancelling needs the finance.write permission."
+                .to_owned(),
+        );
+    }
+    Some(
+        "Only a draft fiscal closing with a recorded version can be decided here. Refresh the closings, then decide it again."
+            .to_owned(),
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YearDecisionDraft {
+    pub closing_id: String,
+    pub expected_version: i64,
+    pub action: String,
+    pub reason: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub profit_minor: i64,
+}
+
+pub fn build_year_decision(
+    closing: &YearClosing,
+    workspace: &YearClosingWorkspace,
+    action: &str,
+    reason: &str,
+) -> Result<YearDecisionDraft, String> {
+    let action = year_action(action)
+        .ok_or_else(|| "Refresh the fiscal closing, then decide it again.".to_owned())?;
+    if !can_decide_year(closing, workspace, action) {
+        return Err(year_decide_note(closing, workspace, action)
+            .unwrap_or_else(|| "Refresh the fiscal closing, then decide it again.".to_owned()));
+    }
+    let version = year_decide_basis(closing, workspace, action)
+        .ok_or_else(|| "Refresh the fiscal closing, then decide it again.".to_owned())?;
+    validate_year_closing_decision(version, reason)?;
+    Ok(YearDecisionDraft {
+        closing_id: closing.id.clone(),
+        expected_version: version,
+        action: action.to_owned(),
+        reason: reason.trim().to_owned(),
+        start_date: closing.start_date.clone(),
+        end_date: closing.end_date.clone(),
+        profit_minor: closing.profit_minor,
+    })
+}
+
+pub fn year_decision_notice(decided: &DecidedYearClosing, draft: &YearDecisionDraft) -> String {
+    format!(
+        "Fiscal closing {} to {} {} — server confirms status {} (version {}).",
+        draft.start_date, draft.end_date, draft.action, decided.status, decided.version
+    )
+}
+
+pub fn confirm_year_decision(
+    decided: &DecidedYearClosing,
+    draft: &YearDecisionDraft,
+    found: &YearClosingWorkspace,
+) -> Result<(), String> {
+    if decided.id != draft.closing_id {
+        return Err(
+            "Confirmation mismatch: the confirmed decision is for a different fiscal closing."
+                .into(),
+        );
+    }
+    let Some(item) = found
+        .closings
+        .iter()
+        .find(|item| item.id == draft.closing_id)
+    else {
+        return Err("Confirmation mismatch: the fiscal closing was not found on re-read.".into());
+    };
+    if item.status != decided.status
+        || item.version != decided.version
+        || item.journal_id != decided.journal_id
+        || item.profit_minor != decided.profit_minor
+        || item.start_date != draft.start_date
+        || item.end_date != draft.end_date
+    {
+        return Err("Confirmation mismatch: the fiscal closing differs.".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YearPrepareDraft {
+    pub input: YearClosingPrepareInput,
+}
+
+pub fn build_year_prepare(
+    workspace: &YearClosingWorkspace,
+    chart_id: &str,
+    period_id: &str,
+    retained_earnings_account_id: &str,
+    start_date: &str,
+    end_date: &str,
+    reason: &str,
+) -> Result<YearPrepareDraft, String> {
+    if let Some(note) = year_write_note(&workspace.access) {
+        return Err(note);
+    }
+    if chart_id.trim().is_empty() {
+        return Err("Choose the chart.".into());
+    }
+    if period_id.trim().is_empty() {
+        return Err("Choose the period.".into());
+    }
+    let account_id = retained_earnings_account_id.trim();
+    if account_id.is_empty() {
+        return Err("Choose the retained earnings account.".into());
+    }
+    if !year_retained_accounts(workspace)
+        .iter()
+        .any(|account| account.id == account_id)
+    {
+        return Err("Choose an active equity account from this chart as retained earnings.".into());
+    }
+    let input = YearClosingPrepareInput {
+        chart_id: chart_id.trim().to_owned(),
+        start_date: start_date.trim().to_owned(),
+        end_date: end_date.trim().to_owned(),
+        period_id: period_id.trim().to_owned(),
+        retained_earnings_account_id: account_id.to_owned(),
+        reason: reason.trim().to_owned(),
+    };
+    validate_year_closing_prepare(&input)?;
+    Ok(YearPrepareDraft { input })
+}
+
+pub fn year_prepare_notice(prepared: &PreparedYearClosing, draft: &YearPrepareDraft) -> String {
+    format!(
+        "Fiscal closing {} to {} prepared — server confirms status {} (version {}), profit {}.",
+        draft.input.start_date,
+        draft.input.end_date,
+        prepared.status,
+        prepared.version,
+        money(prepared.profit_minor, "")
+    )
+}
+
+pub fn confirm_year_prepare(
+    prepared: &PreparedYearClosing,
+    draft: &YearPrepareDraft,
+    found: &YearClosingWorkspace,
+) -> Result<(), String> {
+    let Some(item) = found.closings.iter().find(|item| item.id == prepared.id) else {
+        return Err("Confirmation mismatch: the fiscal closing was not found on re-read.".into());
+    };
+    if item.status != prepared.status
+        || item.version != prepared.version
+        || item.profit_minor != prepared.profit_minor
+        || item.chart_id != draft.input.chart_id.trim()
+        || item.start_date != draft.input.start_date.trim()
+        || item.end_date != draft.input.end_date.trim()
+        || item.period_id != draft.input.period_id.trim()
+        || item.retained_earnings_account_id != draft.input.retained_earnings_account_id.trim()
+    {
+        return Err("Confirmation mismatch: the fiscal closing differs.".into());
+    }
+    Ok(())
+}
+
 fn same_person(detail: &PaymentDetail, actor: Option<&str>) -> bool {
     match (&detail.current_user_id, actor) {
-        (Some(current), Some(who)) => !current.is_empty() && !who.trim().is_empty() && current == who,
+        (Some(current), Some(who)) => {
+            !current.is_empty() && !who.trim().is_empty() && current == who
+        }
         _ => false,
     }
 }
@@ -2887,7 +3513,9 @@ pub fn pay_approve_basis(detail: &PaymentDetail) -> Option<i64> {
 }
 
 pub fn can_approve_payment(detail: &PaymentDetail) -> bool {
-    pay_approve_basis(detail).is_some() && detail.access.can_approve()
+    pay_approve_basis(detail).is_some()
+        && detail.access.can_write()
+        && detail.access.can_approve()
 }
 
 pub fn pay_approve_note(detail: &PaymentDetail) -> Option<String> {
@@ -2905,14 +3533,17 @@ pub fn pay_approve_note(detail: &PaymentDetail) -> Option<String> {
                 .to_owned(),
         )
     } else if matches!(detail.payment.status.as_str(), "draft" | "in_review")
-        && !detail.access.can_approve()
+        && (!detail.access.can_write() || !detail.access.can_approve())
     {
         Some(
             "Your role can view this payment but cannot approve it. Approving needs the finance.write and finance.approve permissions."
                 .to_owned(),
         )
     } else if matches!(detail.payment.status.as_str(), "draft" | "in_review") {
-        Some("Only a draft or in-review payment with a recorded version can be approved here.".to_owned())
+        Some(
+            "Only a draft or in-review payment with a recorded version can be approved here."
+                .to_owned(),
+        )
     } else {
         Some("Only draft or in-review payments can be approved here.".to_owned())
     }
@@ -2927,7 +3558,11 @@ pub fn pay_release_basis(detail: &PaymentDetail) -> Option<i64> {
     {
         return None;
     }
-    if detail.bank_account.as_deref().is_none_or(|value| value.trim().is_empty()) {
+    if detail
+        .bank_account
+        .as_deref()
+        .is_none_or(|value| value.trim().is_empty())
+    {
         return None;
     }
     let version = detail.version;
@@ -2957,7 +3592,10 @@ pub fn pay_release_note(detail: &PaymentDetail) -> Option<String> {
                 .to_owned(),
         )
     } else if detail.payment.status == "approved"
-        && detail.bank_account.as_deref().is_none_or(|value| value.trim().is_empty())
+        && detail
+            .bank_account
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
     {
         Some(
             "Assign a bank ledger account before release. This payment has no bank account, so the server will refuse release."
@@ -3021,7 +3659,11 @@ pub fn pay_decision_notice(decided: &DecidedPayment, draft: &PayDraft) -> String
     format!(
         "Payment {} {} — server confirms status {} (version {}), amount {}.",
         draft.number,
-        if draft.approve { "approved" } else { "released" },
+        if draft.approve {
+            "approved"
+        } else {
+            "released"
+        },
         decided.status,
         decided.version,
         money(draft.amount_minor, &draft.currency)
@@ -3087,8 +3729,16 @@ fn held_pay_uncertain(
 fn uncertain_pay_line(held: &PreparedPayDecision) -> String {
     format!(
         "Result unknown: this {} may already have applied. Try again resends exactly this {} (amount {}) under the same reference, so it cannot decide twice. Terms are locked until this resolves — check the payment list, or reload, to see whether it landed before changing anything.",
-        if held.input.approve { "approval" } else { "release" },
-        if held.input.approve { "approval" } else { "release" },
+        if held.input.approve {
+            "approval"
+        } else {
+            "release"
+        },
+        if held.input.approve {
+            "approval"
+        } else {
+            "release"
+        },
         money(held.input.amount_minor, &held.input.currency)
     )
 }
@@ -3124,6 +3774,41 @@ fn held_approve_uncertain(
 fn uncertain_approve_line(held: &PreparedApprove) -> String {
     format!(
         "Result unknown: this approval may already have applied. Try again resends exactly this approval (amount {}) under the same reference, so it cannot approve twice. Terms are locked until this resolves — check the refund list, or reload, to see whether it landed before changing anything.",
+        money(held.input.amount_minor, &held.input.currency)
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedRefundPrepare {
+    input: RefundPrepareDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RefundPrepareAttempt {
+    key: String,
+    input: RefundPrepareDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RefundPrepareReceipt {
+    prepared: PreparedRefundInstruction,
+    input: RefundPrepareDraft,
+}
+
+fn held_refund_prepare_uncertain(
+    held: Option<&PreparedRefundPrepare>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_refund_prepare_line(held: &PreparedRefundPrepare) -> String {
+    format!(
+        "Result unknown: this payout instruction may already be prepared (amount {}). Try again resends exactly this instruction under the same reference, so it cannot prepare twice. Terms are locked until this resolves — check the refund record, or reload, to see whether it landed before changing anything.",
         money(held.input.amount_minor, &held.input.currency)
     )
 }
@@ -3497,15 +4182,21 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
         let p = first.clone();
         async move { p.list_charts().await }
     });
-    let access_port = port.clone();
-    let access_res = use_resource(move || {
-        let p = access_port.clone();
-        async move { p.access().await }
-    });
     let second = port.clone();
     let periods_res = use_resource(move || {
         let p = second.clone();
         async move { p.list_periods().await }
+    });
+    let charts_gate = charts_res;
+    let periods_gate = periods_res;
+    let access_port = port.clone();
+    let access_res = use_resource(move || {
+        let p = access_port.clone();
+        async move {
+            let _charts = charts_gate.read().clone();
+            let _periods = periods_gate.read().clone();
+            p.access().await
+        }
     });
     let mut chart_sel = use_signal(String::new);
     let mut period_sel = use_signal(String::new);
@@ -3819,6 +4510,23 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
         receipt.set(None);
     });
     let can_prepare = prepared_now.is_none() && receipt_now.is_none() && !busy;
+    let retry_access = Callback::new(move |_: ()| {
+        let mut r = access_res;
+        r.restart();
+    });
+    let retry_gate = Callback::new(move |_: ()| {
+        let mut c = charts_res;
+        c.restart();
+        let mut p = periods_res;
+        p.restart();
+        let mut a = access_res;
+        a.restart();
+    });
+    let gate_denied = match (&charts_error, &periods_error) {
+        (Some(error), _) if *error == FinanceError::Unauthorized => Some(error),
+        (_, Some(error)) if *error == FinanceError::Unauthorized => Some(error),
+        _ => None,
+    };
     let access_got = access_res.read();
     match (*access_got).as_ref() {
         None => {
@@ -3831,6 +4539,14 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
         }
         Some(Ok(access)) => {
             if let Some(note) = create_perm_note(access) {
+                if let Some(error) = gate_denied {
+                    return rsx! {
+                        section { class: "fin-card", aria_label: "New manual journal",
+                            h2 { class: "fin-h2", "New manual journal" }
+                            {fail_block(error, retry_gate)}
+                        }
+                    };
+                }
                 return rsx! {
                     section { class: "fin-card", aria_label: "New manual journal",
                         h2 { class: "fin-h2", "New manual journal" }
@@ -3839,12 +4555,11 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
                 };
             }
         }
-        Some(Err(_)) => {
-            let note = create_perm_note(&Access::none()).unwrap_or_default();
+        Some(Err(error)) => {
             return rsx! {
                 section { class: "fin-card", aria_label: "New manual journal",
                     h2 { class: "fin-h2", "New manual journal" }
-                    p { class: "fin-muted", "{note}" }
+                    {fail_block(error, retry_access)}
                 }
             };
         }
@@ -4553,11 +5268,9 @@ fn JournalCorrectionForm(
                 ) {
                     prep_error.set(Some(message));
                     prepared.set(None);
-                } else if let Some(message) = period_date_block(
-                    &periods_for_prepare,
-                    &input.period_id,
-                    &input.entry_date,
-                ) {
+                } else if let Some(message) =
+                    period_date_block(&periods_for_prepare, &input.period_id, &input.entry_date)
+                {
                     prep_error.set(Some(message));
                     prepared.set(None);
                 } else if input
@@ -6320,7 +7033,10 @@ fn payment_detail(detail: &PaymentDetail) -> Element {
         payment.counterparty.clone()
     };
     let bank = detail.bank_account.as_deref().unwrap_or("Not assigned");
-    let settlement = detail.settlement_invoice_id.as_deref().unwrap_or("Not recorded");
+    let settlement = detail
+        .settlement_invoice_id
+        .as_deref()
+        .unwrap_or("Not recorded");
     let approved_by = detail.approved_by.as_deref().unwrap_or("Not recorded");
     let released_by = detail.released_by.as_deref().unwrap_or("Not recorded");
     rsx! {
@@ -6513,7 +7229,9 @@ fn PaymentDecisionForm(
                 prepared.set(None);
             }
             Ok(input) => {
-                match erpx_client::new_intent_nonce().and_then(|nonce| payment_decision_key(approve, &nonce)) {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| payment_decision_key(approve, &nonce))
+                {
                     Some(key) => {
                         prepared.set(Some(PreparedPayDecision { input, key }));
                         prep_error.set(None);
@@ -6567,8 +7285,8 @@ fn PaymentDecisionForm(
     let receipt_now = receipt.read().clone();
     let receipt_got = receipt_res.read();
     let busy = attempt.read().is_some();
-    let uncertain = *latched_uncertain.read()
-        || held_pay_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let uncertain =
+        *latched_uncertain.read() || held_pay_uncertain(prepared_now.as_ref(), failed_now.as_ref());
     let locked = receipt_now.is_some() || uncertain;
     rsx! {
         div { class: "fin-void",
@@ -6740,12 +7458,20 @@ fn RefundApproveView(port: RefundPort, detail: RefundDetail, done: Callback<()>)
 }
 
 #[allow(non_snake_case)]
-fn RefundApproveForm(port: Arc<dyn FinancePort>, detail: RefundDetail, done: Callback<()>) -> Element {
+fn RefundApproveForm(
+    port: Arc<dyn FinancePort>,
+    detail: RefundDetail,
+    done: Callback<()>,
+) -> Element {
     let refund_number = detail.refund.number.clone();
     let amount_text = money(detail.refund.amount_minor, &detail.refund.currency);
     let version = detail.refund.version;
     let seed_name = detail.refund.beneficiary_name.clone().unwrap_or_default();
-    let seed_account = detail.refund.beneficiary_account.clone().unwrap_or_default();
+    let seed_account = detail
+        .refund
+        .beneficiary_account
+        .clone()
+        .unwrap_or_default();
     let mut reason_in = use_signal(String::new);
     let mut name_in = use_signal(|| seed_name);
     let mut account_in = use_signal(|| seed_account);
@@ -6911,7 +7637,7 @@ fn RefundApproveForm(port: Arc<dyn FinancePort>, detail: RefundDetail, done: Cal
     rsx! {
         div { class: "fin-void",
             p { class: "fin-void-title", "Approve this refund" }
-            p { class: "fin-muted", "Approving confirms refund {refund_number} (version {version}, amount {amount_text}) for payment. It requires finance.write and finance.approve, and a reviewer other than the creator or requester — the server re-checks both and refuses if the refund changed since it was loaded." }
+            p { class: "fin-muted", "Approving confirms refund {refund_number} (version {version}, amount {amount_text}) for payment. It requires finance.read and finance.approve, and a reviewer other than the creator or requester — the server re-checks both and refuses if the refund changed since it was loaded." }
             if receipt_now.is_some() {
                 p { class: "fin-muted", "This refund was approved below. Reopen it to see its current record." }
             }
@@ -7050,6 +7776,471 @@ fn RefundApproveForm(port: Arc<dyn FinancePort>, detail: RefundDetail, done: Cal
                         Some(Some(Ok(Some(found)))) => match confirm_approve(&current_receipt.approved, &current_receipt.input, found) {
                             Ok(()) => rsx! {
                                 p { class: "fin-balance-ok", role: "status", "Verified — the refund record is approved with the exact beneficiary." }
+                                {refund_detail(found)}
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen this refund before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RefundPrepareView(port: RefundPort, detail: RefundDetail, done: Callback<()>) -> Element {
+    let eligible = can_prepare_refund(&detail);
+    let ctx_port = port.0.clone();
+    let want = detail.refund.id.clone();
+    let context = use_resource(move || {
+        let p = ctx_port.clone();
+        let want = want.clone();
+        async move {
+            if eligible {
+                p.get_refund_payout_context(&want).await
+            } else {
+                Ok(None)
+            }
+        }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = context;
+        r.restart();
+    });
+    if !eligible {
+        return match refund_prepare_note(&detail) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        };
+    }
+    let got = context.read();
+    let refreshed = done;
+    match view((*got).as_ref()) {
+        View::Wait => rsx! {
+            p { class: "fin-muted", role: "status", aria_live: "polite", "Loading payout options…" }
+        },
+        View::Fail(error) => rsx! {
+            div { class: "fin-void",
+                {fail_block(error, retry)}
+            }
+        },
+        View::Ready(Some(ctx)) => {
+            if ctx.refund_id == detail.refund.id
+                && ctx.status == "approved"
+                && ctx.version == detail.refund.version
+                && ctx.can_pay
+                && ctx.outstanding_minor == detail.refund.outstanding_minor
+            {
+                RefundPrepareForm(port.0.clone(), detail.clone(), ctx.clone(), refreshed)
+            } else {
+                rsx! {
+                    div { class: "fin-void",
+                        p { class: "fin-muted", "This refund changed since it was loaded. Refresh the refund, then prepare the payout again." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                onclick: move |_| refreshed.call(()),
+                                "Refresh refund"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        View::Ready(None) => rsx! {
+            div { class: "fin-void",
+                p { class: "fin-muted", "This refund was not found." }
+            }
+        },
+    }
+}
+
+#[allow(non_snake_case)]
+fn RefundPrepareForm(
+    port: Arc<dyn FinancePort>,
+    detail: RefundDetail,
+    context: RefundPayoutContext,
+    done: Callback<()>,
+) -> Element {
+    let refund_number = detail.refund.number.clone();
+    let outstanding_text = money(detail.refund.outstanding_minor, &detail.refund.currency);
+    let version = detail.refund.version;
+    let seed_amount = minor_text(detail.refund.outstanding_minor);
+    let seed_date = context.return_date.clone().unwrap_or_default();
+    let seed_cash = if context.accounts.len() == 1 {
+        context.accounts[0].id.clone()
+    } else {
+        String::new()
+    };
+    let mut amount_in = use_signal(|| seed_amount);
+    let mut date_in = use_signal(|| seed_date);
+    let mut cash_in = use_signal(|| seed_cash);
+    let mut gain_in = use_signal(String::new);
+    let mut loss_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedRefundPrepare>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<RefundPrepareAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<RefundPrepareReceipt>);
+    let prepare_port = port.clone();
+    let prepare_res = use_resource(move || {
+        let p = prepare_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => {
+                    let input = refund_instruction_input(&a.input);
+                    Some((
+                        a.key.clone(),
+                        p.prepare_refund_instruction(&a.input.refund_id, &input, &a.key)
+                            .await,
+                    ))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*prepare_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(prepared_instruction) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(RefundPrepareReceipt {
+                    prepared: prepared_instruction,
+                    input: current.input.clone(),
+                }));
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(found) => Some(p.get_refund_detail(&found.prepared.obligation_id).await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let detail_prepare = detail.clone();
+    let context_prepare = context.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_refund_prepare_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_refund_prepare_line(held_item)));
+            }
+            return;
+        }
+        match build_refund_prepare(
+            &detail_prepare,
+            &context_prepare,
+            &amount_in.read().clone(),
+            &date_in.read().clone(),
+            &cash_in.read().clone(),
+            &gain_in.read().clone(),
+            &loss_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| refund_instruction_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedRefundPrepare { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(RefundPrepareAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let amount_now = amount_in.read().clone();
+    let date_now = date_in.read().clone();
+    let cash_now = cash_in.read().clone();
+    let gain_now = gain_in.read().clone();
+    let loss_now = loss_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_refund_prepare_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    let gain_candidates = refund_fx_gain_candidates(&context)
+        .iter()
+        .map(|account| (*account).clone())
+        .collect::<Vec<RefundAccountRef>>();
+    let loss_candidates = refund_fx_loss_candidates(&context)
+        .iter()
+        .map(|account| (*account).clone())
+        .collect::<Vec<RefundAccountRef>>();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Prepare payout instruction" }
+            p { class: "fin-muted", "Preparing reserves refund {refund_number} (version {version}, outstanding {outstanding_text}) for payment from the cash account. It requires finance.read and finance.pay from a treasury officer other than the creator or approver — the server re-checks both and refuses if the refund changed since it was loaded." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This payout was prepared below. Reopen the refund to see its current record." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-refund-prepare-amount", "Payout amount" }
+                input {
+                    id: "fin-refund-prepare-amount",
+                    class: "fin-input",
+                    value: "{amount_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        amount_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-refund-prepare-date", "Planned date" }
+                input {
+                    id: "fin-refund-prepare-date",
+                    class: "fin-input",
+                    value: "{date_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        date_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-refund-prepare-cash", "Cash account" }
+                if context.accounts.is_empty() {
+                    p { class: "fin-muted", "No cash account is available for this payout." }
+                } else {
+                    select {
+                        id: "fin-refund-prepare-cash",
+                        class: "fin-select",
+                        value: "{cash_now}",
+                        disabled: busy || locked,
+                        onchange: move |event| {
+                            cash_in.set(event.value());
+                            reset_prepared.call(());
+                        },
+                        option { value: "", "Choose a cash account" }
+                        for account in context.accounts.clone() {
+                            option { key: "{account.id}", value: "{account.id}", "{refund_account_label(&account)}" }
+                        }
+                    }
+                }
+                if !gain_candidates.is_empty() {
+                    label { class: "fin-label", r#for: "fin-refund-prepare-gain", "FX gain account (optional)" }
+                    select {
+                        id: "fin-refund-prepare-gain",
+                        class: "fin-select",
+                        value: "{gain_now}",
+                        disabled: busy || locked,
+                        onchange: move |event| {
+                            gain_in.set(event.value());
+                            reset_prepared.call(());
+                        },
+                        option { value: "", "None" }
+                        for account in gain_candidates.clone() {
+                            option { key: "{account.id}", value: "{account.id}", "{refund_account_label(&account)}" }
+                        }
+                    }
+                }
+                if !loss_candidates.is_empty() {
+                    label { class: "fin-label", r#for: "fin-refund-prepare-loss", "FX loss account (optional)" }
+                    select {
+                        id: "fin-refund-prepare-loss",
+                        class: "fin-select",
+                        value: "{loss_now}",
+                        disabled: busy || locked,
+                        onchange: move |event| {
+                            loss_in.set(event.value());
+                            reset_prepared.call(());
+                        },
+                        option { value: "", "None" }
+                        for account in loss_candidates.clone() {
+                            option { key: "{account.id}", value: "{account.id}", "{refund_account_label(&account)}" }
+                        }
+                    }
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || locked || context.accounts.is_empty(),
+                            onclick: move |_| prepare_cb.call(()),
+                            "Prepare payout"
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending payout request…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared payout" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Refund" } dd { "{current.input.number}" } }
+                            div { class: "fin-field", dt { "Amount" } dd { "{money(current.input.amount_minor, &current.input.currency)}" } }
+                            div { class: "fin-field", dt { "Planned date" } dd { "{current.input.planned_date}" } }
+                            div { class: "fin-field", dt { "Cash account" } dd { "{current.input.cash_account_id}" } }
+                            div { class: "fin-field", dt { "Current version" } dd { "{current.input.expected_version}" } }
+                        }
+                        p { class: "fin-muted", "Preparing uses the secure reference held for this prepared payout. Editing any field discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Preparing…" } else { "Prepare payout instruction" }
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh refund"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_refund_prepare_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this payout, so the refund is unchanged. Try again resends exactly this instruction under the same reference; editing any field discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh refund"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Payout prepared" }
+                    p { class: "fin-balance-ok", role: "status", "{refund_prepare_notice(&current_receipt.prepared, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Instruction" } dd { "{current_receipt.prepared.id}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.prepared.status}" } }
+                        div { class: "fin-field", dt { "Amount" } dd { "{money(current_receipt.input.amount_minor, &current_receipt.input.currency)}" } }
+                        div { class: "fin-field", dt { "Planned date" } dd { "{current_receipt.input.planned_date}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the refund record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The payout was prepared, but the refund record could not be re-read ({error_line(error)}). Reopen this refund before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(None))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The payout was prepared, but the refund could not be found on re-read. Reopen this refund before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(Some(found)))) => match confirm_refund_prepare(&current_receipt.prepared, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the refund record carries this exact payout instruction." }
                                 {refund_detail(found)}
                             },
                             Err(message) => rsx! {
@@ -7820,6 +9011,7 @@ pub fn RefundRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String
                         div { key: "{detail.refund.id}",
                             {refund_detail(detail)}
                             RefundApproveView { port: RefundPort(port.clone()), detail: detail.clone(), done: refreshed }
+                            RefundPrepareView { port: RefundPort(port.clone()), detail: detail.clone(), done: refreshed }
                         }
                     },
                     View::Ready(None) => not_found("Refund not found"),
@@ -8545,8 +9737,16 @@ fn held_book_decision_uncertain(
 fn uncertain_book_decision_line(held: &PreparedBookDecision) -> String {
     format!(
         "Result unknown: this book rule {} may already have applied. Try again resends exactly this {} under the same reference, so it cannot decide twice. Terms are locked until this resolves — check the books list, or reload, to see whether it landed before changing anything.",
-        if held.input.approve { "approval" } else { "rejection" },
-        if held.input.approve { "approval" } else { "rejection" },
+        if held.input.approve {
+            "approval"
+        } else {
+            "rejection"
+        },
+        if held.input.approve {
+            "approval"
+        } else {
+            "rejection"
+        },
     )
 }
 
@@ -8598,9 +9798,21 @@ fn BookDecisionForm(
                 Some(a) => Some((
                     a.key.clone(),
                     if a.input.approve {
-                        p.approve_book_rule(&a.input.rule_id, a.input.expected_version, &a.input.reason, &a.key).await
+                        p.approve_book_rule(
+                            &a.input.rule_id,
+                            a.input.expected_version,
+                            &a.input.reason,
+                            &a.key,
+                        )
+                        .await
                     } else {
-                        p.reject_book_rule(&a.input.rule_id, a.input.expected_version, &a.input.reason, &a.key).await
+                        p.reject_book_rule(
+                            &a.input.rule_id,
+                            a.input.expected_version,
+                            &a.input.reason,
+                            &a.key,
+                        )
+                        .await
                     },
                 )),
                 None => None,
@@ -8668,13 +9880,20 @@ fn BookDecisionForm(
             }
             return;
         }
-        match build_book_decision(&rule_prepare, &access_prepare, approve, &reason_in.read().clone()) {
+        match build_book_decision(
+            &rule_prepare,
+            &access_prepare,
+            approve,
+            &reason_in.read().clone(),
+        ) {
             Err(message) => {
                 prep_error.set(Some(message));
                 prepared.set(None);
             }
             Ok(input) => {
-                match erpx_client::new_intent_nonce().and_then(|nonce| book_decision_key(approve, &nonce)) {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| book_decision_key(approve, &nonce))
+                {
                     Some(key) => {
                         prepared.set(Some(PreparedBookDecision { input, key }));
                         prep_error.set(None);
@@ -8734,7 +9953,7 @@ fn BookDecisionForm(
     rsx! {
         div { class: "fin-void",
             p { class: "fin-void-title", "Decide this book rule" }
-            p { class: "fin-muted", "Deciding applies to book rule {heading} (version {version}). It requires finance.write and finance.approve — the server re-checks both and refuses if the rule changed since it was loaded." }
+            p { class: "fin-muted", "Deciding applies to book rule {heading} (version {version}). It requires finance.approve — the server re-checks it and refuses if the rule changed since it was loaded." }
             if receipt_now.is_some() {
                 p { class: "fin-muted", "This book rule was decided below. Reopen it to see its current record." }
             }
@@ -9417,8 +10636,16 @@ fn held_due_decision_uncertain(
 fn uncertain_due_decision_line(held: &PreparedDueDecision) -> String {
     format!(
         "Result unknown: this due draft {} may already have applied. Try again resends exactly this {} under the same reference, so it cannot decide twice. Terms are locked until this resolves — check the due drafts list, or reload, to see whether it landed before changing anything.",
-        if held.input.retry { "retry" } else { "cancellation" },
-        if held.input.retry { "retry" } else { "cancellation" },
+        if held.input.retry {
+            "retry"
+        } else {
+            "cancellation"
+        },
+        if held.input.retry {
+            "retry"
+        } else {
+            "cancellation"
+        },
     )
 }
 
@@ -9470,9 +10697,21 @@ fn DueDecisionForm(
                 Some(a) => Some((
                     a.key.clone(),
                     if a.input.retry {
-                        p.retry_due_draft(&a.input.draft_id, a.input.expected_version, &a.input.reason, &a.key).await
+                        p.retry_due_draft(
+                            &a.input.draft_id,
+                            a.input.expected_version,
+                            &a.input.reason,
+                            &a.key,
+                        )
+                        .await
                     } else {
-                        p.cancel_due_draft(&a.input.draft_id, a.input.expected_version, &a.input.reason, &a.key).await
+                        p.cancel_due_draft(
+                            &a.input.draft_id,
+                            a.input.expected_version,
+                            &a.input.reason,
+                            &a.key,
+                        )
+                        .await
                     },
                 )),
                 None => None,
@@ -9540,7 +10779,12 @@ fn DueDecisionForm(
             }
             return;
         }
-        match build_due_decision(&draft_prepare, &access_prepare, retry, &reason_in.read().clone()) {
+        match build_due_decision(
+            &draft_prepare,
+            &access_prepare,
+            retry,
+            &reason_in.read().clone(),
+        ) {
             Err(message) => {
                 prep_error.set(Some(message));
                 prepared.set(None);
@@ -9854,10 +11098,7 @@ pub fn DueDrafts(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
 }
 
 fn adjustment_detail(adjustment: &BookAdjustment) -> Element {
-    let journal = adjustment
-        .journal_id
-        .as_deref()
-        .unwrap_or("Not posted");
+    let journal = adjustment.journal_id.as_deref().unwrap_or("Not posted");
     let reversal = adjustment
         .reversal_journal_id
         .as_deref()
@@ -9911,7 +11152,11 @@ fn uncertain_adjustment_prepare_line(held: &PreparedAdjustmentPrepare) -> String
     )
 }
 
-fn AdjustmentPrepareView(port: Arc<dyn FinancePort>, access: Access, done: Callback<()>) -> Element {
+fn AdjustmentPrepareView(
+    port: Arc<dyn FinancePort>,
+    access: Access,
+    done: Callback<()>,
+) -> Element {
     if access.can_write() {
         AdjustmentPrepareForm(port, access, done)
     } else {
@@ -9927,7 +11172,11 @@ fn AdjustmentPrepareView(port: Arc<dyn FinancePort>, access: Access, done: Callb
 }
 
 #[allow(non_snake_case)]
-fn AdjustmentPrepareForm(port: Arc<dyn FinancePort>, access: Access, done: Callback<()>) -> Element {
+fn AdjustmentPrepareForm(
+    port: Arc<dyn FinancePort>,
+    access: Access,
+    done: Callback<()>,
+) -> Element {
     let mut chart_in = use_signal(String::new);
     let mut period_in = use_signal(String::new);
     let mut date_in = use_signal(String::new);
@@ -10110,7 +11359,13 @@ fn AdjustmentPrepareForm(port: Arc<dyn FinancePort>, access: Access, done: Callb
         .map(|(debit, _)| format!("Debits and credits balance at {}.", money(debit, "")))
         .unwrap_or_default();
     let totals_text = totals
-        .map(|(debit, credit)| format!("Debits {} · Credits {}", money(debit, ""), money(credit, "")))
+        .map(|(debit, credit)| {
+            format!(
+                "Debits {} · Credits {}",
+                money(debit, ""),
+                money(credit, "")
+            )
+        })
         .unwrap_or_default();
     rsx! {
         div { class: "fin-void",
@@ -10519,15 +11774,25 @@ fn AdjustmentActionForm(
                         AdjustmentActionKind::Post => {
                             let d = a.prepared.decision.clone().expect("post draft");
                             AdjustmentActionResult::Decided(
-                                p.post_book_adjustment(&d.adjustment_id, d.expected_version, &d.reason, &key)
-                                    .await,
+                                p.post_book_adjustment(
+                                    &d.adjustment_id,
+                                    d.expected_version,
+                                    &d.reason,
+                                    &key,
+                                )
+                                .await,
                             )
                         }
                         AdjustmentActionKind::Reject => {
                             let d = a.prepared.decision.clone().expect("reject draft");
                             AdjustmentActionResult::Decided(
-                                p.reject_book_adjustment(&d.adjustment_id, d.expected_version, &d.reason, &key)
-                                    .await,
+                                p.reject_book_adjustment(
+                                    &d.adjustment_id,
+                                    d.expected_version,
+                                    &d.reason,
+                                    &key,
+                                )
+                                .await,
                             )
                         }
                         AdjustmentActionKind::Reverse => {
@@ -10568,7 +11833,10 @@ fn AdjustmentActionForm(
             AdjustmentActionResult::Decided(Ok(decided)) => (
                 Some(AdjustmentActionReceipt {
                     kind: current.prepared.kind,
-                    decided: Some((decided, current.prepared.decision.clone().expect("decision"))),
+                    decided: Some((
+                        decided,
+                        current.prepared.decision.clone().expect("decision"),
+                    )),
                     reversed: None,
                 }),
                 None,
@@ -10632,20 +11900,14 @@ fn AdjustmentActionForm(
         }
         let reason_now = reason_in.read().clone();
         let built = match kind {
-            AdjustmentActionKind::Post => build_adjustment_decision(
-                &adjustment_prepare,
-                &access_prepare,
-                true,
-                &reason_now,
-            )
-            .map(|d| (Some(d), None)),
-            AdjustmentActionKind::Reject => build_adjustment_decision(
-                &adjustment_prepare,
-                &access_prepare,
-                false,
-                &reason_now,
-            )
-            .map(|d| (Some(d), None)),
+            AdjustmentActionKind::Post => {
+                build_adjustment_decision(&adjustment_prepare, &access_prepare, true, &reason_now)
+                    .map(|d| (Some(d), None))
+            }
+            AdjustmentActionKind::Reject => {
+                build_adjustment_decision(&adjustment_prepare, &access_prepare, false, &reason_now)
+                    .map(|d| (Some(d), None))
+            }
             AdjustmentActionKind::Reverse => build_adjustment_reverse(
                 &adjustment_prepare,
                 &access_prepare,
@@ -10763,8 +12025,9 @@ fn AdjustmentActionForm(
             adjustment_decision_notice(decided, draft)
         }
     });
-    let receipt_confirm = receipt_now.as_ref().and_then(|current| {
-        match (*receipt_got).as_ref() {
+    let receipt_confirm = receipt_now
+        .as_ref()
+        .and_then(|current| match (*receipt_got).as_ref() {
             Some(Some(Ok(found))) => Some(match &current.reversed {
                 Some((reversed, draft)) => confirm_adjustment_reverse(reversed, draft, found),
                 None => {
@@ -10773,12 +12036,11 @@ fn AdjustmentActionForm(
                 }
             }),
             _ => None,
-        }
-    });
+        });
     rsx! {
         div { class: "fin-void",
             p { class: "fin-void-title", "Decide this book adjustment" }
-            p { class: "fin-muted", "Acting applies to book adjustment {adjustment_id} {heading} (version {version}). It requires finance.write and finance.approve — the server re-checks it and refuses if the adjustment changed since it was loaded. Posting writes the secondary-book journal; reversing a posted adjustment writes the owned reversal." }
+            p { class: "fin-muted", "Acting applies to book adjustment {adjustment_id} {heading} (version {version}). It requires finance.approve — the server re-checks it and refuses if the adjustment changed since it was loaded. Posting writes the secondary-book journal; reversing a posted adjustment writes the owned reversal." }
             if receipt_now.is_some() {
                 p { class: "fin-muted", "This book adjustment was acted on below. Reopen it to see its current record." }
             }
@@ -11110,7 +12372,11 @@ fn held_accrual_decision_uncertain(
 fn uncertain_accrual_decision_line(held: &PreparedAccrualDecision) -> String {
     format!(
         "Result unknown: this accrual schedule decision ({}) may already have applied. Try again resends exactly this decision under the same reference, so it cannot decide twice. Terms are locked until this resolves — check the accrual list, or reload, to see whether it landed before changing anything.",
-        if held.input.approve { "approve" } else { "cancel" }
+        if held.input.approve {
+            "approve"
+        } else {
+            "cancel"
+        }
     )
 }
 
@@ -11184,7 +12450,11 @@ fn uncertain_accrual_post_line(held: &PreparedAccrualPost) -> String {
     )
 }
 
-fn AccrualCreateView(port: Arc<dyn FinancePort>, workspace: AccrualWorkspace, done: Callback<()>) -> Element {
+fn AccrualCreateView(
+    port: Arc<dyn FinancePort>,
+    workspace: AccrualWorkspace,
+    done: Callback<()>,
+) -> Element {
     if workspace.access.can_write() {
         AccrualCreateForm(port, workspace, done)
     } else {
@@ -11200,7 +12470,11 @@ fn AccrualCreateView(port: Arc<dyn FinancePort>, workspace: AccrualWorkspace, do
 }
 
 #[allow(non_snake_case)]
-fn AccrualCreateForm(port: Arc<dyn FinancePort>, workspace: AccrualWorkspace, done: Callback<()>) -> Element {
+fn AccrualCreateForm(
+    port: Arc<dyn FinancePort>,
+    workspace: AccrualWorkspace,
+    done: Callback<()>,
+) -> Element {
     let accounts = workspace.accounts.clone();
     let mut description_in = use_signal(String::new);
     let mut debit_in = use_signal(String::new);
@@ -11316,7 +12590,8 @@ fn AccrualCreateForm(port: Arc<dyn FinancePort>, workspace: AccrualWorkspace, do
                     }
                     None => {
                         prep_error.set(Some(
-                            "A secure reference is unavailable — reload the page, then try again.".to_owned(),
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
                         ));
                         prepared.set(None);
                     }
@@ -11559,9 +12834,21 @@ fn AccrualDecisionForm(
                 Some(a) => Some((
                     a.key.clone(),
                     if a.input.approve {
-                        p.approve_accrual(&a.input.schedule_id, a.input.expected_version, &a.input.reason, &a.key).await
+                        p.approve_accrual(
+                            &a.input.schedule_id,
+                            a.input.expected_version,
+                            &a.input.reason,
+                            &a.key,
+                        )
+                        .await
                     } else {
-                        p.cancel_accrual(&a.input.schedule_id, a.input.expected_version, &a.input.reason, &a.key).await
+                        p.cancel_accrual(
+                            &a.input.schedule_id,
+                            a.input.expected_version,
+                            &a.input.reason,
+                            &a.key,
+                        )
+                        .await
                     },
                 )),
                 None => None,
@@ -11629,13 +12916,20 @@ fn AccrualDecisionForm(
             }
             return;
         }
-        match build_accrual_decision(&schedule_prepare, &workspace_prepare, approve, &reason_in.read().clone()) {
+        match build_accrual_decision(
+            &schedule_prepare,
+            &workspace_prepare,
+            approve,
+            &reason_in.read().clone(),
+        ) {
             Err(message) => {
                 prep_error.set(Some(message));
                 prepared.set(None);
             }
             Ok(input) => {
-                match erpx_client::new_intent_nonce().and_then(|nonce| accrual_decision_key(approve, &nonce)) {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| accrual_decision_key(approve, &nonce))
+                {
                     Some(key) => {
                         prepared.set(Some(PreparedAccrualDecision { input, key }));
                         prep_error.set(None);
@@ -11643,7 +12937,8 @@ fn AccrualDecisionForm(
                     }
                     None => {
                         prep_error.set(Some(
-                            "A secure reference is unavailable — reload the page, then try again.".to_owned(),
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
                         ));
                         prepared.set(None);
                     }
@@ -11696,7 +12991,7 @@ fn AccrualDecisionForm(
     rsx! {
         div { class: "fin-void",
             p { class: "fin-void-title", "Decide this accrual schedule" }
-            p { class: "fin-muted", "Approving needs finance.write and finance.approve by a reviewer other than the creator; cancelling needs finance.write. The server re-checks both and refuses a schedule that changed since it was loaded." }
+            p { class: "fin-muted", "Approving needs finance.approve by a reviewer other than the creator; cancelling needs finance.write. The server re-checks the permission for the chosen action and refuses a schedule that changed since it was loaded." }
             if receipt_now.is_some() {
                 p { class: "fin-muted", "This schedule was decided below. Reopen it to see its current record." }
             }
@@ -11911,7 +13206,8 @@ fn AccrualPrepareForm(
                 prepared.set(None);
             }
             Ok(input) => {
-                match erpx_client::new_intent_nonce().and_then(|nonce| accrual_prepare_key(&nonce)) {
+                match erpx_client::new_intent_nonce().and_then(|nonce| accrual_prepare_key(&nonce))
+                {
                     Some(key) => {
                         prepared.set(Some(PreparedAccrualPrepare { input, key }));
                         prep_error.set(None);
@@ -11919,7 +13215,8 @@ fn AccrualPrepareForm(
                     }
                     None => {
                         prep_error.set(Some(
-                            "A secure reference is unavailable — reload the page, then try again.".to_owned(),
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
                         ));
                         prepared.set(None);
                     }
@@ -12094,7 +13391,13 @@ fn AccrualPostForm(
             match attempt.read().clone() {
                 Some(a) => Some((
                     a.key.clone(),
-                    p.post_accrual_run(&a.input.run_id, a.input.expected_version, &a.input.reason, &a.key).await,
+                    p.post_accrual_run(
+                        &a.input.run_id,
+                        a.input.expected_version,
+                        &a.input.reason,
+                        &a.key,
+                    )
+                    .await,
                 )),
                 None => None,
             }
@@ -12175,7 +13478,8 @@ fn AccrualPostForm(
                     }
                     None => {
                         prep_error.set(Some(
-                            "A secure reference is unavailable — reload the page, then try again.".to_owned(),
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
                         ));
                         prepared.set(None);
                     }
@@ -12226,7 +13530,7 @@ fn AccrualPostForm(
     rsx! {
         div { class: "fin-void",
             p { class: "fin-void-title", "Post this accrual run" }
-            p { class: "fin-muted", "Posting applies the prepared period journal ({period}, {amount}). It needs finance.write and finance.approve by a reviewer other than the preparer — the server re-checks the run, schedule and open period." }
+            p { class: "fin-muted", "Posting applies the prepared period journal ({period}, {amount}). It needs finance.approve by a reviewer other than the preparer — the server re-checks the run, schedule and open period." }
             if receipt_now.is_some() {
                 p { class: "fin-muted", "This accrual run was posted below. Reopen it to see its current record." }
             }
@@ -12457,6 +13761,874 @@ pub fn Accruals(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedYearPrepare {
+    input: YearPrepareDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct YearPrepareAttempt {
+    key: String,
+    input: YearPrepareDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct YearPrepareReceipt {
+    prepared: PreparedYearClosing,
+    input: YearPrepareDraft,
+}
+
+fn held_year_prepare_uncertain(
+    held: Option<&PreparedYearPrepare>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_year_prepare_line(held: &PreparedYearPrepare) -> String {
+    format!(
+        "Result unknown: this fiscal closing ({} to {}) may already have been prepared. Try again resends exactly this closing under the same reference, so it cannot prepare twice. Terms are locked until this resolves — check the closings list, or reload, to see whether it landed before changing anything.",
+        held.input.input.start_date, held.input.input.end_date
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedYearDecision {
+    input: YearDecisionDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct YearDecisionAttempt {
+    key: String,
+    input: YearDecisionDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct YearDecisionReceipt {
+    decided: DecidedYearClosing,
+    input: YearDecisionDraft,
+}
+
+fn held_year_decision_uncertain(
+    held: Option<&PreparedYearDecision>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_year_decision_line(held: &PreparedYearDecision) -> String {
+    format!(
+        "Result unknown: this fiscal closing decision ({}) may already have applied. Try again resends exactly this decision under the same reference, so it cannot decide twice. Terms are locked until this resolves — check the closings list, or reload, to see whether it landed before changing anything.",
+        held.input.action
+    )
+}
+
+fn YearPrepareView(
+    port: Arc<dyn FinancePort>,
+    workspace: YearClosingWorkspace,
+    chart_id: String,
+    periods: Vec<PeriodRef>,
+    done: Callback<()>,
+) -> Element {
+    if workspace.access.can_write() {
+        YearPrepareForm(port, workspace, chart_id, periods, done)
+    } else {
+        match year_write_note(&workspace.access) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn YearPrepareForm(
+    port: Arc<dyn FinancePort>,
+    workspace: YearClosingWorkspace,
+    chart_id: String,
+    periods: Vec<PeriodRef>,
+    done: Callback<()>,
+) -> Element {
+    let retained = year_retained_accounts(&workspace)
+        .iter()
+        .map(|account| (*account).clone())
+        .collect::<Vec<YearClosingAccount>>();
+    let mut period_in = use_signal(String::new);
+    let mut account_in = use_signal(String::new);
+    let mut start_in = use_signal(String::new);
+    let mut end_in = use_signal(String::new);
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedYearPrepare>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<YearPrepareAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<YearPrepareReceipt>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.prepare_year_closing(&a.input.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(prepared_item) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(YearPrepareReceipt {
+                    prepared: prepared_item,
+                    input: current.input.clone(),
+                }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_chart = chart_id.clone();
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        let chart = receipt_chart.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_year_closing_workspace(&chart).await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let workspace_prepare = workspace.clone();
+    let chart_prepare = chart_id.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_year_prepare_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_year_prepare_line(held_item)));
+            }
+            return;
+        }
+        match build_year_prepare(
+            &workspace_prepare,
+            &chart_prepare,
+            &period_in.read().clone(),
+            &account_in.read().clone(),
+            &start_in.read().clone(),
+            &end_in.read().clone(),
+            &reason_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| year_closing_prepare_key(&nonce))
+                {
+                    Some(key) => {
+                        prepared.set(Some(PreparedYearPrepare { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(YearPrepareAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let period_now = period_in.read().clone();
+    let account_now = account_in.read().clone();
+    let start_now = start_in.read().clone();
+    let end_now = end_in.read().clone();
+    let reason_now = reason_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_year_prepare_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Prepare a fiscal closing" }
+            p { class: "fin-muted", "Preparing snapshots this chart's profit for the chosen period range as a draft. It requires finance.write — the server re-checks the chart, period, retained earnings account and range. A different reviewer posts it afterwards." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This fiscal closing was prepared below. It appears in the list above as a draft." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-year-period", "Period" }
+                select { id: "fin-year-period", class: "fin-select", value: "{period_now}", disabled: busy || locked,
+                    onchange: move |event| { period_in.set(event.value()); reset_prepared.call(()); },
+                    option { value: "", "Choose a period" }
+                    for period in periods.clone() {
+                        option { key: "period-{period.id}", value: "{period.id}", "{period.start_date} to {period.end_date}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-year-account", "Retained earnings account" }
+                select { id: "fin-year-account", class: "fin-select", value: "{account_now}", disabled: busy || locked,
+                    onchange: move |event| { account_in.set(event.value()); reset_prepared.call(()); },
+                    option { value: "", "Choose an equity account" }
+                    for account in retained.clone() {
+                        option { key: "retained-{account.id}", value: "{account.id}", "{account.code} · {account.name}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-year-start", "Start date" }
+                input { id: "fin-year-start", class: "fin-input", value: "{start_now}", placeholder: "YYYY-MM-DD", disabled: busy || locked,
+                    oninput: move |event| { start_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-year-end", "End date" }
+                input { id: "fin-year-end", class: "fin-input", value: "{end_now}", placeholder: "YYYY-MM-DD", disabled: busy || locked,
+                    oninput: move |event| { end_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-year-reason", "Reason" }
+                input { id: "fin-year-reason", class: "fin-input", value: "{reason_now}", disabled: busy || locked,
+                    oninput: move |event| { reason_in.set(event.value()); reset_prepared.call(()); } }
+                if retained.is_empty() {
+                    p { class: "fin-muted", "No active equity account is available on this chart, so no closing can be prepared yet." }
+                }
+                if periods.is_empty() {
+                    p { class: "fin-muted", "No periods are available, so no closing can be prepared yet." }
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call(()), "Prepare closing" }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending fiscal closing…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared fiscal closing" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Period range" } dd { "{current.input.input.start_date} to {current.input.input.end_date}" } }
+                            div { class: "fin-field", dt { "Retained earnings" } dd { "{year_account_label(&workspace, &current.input.input.retained_earnings_account_id)}" } }
+                            div { class: "fin-field", dt { "Reason" } dd { "{current.input.input.reason}" } }
+                        }
+                        p { class: "fin-muted", "Preparing uses the secure reference held for this closing. Editing any field discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()),
+                                if busy { "Preparing…" } else { "Prepare fiscal closing" } }
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Refresh closings" }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_year_prepare_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this closing, so none was prepared. Try again resends exactly this closing under the same reference; editing any field discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh closings" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Fiscal closing prepared" }
+                    p { class: "fin-balance-ok", role: "status", "{year_prepare_notice(&current_receipt.prepared, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.prepared.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.prepared.version}" } }
+                        div { class: "fin-field", dt { "Profit" } dd { "{money(current_receipt.prepared.profit_minor, \"\")}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the closings list…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The closing was confirmed, but the closings could not be re-read ({error_line(error)}). Reopen the closings list before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_year_prepare(&current_receipt.prepared, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the prepared draft appears in the closings list with these terms." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen the closings list before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn YearDecisionView(
+    port: Arc<dyn FinancePort>,
+    closing: YearClosing,
+    workspace: YearClosingWorkspace,
+    chart_id: String,
+    done: Callback<()>,
+) -> Element {
+    if can_decide_year(&closing, &workspace, "post")
+        || can_decide_year(&closing, &workspace, "reject")
+        || can_decide_year(&closing, &workspace, "cancel")
+    {
+        YearDecisionForm(port, closing, workspace, chart_id, done)
+    } else {
+        let note = year_decide_note(&closing, &workspace, "post")
+            .or_else(|| year_decide_note(&closing, &workspace, "cancel"));
+        match note {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn YearDecisionForm(
+    port: Arc<dyn FinancePort>,
+    closing: YearClosing,
+    workspace: YearClosingWorkspace,
+    chart_id: String,
+    done: Callback<()>,
+) -> Element {
+    let closing_range = format!("{} to {}", closing.start_date, closing.end_date);
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedYearDecision>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<YearDecisionAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<YearDecisionReceipt>);
+    let decide_port = port.clone();
+    let decide_res = use_resource(move || {
+        let p = decide_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.decide_year_closing(
+                        &a.input.closing_id,
+                        &a.input.action,
+                        a.input.expected_version,
+                        &a.input.reason,
+                        &a.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*decide_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(decided) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(YearDecisionReceipt {
+                    decided,
+                    input: current.input.clone(),
+                }));
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_chart = chart_id.clone();
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        let chart = receipt_chart.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_year_closing_workspace(&chart).await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let closing_prepare = closing.clone();
+    let workspace_prepare = workspace.clone();
+    let prepare_cb = Callback::new(move |action: String| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_year_decision_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_year_decision_line(held_item)));
+            }
+            return;
+        }
+        match build_year_decision(
+            &closing_prepare,
+            &workspace_prepare,
+            &action,
+            &reason_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| year_closing_decision_key(&input.action, &nonce))
+                {
+                    Some(key) => {
+                        prepared.set(Some(PreparedYearDecision { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(YearDecisionAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let reason_now = reason_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_year_decision_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    let post_ok = can_decide_year(&closing, &workspace, "post");
+    let reject_ok = can_decide_year(&closing, &workspace, "reject");
+    let cancel_ok = can_decide_year(&closing, &workspace, "cancel");
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Decide this fiscal closing" }
+            p { class: "fin-muted", "Posting or rejecting needs finance.approve by a reviewer other than the preparer; cancelling needs finance.write by the preparer, or finance.write plus finance.approve otherwise. The server re-checks this and refuses a closing that changed since it was loaded." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This closing was decided below. Reopen it to see its current record." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-year-decision-reason", "Decision reason" }
+                input { id: "fin-year-decision-reason", class: "fin-input", value: "{reason_now}", disabled: busy || locked,
+                    oninput: move |event| { reason_in.set(event.value()); reset_prepared.call(()); } }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        if post_ok {
+                            button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call("post".to_owned()), "Prepare post" }
+                        }
+                        if reject_ok {
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy || locked, onclick: move |_| prepare_cb.call("reject".to_owned()), "Prepare reject" }
+                        }
+                        if cancel_ok {
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy || locked, onclick: move |_| prepare_cb.call("cancel".to_owned()), "Prepare cancel" }
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending decision request…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared decision" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Closing" } dd { "{closing_range}" } }
+                            div { class: "fin-field", dt { "Decision" } dd { "{current.input.action}" } }
+                            div { class: "fin-field", dt { "Reason" } dd { "{current.input.reason}" } }
+                            div { class: "fin-field", dt { "Current version" } dd { "{current.input.expected_version}" } }
+                        }
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()),
+                                if busy { "Deciding…" } else { "Decide fiscal closing" } }
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Refresh closings" }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_year_decision_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this decision, so the closing is unchanged. Try again resends exactly this decision under the same reference; editing the reason discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh closings" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Decision confirmed" }
+                    p { class: "fin-balance-ok", role: "status", "{year_decision_notice(&current_receipt.decided, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.decided.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.decided.version}" } }
+                        div { class: "fin-field", dt { "Journal" } dd { "{current_receipt.decided.journal_id.clone().unwrap_or_else(|| \"—\".to_owned())}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the closings list…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The decision was confirmed, but the closings could not be re-read ({error_line(error)}). Reopen the closings list before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_year_decision(&current_receipt.decided, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the closing record carries this decision." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen this closing before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn year_closing_detail(
+    closing: &YearClosing,
+    workspace: &YearClosingWorkspace,
+    currency: &str,
+) -> Element {
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Period range" } dd { "{closing.start_date} to {closing.end_date}" } }
+            div { class: "fin-field", dt { "Profit" } dd { "{money(closing.profit_minor, currency)}" } }
+            div { class: "fin-field", dt { "Retained earnings" } dd { "{year_account_label(workspace, &closing.retained_earnings_account_id)}" } }
+            div { class: "fin-field", dt { "Status" } dd { "{closing.status}" } }
+            div { class: "fin-field", dt { "Version" } dd { "{closing.version}" } }
+            div { class: "fin-field", dt { "Prepared by" } dd { "{closing.prepared_by}" } }
+            div { class: "fin-field", dt { "Reviewed by" } dd { "{closing.reviewed_by.clone().unwrap_or_else(|| \"—\".to_owned())}" } }
+            div { class: "fin-field", dt { "Journal" } dd { "{closing.journal_id.clone().unwrap_or_else(|| \"—\".to_owned())}" } }
+            div { class: "fin-field", dt { "Reason" } dd { "{closing.reason}" } }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn YearClosings(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let refs_port = port.clone();
+    let refs_res = use_resource(move || {
+        let p = refs_port.clone();
+        async move {
+            let charts = p.list_charts().await?;
+            let periods = p.list_periods().await?;
+            Ok::<(Vec<ChartRef>, Vec<PeriodRef>), FinanceError>((charts, periods))
+        }
+    });
+    let mut chart_in = use_signal(String::new);
+    let mut picked = use_signal(|| None::<String>);
+    let main_port = port.clone();
+    let chart_sig = chart_in;
+    let workspace_res = use_resource(move || {
+        let p = main_port.clone();
+        async move {
+            let chart = chart_sig.read().clone();
+            if chart.trim().is_empty() {
+                return Ok::<Option<YearClosingWorkspace>, FinanceError>(None);
+            }
+            p.get_year_closing_workspace(chart.trim()).await.map(Some)
+        }
+    });
+    let refs_got = refs_res.read();
+    let (charts, periods, refs_error) = match view((*refs_got).as_ref()) {
+        View::Ready((charts, periods)) => (charts.clone(), periods.clone(), None),
+        View::Fail(err) => (Vec::new(), Vec::new(), Some(err.clone())),
+        View::Wait => (Vec::new(), Vec::new(), None),
+    };
+    let refs_waiting = (*refs_got).is_none();
+    let chart_now = chart_in.read().clone();
+    let currency = charts
+        .iter()
+        .find(|chart| chart.id == chart_now)
+        .map(|chart| chart.base_currency.clone())
+        .unwrap_or_default();
+    let got = workspace_res.read();
+    let (rows, data, error) = match view((*got).as_ref()) {
+        View::Ready(Some(page)) => (year_rows(page, &currency), Some(page.clone()), None),
+        View::Ready(None) => (Vec::new(), None, None),
+        View::Fail(err) => (Vec::new(), None, Some(err.clone())),
+        View::Wait => (Vec::new(), None, None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = workspace_res;
+        r.restart();
+        let mut refs = refs_res;
+        refs.restart();
+    });
+    let done = Callback::new(move |_: ()| {
+        let mut r = workspace_res;
+        r.restart();
+    });
+    let have_chart = !chart_now.trim().is_empty();
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Fiscal year closings", &holding_slug)}
+            section { class: "fin-card", aria_label: "Fiscal closings",
+                h2 { class: "fin-h2", "Fiscal year closings" }
+                if refs_waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(err) = &refs_error {
+                    {fail_block(err, retry)}
+                }
+                if !refs_waiting && refs_error.is_none() && charts.is_empty() {
+                    p { class: "fin-muted", "No charts are available, so no fiscal closing can be shown yet." }
+                }
+                if !charts.is_empty() {
+                    label { class: "fin-label", r#for: "fin-year-chart", "Chart" }
+                    select { id: "fin-year-chart", class: "fin-select", value: "{chart_now}",
+                        onchange: move |event| { chart_in.set(event.value()); picked.set(None); },
+                        option { value: "", "Choose a chart" }
+                        for chart in charts.clone() {
+                            option { key: "chart-{chart.id}", value: "{chart.id}", "{chart.name} ({chart.base_currency})" }
+                        }
+                    }
+                }
+                if have_chart && waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(err) = &error {
+                    {fail_block(err, retry)}
+                }
+                if let Some(page) = &data {
+                    p { class: "fin-muted", "{year_summary(page)}" }
+                }
+                if have_chart && !waiting && error.is_none() && rows.is_empty() {
+                    div { class: "fin-empty",
+                        p { class: "fin-empty-title", "No fiscal closings yet" }
+                        p { class: "fin-muted", "Prepared closings for this chart will appear here as soon as one is prepared." }
+                    }
+                }
+                div { class: "fin-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "fin-row fin-row-active" } else { "fin-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "fin-row-title", "{row.title}" }
+                                span { class: "fin-row-sub", "{row.sub}" }
+                            }
+                            span { class: "fin-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "fin-card", aria_label: "Fiscal closing",
+                    match &data {
+                        Some(page) => {
+                            let found = page.closings.iter().find(|item| &item.id == id);
+                            rsx! {
+                                match found {
+                                    Some(item) => {
+                                        rsx! {
+                                            h2 { class: "fin-h2", "Fiscal closing {item.start_date} to {item.end_date}" }
+                                            div { {year_closing_detail(item, page, &currency)} }
+                                            {YearDecisionView(port.clone(), item.clone(), page.clone(), chart_now.clone(), done)}
+                                        }
+                                    },
+                                    None => not_found("Fiscal closing not found"),
+                                }
+                            }
+                        }
+                        None => rsx! {
+                            if have_chart && error.is_none() && !waiting {
+                                {not_found("Fiscal closing not found")}
+                            }
+                        },
+                    }
+                }
+            }
+            if let Some(page) = &data {
+                section { class: "fin-card", aria_label: "New fiscal closing",
+                    h2 { class: "fin-h2", "New fiscal closing" }
+                    {YearPrepareView(port.clone(), page.clone(), chart_now.clone(), periods.clone(), done)}
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinanceTab {
     Home,
@@ -12470,10 +14642,11 @@ pub enum FinanceTab {
     DueDrafts,
     BookAdjustments,
     Accruals,
+    YearClosings,
 }
 
 impl FinanceTab {
-    pub const ALL: [FinanceTab; 11] = [
+    pub const ALL: [FinanceTab; 12] = [
         FinanceTab::Home,
         FinanceTab::Invoices,
         FinanceTab::Journals,
@@ -12485,6 +14658,7 @@ impl FinanceTab {
         FinanceTab::DueDrafts,
         FinanceTab::BookAdjustments,
         FinanceTab::Accruals,
+        FinanceTab::YearClosings,
     ];
 
     pub fn id(self) -> &'static str {
@@ -12500,6 +14674,7 @@ impl FinanceTab {
             FinanceTab::DueDrafts => "due-drafts",
             FinanceTab::BookAdjustments => "book-adjustments",
             FinanceTab::Accruals => "accruals",
+            FinanceTab::YearClosings => "year-closings",
         }
     }
 
@@ -12516,15 +14691,13 @@ impl FinanceTab {
             FinanceTab::DueDrafts => "Due drafts",
             FinanceTab::BookAdjustments => "Book adjustments",
             FinanceTab::Accruals => "Accruals",
+            FinanceTab::YearClosings => "Fiscal closings",
         }
     }
 }
 
 pub fn finance_tab(id: &str) -> Option<FinanceTab> {
-    FinanceTab::ALL
-        .iter()
-        .copied()
-        .find(|tab| tab.id() == id)
+    FinanceTab::ALL.iter().copied().find(|tab| tab.id() == id)
 }
 
 #[allow(non_snake_case)]
@@ -12557,6 +14730,7 @@ pub fn FinanceApp(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 FinanceTab::DueDrafts => rsx! { { DueDrafts(port.clone(), holding_slug.clone()) } },
                 FinanceTab::BookAdjustments => rsx! { { BookAdjustments(port.clone(), holding_slug.clone()) } },
                 FinanceTab::Accruals => rsx! { { Accruals(port.clone(), holding_slug.clone()) } },
+                FinanceTab::YearClosings => rsx! { { YearClosings(port.clone(), holding_slug.clone()) } },
             }
         }
     }
@@ -12686,9 +14860,11 @@ mod review_tests {
         let mut invoice = inv_detail("draft", 3, "receivable", "standalone");
         invoice.access = viewer_access();
         assert!(!can_void(&invoice));
-        assert!(void_note(&invoice)
-            .expect("permission note")
-            .contains("finance.write"));
+        assert!(
+            void_note(&invoice)
+                .expect("permission note")
+                .contains("finance.write")
+        );
         let mut writer_invoice = inv_detail("draft", 3, "receivable", "standalone");
         writer_invoice.access.approve = false;
         assert!(can_void(&writer_invoice));
@@ -12696,9 +14872,11 @@ mod review_tests {
         let mut draft = full_detail("draft", "manual", None, false, 2, balanced_lines());
         draft.access = viewer_access();
         assert!(!can_correct(&draft));
-        assert!(correct_note(&draft)
-            .expect("permission note")
-            .contains("finance.write"));
+        assert!(
+            correct_note(&draft)
+                .expect("permission note")
+                .contains("finance.write")
+        );
         assert!(!can_post(&draft));
         assert_eq!(
             build_post(&draft).expect_err("viewer cannot post"),
@@ -12709,16 +14887,20 @@ mod review_tests {
         write_only.access.approve = false;
         assert!(can_correct(&write_only));
         assert!(!can_post(&write_only));
-        assert!(post_note(&write_only)
-            .expect("permission note")
-            .contains("finance.approve"));
+        assert!(
+            post_note(&write_only)
+                .expect("permission note")
+                .contains("finance.approve")
+        );
 
         let mut posted = full_detail("posted", "manual", None, false, 2, balanced_lines());
         posted.access = viewer_access();
         assert!(!can_reverse(&posted));
-        assert!(reverse_note(&posted)
-            .expect("permission note")
-            .contains("finance.write"));
+        assert!(
+            reverse_note(&posted)
+                .expect("permission note")
+                .contains("finance.write")
+        );
         let periods = vec![PeriodRef {
             id: "period-1".to_owned(),
             name: "Jan".to_owned(),
@@ -12755,7 +14937,10 @@ mod review_tests {
             &[inv("b"), inv("d"), inv("d")],
         );
         assert_eq!(
-            merged.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            merged
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["c", "d"]
         );
         let jou = |id: &str| Journal {
@@ -12768,7 +14953,10 @@ mod review_tests {
         };
         let merged = merge_journals(&[jou("a")], &[], &[jou("a"), jou("b")]);
         assert_eq!(
-            merged.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            merged
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["b"]
         );
     }
@@ -12900,17 +15088,19 @@ mod review_tests {
             form_line("acct-cash", "10.00", "10.00"),
             form_line("acct-sales", "", "10.00"),
         ];
-        assert!(build_journal_draft(
-            "chart-1",
-            "period-1",
-            "2026-01-15",
-            "THB",
-            "",
-            "",
-            "THB",
-            &both
-        )
-        .is_err());
+        assert!(
+            build_journal_draft(
+                "chart-1",
+                "period-1",
+                "2026-01-15",
+                "THB",
+                "",
+                "",
+                "THB",
+                &both
+            )
+            .is_err()
+        );
         let open = vec![
             form_line("acct-cash", "10.00", ""),
             form_line("acct-sales", "", "9.99"),
@@ -12931,17 +15121,19 @@ mod review_tests {
             form_line("", "10.00", ""),
             form_line("acct-sales", "", "10.00"),
         ];
-        assert!(build_journal_draft(
-            "chart-1",
-            "period-1",
-            "2026-01-15",
-            "THB",
-            "",
-            "",
-            "THB",
-            &no_account
-        )
-        .is_err());
+        assert!(
+            build_journal_draft(
+                "chart-1",
+                "period-1",
+                "2026-01-15",
+                "THB",
+                "",
+                "",
+                "THB",
+                &no_account
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -13374,16 +15566,35 @@ mod review_tests {
         assert_eq!(draft.proof, "Statement S-1 checked");
         assert!(build_reconcile(&full_access(), &txn, &[payment.clone()], "pay1", "  ").is_err());
         assert!(
-            build_reconcile(&full_access(), &txn, &[payment.clone()], "other", "evidence")
-                .is_err()
+            build_reconcile(
+                &full_access(),
+                &txn,
+                &[payment.clone()],
+                "other",
+                "evidence"
+            )
+            .is_err()
         );
         assert!(build_reconcile(&full_access(), &txn, &[payment.clone()], "", "evidence").is_err());
         let matched = bank_txn("matched", 2, -5000);
         assert!(build_reconcile(&full_access(), &matched, &[payment], "pay1", "evidence").is_err());
         assert_eq!(
-            build_reconcile(&viewer_access(), &txn, &[candidate("payment", "released", 6000, 1000, "THB", Some("bank-1"))], "pay1", "evidence")
-                .expect_err("viewer cannot reconcile"),
-            "Your role can view bank rows but cannot match them. Matching needs the finance.write and finance.approve permissions."
+            build_reconcile(
+                &viewer_access(),
+                &txn,
+                &[candidate(
+                    "payment",
+                    "released",
+                    6000,
+                    1000,
+                    "THB",
+                    Some("bank-1")
+                )],
+                "pay1",
+                "evidence"
+            )
+            .expect_err("viewer cannot reconcile"),
+            "Your role can view bank rows but cannot match them. Matching needs the finance.approve permission."
         );
     }
 
@@ -13552,13 +15763,16 @@ mod review_tests {
     fn period_date_block_only_blocks_dates_outside_the_period() {
         let periods = open_periods();
         assert_eq!(period_date_block(&periods, "period-1", "2026-01-01"), None);
-        assert_eq!(period_date_block(&periods, " period-1 ", "2026-01-31"), None);
+        assert_eq!(
+            period_date_block(&periods, " period-1 ", "2026-01-31"),
+            None
+        );
         assert_eq!(period_date_block(&periods, "period-2", "2026-02-28"), None);
         let before = period_date_block(&periods, "period-1", "2025-12-31")
             .expect("before period must block");
         assert!(before.contains("inside the selected period"), "{before}");
-        let after = period_date_block(&periods, "period-1", "2026-02-01")
-            .expect("after period must block");
+        let after =
+            period_date_block(&periods, "period-1", "2026-02-01").expect("after period must block");
         assert!(after.contains("2026-01-01 to 2026-01-31"), "{after}");
         assert_eq!(period_date_block(&periods, "period-9", "2026-01-15"), None);
         assert_eq!(period_date_block(&periods, "", "2026-01-15"), None);
@@ -13783,20 +15997,34 @@ mod review_tests {
 
     #[test]
     fn approve_gate_mirrors_server_predicate() {
-        assert!(can_approve_refund(&refund("pending", 2, full_access(), true)));
+        assert!(can_approve_refund(&refund(
+            "pending",
+            2,
+            full_access(),
+            true
+        )));
         assert!(!can_approve_refund(&refund(
             "pending",
             2,
             viewer_access(),
             true
         )));
-        assert!(approve_note(&refund("pending", 2, viewer_access(), true))
-            .expect("perm note")
-            .contains("finance.approve"));
-        assert!(!can_approve_refund(&refund("pending", 2, full_access(), false)));
-        assert!(approve_note(&refund("pending", 2, full_access(), false))
-            .expect("independent note")
-            .contains("creator or return requester"));
+        assert!(
+            approve_note(&refund("pending", 2, viewer_access(), true))
+                .expect("perm note")
+                .contains("finance.approve")
+        );
+        assert!(!can_approve_refund(&refund(
+            "pending",
+            2,
+            full_access(),
+            false
+        )));
+        assert!(
+            approve_note(&refund("pending", 2, full_access(), false))
+                .expect("independent note")
+                .contains("creator or return requester")
+        );
         assert!(!can_approve_refund(&refund(
             "approved",
             3,
@@ -13811,14 +16039,19 @@ mod review_tests {
             approve_note(&refund("settled", 3, full_access(), true)).as_deref(),
             Some("This refund is settled.")
         );
-        assert!(!can_approve_refund(&refund("pending", 0, full_access(), true)));
+        assert!(!can_approve_refund(&refund(
+            "pending",
+            0,
+            full_access(),
+            true
+        )));
     }
 
     #[test]
     fn build_approve_snapshots_exact_refund() {
         let detail = refund("pending", 2, full_access(), true);
-        let draft = build_approve(&detail, "  Verified return ", " Acme Co ", " 123-456 ")
-            .expect("draft");
+        let draft =
+            build_approve(&detail, "  Verified return ", " Acme Co ", " 123-456 ").expect("draft");
         assert_eq!(draft.refund_id, "rf1");
         assert_eq!(draft.expected_version, 2);
         assert_eq!(draft.reason, "Verified return");
@@ -13841,8 +16074,7 @@ mod review_tests {
     #[test]
     fn confirm_approve_requires_exact_re_read() {
         let detail = refund("pending", 2, full_access(), true);
-        let draft = build_approve(&detail, "Verified return", "Acme Co", "123-456")
-            .expect("draft");
+        let draft = build_approve(&detail, "Verified return", "Acme Co", "123-456").expect("draft");
         let approved = ApprovedRefund {
             id: "rf1".to_owned(),
             status: "approved".to_owned(),
@@ -13857,8 +16089,7 @@ mod review_tests {
         assert!(err.contains("not approved"), "{err}");
         let mut wrong_beneficiary = found.clone();
         wrong_beneficiary.refund.beneficiary_account = Some("999".to_owned());
-        let err = confirm_approve(&approved, &draft, &wrong_beneficiary)
-            .expect_err("beneficiary");
+        let err = confirm_approve(&approved, &draft, &wrong_beneficiary).expect_err("beneficiary");
         assert!(err.contains("beneficiary account"), "{err}");
         let mut wrong_version = found.clone();
         wrong_version.refund.version = 2;
@@ -13867,6 +16098,174 @@ mod review_tests {
         let notice = approve_notice(&approved, "RET-1", draft.amount_minor, &draft.currency);
         assert!(notice.contains("RET-1"), "{notice}");
         assert!(notice.contains("version 3"), "{notice}");
+        assert!(notice.contains("125.00 THB"), "{notice}");
+    }
+
+    fn payable_refund() -> RefundDetail {
+        let mut detail = refund("approved", 3, full_access(), false);
+        detail.can_pay = true;
+        detail
+    }
+
+    fn payout_context(version: i64) -> RefundPayoutContext {
+        RefundPayoutContext {
+            refund_id: "rf1".to_owned(),
+            status: "approved".to_owned(),
+            version,
+            outstanding_minor: 12_500,
+            currency: "THB".to_owned(),
+            return_date: Some("2026-01-10".to_owned()),
+            can_pay: true,
+            accounts: vec![RefundAccountRef {
+                id: "cash-1".to_owned(),
+                code: "1010".to_owned(),
+                name: "Cash THB".to_owned(),
+                category: None,
+            }],
+            fx_accounts: vec![
+                RefundAccountRef {
+                    id: "fx-gain-1".to_owned(),
+                    code: "8010".to_owned(),
+                    name: "FX gain".to_owned(),
+                    category: Some("other_income".to_owned()),
+                },
+                RefundAccountRef {
+                    id: "fx-loss-1".to_owned(),
+                    code: "8020".to_owned(),
+                    name: "FX loss".to_owned(),
+                    category: Some("other_expense".to_owned()),
+                },
+            ],
+            access: full_access(),
+        }
+    }
+
+    #[test]
+    fn refund_prepare_gate_mirrors_server_predicate() {
+        assert!(can_prepare_refund(&payable_refund()));
+        assert_eq!(refund_prepare_note(&payable_refund()), None);
+        let mut pending = refund("pending", 2, full_access(), true);
+        pending.can_pay = true;
+        assert!(!can_prepare_refund(&pending));
+        assert!(
+            refund_prepare_note(&pending)
+                .expect("approve first note")
+                .contains("Approve this refund first")
+        );
+        let mut creator = payable_refund();
+        creator.can_pay = false;
+        assert!(!can_prepare_refund(&creator));
+        assert!(
+            refund_prepare_note(&creator)
+                .expect("treasury note")
+                .contains("finance.pay")
+        );
+        let mut viewer = payable_refund();
+        viewer.access = viewer_access();
+        assert!(!can_prepare_refund(&viewer));
+        assert!(
+            refund_prepare_note(&viewer)
+                .expect("role note")
+                .contains("finance.read and finance.pay")
+        );
+        let mut settled = payable_refund();
+        settled.refund.status = "settled".to_owned();
+        assert_eq!(
+            refund_prepare_note(&settled).as_deref(),
+            Some("This refund is settled.")
+        );
+        let mut unversioned = payable_refund();
+        unversioned.refund.version = 0;
+        assert!(!can_prepare_refund(&unversioned));
+    }
+
+    #[test]
+    fn build_refund_prepare_snapshots_and_rejects() {
+        let detail = payable_refund();
+        let context = payout_context(3);
+        let draft = build_refund_prepare(&detail, &context, "125.00", "2026-01-15", "cash-1", "", "")
+            .expect("draft");
+        assert_eq!(draft.refund_id, "rf1");
+        assert_eq!(draft.expected_version, 3);
+        assert_eq!(draft.amount_minor, 12_500);
+        assert_eq!(draft.planned_date, "2026-01-15");
+        assert_eq!(draft.cash_account_id, "cash-1");
+        assert_eq!(draft.fx_gain_account_id, None);
+        let with_fx = build_refund_prepare(
+            &detail,
+            &context,
+            "125.00",
+            "2026-01-15",
+            "cash-1",
+            "fx-gain-1",
+            "fx-loss-1",
+        )
+        .expect("draft with fx");
+        assert_eq!(with_fx.fx_gain_account_id.as_deref(), Some("fx-gain-1"));
+        assert_eq!(with_fx.fx_loss_account_id.as_deref(), Some("fx-loss-1"));
+        let input = refund_instruction_input(&with_fx);
+        assert_eq!(input.amount, "125.00");
+        assert_eq!(input.cash_account_id, "cash-1");
+        assert!(build_refund_prepare(&detail, &context, "0", "2026-01-15", "cash-1", "", "").is_err());
+        let err = build_refund_prepare(&detail, &context, "125.01", "2026-01-15", "cash-1", "", "")
+            .expect_err("above outstanding");
+        assert!(err.contains("exceed"), "{err}");
+        assert!(
+            build_refund_prepare(&detail, &context, "125.00", "15-01-2026", "cash-1", "", "").is_err()
+        );
+        let err = build_refund_prepare(&detail, &context, "125.00", "2026-01-09", "cash-1", "", "")
+            .expect_err("before return");
+        assert!(err.contains("return date"), "{err}");
+        assert!(build_refund_prepare(&detail, &context, "125.00", "2026-01-15", "other", "", "").is_err());
+        assert!(
+            build_refund_prepare(&detail, &context, "125.00", "2026-01-15", "cash-1", "fx-loss-1", "")
+                .is_err()
+        );
+        let stale = payout_context(2);
+        let err = build_refund_prepare(&detail, &stale, "125.00", "2026-01-15", "cash-1", "", "")
+            .expect_err("stale context");
+        assert!(err.contains("changed"), "{err}");
+        assert_eq!(refund_fx_gain_candidates(&context).len(), 1);
+        assert_eq!(refund_fx_loss_candidates(&context).len(), 1);
+        assert_eq!(refund_account_label(&context.accounts[0]), "1010 · Cash THB");
+    }
+
+    #[test]
+    fn confirm_refund_prepare_requires_exact_instruction() {
+        let detail = payable_refund();
+        let context = payout_context(3);
+        let draft = build_refund_prepare(&detail, &context, "125.00", "2026-01-15", "cash-1", "", "")
+            .expect("draft");
+        let prepared = PreparedRefundInstruction {
+            id: "ri-1".to_owned(),
+            obligation_id: "rf1".to_owned(),
+            status: "prepared".to_owned(),
+            version: 1,
+        };
+        let mut found = payable_refund();
+        found.instructions = vec![crate::port::RefundInstruction {
+            id: "ri-1".to_owned(),
+            amount_minor: 12_500,
+            planned_date: "2026-01-15".to_owned(),
+            bank_account: "cash-1".to_owned(),
+            status: "prepared".to_owned(),
+            version: 1,
+        }];
+        assert!(confirm_refund_prepare(&prepared, &draft, &found).is_ok());
+        let missing = payable_refund();
+        let err = confirm_refund_prepare(&prepared, &draft, &missing).expect_err("missing");
+        assert!(err.contains("not on the refund record"), "{err}");
+        let mut wrong_amount = found.clone();
+        wrong_amount.instructions[0].amount_minor = 100;
+        let err = confirm_refund_prepare(&prepared, &draft, &wrong_amount).expect_err("amount");
+        assert!(err.contains("amount differs"), "{err}");
+        let mut wrong_account = found.clone();
+        wrong_account.instructions[0].bank_account = "other".to_owned();
+        let err = confirm_refund_prepare(&prepared, &draft, &wrong_account).expect_err("account");
+        assert!(err.contains("cash account differs"), "{err}");
+        let notice = refund_prepare_notice(&prepared, &draft);
+        assert!(notice.contains("RET-1"), "{notice}");
+        assert!(notice.contains("version 1"), "{notice}");
         assert!(notice.contains("125.00 THB"), "{notice}");
     }
 
@@ -13909,7 +16308,15 @@ mod review_tests {
 
     #[test]
     fn payment_row_uses_number_then_id() {
-        let detail = payment("draft", 1, full_access(), "creator", None, None, Some("user-9"));
+        let detail = payment(
+            "draft",
+            1,
+            full_access(),
+            "creator",
+            None,
+            None,
+            Some("user-9"),
+        );
         let row = payment_row(&detail.payment);
         assert_eq!(row.title, "PAY-1");
         assert_eq!(row.sub, "Acme · payment · draft");
@@ -13926,28 +16333,80 @@ mod review_tests {
 
     #[test]
     fn payment_approve_gate_mirrors_server_predicate() {
-        let draft = payment("draft", 1, full_access(), "creator", None, None, Some("user-9"));
+        let draft = payment(
+            "draft",
+            1,
+            full_access(),
+            "creator",
+            None,
+            None,
+            Some("user-9"),
+        );
         assert!(can_approve_payment(&draft));
         assert_eq!(pay_approve_basis(&draft), Some(1));
-        let viewer = payment("draft", 1, viewer_access(), "creator", None, None, Some("user-9"));
+        let viewer = payment(
+            "draft",
+            1,
+            viewer_access(),
+            "creator",
+            None,
+            None,
+            Some("user-9"),
+        );
         assert!(!can_approve_payment(&viewer));
-        assert!(pay_approve_note(&viewer)
-            .expect("perm note")
-            .contains("finance.approve"));
-        let creator = payment("draft", 1, full_access(), "user-9", None, None, Some("user-9"));
+        assert!(
+            pay_approve_note(&viewer)
+                .expect("perm note")
+                .contains("finance.approve")
+        );
+        let creator = payment(
+            "draft",
+            1,
+            full_access(),
+            "user-9",
+            None,
+            None,
+            Some("user-9"),
+        );
         assert!(!can_approve_payment(&creator));
-        assert!(pay_approve_note(&creator)
-            .expect("creator note")
-            .contains("other than the payment creator"));
-        let approved = payment("approved", 2, full_access(), "creator", Some("user-8"), Some("bank-1"), Some("user-9"));
+        assert!(
+            pay_approve_note(&creator)
+                .expect("creator note")
+                .contains("other than the payment creator")
+        );
+        let approved = payment(
+            "approved",
+            2,
+            full_access(),
+            "creator",
+            Some("user-8"),
+            Some("bank-1"),
+            Some("user-9"),
+        );
         assert!(!can_approve_payment(&approved));
         assert_eq!(
             pay_approve_note(&approved).as_deref(),
             Some("This payment is already approved.")
         );
-        let stale = payment("draft", 0, full_access(), "creator", None, None, Some("user-9"));
+        let stale = payment(
+            "draft",
+            0,
+            full_access(),
+            "creator",
+            None,
+            None,
+            Some("user-9"),
+        );
         assert!(!can_approve_payment(&stale));
-        let in_review = payment("in_review", 1, full_access(), "creator", None, None, Some("user-9"));
+        let in_review = payment(
+            "in_review",
+            1,
+            full_access(),
+            "creator",
+            None,
+            None,
+            Some("user-9"),
+        );
         assert!(can_approve_payment(&in_review));
         let no_current = payment("draft", 1, full_access(), "creator", None, None, None);
         assert!(!can_approve_payment(&no_current));
@@ -13960,73 +16419,211 @@ mod review_tests {
 
     #[test]
     fn payment_release_gate_mirrors_server_predicate() {
-        let approved = payment("approved", 2, full_access(), "creator", Some("approver"), Some("bank-1"), Some("user-9"));
+        let approved = payment(
+            "approved",
+            2,
+            full_access(),
+            "creator",
+            Some("approver"),
+            Some("bank-1"),
+            Some("user-9"),
+        );
         assert!(can_release_payment(&approved));
         assert_eq!(pay_release_basis(&approved), Some(2));
-        let viewer = payment("approved", 2, viewer_access(), "creator", Some("approver"), Some("bank-1"), Some("user-9"));
+        let viewer = payment(
+            "approved",
+            2,
+            viewer_access(),
+            "creator",
+            Some("approver"),
+            Some("bank-1"),
+            Some("user-9"),
+        );
         assert!(!can_release_payment(&viewer));
-        assert!(pay_release_note(&viewer)
-            .expect("perm note")
-            .contains("finance.pay"));
-        let creator = payment("approved", 2, full_access(), "user-9", Some("approver"), Some("bank-1"), Some("user-9"));
+        assert!(
+            pay_release_note(&viewer)
+                .expect("perm note")
+                .contains("finance.pay")
+        );
+        let creator = payment(
+            "approved",
+            2,
+            full_access(),
+            "user-9",
+            Some("approver"),
+            Some("bank-1"),
+            Some("user-9"),
+        );
         assert!(!can_release_payment(&creator));
-        assert!(pay_release_note(&creator)
-            .expect("creator note")
-            .contains("third person"));
-        let approver = payment("approved", 2, full_access(), "creator", Some("user-9"), Some("bank-1"), Some("user-9"));
+        assert!(
+            pay_release_note(&creator)
+                .expect("creator note")
+                .contains("third person")
+        );
+        let approver = payment(
+            "approved",
+            2,
+            full_access(),
+            "creator",
+            Some("user-9"),
+            Some("bank-1"),
+            Some("user-9"),
+        );
         assert!(!can_release_payment(&approver));
-        let no_bank = payment("approved", 2, full_access(), "creator", Some("approver"), None, Some("user-9"));
+        let no_bank = payment(
+            "approved",
+            2,
+            full_access(),
+            "creator",
+            Some("approver"),
+            None,
+            Some("user-9"),
+        );
         assert!(!can_release_payment(&no_bank));
-        assert!(pay_release_note(&no_bank)
-            .expect("bank note")
-            .contains("bank ledger account"));
-        let draft = payment("draft", 1, full_access(), "creator", None, None, Some("user-9"));
+        assert!(
+            pay_release_note(&no_bank)
+                .expect("bank note")
+                .contains("bank ledger account")
+        );
+        let draft = payment(
+            "draft",
+            1,
+            full_access(),
+            "creator",
+            None,
+            None,
+            Some("user-9"),
+        );
         assert!(!can_release_payment(&draft));
-        assert!(pay_release_note(&draft)
-            .expect("draft note")
-            .contains("must be approved"));
-        let released = payment("released", 3, full_access(), "creator", Some("approver"), Some("bank-1"), Some("user-9"));
+        assert!(
+            pay_release_note(&draft)
+                .expect("draft note")
+                .contains("must be approved")
+        );
+        let released = payment(
+            "released",
+            3,
+            full_access(),
+            "creator",
+            Some("approver"),
+            Some("bank-1"),
+            Some("user-9"),
+        );
         assert_eq!(
             pay_release_note(&released).as_deref(),
             Some("This payment is already released.")
         );
-        let no_current = payment("approved", 2, full_access(), "creator", Some("approver"), Some("bank-1"), None);
+        let no_current = payment(
+            "approved",
+            2,
+            full_access(),
+            "creator",
+            Some("approver"),
+            Some("bank-1"),
+            None,
+        );
         assert!(!can_release_payment(&no_current));
-        let empty_current = payment("approved", 2, full_access(), "creator", Some("approver"), Some("bank-1"), Some(""));
+        let empty_current = payment(
+            "approved",
+            2,
+            full_access(),
+            "creator",
+            Some("approver"),
+            Some("bank-1"),
+            Some(""),
+        );
         assert!(!can_release_payment(&empty_current));
-        let no_approver = payment("approved", 2, full_access(), "creator", None, Some("bank-1"), Some("user-9"));
+        let no_approver = payment(
+            "approved",
+            2,
+            full_access(),
+            "creator",
+            None,
+            Some("bank-1"),
+            Some("user-9"),
+        );
         assert!(!can_release_payment(&no_approver));
-        let empty_approver = payment("approved", 2, full_access(), "creator", Some(""), Some("bank-1"), Some("user-9"));
+        let empty_approver = payment(
+            "approved",
+            2,
+            full_access(),
+            "creator",
+            Some(""),
+            Some("bank-1"),
+            Some("user-9"),
+        );
         assert!(!can_release_payment(&empty_approver));
-        let empty_creator = payment("approved", 2, full_access(), "", Some("approver"), Some("bank-1"), Some("user-9"));
+        let empty_creator = payment(
+            "approved",
+            2,
+            full_access(),
+            "",
+            Some("approver"),
+            Some("bank-1"),
+            Some("user-9"),
+        );
         assert!(!can_release_payment(&empty_creator));
     }
 
     #[test]
     fn build_pay_decision_snapshots_and_rejects_blank_proof() {
-        let draft_detail = payment("draft", 1, full_access(), "creator", None, None, Some("user-9"));
-        let draft = build_pay_decision(&draft_detail, true, "  Bank advice checked ").expect("draft");
+        let draft_detail = payment(
+            "draft",
+            1,
+            full_access(),
+            "creator",
+            None,
+            None,
+            Some("user-9"),
+        );
+        let draft =
+            build_pay_decision(&draft_detail, true, "  Bank advice checked ").expect("draft");
         assert_eq!(draft.payment_id, "pay1");
         assert_eq!(draft.expected_version, 1);
         assert!(draft.approve);
         assert_eq!(draft.proof, "Bank advice checked");
         assert_eq!(draft.amount_minor, 25_000);
         assert!(build_pay_decision(&draft_detail, true, "   ").is_err());
-        let viewer = payment("draft", 1, viewer_access(), "creator", None, None, Some("user-9"));
+        let viewer = payment(
+            "draft",
+            1,
+            viewer_access(),
+            "creator",
+            None,
+            None,
+            Some("user-9"),
+        );
         let err = build_pay_decision(&viewer, true, "Evidence").expect_err("viewer cannot approve");
         assert!(err.contains("finance.approve"), "{err}");
-        let approved = payment("approved", 2, full_access(), "creator", Some("approver"), Some("bank-1"), Some("user-9"));
+        let approved = payment(
+            "approved",
+            2,
+            full_access(),
+            "creator",
+            Some("approver"),
+            Some("bank-1"),
+            Some("user-9"),
+        );
         let release = build_pay_decision(&approved, false, "Treasury released").expect("release");
         assert!(!release.approve);
         assert_eq!(release.expected_version, 2);
         assert!(build_pay_decision(&approved, false, "").is_err());
-        let err = build_pay_decision(&draft_detail, false, "Evidence").expect_err("draft cannot release");
+        let err =
+            build_pay_decision(&draft_detail, false, "Evidence").expect_err("draft cannot release");
         assert!(err.contains("must be approved"), "{err}");
     }
 
     #[test]
     fn confirm_pay_decision_requires_exact_re_read() {
-        let draft_detail = payment("draft", 1, full_access(), "creator", None, None, Some("user-9"));
+        let draft_detail = payment(
+            "draft",
+            1,
+            full_access(),
+            "creator",
+            None,
+            None,
+            Some("user-9"),
+        );
         let draft = build_pay_decision(&draft_detail, true, "Evidence").expect("draft");
         let decided = DecidedPayment {
             id: "pay1".to_owned(),
@@ -14034,9 +16631,25 @@ mod review_tests {
             version: 2,
             bank_evidence_required: false,
         };
-        let found = payment("approved", 2, full_access(), "creator", Some("user-9"), Some("bank-1"), Some("user-9"));
+        let found = payment(
+            "approved",
+            2,
+            full_access(),
+            "creator",
+            Some("user-9"),
+            Some("bank-1"),
+            Some("user-9"),
+        );
         assert!(confirm_pay_decision(&decided, &draft, &found).is_ok());
-        let still_draft = payment("draft", 1, full_access(), "creator", None, None, Some("user-9"));
+        let still_draft = payment(
+            "draft",
+            1,
+            full_access(),
+            "creator",
+            None,
+            None,
+            Some("user-9"),
+        );
         let err = confirm_pay_decision(&decided, &draft, &still_draft).expect_err("draft");
         assert!(err.contains("status differs"), "{err}");
         let mut wrong_version = found.clone();
@@ -14071,7 +16684,12 @@ mod review_tests {
         }
     }
 
-    fn accrual_run(status: &str, version: i64, prepared_by: &str, schedule_version: i64) -> AccrualRun {
+    fn accrual_run(
+        status: &str,
+        version: i64,
+        prepared_by: &str,
+        schedule_version: i64,
+    ) -> AccrualRun {
         AccrualRun {
             id: "run-1".to_owned(),
             schedule_id: "sched-1".to_owned(),
@@ -14123,14 +16741,18 @@ mod review_tests {
         assert_eq!(accrual_approve_basis(&schedule, Some("user-9")), Some(1));
         let creator_ws = accrual_workspace(schedule.clone(), full_access(), Some("creator"));
         assert!(!can_approve_accrual(&schedule, &creator_ws));
-        assert!(accrual_approve_note(&schedule, &creator_ws)
-            .expect("creator note")
-            .contains("other than the schedule creator"));
+        assert!(
+            accrual_approve_note(&schedule, &creator_ws)
+                .expect("creator note")
+                .contains("other than the schedule creator")
+        );
         let viewer_ws = accrual_workspace(schedule.clone(), viewer_access(), Some("user-9"));
         assert!(!can_approve_accrual(&schedule, &viewer_ws));
-        assert!(accrual_approve_note(&schedule, &viewer_ws)
-            .expect("perm note")
-            .contains("finance.approve"));
+        assert!(
+            accrual_approve_note(&schedule, &viewer_ws)
+                .expect("perm note")
+                .contains("finance.approve")
+        );
         let active = accrual_schedule("active", 2, "creator");
         let active_ws = accrual_workspace(active.clone(), full_access(), Some("user-9"));
         assert!(!can_approve_accrual(&active, &active_ws));
@@ -14155,40 +16777,50 @@ mod review_tests {
         assert!(can_cancel_accrual(&draft, &workspace));
         let viewer_ws = accrual_workspace(draft.clone(), viewer_access(), Some("user-9"));
         assert!(!can_cancel_accrual(&draft, &viewer_ws));
-        assert!(accrual_cancel_note(&draft, &viewer_ws)
-            .expect("cancel note")
-            .contains("finance.write"));
+        assert!(
+            accrual_cancel_note(&draft, &viewer_ws)
+                .expect("cancel note")
+                .contains("finance.write")
+        );
         assert!(!can_prepare_accrual(&draft, &workspace));
-        assert!(accrual_prepare_note(&draft, &workspace)
-            .expect("prepare note")
-            .contains("Approve this accrual schedule"));
+        assert!(
+            accrual_prepare_note(&draft, &workspace)
+                .expect("prepare note")
+                .contains("Approve this accrual schedule")
+        );
         let active = accrual_schedule("active", 2, "creator");
         let mut active_ws = accrual_workspace(active.clone(), full_access(), Some("user-9"));
         assert!(can_prepare_accrual(&active, &active_ws));
         let run = accrual_run("prepared", 1, "preparer", 2);
         active_ws.runs = vec![run.clone()];
         assert!(!can_prepare_accrual(&active, &active_ws));
-        assert!(accrual_prepare_note(&active, &active_ws)
-            .expect("prepared exists note")
-            .contains("prepared run already exists"));
+        assert!(
+            accrual_prepare_note(&active, &active_ws)
+                .expect("prepared exists note")
+                .contains("prepared run already exists")
+        );
         assert!(build_accrual_prepare(&active, &active_ws).is_err());
         assert!(can_post_accrual(&run, &active_ws));
         assert_eq!(accrual_post_basis(&run, &active_ws), Some(1));
         let mut self_ws = active_ws.clone();
         self_ws.current_user_id = Some("preparer".to_owned());
         assert!(!can_post_accrual(&run, &self_ws));
-        assert!(accrual_post_note(&run, &self_ws)
-            .expect("self note")
-            .contains("other than the run preparer"));
+        assert!(
+            accrual_post_note(&run, &self_ws)
+                .expect("self note")
+                .contains("other than the run preparer")
+        );
         let mut changed_ws = active_ws.clone();
         changed_ws.schedules[0].version = 3;
         assert!(!can_post_accrual(&run, &changed_ws));
         let mut viewer_post_ws = active_ws.clone();
         viewer_post_ws.access = viewer_access();
         assert!(!can_post_accrual(&run, &viewer_post_ws));
-        assert!(accrual_post_note(&run, &viewer_post_ws)
-            .expect("post perm note")
-            .contains("finance.approve"));
+        assert!(
+            accrual_post_note(&run, &viewer_post_ws)
+                .expect("post perm note")
+                .contains("finance.approve")
+        );
         let posted = accrual_run("posted", 2, "preparer", 2);
         assert_eq!(
             accrual_post_note(&posted, &active_ws).as_deref(),
@@ -14208,12 +16840,14 @@ mod review_tests {
     fn accrual_builders_snapshot_and_reject() {
         let schedule = accrual_schedule("draft", 1, "creator");
         let workspace = accrual_workspace(schedule.clone(), full_access(), Some("user-9"));
-        let draft = build_accrual_decision(&schedule, &workspace, true, "  Reviewed the schedule ").expect("draft");
+        let draft = build_accrual_decision(&schedule, &workspace, true, "  Reviewed the schedule ")
+            .expect("draft");
         assert_eq!(draft.expected_version, 1);
         assert!(draft.approve);
         assert_eq!(draft.reason, "Reviewed the schedule");
         assert!(build_accrual_decision(&schedule, &workspace, true, "no").is_err());
-        let cancel = build_accrual_decision(&schedule, &workspace, false, "No longer needed").expect("cancel");
+        let cancel = build_accrual_decision(&schedule, &workspace, false, "No longer needed")
+            .expect("cancel");
         assert!(!cancel.approve);
         let viewer_ws = accrual_workspace(schedule.clone(), viewer_access(), Some("user-9"));
         assert!(build_accrual_decision(&schedule, &viewer_ws, true, "Reviewed").is_err());
@@ -14230,30 +16864,34 @@ mod review_tests {
         )
         .expect("create draft");
         assert_eq!(created_draft.input.currency, "thb");
-        assert!(build_accrual_create(
-            &viewer_access(),
-            "acct-debit",
-            "acct-credit",
-            "THB",
-            "1200.50",
-            "2025-01-01",
-            "2025-12-01",
-            "monthly",
-            "Monthly rent accrual",
-        )
-        .is_err());
-        assert!(build_accrual_create(
-            &full_access(),
-            "acct-debit",
-            "acct-debit",
-            "THB",
-            "1200.50",
-            "2025-01-01",
-            "2025-12-01",
-            "monthly",
-            "Monthly rent accrual",
-        )
-        .is_err());
+        assert!(
+            build_accrual_create(
+                &viewer_access(),
+                "acct-debit",
+                "acct-credit",
+                "THB",
+                "1200.50",
+                "2025-01-01",
+                "2025-12-01",
+                "monthly",
+                "Monthly rent accrual",
+            )
+            .is_err()
+        );
+        assert!(
+            build_accrual_create(
+                &full_access(),
+                "acct-debit",
+                "acct-debit",
+                "THB",
+                "1200.50",
+                "2025-01-01",
+                "2025-12-01",
+                "monthly",
+                "Monthly rent accrual",
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -14299,7 +16937,8 @@ mod review_tests {
         let mut post_ws = accrual_workspace(active, full_access(), Some("user-9"));
         let run = accrual_run("prepared", 1, "preparer", 2);
         post_ws.runs = vec![run.clone()];
-        let post_draft = build_accrual_post(&run, &post_ws, "Posted after review").expect("post draft");
+        let post_draft =
+            build_accrual_post(&run, &post_ws, "Posted after review").expect("post draft");
         let posted = PostedAccrualRun {
             id: "run-1".to_owned(),
             status: "posted".to_owned(),
@@ -14344,11 +16983,280 @@ mod review_tests {
         assert!(summary.contains("1 prepared"), "{summary}");
         assert_eq!(accrual_runs_for(&workspace, "sched-1").len(), 1);
         assert_eq!(accrual_runs_for(&workspace, "other").len(), 0);
-        assert_eq!(accrual_account_label(&workspace, "acct-debit"), "6100 · Rent expense");
+        assert_eq!(
+            accrual_account_label(&workspace, "acct-debit"),
+            "6100 · Rent expense"
+        );
         assert_eq!(accrual_account_label(&workspace, "missing"), "missing");
         assert_eq!(finance_tab("accruals"), Some(FinanceTab::Accruals));
         assert_eq!(FinanceTab::Accruals.id(), "accruals");
         assert_eq!(FinanceTab::Accruals.label(), "Accruals");
-        assert_eq!(FinanceTab::ALL.len(), 11);
+        assert_eq!(FinanceTab::ALL.len(), 12);
+    }
+
+    fn year_closing(status: &str, version: i64, prepared_by: &str) -> YearClosing {
+        YearClosing {
+            id: "closing-1".to_owned(),
+            chart_id: "chart-1".to_owned(),
+            start_date: "2026-04-01".to_owned(),
+            end_date: "2027-03-31".to_owned(),
+            period_id: "period-1".to_owned(),
+            retained_earnings_account_id: "account-1".to_owned(),
+            profit_minor: 12500,
+            status: status.to_owned(),
+            journal_id: None,
+            reason: "Close the fiscal year now".to_owned(),
+            prepared_by: prepared_by.to_owned(),
+            reviewed_by: None,
+            version,
+        }
+    }
+
+    fn year_workspace(
+        closing: YearClosing,
+        access: Access,
+        current: Option<&str>,
+    ) -> YearClosingWorkspace {
+        YearClosingWorkspace {
+            closings: vec![closing],
+            accounts: vec![
+                YearClosingAccount {
+                    id: "account-1".to_owned(),
+                    code: "3200".to_owned(),
+                    name: "Retained earnings".to_owned(),
+                    category: "equity".to_owned(),
+                    status: "active".to_owned(),
+                },
+                YearClosingAccount {
+                    id: "account-2".to_owned(),
+                    code: "4000".to_owned(),
+                    name: "Revenue".to_owned(),
+                    category: "revenue".to_owned(),
+                    status: "active".to_owned(),
+                },
+                YearClosingAccount {
+                    id: "account-3".to_owned(),
+                    code: "3900".to_owned(),
+                    name: "Old equity".to_owned(),
+                    category: "equity".to_owned(),
+                    status: "inactive".to_owned(),
+                },
+            ],
+            access,
+            current_user_id: current.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn year_rows_summary_accounts_and_tab() {
+        let closing = year_closing("draft", 1, "user-1");
+        let workspace = year_workspace(closing.clone(), full_access(), Some("user-2"));
+        let row = year_row(&closing, "THB");
+        assert_eq!(row.title, "2026-04-01 to 2027-03-31");
+        assert_eq!(row.amount, "125.00 THB");
+        assert!(row.sub.contains("draft"));
+        assert_eq!(year_rows(&workspace, "THB").len(), 1);
+        let summary = year_summary(&workspace);
+        assert!(summary.contains("1 closings"), "{summary}");
+        assert!(summary.contains("1 draft"), "{summary}");
+        assert!(summary.contains("0 posted"), "{summary}");
+        assert_eq!(
+            year_account_label(&workspace, "account-1"),
+            "3200 · Retained earnings"
+        );
+        assert_eq!(year_retained_accounts(&workspace).len(), 1);
+        assert_eq!(year_retained_accounts(&workspace)[0].id, "account-1");
+        assert_eq!(finance_tab("year-closings"), Some(FinanceTab::YearClosings));
+        assert_eq!(FinanceTab::YearClosings.id(), "year-closings");
+        assert_eq!(FinanceTab::YearClosings.label(), "Fiscal closings");
+    }
+
+    #[test]
+    fn year_decide_gating_matches_server_permissions() {
+        let closing = year_closing("draft", 1, "user-1");
+        let reviewer = year_workspace(closing.clone(), full_access(), Some("user-2"));
+        assert!(can_decide_year(&closing, &reviewer, "post"));
+        assert!(can_decide_year(&closing, &reviewer, "reject"));
+        assert!(can_decide_year(&closing, &reviewer, "cancel"));
+        assert_eq!(year_decide_note(&closing, &reviewer, "post"), None);
+        let preparer = year_workspace(closing.clone(), full_access(), Some("user-1"));
+        assert!(!can_decide_year(&closing, &preparer, "post"));
+        assert!(!can_decide_year(&closing, &preparer, "reject"));
+        assert!(can_decide_year(&closing, &preparer, "cancel"));
+        assert!(
+            year_decide_note(&closing, &preparer, "post")
+                .expect("self note")
+                .contains("other than the preparer")
+        );
+        let viewer = year_workspace(closing.clone(), viewer_access(), Some("user-2"));
+        assert!(!can_decide_year(&closing, &viewer, "post"));
+        assert!(!can_decide_year(&closing, &viewer, "cancel"));
+        assert!(
+            year_decide_note(&closing, &viewer, "post")
+                .expect("approve note")
+                .contains("finance.approve")
+        );
+        let approve_only = Access {
+            read: true,
+            write: false,
+            approve: true,
+            pay: false,
+            role: Some("reviewer".to_owned()),
+        };
+        let approver_only = year_workspace(closing.clone(), approve_only, Some("user-2"));
+        assert!(can_decide_year(&closing, &approver_only, "post"));
+        assert!(!can_decide_year(&closing, &approver_only, "cancel"));
+        let write_only = Access {
+            read: true,
+            write: true,
+            approve: false,
+            pay: false,
+            role: Some("accountant".to_owned()),
+        };
+        let writer_other = year_workspace(closing.clone(), write_only.clone(), Some("user-2"));
+        assert!(!can_decide_year(&closing, &writer_other, "cancel"));
+        assert!(
+            year_decide_note(&closing, &writer_other, "cancel")
+                .expect("cancel note")
+                .contains("finance.approve")
+        );
+        let writer_self = year_workspace(closing.clone(), write_only, Some("user-1"));
+        assert!(can_decide_year(&closing, &writer_self, "cancel"));
+        let mut posted = closing.clone();
+        posted.status = "posted".to_owned();
+        let posted_ws = year_workspace(posted.clone(), full_access(), Some("user-2"));
+        assert!(!can_decide_year(&posted, &posted_ws, "post"));
+        assert!(
+            year_decide_note(&posted, &posted_ws, "post")
+                .expect("posted note")
+                .contains("already posted")
+        );
+        let unknown = year_workspace(closing.clone(), full_access(), None);
+        assert!(!can_decide_year(&closing, &unknown, "post"));
+        assert!(!can_decide_year(&closing, &reviewer, "bogus"));
+    }
+
+    #[test]
+    fn year_decision_build_notice_and_confirm() {
+        let closing = year_closing("draft", 1, "user-1");
+        let workspace = year_workspace(closing.clone(), full_access(), Some("user-2"));
+        let draft =
+            build_year_decision(&closing, &workspace, "post", "Independent review complete")
+                .expect("draft");
+        assert_eq!(draft.expected_version, 1);
+        assert_eq!(draft.action, "post");
+        assert!(build_year_decision(&closing, &workspace, "post", "Short").is_err());
+        assert!(
+            build_year_decision(&closing, &workspace, "bogus", "Independent review complete")
+                .is_err()
+        );
+        let viewer = year_workspace(closing.clone(), viewer_access(), Some("user-2"));
+        assert!(
+            build_year_decision(&closing, &viewer, "post", "Independent review complete").is_err()
+        );
+        let decided = DecidedYearClosing {
+            id: "closing-1".to_owned(),
+            status: "posted".to_owned(),
+            version: 2,
+            profit_minor: 12500,
+            journal_id: Some("journal-1".to_owned()),
+        };
+        assert!(year_decision_notice(&decided, &draft).contains("status posted"));
+        let mut found = workspace.clone();
+        found.closings[0].status = "posted".to_owned();
+        found.closings[0].version = 2;
+        found.closings[0].journal_id = Some("journal-1".to_owned());
+        assert!(confirm_year_decision(&decided, &draft, &found).is_ok());
+        assert!(confirm_year_decision(&decided, &draft, &workspace).is_err());
+        let mut wrong = decided.clone();
+        wrong.id = "closing-2".to_owned();
+        assert!(confirm_year_decision(&wrong, &draft, &found).is_err());
+    }
+
+    #[test]
+    fn year_prepare_build_notice_and_confirm() {
+        let closing = year_closing("draft", 1, "user-1");
+        let workspace = year_workspace(closing, full_access(), Some("user-1"));
+        let draft = build_year_prepare(
+            &workspace,
+            "chart-1",
+            "period-1",
+            "account-1",
+            "2026-04-01",
+            "2027-03-31",
+            "Close the fiscal year now",
+        )
+        .expect("draft");
+        assert_eq!(draft.input.chart_id, "chart-1");
+        assert!(
+            build_year_prepare(
+                &workspace,
+                "chart-1",
+                "period-1",
+                "account-2",
+                "2026-04-01",
+                "2027-03-31",
+                "Close the fiscal year now",
+            )
+            .is_err()
+        );
+        assert!(
+            build_year_prepare(
+                &workspace,
+                "chart-1",
+                "period-1",
+                "account-3",
+                "2026-04-01",
+                "2027-03-31",
+                "Close the fiscal year now",
+            )
+            .is_err()
+        );
+        assert!(
+            build_year_prepare(
+                &workspace,
+                "chart-1",
+                "",
+                "account-1",
+                "2026-04-01",
+                "2027-03-31",
+                "Close the fiscal year now",
+            )
+            .is_err()
+        );
+        let viewer = year_workspace(
+            year_closing("draft", 1, "user-1"),
+            viewer_access(),
+            Some("user-1"),
+        );
+        assert!(
+            build_year_prepare(
+                &viewer,
+                "chart-1",
+                "period-1",
+                "account-1",
+                "2026-04-01",
+                "2027-03-31",
+                "Close the fiscal year now",
+            )
+            .is_err()
+        );
+        assert!(
+            year_write_note(&viewer.access)
+                .expect("note")
+                .contains("finance.write")
+        );
+        let prepared = PreparedYearClosing {
+            id: "closing-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            profit_minor: 12500,
+            source_fingerprint: "a".repeat(64),
+        };
+        assert!(year_prepare_notice(&prepared, &draft).contains("profit 125.00"));
+        assert!(confirm_year_prepare(&prepared, &draft, &workspace).is_ok());
+        let mut changed = workspace.clone();
+        changed.closings[0].profit_minor = 1;
+        assert!(confirm_year_prepare(&prepared, &draft, &changed).is_err());
     }
 }
