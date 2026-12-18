@@ -130,6 +130,14 @@ impl DispatchAction {
     pub fn needs_schedule(self) -> bool {
         matches!(self, DispatchAction::Schedule)
     }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            DispatchAction::Schedule => "scheduled",
+            DispatchAction::Dispatch => "dispatched",
+            DispatchAction::Start => "in_visit",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -203,6 +211,579 @@ pub struct CollabReceipt {
     pub id: String,
     pub version: i64,
     pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxItem {
+    pub id: String,
+    pub event_id: String,
+    pub delivered_at: i64,
+    pub read_at: Option<i64>,
+    pub archived_at: Option<i64>,
+    pub source_type: String,
+    pub source_id: String,
+    pub source_version: i64,
+    pub category: String,
+    pub preview: String,
+    pub href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxPage {
+    pub items: Vec<InboxItem>,
+    pub can_write: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxReceipt {
+    pub id: String,
+    pub read_at: Option<i64>,
+    pub archived_at: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InboxAct {
+    MarkRead,
+    MarkUnread,
+    Archive,
+    Restore,
+}
+
+impl InboxAct {
+    pub fn patch(self) -> (Option<bool>, Option<bool>) {
+        match self {
+            InboxAct::MarkRead => (Some(true), None),
+            InboxAct::MarkUnread => (Some(false), None),
+            InboxAct::Archive => (None, Some(true)),
+            InboxAct::Restore => (None, Some(false)),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            InboxAct::MarkRead => "Mark read",
+            InboxAct::MarkUnread => "Mark unread",
+            InboxAct::Archive => "Archive",
+            InboxAct::Restore => "Restore",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomerCurrency {
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomerReference {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomerPreparation {
+    pub company_id: String,
+    pub available: bool,
+    pub context_key: Option<String>,
+    pub can_create: bool,
+    pub currencies: Vec<CustomerCurrency>,
+    pub customers: Vec<CustomerReference>,
+    pub unavailable_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomerConfirmation {
+    pub command_id: String,
+    pub company_id: String,
+    pub id: String,
+    pub status: String,
+    pub code: String,
+    pub name: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartsChart {
+    pub id: String,
+    pub name: String,
+    pub base_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartsAccount {
+    pub id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+    pub control_kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartsMapping {
+    pub chart_id: String,
+    pub currency: String,
+    pub receivable_account_id: String,
+    pub payable_account_id: String,
+    pub revenue_account_id: String,
+    pub inventory_account_id: String,
+    pub clearing_account_id: String,
+    pub cogs_account_id: String,
+    pub input_tax_account_id: String,
+    pub output_tax_account_id: String,
+    pub cash_account_id: String,
+}
+
+impl PartsMapping {
+    pub fn account_ids(&self) -> [&str; 9] {
+        [
+            &self.receivable_account_id,
+            &self.payable_account_id,
+            &self.revenue_account_id,
+            &self.inventory_account_id,
+            &self.clearing_account_id,
+            &self.cogs_account_id,
+            &self.input_tax_account_id,
+            &self.output_tax_account_id,
+            &self.cash_account_id,
+        ]
+    }
+
+    pub fn set_account(&mut self, index: usize, id: &str) {
+        match index {
+            0 => self.receivable_account_id = id.to_owned(),
+            1 => self.payable_account_id = id.to_owned(),
+            2 => self.revenue_account_id = id.to_owned(),
+            3 => self.inventory_account_id = id.to_owned(),
+            4 => self.clearing_account_id = id.to_owned(),
+            5 => self.cogs_account_id = id.to_owned(),
+            6 => self.input_tax_account_id = id.to_owned(),
+            7 => self.output_tax_account_id = id.to_owned(),
+            8 => self.cash_account_id = id.to_owned(),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SalesIdentity {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovedDefaults {
+    pub id: String,
+    pub version: i64,
+    pub chart_id: String,
+    pub currency: String,
+    pub receivable_account_id: String,
+    pub revenue_account_id: String,
+    pub tax_account_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartsSetup {
+    pub company_id: String,
+    pub available: bool,
+    pub schema_available: bool,
+    pub configured: Option<bool>,
+    pub source_ready: bool,
+    pub version: Option<i64>,
+    pub can_configure: bool,
+    pub can_confirm_existing: bool,
+    pub context_key: Option<String>,
+    pub configuration: Option<PartsMapping>,
+    pub charts: Vec<PartsChart>,
+    pub accounts: Vec<PartsAccount>,
+    pub expected_sales_defaults: Option<SalesIdentity>,
+    pub approved_sales_defaults: Option<ApprovedDefaults>,
+    pub unavailable_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartsReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Agreement {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub version: i64,
+    pub customer_id: String,
+    pub customer_name: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub asset_id: Option<String>,
+    pub asset_code: Option<String>,
+    pub start_date: String,
+    pub end_date: String,
+    pub currency: String,
+    pub visit_rate_minor: i64,
+    pub warranty_discount_bps: i64,
+    pub can_review: bool,
+    pub can_activate: bool,
+    pub can_reject: bool,
+    pub can_retire: bool,
+    pub can_request: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgreementNode {
+    pub id: String,
+    pub kind: String,
+    pub display_name: String,
+    pub branch_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgreementAsset {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub version: i64,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgreementWorkspace {
+    pub workspace_key: String,
+    pub can_create_agreement: bool,
+    pub can_use_asset_references: bool,
+    pub scope_branch_id: Option<String>,
+    pub scope_department_id: Option<String>,
+    pub agreements: Vec<Agreement>,
+    pub customers: Vec<CustomerReference>,
+    pub nodes: Vec<AgreementNode>,
+    pub assets: Vec<AgreementAsset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgreementReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestReceipt {
+    pub id: String,
+    pub ticket_id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketReference {
+    pub id: String,
+    pub title: String,
+    pub version: i64,
+    pub customer_id: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderCreateSource {
+    pub can_create_order: bool,
+    pub can_use_asset_references: bool,
+    pub tickets: Vec<TicketReference>,
+    pub agreements: Vec<Agreement>,
+    pub assets: Vec<AgreementAsset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderCreateReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgreementReviewAction {
+    Activate,
+    Reject,
+    Retire,
+}
+
+impl AgreementReviewAction {
+    pub fn wire(self) -> &'static str {
+        match self {
+            AgreementReviewAction::Activate => "activate",
+            AgreementReviewAction::Reject => "reject",
+            AgreementReviewAction::Retire => "retire",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AgreementReviewAction::Activate => "Activate",
+            AgreementReviewAction::Reject => "Reject",
+            AgreementReviewAction::Retire => "Retire",
+        }
+    }
+
+    pub fn receipt_status(self) -> &'static str {
+        match self {
+            AgreementReviewAction::Activate => "active",
+            AgreementReviewAction::Reject => "rejected",
+            AgreementReviewAction::Retire => "retired",
+        }
+    }
+
+    pub fn expected_status(self) -> &'static str {
+        match self {
+            AgreementReviewAction::Activate | AgreementReviewAction::Reject => "draft",
+            AgreementReviewAction::Retire => "active",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountBranch {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountWarehouse {
+    pub id: String,
+    pub name: String,
+    pub branch_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountProduct {
+    pub id: String,
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountLot {
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub manufactured_date: Option<String>,
+    pub expiry_date: Option<String>,
+    pub counted_quantity: String,
+    pub unit_cost: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountDecision {
+    pub action: String,
+    pub reason: Option<String>,
+    pub actor_name: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountRecord {
+    pub id: String,
+    pub number: String,
+    pub status: String,
+    pub version: i64,
+    pub count_date: String,
+    pub reason: String,
+    pub warehouse_id: String,
+    pub warehouse_name: String,
+    pub product_id: String,
+    pub sku: String,
+    pub product_name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub counted_quantity: String,
+    pub counted_value: String,
+    pub unit_cost: Option<String>,
+    pub lots: Vec<InitialCountLot>,
+    pub journal_id: Option<String>,
+    pub can_submit: bool,
+    pub can_approve: bool,
+    pub can_post: bool,
+    pub can_reject: bool,
+    pub can_cancel: bool,
+    pub decisions: Vec<InitialCountDecision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountReadiness {
+    pub schema_available: bool,
+    pub posting_configured: bool,
+    pub variance_account_available: bool,
+    pub posting_period_available: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountSelection {
+    pub warehouse_id: Option<String>,
+    pub product_id: Option<String>,
+    pub count_date: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountWorkspace {
+    pub company_id: String,
+    pub available: bool,
+    pub currency: Option<String>,
+    pub document_currency: Option<String>,
+    pub context_key: Option<String>,
+    pub unavailable_reason: Option<String>,
+    pub can_prepare: bool,
+    pub can_create_warehouse: bool,
+    pub can_create_product: bool,
+    pub selection: InitialCountSelection,
+    pub readiness: InitialCountReadiness,
+    pub branches: Vec<InitialCountBranch>,
+    pub warehouses: Vec<InitialCountWarehouse>,
+    pub products: Vec<InitialCountProduct>,
+    pub record: Option<InitialCountRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountFlowPerson {
+    pub user_id: String,
+    pub name: String,
+    pub team_id: Option<String>,
+    pub team_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountFlowStep {
+    pub key: String,
+    pub action: String,
+    pub role: String,
+    pub allowed_roles: Vec<String>,
+    pub team_name: String,
+    pub primary: Option<InitialCountFlowPerson>,
+    pub candidates: Vec<InitialCountFlowPerson>,
+    pub status: String,
+    pub blocker: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountFlowHistory {
+    pub action: String,
+    pub actor_name: String,
+    pub at: i64,
+    pub reason: String,
+    pub step: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountFlow {
+    pub record_id: String,
+    pub record_version: i64,
+    pub version: i64,
+    pub defaults_revision: i64,
+    pub state: String,
+    pub steps: Vec<InitialCountFlowStep>,
+    pub current: Option<InitialCountFlowStep>,
+    pub next: Option<InitialCountFlowStep>,
+    pub can_act: bool,
+    pub can_manage: bool,
+    pub blocker: Option<String>,
+    pub history: Vec<InitialCountFlowHistory>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub journal_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountAssignReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockMasterReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialCountAllocation {
+    pub lot_id: Option<String>,
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub manufactured_date: Option<String>,
+    pub expiry_date: Option<String>,
+    pub counted_quantity: String,
+    pub unit_cost: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitialCountAction {
+    Submit,
+    Approve,
+    Post,
+    Reject,
+    Cancel,
+}
+
+impl InitialCountAction {
+    pub const ALL: [InitialCountAction; 5] = [
+        InitialCountAction::Submit,
+        InitialCountAction::Approve,
+        InitialCountAction::Post,
+        InitialCountAction::Reject,
+        InitialCountAction::Cancel,
+    ];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            InitialCountAction::Submit => "submit",
+            InitialCountAction::Approve => "approve",
+            InitialCountAction::Post => "post",
+            InitialCountAction::Reject => "reject",
+            InitialCountAction::Cancel => "cancel",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            InitialCountAction::Submit => "Submit for independent review",
+            InitialCountAction::Approve => "Approve count",
+            InitialCountAction::Post => "Review Debit/Credit and post",
+            InitialCountAction::Reject => "Reject for correction",
+            InitialCountAction::Cancel => "Cancel unposted count",
+        }
+    }
+
+    pub fn receipt_status(self) -> &'static str {
+        match self {
+            InitialCountAction::Submit => "submitted",
+            InitialCountAction::Approve => "approved",
+            InitialCountAction::Post => "posted",
+            InitialCountAction::Reject => "rejected",
+            InitialCountAction::Cancel => "cancelled",
+        }
+    }
+
+    pub fn allowed_on(self, record: &InitialCountRecord) -> bool {
+        match self {
+            InitialCountAction::Submit => record.can_submit,
+            InitialCountAction::Approve => record.can_approve,
+            InitialCountAction::Post => record.can_post,
+            InitialCountAction::Reject => record.can_reject,
+            InitialCountAction::Cancel => record.can_cancel,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -348,6 +929,27 @@ impl ExceptionAction {
         }
     }
 
+    pub fn result_matches(self, status: &str) -> bool {
+        match self {
+            ExceptionAction::Acknowledge => status == "acknowledged",
+            ExceptionAction::Start | ExceptionAction::Reject | ExceptionAction::Reopen => {
+                status == "in_progress"
+            }
+            ExceptionAction::Resolve => status == "awaiting_review",
+            ExceptionAction::Approve => status == "resolved",
+            ExceptionAction::Close => status == "closed",
+            ExceptionAction::Escalate => status == "escalated",
+            ExceptionAction::Cancel => status == "cancelled",
+            ExceptionAction::Assign => matches!(
+                status,
+                "open" | "acknowledged" | "in_progress" | "escalated" | "awaiting_review"
+            ),
+            ExceptionAction::Prioritize => {
+                matches!(status, "open" | "acknowledged" | "in_progress" | "escalated")
+            }
+        }
+    }
+
     pub fn needs_owner(self) -> bool {
         matches!(self, ExceptionAction::Assign | ExceptionAction::Escalate)
     }
@@ -366,7 +968,7 @@ pub enum ServiceError {
     Unauthorized,
     Forbidden,
     NotFound,
-    Conflict(String),
+    Conflict(String, Option<String>),
     Unavailable(String),
     Invalid(String),
 }
@@ -377,7 +979,7 @@ impl fmt::Display for ServiceError {
             ServiceError::Unauthorized => write!(f, "unauthorized"),
             ServiceError::Forbidden => write!(f, "forbidden"),
             ServiceError::NotFound => write!(f, "not found"),
-            ServiceError::Conflict(message) => write!(f, "conflict: {message}"),
+            ServiceError::Conflict(message, _) => write!(f, "conflict: {message}"),
             ServiceError::Unavailable(message) => write!(f, "unavailable: {message}"),
             ServiceError::Invalid(message) => write!(f, "invalid request: {message}"),
         }
@@ -542,6 +1144,28 @@ pub trait ServicePort: Send + Sync {
 
     fn list_collaboration<'a>(&'a self) -> Fut<'a, CollabPage>;
 
+    fn list_inbox<'a>(&'a self) -> Fut<'a, InboxPage> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Inbox is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn set_inbox_state<'a>(
+        &'a self,
+        _id: &'a str,
+        _read: Option<bool>,
+        _archived: Option<bool>,
+        _key: &'a str,
+    ) -> Fut<'a, InboxReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Inbox state changes are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn create_relation<'a>(
         &'a self,
@@ -606,6 +1230,287 @@ pub trait ServicePort: Send + Sync {
         Box::pin(async move {
             Err(ServiceError::Unavailable(
                 "Action card changes are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_customer_preparation<'a>(&'a self) -> Fut<'a, CustomerPreparation> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Customer preparation is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_customer<'a>(
+        &'a self,
+        _expected_version: i64,
+        _context_key: &'a str,
+        _code: &'a str,
+        _name: &'a str,
+        _currency: &'a str,
+        _tax_registration: Option<&'a str>,
+        _payment_terms_days: i64,
+        _credit_limit: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CustomerConfirmation> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Customer preparation is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_parts_setup<'a>(&'a self) -> Fut<'a, PartsSetup> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Parts setup is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn configure_parts_setup<'a>(
+        &'a self,
+        _expected_version: i64,
+        _context_key: &'a str,
+        _mapping: &'a PartsMapping,
+        _reason: &'a str,
+        _expected_sales_defaults: Option<&'a SalesIdentity>,
+        _key: &'a str,
+    ) -> Fut<'a, PartsReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Parts setup is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn confirm_parts_setup<'a>(
+        &'a self,
+        _expected_version: i64,
+        _context_key: &'a str,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, PartsReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Parts setup is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_initial_count<'a>(
+        &'a self,
+        _warehouse_id: Option<&'a str>,
+        _product_id: Option<&'a str>,
+        _count_date: Option<&'a str>,
+    ) -> Fut<'a, InitialCountWorkspace> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Initial physical stock count is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_initial_count_record<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Fut<'a, InitialCountWorkspace> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Initial physical stock count is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_initial_count_flow<'a>(&'a self, _id: &'a str) -> Fut<'a, InitialCountFlow> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Initial physical stock count is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_initial_count<'a>(
+        &'a self,
+        _expected_version: i64,
+        _context_key: &'a str,
+        _warehouse_id: &'a str,
+        _product_id: &'a str,
+        _count_date: &'a str,
+        _reason: &'a str,
+        _counted_quantity: &'a str,
+        _unit_cost: Option<&'a str>,
+        _allocations: &'a [InitialCountAllocation],
+        _key: &'a str,
+    ) -> Fut<'a, InitialCountReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Initial physical stock count is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn initial_count_action<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: InitialCountAction,
+        _expected_version: i64,
+        _reason: Option<&'a str>,
+        _attachment_set_ids: &'a [String],
+        _key: &'a str,
+    ) -> Fut<'a, InitialCountReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Initial physical stock count is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assign_initial_count<'a>(
+        &'a self,
+        _id: &'a str,
+        _step_key: &'a str,
+        _user_id: &'a str,
+        _expected_version: i64,
+        _record_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, InitialCountAssignReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Initial physical stock count is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn create_stock_warehouse<'a>(
+        &'a self,
+        _code: &'a str,
+        _name: &'a str,
+        _branch_id: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, StockMasterReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Stock warehouse creation is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_stock_product<'a>(
+        &'a self,
+        _sku: &'a str,
+        _name: &'a str,
+        _unit: &'a str,
+        _tracking_mode: &'a str,
+        _price: &'a str,
+        _tax_bps: i64,
+        _key: &'a str,
+    ) -> Fut<'a, StockMasterReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Stock product creation is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_agreement_workspace<'a>(&'a self) -> Fut<'a, AgreementWorkspace> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Service agreements are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_agreement<'a>(
+        &'a self,
+        _branch_id: &'a str,
+        _department_id: Option<&'a str>,
+        _customer_id: &'a str,
+        _asset_id: Option<&'a str>,
+        _title: &'a str,
+        _start_date: &'a str,
+        _end_date: &'a str,
+        _currency: &'a str,
+        _visit_rate_minor: i64,
+        _warranty_discount_bps: i64,
+        _key: &'a str,
+    ) -> Fut<'a, AgreementReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Service agreements are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn agreement_review<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: AgreementReviewAction,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, AgreementReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Service agreements are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_request<'a>(
+        &'a self,
+        _agreement_id: &'a str,
+        _agreement_version: i64,
+        _title: &'a str,
+        _issue: &'a str,
+        _site: &'a str,
+        _technician_id: &'a str,
+        _scheduled_at: Option<i64>,
+        _key: &'a str,
+    ) -> Fut<'a, RequestReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Service requests are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn order_create_source<'a>(&'a self) -> Fut<'a, OrderCreateSource> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Service orders are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_order<'a>(
+        &'a self,
+        _ticket_id: &'a str,
+        _ticket_version: i64,
+        _customer_id: &'a str,
+        _agreement_id: &'a str,
+        _agreement_version: i64,
+        _asset_id: Option<&'a str>,
+        _issue: &'a str,
+        _site: &'a str,
+        _technician_id: &'a str,
+        _scheduled_at: Option<i64>,
+        _key: &'a str,
+    ) -> Fut<'a, OrderCreateReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Service orders are not available from this client.".to_owned(),
             ))
         })
     }
@@ -936,6 +1841,198 @@ impl<T: Transport> HttpServicePort<T> {
         let reply = self.get("/collaboration")?;
         let data = data_of(&reply.body)?;
         collab_page_of(&data)
+    }
+
+    fn inbox_now(&self) -> Result<InboxPage, ServiceError> {
+        let reply = self.get("/inbox-candidates?all=true&search=&limit=100")?;
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| ServiceError::Unavailable(error.to_string()))?;
+        inbox_page_of(
+            &root,
+            self.context.as_ref().map(|context| context.company()),
+        )
+    }
+
+    fn customer_preparation_now(&self) -> Result<CustomerPreparation, ServiceError> {
+        let reply = self.get("/customer-preparation")?;
+        let data = data_of(&reply.body)?;
+        customer_preparation_of(
+            &data,
+            self.context.as_ref().map(|context| context.company()),
+        )
+    }
+
+    fn parts_setup_now(&self) -> Result<PartsSetup, ServiceError> {
+        let reply = self.get("/parts-setup")?;
+        let data = data_of(&reply.body)?;
+        parts_setup_of(
+            &data,
+            self.context.as_ref().map(|context| context.company()),
+        )
+    }
+
+    fn agreement_workspace_now(&self) -> Result<AgreementWorkspace, ServiceError> {
+        let reply = self.get("/workspace")?;
+        let data = data_of(&reply.body)?;
+        agreement_workspace_of(&data)
+    }
+
+    fn agreement_create_readback_now(
+        &self,
+        key: &str,
+        want: &AgreementCreateWant,
+    ) -> Result<Option<AgreementReceipt>, ServiceError> {
+        let suffix = format!("/agreements/creates/{}", escape(key));
+        let Some(reply) = self.get_opt(&suffix, &["NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| ServiceError::Unavailable(error.to_string()))?;
+        agreement_create_readback_of(
+            &root,
+            key,
+            want,
+            self.context.as_ref().map(|context| context.company()),
+        )
+        .map(Some)
+    }
+
+    fn agreement_review_readback_now(
+        &self,
+        key: &str,
+        id: &str,
+        action: AgreementReviewAction,
+        expected_version: i64,
+        reason: &str,
+    ) -> Result<Option<AgreementReceipt>, ServiceError> {
+        let suffix = format!("/agreements/reviews/{}", escape(key));
+        let Some(reply) = self.get_opt(&suffix, &["NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| ServiceError::Unavailable(error.to_string()))?;
+        agreement_review_readback_of(
+            &root,
+            id,
+            action,
+            expected_version,
+            reason,
+            self.context.as_ref().map(|context| context.company()),
+        )
+        .map(Some)
+    }
+
+    fn request_readback_now(
+        &self,
+        key: &str,
+        want: &RequestCreateWant,
+    ) -> Result<Option<RequestReceipt>, ServiceError> {
+        let suffix = format!("/requests/{}", escape(key));
+        let Some(reply) = self.get_opt(&suffix, &["NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| ServiceError::Unavailable(error.to_string()))?;
+        request_readback_of(
+            &root,
+            key,
+            want,
+            self.context.as_ref().map(|context| context.company()),
+        )
+        .map(Some)
+    }
+
+    fn order_create_source_now(&self) -> Result<OrderCreateSource, ServiceError> {
+        let reply = self.get("/workspace")?;
+        let data = data_of(&reply.body)?;
+        order_create_source_of(&data)
+    }
+
+    fn order_create_readback_now(
+        &self,
+        key: &str,
+        want: &OrderCreateWant,
+    ) -> Result<Option<OrderCreateReceipt>, ServiceError> {
+        let suffix = format!("/orders/{}", escape(key));
+        let Some(reply) = self.get_opt(&suffix, &["NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| ServiceError::Unavailable(error.to_string()))?;
+        order_readback_of(
+            &root,
+            key,
+            want,
+            self.context.as_ref().map(|context| context.company()),
+        )
+        .map(Some)
+    }
+
+    fn initial_count_now(
+        &self,
+        warehouse_id: Option<&str>,
+        product_id: Option<&str>,
+        count_date: Option<&str>,
+    ) -> Result<InitialCountWorkspace, ServiceError> {
+        let mut parts: Vec<String> = Vec::new();
+        for (key, value) in [
+            ("warehouseId", warehouse_id),
+            ("productId", product_id),
+            ("countDate", count_date),
+        ] {
+            if let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) {
+                parts.push(format!("{key}={}", escape(value)));
+            }
+        }
+        let suffix = if parts.is_empty() {
+            "/initial-physical-stock".to_owned()
+        } else {
+            format!("/initial-physical-stock?{}", parts.join("&"))
+        };
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        initial_count_workspace_of(
+            &data,
+            self.context.as_ref().map(|context| context.company()),
+        )
+    }
+
+    fn initial_count_record_now(&self, id: &str) -> Result<InitialCountWorkspace, ServiceError> {
+        self.check_record(id, "initial count id is required")?;
+        if id == "." || id == ".." || id.len() > 200 || id.bytes().any(|b| b < 0x20 || b == 0x7f)
+        {
+            return Err(ServiceError::Invalid("initial count id is invalid".into()));
+        }
+        let suffix = format!("/initial-physical-stock/{}", escape(id));
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        let workspace = initial_count_workspace_of(
+            &data,
+            self.context.as_ref().map(|context| context.company()),
+        )?;
+        if workspace.available {
+            match &workspace.record {
+                Some(record) if record.id == id => {}
+                _ => {
+                    return Err(ServiceError::Unavailable(
+                        "malformed initial physical stock count".into(),
+                    ));
+                }
+            }
+        }
+        Ok(workspace)
+    }
+
+    fn initial_count_flow_now(&self, id: &str) -> Result<InitialCountFlow, ServiceError> {
+        self.check_record(id, "initial count id is required")?;
+        if id == "." || id == ".." || id.len() > 200 || id.bytes().any(|b| b < 0x20 || b == 0x7f)
+        {
+            return Err(ServiceError::Invalid("initial count id is invalid".into()));
+        }
+        let suffix = format!("/initial-physical-stock/{}/flow", escape(id));
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        initial_count_flow_of(&data, id)
     }
 }
 
@@ -1418,6 +2515,230 @@ fn collab_page_of(data: &Value) -> Result<CollabPage, ServiceError> {
     })
 }
 
+fn inbox_href_of(source_type: &str, source_id: &str) -> Option<String> {
+    let part = href_part(source_id);
+    match source_type {
+        "field_service_order" => Some(format!("/field-service/{part}")),
+        "operational_exception" => Some(format!("/operations/{part}")),
+        "collaboration_action" => Some("/collaboration".to_owned()),
+        "support_ticket" => Some(format!("/field-service/support/{part}")),
+        "stock_count" => Some(format!(
+            "/services/field-service/settings/initial-stock/{part}"
+        )),
+        "invoice" => Some(format!("/finance/invoices/{part}")),
+        "journal" => Some(format!("/finance/journals/{part}")),
+        _ => None,
+    }
+}
+
+fn inbox_stamp_of(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::Number(number)) => number
+            .as_i64()
+            .filter(|value| (0..=9_007_199_254_740_991).contains(value))
+            .map(Some),
+        _ => None,
+    }
+}
+
+fn inbox_item_of(row: &Value, company_id: &str) -> Option<InboxItem> {
+    if row.as_object().map(|object| object.len()) != Some(13) {
+        return None;
+    }
+    let id = req_text(row, "id")?;
+    let event_id = req_text(row, "event_id")?;
+    let row_company = req_text(row, "company_id")?;
+    let user_id = req_text(row, "user_id")?;
+    let delivered_at = req_int(row, "delivered_at")
+        .filter(|value| (0..=9_007_199_254_740_991).contains(value))?;
+    let read_at = inbox_stamp_of(row, "read_at")?;
+    let archived_at = inbox_stamp_of(row, "archived_at")?;
+    let source_type = req_text(row, "source_type")?;
+    let source_id = req_text(row, "source_id")?;
+    let source_version = req_int(row, "source_version")
+        .filter(|value| (1..=9_007_199_254_740_991).contains(value))?;
+    let category = req_text(row, "category")?;
+    let preview = req_text(row, "preview")?;
+    let href = inbox_href_of(&source_type, &source_id)?;
+    if id.is_empty()
+        || id.len() > 512
+        || event_id.len() > 1024
+        || row_company != company_id
+        || row_company.len() > 200
+        || user_id.is_empty()
+        || user_id.len() > 200
+        || source_id.is_empty()
+        || source_id.len() > 512
+        || preview.len() > 65_536
+        || !matches!(
+            category.as_str(),
+            "work" | "calendar" | "mention" | "notice" | "system"
+        )
+    {
+        return None;
+    }
+    let item = row.get("native_field_item")?;
+    if item.as_object().map(|object| object.len()) != Some(11) {
+        return None;
+    }
+    let stamp_matches = |key: &str, want: &Option<i64>| match (want, item.get(key)) {
+        (None, Some(Value::Null)) => true,
+        (Some(value), Some(Value::Number(number))) => number.as_i64() == Some(*value),
+        _ => false,
+    };
+    if req_text(item, "id")? != id
+        || req_text(item, "eventId")? != event_id
+        || req_text(item, "category")? != category
+        || req_text(item, "message")? != preview
+        || req_text(item, "href")? != href
+        || req_int(item, "createdAt")? != delivered_at
+        || !stamp_matches("readAt", &read_at)
+        || !stamp_matches("archivedAt", &archived_at)
+        || req_text(item, "sourceType")? != source_type
+        || req_text(item, "sourceId")? != source_id
+    {
+        return None;
+    }
+    let source_ok = if source_type == "field_service_order" {
+        match item.get("source") {
+            Some(source @ Value::Object(_)) => {
+                source.as_object().map(|object| object.len()) == Some(4)
+                    && req_text(source, "kind").as_deref() == Some("field_service_order")
+                    && req_text(source, "id").as_deref() == Some(source_id.as_str())
+                    && req_text(source, "href").as_deref() == Some(href.as_str())
+                    && req_text(source, "label").as_deref() == Some("Field service order")
+            }
+            _ => false,
+        }
+    } else {
+        matches!(item.get("source"), Some(Value::Null))
+    };
+    if !source_ok {
+        return None;
+    }
+    Some(InboxItem {
+        id,
+        event_id,
+        delivered_at,
+        read_at,
+        archived_at,
+        source_type,
+        source_id,
+        source_version,
+        category,
+        preview,
+        href,
+    })
+}
+
+fn inbox_page_of(root: &Value, company: Option<&str>) -> Result<InboxPage, ServiceError> {
+    let malformed = || ServiceError::Unavailable("malformed inbox".into());
+    if root.as_object().map(|object| object.len()) != Some(2) {
+        return Err(malformed());
+    }
+    let context = root
+        .get("context")
+        .filter(|value| value.is_object())
+        .ok_or_else(malformed)?;
+    let context_company = req_text(context, "companyId")
+        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .ok_or_else(malformed)?;
+    if company.is_some_and(|known| known != context_company)
+        || req_text(context, "userId")
+            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .is_none()
+    {
+        return Err(malformed());
+    }
+    let permission_rows = context
+        .get("permissions")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut can_write = false;
+    for permission in permission_rows {
+        let permission = permission.as_str().ok_or_else(malformed)?;
+        if matches!(
+            permission,
+            "records.read" | "support.read" | "inventory.read" | "finance.read"
+        ) {
+            can_write = true;
+        }
+    }
+    let rows = root
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut items = Vec::new();
+    for row in rows {
+        let item = inbox_item_of(row, &context_company).ok_or_else(malformed)?;
+        if items.iter().any(|seen: &InboxItem| seen.id == item.id) {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(InboxPage { items, can_write })
+}
+
+fn inbox_state_body(read: Option<bool>, archived: Option<bool>) -> Result<String, ServiceError> {
+    if read.is_none() && archived.is_none() {
+        return Err(ServiceError::Invalid(
+            "Choose a read or archive state.".into(),
+        ));
+    }
+    let mut body = serde_json::Map::new();
+    if let Some(value) = read {
+        body.insert("read".to_owned(), Value::Bool(value));
+    }
+    if let Some(value) = archived {
+        body.insert("archived".to_owned(), Value::Bool(value));
+    }
+    Ok(Value::Object(body).to_string())
+}
+
+fn inbox_stamp_planned(want: Option<bool>, before: Option<i64>, got: Option<i64>) -> bool {
+    match want {
+        None => got == before,
+        Some(true) => got.is_some(),
+        Some(false) => got.is_none(),
+    }
+}
+
+fn inbox_receipt_of(
+    body: &str,
+    id: &str,
+    read: Option<bool>,
+    archived: Option<bool>,
+    before_read_at: Option<i64>,
+    before_archived_at: Option<i64>,
+) -> Result<InboxReceipt, ServiceError> {
+    let data = data_of(body)?;
+    let receipt = || {
+        ServiceError::Unavailable(
+            "Saved, but the inbox receipt could not be verified. Refresh the inbox.".into(),
+        )
+    };
+    if data.as_object().map(|object| object.len()) != Some(3) {
+        return Err(receipt());
+    }
+    let receipt_id = req_text(&data, "id")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(receipt)?;
+    let read_at = inbox_stamp_of(&data, "readAt").ok_or_else(receipt)?;
+    let archived_at = inbox_stamp_of(&data, "archivedAt").ok_or_else(receipt)?;
+    if receipt_id != id
+        || !inbox_stamp_planned(read, before_read_at, read_at)
+        || !inbox_stamp_planned(archived, before_archived_at, archived_at)
+    {
+        return Err(receipt());
+    }
+    Ok(InboxReceipt {
+        id: receipt_id,
+        read_at,
+        archived_at,
+    })
+}
+
 fn receipt_of(
     body: &str,
     expected_id: &str,
@@ -1444,6 +2765,2256 @@ fn receipt_of(
         id,
         version,
         status,
+    })
+}
+
+pub(crate) fn credit_minor_of(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    let (negative, digits) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed),
+    };
+    let (whole, fraction) = match digits.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (digits, ""),
+    };
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || digits.contains('.') && fraction.is_empty()
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+        || fraction.len() > 2 && !fraction[2..].bytes().all(|byte| byte == b'0')
+    {
+        return None;
+    }
+    let mut units: i128 = 0;
+    for byte in whole.bytes() {
+        units = units.checked_mul(10)?.checked_add(i128::from(byte - b'0'))?;
+    }
+    units = units.checked_mul(100)?;
+    let mut scale = 10_i128;
+    for byte in fraction.bytes().take(2) {
+        units = units.checked_add(i128::from(byte - b'0') * scale)?;
+        scale /= 10;
+    }
+    let value = if negative { -units } else { units };
+    if !(-9_007_199_254_740_991..=9_007_199_254_740_991).contains(&value) {
+        return None;
+    }
+    i64::try_from(value).ok()
+}
+
+struct CustomerWant {
+    code: String,
+    name: String,
+    currency: String,
+    tax: Option<String>,
+    terms: i64,
+    credit: String,
+    minor: i64,
+}
+
+fn customer_fields(
+    context_key: &str,
+    code: &str,
+    name: &str,
+    currency: &str,
+    tax_registration: Option<&str>,
+    payment_terms_days: i64,
+    credit_limit: &str,
+) -> Result<(String, CustomerWant), ServiceError> {
+    let invalid = |message: &str| ServiceError::Invalid(message.to_owned());
+    let context_key = context_key.trim();
+    if context_key.len() != 64
+        || !context_key
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(invalid("Review the current customer references before submitting."));
+    }
+    let code = code.trim();
+    if !(1..=64).contains(&code.encode_utf16().count()) {
+        return Err(invalid("Enter a customer code of 1 to 64 characters."));
+    }
+    let name = name.trim();
+    if !(1..=200).contains(&name.encode_utf16().count()) {
+        return Err(invalid("Enter a customer name of 1 to 200 characters."));
+    }
+    let currency = currency.trim().to_uppercase();
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(invalid("Choose a currency."));
+    }
+    let tax_registration = tax_registration
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if tax_registration.is_some_and(|value| value.encode_utf16().count() > 100) {
+        return Err(invalid("Tax registration must be at most 100 characters."));
+    }
+    if !(0..=365).contains(&payment_terms_days) {
+        return Err(invalid("Enter payment terms of 0 to 365 days."));
+    }
+    let credit_limit = credit_limit.trim();
+    let Some(credit_minor) = credit_minor_of(credit_limit) else {
+        return Err(invalid("Enter a credit limit amount."));
+    };
+    Ok((
+        context_key.to_owned(),
+        CustomerWant {
+            code: code.to_owned(),
+            name: name.to_owned(),
+            currency,
+            tax: tax_registration.map(str::to_owned),
+            terms: payment_terms_days,
+            credit: credit_limit.to_owned(),
+            minor: credit_minor,
+        },
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn customer_body(
+    expected_version: i64,
+    context_key: &str,
+    code: &str,
+    name: &str,
+    currency: &str,
+    tax_registration: Option<&str>,
+    payment_terms_days: i64,
+    credit_limit: &str,
+) -> Result<(String, CustomerWant), ServiceError> {
+    if expected_version != 0 {
+        return Err(ServiceError::Invalid(
+            "Refresh the customer references before continuing.".into(),
+        ));
+    }
+    let (context_key, want) = customer_fields(
+        context_key,
+        code,
+        name,
+        currency,
+        tax_registration,
+        payment_terms_days,
+        credit_limit,
+    )?;
+    let mut input = serde_json::json!({
+        "kind": "customer",
+        "code": want.code,
+        "name": want.name,
+        "currency": want.currency,
+        "paymentTermsDays": want.terms,
+        "creditLimit": want.credit,
+    });
+    if let Some(tax) = &want.tax {
+        input["taxRegistration"] = Value::String(tax.clone());
+    }
+    let body = serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": context_key,
+        "input": input,
+    })
+    .to_string();
+    Ok((body, want))
+}
+
+fn customer_receipt_err() -> ServiceError {
+    ServiceError::Unavailable(
+        "Saved, but the customer receipt could not be verified. Refresh customer preparation."
+            .into(),
+    )
+}
+
+fn customer_result_id(data: &Value, want: &CustomerWant) -> Result<String, ServiceError> {
+    let err = customer_receipt_err;
+    let id = req_text(data, "id")
+        .filter(|value| value.starts_with("party-") && value.len() > 6)
+        .ok_or_else(err)?;
+    let tax = match data.get("taxRegistration") {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) | None => None,
+        _ => return Err(err()),
+    };
+    if req_text(data, "kind").as_deref() != Some("customer")
+        || req_text(data, "code").as_deref() != Some(want.code.as_str())
+        || req_text(data, "name").as_deref() != Some(want.name.as_str())
+        || req_text(data, "currency").as_deref() != Some(want.currency.as_str())
+        || tax.as_ref() != want.tax.as_ref()
+        || req_int(data, "paymentTermsDays") != Some(want.terms)
+        || req_text(data, "creditLimit").as_deref() != Some(want.credit.as_str())
+        || req_int(data, "creditLimitMinor") != Some(want.minor)
+    {
+        return Err(err());
+    }
+    Ok(id)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn customer_confirmation_of(
+    data: &Value,
+    key: &str,
+    company: Option<&str>,
+    id: &str,
+    code: &str,
+    name: &str,
+    currency: &str,
+) -> Result<CustomerConfirmation, ServiceError> {
+    let err = customer_receipt_err;
+    let company_id = req_text(data, "companyId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(err)?;
+    if company.is_some_and(|known| known != company_id)
+        || req_text(data, "commandId").as_deref() != Some(key)
+        || req_text(data, "id").as_deref() != Some(id)
+        || req_text(data, "kind").as_deref() != Some("customer")
+        || req_text(data, "code").as_deref() != Some(code)
+        || req_text(data, "name").as_deref() != Some(name)
+        || req_text(data, "currency").as_deref() != Some(currency)
+    {
+        return Err(err());
+    }
+    let status = req_text(data, "status")
+        .filter(|value| matches!(value.as_str(), "active" | "blocked"))
+        .ok_or_else(err)?;
+    Ok(CustomerConfirmation {
+        command_id: key.to_owned(),
+        company_id,
+        id: id.to_owned(),
+        status,
+        code: code.to_owned(),
+        name: name.to_owned(),
+        currency: currency.to_owned(),
+    })
+}
+
+struct AgreementCreateWant {
+    start_date: String,
+    currency: String,
+    visit_rate_minor: i64,
+}
+
+fn agreement_id_ok(value: &str, message: &str) -> Result<String, ServiceError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.encode_utf16().count() > 400 {
+        Err(ServiceError::Invalid(message.to_owned()))
+    } else {
+        Ok(trimmed.to_owned())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn agreement_create_body(
+    branch_id: &str,
+    department_id: Option<&str>,
+    customer_id: &str,
+    asset_id: Option<&str>,
+    title: &str,
+    start_date: &str,
+    end_date: &str,
+    currency: &str,
+    visit_rate_minor: i64,
+    warranty_discount_bps: i64,
+) -> Result<(String, AgreementCreateWant), ServiceError> {
+    let invalid = |message: &str| ServiceError::Invalid(message.to_owned());
+    let branch_id = agreement_id_ok(branch_id, "Choose a branch.")?;
+    let department_id = match department_id {
+        Some(value) if !value.trim().is_empty() => {
+            Some(agreement_id_ok(value, "Choose a department.")?)
+        }
+        _ => None,
+    };
+    let customer_id = agreement_id_ok(customer_id, "Choose a customer.")?;
+    let asset_id = match asset_id {
+        Some(value) if !value.trim().is_empty() => {
+            Some(agreement_id_ok(value, "Choose an asset.")?)
+        }
+        _ => None,
+    };
+    let title = title.trim();
+    if !(3..=160).contains(&title.encode_utf16().count()) {
+        return Err(invalid("Enter an agreement title of 3 to 160 characters."));
+    }
+    let start_date = start_date.trim();
+    let end_date = end_date.trim();
+    if !count_date_ok(start_date) || !count_date_ok(end_date) || end_date < start_date {
+        return Err(invalid("Choose valid agreement dates with the end on or after the start."));
+    }
+    let currency = currency.trim().to_uppercase();
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(invalid("Choose a currency."));
+    }
+    if !(0..=9_007_199_254_740_991).contains(&visit_rate_minor) {
+        return Err(invalid("Enter a visit rate of zero or more."));
+    }
+    if !(0..=10_000).contains(&warranty_discount_bps) {
+        return Err(invalid("Enter a warranty discount between 0 and 100 percent."));
+    }
+    let body = serde_json::json!({
+        "entity": "agreement",
+        "branchId": branch_id,
+        "departmentId": department_id,
+        "customerId": customer_id,
+        "assetId": asset_id,
+        "title": title,
+        "startDate": start_date,
+        "endDate": end_date,
+        "currency": currency,
+        "visitRateMinor": visit_rate_minor,
+        "warrantyDiscountBps": warranty_discount_bps,
+    })
+    .to_string();
+    Ok((
+        body,
+        AgreementCreateWant {
+            start_date: start_date.to_owned(),
+            currency,
+            visit_rate_minor,
+        },
+    ))
+}
+
+fn agreement_review_body(
+    id: &str,
+    action: AgreementReviewAction,
+    expected_version: i64,
+    reason: &str,
+) -> Result<(String, String), ServiceError> {
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the agreement before continuing.".into(),
+        ));
+    }
+    let Some(reason) = text4000(reason).filter(|value| value.chars().count() <= 3000) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    let id = agreement_id_ok(id, "Refresh the agreement before continuing.")?;
+    let body = serde_json::json!({
+        "entity": "agreement",
+        "id": id,
+        "action": action.wire(),
+        "expectedVersion": expected_version,
+        "reason": reason,
+    })
+    .to_string();
+    Ok((body, reason))
+}
+
+fn agreement_receipt_err() -> ServiceError {
+    ServiceError::Unavailable(
+        "Saved, but the agreement receipt could not be verified. Refresh the agreements list."
+            .into(),
+    )
+}
+
+fn agreement_post_receipt(
+    data: &Value,
+    expected_id: &str,
+    expected_status: &str,
+    expected_version: i64,
+) -> Result<AgreementReceipt, ServiceError> {
+    let err = agreement_receipt_err;
+    if data.as_object().map(|object| object.len()) != Some(3) {
+        return Err(err());
+    }
+    let id = req_text(data, "id").filter(|value| !value.is_empty()).ok_or_else(err)?;
+    let status = req_text(data, "status").ok_or_else(err)?;
+    let version = req_int(data, "version").ok_or_else(err)?;
+    if id != expected_id || status != expected_status || version != expected_version {
+        return Err(err());
+    }
+    Ok(AgreementReceipt { id, status, version })
+}
+
+fn agreement_readback_context_ok(root: &Value, company: Option<&str>) -> bool {
+    let Some(context) = root.get("context").filter(|value| value.is_object()) else {
+        return false;
+    };
+    company.is_none_or(|expected| req_text(context, "companyId").as_deref() == Some(expected))
+}
+
+fn agreement_receipt_block(row: &Value) -> Option<(String, String, i64)> {
+    if row.as_object().map(|object| object.len()) != Some(3) {
+        return None;
+    }
+    Some((
+        req_text(row, "id").filter(|value| !value.is_empty())?,
+        req_text(row, "status").filter(|value| !value.is_empty())?,
+        req_int(row, "version")?,
+    ))
+}
+
+fn agreement_create_readback_of(
+    root: &Value,
+    key: &str,
+    want: &AgreementCreateWant,
+    company: Option<&str>,
+) -> Result<AgreementReceipt, ServiceError> {
+    let err = agreement_receipt_err;
+    if !agreement_readback_context_ok(root, company) {
+        return Err(err());
+    }
+    let receipt_row = root
+        .get("receipt")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let agreement_row = root
+        .get("agreement")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let event = root
+        .get("event")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let money = root
+        .get("money")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let expected_id = format!("service-agreement-{key}");
+    let (receipt_id, receipt_status, receipt_version) =
+        agreement_receipt_block(receipt_row).ok_or_else(err)?;
+    let agreement_block = agreement_receipt_block(agreement_row).ok_or_else(err)?;
+    if receipt_id != expected_id
+        || receipt_status != "draft"
+        || receipt_version != 1
+        || agreement_block != (receipt_id.clone(), receipt_status.clone(), receipt_version)
+        || req_int(event, "version") != Some(1)
+        || req_text(event, "action").as_deref() != Some("create")
+        || req_text(event, "status").as_deref() != Some("draft")
+        || req_text(event, "reason").as_deref()
+            != Some("Agreement drafted for independent review")
+        || req_text(event, "actorId").is_none_or(|value| value.is_empty())
+        || req_text(money, "transactionDate").as_deref() != Some(want.start_date.as_str())
+        || req_text(money, "currency").as_deref() != Some(want.currency.as_str())
+        || req_int(money, "currencyScale") != Some(2)
+        || req_text(money, "amountUnits").as_deref()
+            != Some(want.visit_rate_minor.to_string().as_str())
+    {
+        return Err(err());
+    }
+    Ok(AgreementReceipt {
+        id: receipt_id,
+        status: receipt_status,
+        version: receipt_version,
+    })
+}
+
+fn agreement_review_readback_of(
+    root: &Value,
+    id: &str,
+    action: AgreementReviewAction,
+    expected_version: i64,
+    reason: &str,
+    company: Option<&str>,
+) -> Result<AgreementReceipt, ServiceError> {
+    let err = agreement_receipt_err;
+    if !agreement_readback_context_ok(root, company) {
+        return Err(err());
+    }
+    let receipt_row = root
+        .get("receipt")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let agreement_row = root
+        .get("agreement")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let event = root
+        .get("event")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let receipt_block = agreement_receipt_block(receipt_row).ok_or_else(err)?;
+    let agreement_block = agreement_receipt_block(agreement_row).ok_or_else(err)?;
+    let expected = (
+        id.to_owned(),
+        action.receipt_status().to_owned(),
+        expected_version + 1,
+    );
+    if receipt_block != expected
+        || agreement_block != expected
+        || req_int(event, "version") != Some(expected_version + 1)
+        || req_text(event, "action").as_deref() != Some(action.wire())
+        || req_text(event, "status").as_deref() != Some(action.receipt_status())
+        || req_text(event, "reason").as_deref() != Some(reason)
+        || req_text(event, "actorId").is_none_or(|value| value.is_empty())
+    {
+        return Err(err());
+    }
+    Ok(AgreementReceipt {
+        id: receipt_block.0,
+        status: receipt_block.1,
+        version: receipt_block.2,
+    })
+}
+
+struct RequestCreateWant {
+    agreement_id: String,
+    agreement_version: i64,
+    issue: String,
+    site: String,
+    technician_id: String,
+    scheduled_at: Option<i64>,
+    status: &'static str,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn request_create_body(
+    agreement_id: &str,
+    agreement_version: i64,
+    title: &str,
+    issue: &str,
+    site: &str,
+    technician_id: &str,
+    scheduled_at: Option<i64>,
+) -> Result<(String, RequestCreateWant), ServiceError> {
+    let invalid = |message: &str| ServiceError::Invalid(message.to_owned());
+    let agreement_id = agreement_id_ok(agreement_id, "Choose an agreement.")?;
+    if !(1..=9_007_199_254_740_991).contains(&agreement_version) {
+        return Err(invalid("Refresh the agreement before requesting service."));
+    }
+    let title = title.trim();
+    if !(3..=160).contains(&title.chars().count()) {
+        return Err(invalid("Enter a request title of 3 to 160 characters."));
+    }
+    let issue = issue.trim();
+    if !(3..=3000).contains(&issue.chars().count()) {
+        return Err(invalid("Describe the issue in 3 to 3000 characters."));
+    }
+    let site = site.trim();
+    if !(3..=300).contains(&site.chars().count()) {
+        return Err(invalid("Enter the service site in 3 to 300 characters."));
+    }
+    let technician_id = agreement_id_ok(technician_id, "Choose a technician.")?;
+    if scheduled_at.is_some_and(|value| !(1..=9_007_199_254_740_991).contains(&value)) {
+        return Err(invalid("Choose a valid scheduled time."));
+    }
+    let mut body = serde_json::json!({
+        "entity": "request",
+        "agreementId": agreement_id,
+        "agreementVersion": agreement_version,
+        "title": title,
+        "issue": issue,
+        "site": site,
+        "technicianId": technician_id,
+    });
+    if let Some(value) = scheduled_at {
+        body["scheduledAt"] = Value::from(value);
+    }
+    let want = RequestCreateWant {
+        agreement_id,
+        agreement_version,
+        issue: issue.to_owned(),
+        site: site.to_owned(),
+        technician_id,
+        scheduled_at,
+        status: if scheduled_at.is_some() {
+            "scheduled"
+        } else {
+            "open"
+        },
+    };
+    Ok((body.to_string(), want))
+}
+
+fn request_receipt_err() -> ServiceError {
+    ServiceError::Unavailable(
+        "Saved, but the service request receipt could not be verified. Refresh the jobs list."
+            .into(),
+    )
+}
+
+fn request_post_receipt(
+    data: &Value,
+    expected_id: &str,
+    expected_ticket_id: &str,
+    expected_status: &str,
+) -> Result<RequestReceipt, ServiceError> {
+    let err = request_receipt_err;
+    if data.as_object().map(|object| object.len()) != Some(4) {
+        return Err(err());
+    }
+    let id = req_text(data, "id").filter(|value| !value.is_empty()).ok_or_else(err)?;
+    let ticket_id = req_text(data, "ticketId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(err)?;
+    let status = req_text(data, "status").ok_or_else(err)?;
+    let version = req_int(data, "version").ok_or_else(err)?;
+    if id != expected_id
+        || ticket_id != expected_ticket_id
+        || status != expected_status
+        || version != 1
+    {
+        return Err(err());
+    }
+    Ok(RequestReceipt {
+        id,
+        ticket_id,
+        status,
+        version,
+    })
+}
+
+fn request_readback_of(
+    root: &Value,
+    key: &str,
+    want: &RequestCreateWant,
+    company: Option<&str>,
+) -> Result<RequestReceipt, ServiceError> {
+    let err = request_receipt_err;
+    if !agreement_readback_context_ok(root, company) {
+        return Err(err());
+    }
+    let receipt_row = root
+        .get("receipt")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let order = root
+        .get("order")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let ticket = root
+        .get("ticket")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let event = root
+        .get("event")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let expected = (
+        format!("service-order-{key}"),
+        format!("ticket-{key}"),
+        want.status.to_owned(),
+        1,
+    );
+    let receipt = request_post_receipt(receipt_row, &expected.0, &expected.1, &expected.2)?;
+    if order.as_object().map(|object| object.len()) != Some(7)
+        || req_text(order, "id").as_deref() != Some(expected.0.as_str())
+        || req_text(order, "ticketId").as_deref() != Some(expected.1.as_str())
+        || req_text(order, "agreementId").as_deref() != Some(want.agreement_id.as_str())
+        || req_int(order, "agreementVersion") != Some(want.agreement_version)
+        || req_text(order, "customerId").is_none_or(|value| value.is_empty())
+        || req_text(order, "status").as_deref() != Some(want.status)
+        || req_int(order, "version") != Some(1)
+        || ticket.as_object().map(|object| object.len()) != Some(3)
+        || req_text(ticket, "id").as_deref() != Some(expected.1.as_str())
+        || req_text(ticket, "status").is_none_or(|value| value.is_empty())
+        || req_int(ticket, "version") != Some(1)
+        || req_int(event, "version") != Some(1)
+        || req_text(event, "status").as_deref() != Some(want.status)
+        || req_text(event, "issue").as_deref() != Some(want.issue.as_str())
+        || req_text(event, "site").as_deref() != Some(want.site.as_str())
+        || req_text(event, "technicianId").as_deref() != Some(want.technician_id.as_str())
+        || opt_int(event, "scheduledAt") != Some(want.scheduled_at)
+        || req_text(event, "actorId").is_none_or(|value| value.is_empty())
+    {
+        return Err(err());
+    }
+    Ok(receipt)
+}
+
+struct OrderCreateWant {
+    ticket_id: String,
+    ticket_version: i64,
+    customer_id: String,
+    agreement_id: String,
+    agreement_version: i64,
+    asset_id: Option<String>,
+    issue: String,
+    site: String,
+    technician_id: String,
+    scheduled_at: Option<i64>,
+    status: &'static str,
+}
+
+fn ticket_reference_of(row: &Value) -> Option<TicketReference> {
+    let id = req_text(row, "id")?;
+    let customer_id = req_text(row, "customer_id")?;
+    let branch_id = req_text(row, "branch_id")?;
+    let version = req_int(row, "version")?;
+    if id.is_empty() || customer_id.is_empty() || branch_id.is_empty() || version < 1 {
+        return None;
+    }
+    Some(TicketReference {
+        id,
+        title: req_text(row, "title")?,
+        version,
+        customer_id,
+        branch_id,
+        department_id: agreement_opt_id(row, "department_id")?,
+    })
+}
+
+fn order_create_source_of(data: &Value) -> Result<OrderCreateSource, ServiceError> {
+    let malformed = || ServiceError::Unavailable("malformed service order source".into());
+    let rows = |key: &str| -> Result<Vec<Value>, ServiceError> {
+        data.get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or_else(|| ServiceError::Unavailable(format!("missing {key}")))
+    };
+    bool_of(data, "canCreateOrder")?;
+    bool_of(data, "canUseAssetReferences")?;
+    let tickets = rows("tickets")?
+        .iter()
+        .map(|row| ticket_reference_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<TicketReference>, ServiceError>>()?;
+    let agreements = rows("agreements")?
+        .iter()
+        .map(|row| agreement_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<Agreement>, ServiceError>>()?;
+    let mut assets = Vec::new();
+    for row in rows("assets")? {
+        assets.push(AgreementAsset {
+            id: req_text(&row, "id").ok_or_else(malformed)?,
+            code: req_text(&row, "code").ok_or_else(malformed)?,
+            name: req_text(&row, "name").ok_or_else(malformed)?,
+            version: req_int(&row, "version").ok_or_else(malformed)?,
+            branch_id: req_text(&row, "branch_id").ok_or_else(malformed)?,
+            department_id: agreement_opt_id(&row, "department_id").ok_or_else(malformed)?,
+        });
+    }
+    Ok(OrderCreateSource {
+        can_create_order: data
+            .get("canCreateOrder")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        can_use_asset_references: data
+            .get("canUseAssetReferences")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        tickets,
+        agreements,
+        assets,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn order_create_body(
+    ticket_id: &str,
+    ticket_version: i64,
+    customer_id: &str,
+    agreement_id: &str,
+    agreement_version: i64,
+    asset_id: Option<&str>,
+    issue: &str,
+    site: &str,
+    technician_id: &str,
+    scheduled_at: Option<i64>,
+) -> Result<(String, OrderCreateWant), ServiceError> {
+    let invalid = |message: &str| ServiceError::Invalid(message.to_owned());
+    let ticket_id = agreement_id_ok(ticket_id, "Choose a support case.")?;
+    if !(1..=9_007_199_254_740_991).contains(&ticket_version) {
+        return Err(invalid("Refresh the support case before creating the order."));
+    }
+    let customer_id = agreement_id_ok(customer_id, "Refresh the support case before creating the order.")?;
+    let agreement_id = agreement_id_ok(agreement_id, "Choose an active agreement.")?;
+    if !(1..=9_007_199_254_740_991).contains(&agreement_version) {
+        return Err(invalid("Refresh the agreement before creating the order."));
+    }
+    let asset_id = match asset_id {
+        Some(value) if !value.trim().is_empty() => {
+            Some(agreement_id_ok(value, "Choose an asset or leave it unlinked.")?)
+        }
+        _ => None,
+    };
+    let issue = issue.trim();
+    if !(3..=3000).contains(&issue.chars().count()) {
+        return Err(invalid("Describe the issue in 3 to 3000 characters."));
+    }
+    let site = site.trim();
+    if !(3..=300).contains(&site.chars().count()) {
+        return Err(invalid("Enter the service site in 3 to 300 characters."));
+    }
+    let technician_id = agreement_id_ok(technician_id, "Choose a technician.")?;
+    if scheduled_at.is_some_and(|value| !(1..=9_007_199_254_740_991).contains(&value)) {
+        return Err(invalid("Choose a valid scheduled time."));
+    }
+    let mut body = serde_json::json!({
+        "ticketId": ticket_id,
+        "ticketVersion": ticket_version,
+        "agreementId": agreement_id,
+        "agreementVersion": agreement_version,
+        "issue": issue,
+        "site": site,
+        "technicianId": technician_id,
+    });
+    if let Some(value) = &asset_id {
+        body["assetId"] = Value::from(value.as_str());
+    }
+    if let Some(value) = scheduled_at {
+        body["scheduledAt"] = Value::from(value);
+    }
+    let want = OrderCreateWant {
+        ticket_id,
+        ticket_version,
+        customer_id,
+        agreement_id,
+        agreement_version,
+        asset_id,
+        issue: issue.to_owned(),
+        site: site.to_owned(),
+        technician_id,
+        scheduled_at,
+        status: if scheduled_at.is_some() {
+            "scheduled"
+        } else {
+            "open"
+        },
+    };
+    Ok((body.to_string(), want))
+}
+
+fn order_receipt_err() -> ServiceError {
+    ServiceError::Unavailable(
+        "Saved, but the service order receipt could not be verified. Refresh the jobs list."
+            .into(),
+    )
+}
+
+fn order_post_receipt(
+    data: &Value,
+    expected_id: &str,
+    expected_status: &str,
+) -> Result<OrderCreateReceipt, ServiceError> {
+    let err = order_receipt_err;
+    if data.as_object().map(|object| object.len()) != Some(3) {
+        return Err(err());
+    }
+    let id = req_text(data, "id").filter(|value| !value.is_empty()).ok_or_else(err)?;
+    let status = req_text(data, "status").ok_or_else(err)?;
+    let version = req_int(data, "version").ok_or_else(err)?;
+    if id != expected_id || status != expected_status || version != 1 {
+        return Err(err());
+    }
+    Ok(OrderCreateReceipt {
+        id,
+        status,
+        version,
+    })
+}
+
+fn order_readback_of(
+    root: &Value,
+    key: &str,
+    want: &OrderCreateWant,
+    company: Option<&str>,
+) -> Result<OrderCreateReceipt, ServiceError> {
+    let err = order_receipt_err;
+    if !agreement_readback_context_ok(root, company) {
+        return Err(err());
+    }
+    let receipt_row = root
+        .get("receipt")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let order = root
+        .get("order")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let ticket = root
+        .get("ticket")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let event = root
+        .get("event")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let expected_id = format!("service-order-{key}");
+    let receipt = order_post_receipt(receipt_row, &expected_id, want.status)?;
+    if order.as_object().map(|object| object.len()) != Some(9)
+        || req_text(order, "id").as_deref() != Some(expected_id.as_str())
+        || req_text(order, "ticketId").as_deref() != Some(want.ticket_id.as_str())
+        || req_int(order, "ticketVersion") != Some(want.ticket_version)
+        || req_text(order, "agreementId").as_deref() != Some(want.agreement_id.as_str())
+        || req_int(order, "agreementVersion") != Some(want.agreement_version)
+        || req_text(order, "customerId").as_deref() != Some(want.customer_id.as_str())
+        || agreement_opt_id(order, "assetId") != Some(want.asset_id.clone())
+        || req_text(order, "status").is_none_or(|value| value.is_empty())
+        || req_int(order, "version").is_none_or(|value| value < 1)
+        || ticket.as_object().map(|object| object.len()) != Some(3)
+        || req_text(ticket, "id").as_deref() != Some(want.ticket_id.as_str())
+        || req_text(ticket, "status").is_none_or(|value| value.is_empty())
+        || req_int(ticket, "version").is_none_or(|value| value < want.ticket_version)
+        || req_int(event, "version") != Some(1)
+        || req_text(event, "status").as_deref() != Some(want.status)
+        || req_text(event, "issue").as_deref() != Some(want.issue.as_str())
+        || req_text(event, "site").as_deref() != Some(want.site.as_str())
+        || req_text(event, "technicianId").as_deref() != Some(want.technician_id.as_str())
+        || opt_int(event, "scheduledAt") != Some(want.scheduled_at)
+        || req_text(event, "actorId").is_none_or(|value| value.is_empty())
+    {
+        return Err(err());
+    }
+    Ok(receipt)
+}
+
+fn agreement_opt_id(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(value)) if !value.is_empty() => Some(Some(value.clone())),
+        _ => None,
+    }
+}
+
+fn agreement_of(row: &Value) -> Option<Agreement> {
+    let id = req_text(row, "id")?;
+    let title = req_text(row, "title")?;
+    let status = req_text(row, "status")?;
+    if id.is_empty() || title.is_empty() || !matches!(status.as_str(), "draft" | "active" | "rejected" | "retired") {
+        return None;
+    }
+    Some(Agreement {
+        id,
+        title,
+        status,
+        version: req_int(row, "version")?,
+        customer_id: req_text(row, "customer_id")?,
+        customer_name: req_text(row, "customer_name")?,
+        branch_id: req_text(row, "branch_id")?,
+        department_id: agreement_opt_id(row, "department_id")?,
+        asset_id: agreement_opt_id(row, "asset_id")?,
+        asset_code: agreement_opt_id(row, "asset_code")?,
+        start_date: req_text(row, "start_date")?,
+        end_date: req_text(row, "end_date")?,
+        currency: req_text(row, "currency")?,
+        visit_rate_minor: req_int(row, "visit_rate_minor")?,
+        warranty_discount_bps: req_int(row, "warranty_discount_bps")?,
+        can_review: flag_of(row, "can_review")?,
+        can_activate: flag_of(row, "can_activate")?,
+        can_reject: flag_of(row, "can_reject")?,
+        can_retire: flag_of(row, "can_retire")?,
+        can_request: flag_of(row, "can_request")?,
+    })
+}
+
+fn agreement_workspace_of(data: &Value) -> Result<AgreementWorkspace, ServiceError> {
+    let malformed = || ServiceError::Unavailable("malformed agreement workspace".into());
+    let rows = |key: &str| -> Result<Vec<Value>, ServiceError> {
+        data.get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or_else(|| ServiceError::Unavailable(format!("missing {key}")))
+    };
+    bool_of(data, "canCreateAgreement")?;
+    bool_of(data, "canUseAssetReferences")?;
+    let workspace_key = req_text(data, "workspaceKey")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    let scope = data
+        .get("referenceScope")
+        .filter(|value| value.is_object())
+        .ok_or_else(malformed)?;
+    let agreements = rows("agreements")?
+        .iter()
+        .map(|row| agreement_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<Agreement>, ServiceError>>()?;
+    let mut customers = Vec::new();
+    for row in rows("customers")? {
+        customers.push(CustomerReference {
+            id: req_text(&row, "id").ok_or_else(malformed)?,
+            code: req_text(&row, "code").unwrap_or_default(),
+            name: req_text(&row, "name").ok_or_else(malformed)?,
+            currency: req_text(&row, "currency").ok_or_else(malformed)?,
+        });
+    }
+    let mut nodes = Vec::new();
+    for row in rows("nodes")? {
+        let kind = req_text(&row, "kind").ok_or_else(malformed)?;
+        if !matches!(kind.as_str(), "branch" | "headquarters" | "department") {
+            return Err(malformed());
+        }
+        nodes.push(AgreementNode {
+            id: req_text(&row, "id").ok_or_else(malformed)?,
+            kind,
+            display_name: req_text(&row, "display_name").ok_or_else(malformed)?,
+            branch_id: req_text(&row, "branch_id").unwrap_or_default(),
+        });
+    }
+    let mut assets = Vec::new();
+    for row in rows("assets")? {
+        assets.push(AgreementAsset {
+            id: req_text(&row, "id").ok_or_else(malformed)?,
+            code: req_text(&row, "code").ok_or_else(malformed)?,
+            name: req_text(&row, "name").ok_or_else(malformed)?,
+            version: req_int(&row, "version").ok_or_else(malformed)?,
+            branch_id: req_text(&row, "branch_id").ok_or_else(malformed)?,
+            department_id: agreement_opt_id(&row, "department_id").ok_or_else(malformed)?,
+        });
+    }
+    Ok(AgreementWorkspace {
+        workspace_key,
+        can_create_agreement: data
+            .get("canCreateAgreement")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        can_use_asset_references: data
+            .get("canUseAssetReferences")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        scope_branch_id: agreement_opt_id(scope, "branchId").ok_or_else(malformed)?,
+        scope_department_id: agreement_opt_id(scope, "departmentId").ok_or_else(malformed)?,
+        agreements,
+        customers,
+        nodes,
+        assets,
+    })
+}
+
+fn parts_context_key(value: &str) -> Result<String, ServiceError> {
+    let trimmed = value.trim();
+    if trimmed.len() == 64
+        && trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        Ok(trimmed.to_owned())
+    } else {
+        Err(ServiceError::Invalid(
+            "Review the current parts references before submitting.".into(),
+        ))
+    }
+}
+
+fn parts_reason(value: &str) -> Result<String, ServiceError> {
+    let trimmed = value.trim();
+    if (3..=1000).contains(&trimmed.encode_utf16().count()) {
+        Ok(trimmed.to_owned())
+    } else {
+        Err(ServiceError::Invalid(
+            "Enter a reason of 3 to 1000 characters.".into(),
+        ))
+    }
+}
+
+fn parts_id(value: &str) -> Result<String, ServiceError> {
+    let trimmed = value.trim();
+    if (1..=180).contains(&trimmed.encode_utf16().count()) {
+        Ok(trimmed.to_owned())
+    } else {
+        Err(ServiceError::Invalid("Choose every parts account.".into()))
+    }
+}
+
+fn parts_receipt_err() -> ServiceError {
+    ServiceError::Unavailable(
+        "Saved, but the parts setup receipt could not be verified. Refresh parts setup.".into(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parts_configure_body(
+    expected_version: i64,
+    context_key: &str,
+    mapping: &PartsMapping,
+    reason: &str,
+    expected_sales_defaults: Option<&SalesIdentity>,
+) -> Result<(String, PartsMapping), ServiceError> {
+    if expected_version != 0 {
+        return Err(ServiceError::Invalid(
+            "Refresh the parts setup before continuing.".into(),
+        ));
+    }
+    let context_key = parts_context_key(context_key)?;
+    let reason = parts_reason(reason)?;
+    let currency = mapping.currency.trim().to_uppercase();
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(ServiceError::Invalid(
+            "Enter a document currency of 3 letters.".into(),
+        ));
+    }
+    let normalized = PartsMapping {
+        chart_id: parts_id(&mapping.chart_id)?,
+        currency,
+        receivable_account_id: parts_id(&mapping.receivable_account_id)?,
+        payable_account_id: parts_id(&mapping.payable_account_id)?,
+        revenue_account_id: parts_id(&mapping.revenue_account_id)?,
+        inventory_account_id: parts_id(&mapping.inventory_account_id)?,
+        clearing_account_id: parts_id(&mapping.clearing_account_id)?,
+        cogs_account_id: parts_id(&mapping.cogs_account_id)?,
+        input_tax_account_id: parts_id(&mapping.input_tax_account_id)?,
+        output_tax_account_id: parts_id(&mapping.output_tax_account_id)?,
+        cash_account_id: parts_id(&mapping.cash_account_id)?,
+    };
+    let sales = match expected_sales_defaults {
+        Some(identity) => {
+            if !(1..=180).contains(&identity.id.encode_utf16().count())
+                || !(1..=9_007_199_254_740_991).contains(&identity.version)
+            {
+                return Err(ServiceError::Invalid(
+                    "Review the approved Sales defaults before submitting.".into(),
+                ));
+            }
+            serde_json::json!({"id": identity.id, "version": identity.version})
+        }
+        None => Value::Null,
+    };
+    let body = serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": context_key,
+        "chartId": normalized.chart_id,
+        "currency": normalized.currency,
+        "reason": reason,
+        "receivableAccountId": normalized.receivable_account_id,
+        "payableAccountId": normalized.payable_account_id,
+        "revenueAccountId": normalized.revenue_account_id,
+        "inventoryAccountId": normalized.inventory_account_id,
+        "clearingAccountId": normalized.clearing_account_id,
+        "cogsAccountId": normalized.cogs_account_id,
+        "inputTaxAccountId": normalized.input_tax_account_id,
+        "outputTaxAccountId": normalized.output_tax_account_id,
+        "cashAccountId": normalized.cash_account_id,
+        "expectedSalesDefaults": sales,
+    })
+    .to_string();
+    Ok((body, normalized))
+}
+
+fn parts_confirm_body(
+    expected_version: i64,
+    context_key: &str,
+    reason: &str,
+) -> Result<String, ServiceError> {
+    if expected_version != 0 {
+        return Err(ServiceError::Invalid(
+            "Refresh the parts setup before continuing.".into(),
+        ));
+    }
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": parts_context_key(context_key)?,
+        "reason": parts_reason(reason)?,
+    })
+    .to_string())
+}
+
+fn parts_receipt_of(data: &Value, want_status: &str) -> Result<PartsReceipt, ServiceError> {
+    let err = parts_receipt_err;
+    let Some(object) = data.as_object() else {
+        return Err(err());
+    };
+    if object.len() != 3
+        || !object.contains_key("id")
+        || !object.contains_key("status")
+        || !object.contains_key("version")
+    {
+        return Err(err());
+    }
+    let id = req_text(data, "id").filter(|value| !value.is_empty()).ok_or_else(err)?;
+    if req_text(data, "status").as_deref() != Some(want_status)
+        || req_int(data, "version") != Some(1)
+    {
+        return Err(err());
+    }
+    Ok(PartsReceipt {
+        id,
+        status: want_status.to_owned(),
+        version: 1,
+    })
+}
+
+pub(crate) fn count_date_ok(value: &str) -> bool {
+    let b = value.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    if !b
+        .iter()
+        .enumerate()
+        .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    {
+        return false;
+    }
+    let Ok(year) = value[..4].parse::<u32>() else {
+        return false;
+    };
+    let Ok(month) = value[5..7].parse::<u32>() else {
+        return false;
+    };
+    let Ok(day) = value[8..].parse::<u32>() else {
+        return false;
+    };
+    let max = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day > 0 && day <= max
+}
+
+pub(crate) fn count_decimal_ok(value: &str, scale: usize) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 16 {
+        return false;
+    }
+    let mut parts = trimmed.split('.');
+    let whole = parts.next().unwrap_or_default();
+    let frac = parts.next();
+    if parts.next().is_some()
+        || whole.is_empty()
+        || whole.len() > 12
+        || !whole.bytes().all(|c| c.is_ascii_digit())
+    {
+        return false;
+    }
+    match frac {
+        None => true,
+        Some(frac) => {
+            !frac.is_empty()
+                && frac.len() <= scale
+                && frac.bytes().all(|c| c.is_ascii_digit())
+        }
+    }
+}
+
+fn count_receipt_err() -> ServiceError {
+    ServiceError::Unavailable(
+        "Saved, but the initial count receipt could not be verified. Refresh the count."
+            .into(),
+    )
+}
+
+fn count_text(value: &str, lo: usize, hi: usize, message: &str) -> Result<String, ServiceError> {
+    let trimmed = value.trim();
+    if (lo..=hi).contains(&trimmed.chars().count()) {
+        Ok(trimmed.to_owned())
+    } else {
+        Err(ServiceError::Invalid(message.to_owned()))
+    }
+}
+
+fn count_decimal(value: &str, scale: usize, message: &str) -> Result<String, ServiceError> {
+    let trimmed = value.trim();
+    if count_decimal_ok(trimmed, scale) {
+        Ok(trimmed.to_owned())
+    } else {
+        Err(ServiceError::Invalid(message.to_owned()))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn initial_count_create_body(
+    expected_version: i64,
+    context_key: &str,
+    warehouse_id: &str,
+    product_id: &str,
+    count_date: &str,
+    reason: &str,
+    counted_quantity: &str,
+    unit_cost: Option<&str>,
+    allocations: &[InitialCountAllocation],
+) -> Result<(String, String, String, String, String), ServiceError> {
+    if expected_version != 0 {
+        return Err(ServiceError::Invalid(
+            "Refresh the initial count sources before continuing.".into(),
+        ));
+    }
+    let context_key = parts_context_key(context_key)?;
+    let warehouse_id = count_text(warehouse_id, 1, 400, "Choose an actual warehouse.")?;
+    let product_id = count_text(product_id, 1, 400, "Choose an actual stock item.")?;
+    let count_date = count_date.trim();
+    if !count_date_ok(count_date) {
+        return Err(ServiceError::Invalid("Choose a valid count date.".into()));
+    }
+    let reason = count_text(
+        reason,
+        5,
+        2000,
+        "Enter count evidence and a reason of 5 to 2000 characters.",
+    )?;
+    let counted_quantity = count_decimal(
+        counted_quantity,
+        3,
+        "Enter the actual counted quantity.",
+    )?;
+    let unit_cost = match unit_cost {
+        Some(value) => Some(count_decimal(
+            value,
+            2,
+            "Enter the verified unit cost.",
+        )?),
+        None => None,
+    };
+    if allocations.len() > 500 {
+        return Err(ServiceError::Invalid("Too many counted lots.".into()));
+    }
+    let mut encoded: Vec<Value> = Vec::new();
+    for allocation in allocations {
+        if allocation.lot_id.is_some() {
+            return Err(ServiceError::Invalid(
+                "Choose a current lot or serial from this warehouse.".into(),
+            ));
+        }
+        let quantity = count_decimal(
+            &allocation.counted_quantity,
+            3,
+            "Enter the actual counted quantity for every lot.",
+        )?;
+        let mut row = serde_json::json!({"countedQuantity": quantity});
+        if let Some(value) = &allocation.lot_code {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                if trimmed.chars().count() > 100 {
+                    return Err(ServiceError::Invalid(
+                        "Lot code must be at most 100 characters.".into(),
+                    ));
+                }
+                row["lotCode"] = Value::String(trimmed.to_owned());
+            }
+        }
+        if let Some(value) = &allocation.serial_number {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                if trimmed.chars().count() > 160 {
+                    return Err(ServiceError::Invalid(
+                        "Serial number must be at most 160 characters.".into(),
+                    ));
+                }
+                row["serialNumber"] = Value::String(trimmed.to_owned());
+            }
+        }
+        for (field, value) in [
+            ("manufacturedDate", &allocation.manufactured_date),
+            ("expiryDate", &allocation.expiry_date),
+        ] {
+            if let Some(value) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                if !count_date_ok(value) {
+                    return Err(ServiceError::Invalid(format!(
+                        "Enter a valid {field}."
+                    )));
+                }
+                row[field] = Value::String(value.to_owned());
+            }
+        }
+        if let Some(value) = &allocation.unit_cost {
+            row["unitCost"] = Value::String(count_decimal(
+                value,
+                2,
+                "Enter the verified unit cost for every lot.",
+            )?);
+        }
+        encoded.push(row);
+    }
+    let mut line = serde_json::json!({
+        "productId": product_id,
+        "countedQuantity": counted_quantity,
+        "allocations": encoded,
+    });
+    if let Some(cost) = &unit_cost {
+        line["unitCost"] = Value::String(cost.clone());
+    }
+    let body = serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": context_key,
+        "input": {
+            "warehouseId": warehouse_id,
+            "countDate": count_date,
+            "reason": reason,
+            "lines": [line],
+        },
+    })
+    .to_string();
+    Ok((
+        body,
+        warehouse_id,
+        product_id,
+        count_date.to_owned(),
+        reason,
+    ))
+}
+
+fn initial_count_action_body(
+    action: InitialCountAction,
+    expected_version: i64,
+    reason: Option<&str>,
+    attachment_set_ids: &[String],
+) -> Result<String, ServiceError> {
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the initial count before continuing.".into(),
+        ));
+    }
+    if attachment_set_ids.len() > 10
+        || attachment_set_ids
+            .iter()
+            .any(|id| id.trim().is_empty() || id.trim().chars().count() > 400)
+    {
+        return Err(ServiceError::Invalid(
+            "Attach at most 10 evidence sets to this count.".into(),
+        ));
+    }
+    if attachment_set_ids.iter().enumerate().any(|(index, id)| {
+        attachment_set_ids[..index]
+            .iter()
+            .any(|seen| seen.trim() == id.trim())
+    }) {
+        return Err(ServiceError::Invalid(
+            "Attach each evidence set only once.".into(),
+        ));
+    }
+    let mut body = serde_json::json!({
+        "expectedVersion": expected_version,
+        "attachmentSetIds": attachment_set_ids
+            .iter()
+            .map(|id| id.trim().to_owned())
+            .collect::<Vec<String>>(),
+    });
+    if action == InitialCountAction::Submit {
+        if reason.is_some_and(|value| !value.trim().is_empty()) {
+            return Err(ServiceError::Invalid(
+                "Submit this count with its attached evidence instead of a reason.".into(),
+            ));
+        }
+    } else {
+        if !attachment_set_ids.is_empty() {
+            return Err(ServiceError::Invalid(
+                "This step takes a reviewed reason instead of attachments.".into(),
+            ));
+        }
+        let Some(reason) = reason else {
+            return Err(ServiceError::Invalid(
+                "Enter a reviewed reason of 3 to 2000 characters.".into(),
+            ));
+        };
+        body["reason"] = Value::String(count_text(
+            reason,
+            3,
+            2000,
+            "Enter a reviewed reason of 3 to 2000 characters.",
+        )?);
+    }
+    Ok(body.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn initial_count_assign_body(
+    step_key: &str,
+    user_id: &str,
+    expected_version: i64,
+    record_version: i64,
+    reason: &str,
+) -> Result<String, ServiceError> {
+    if !(0..=9_007_199_254_740_991).contains(&expected_version)
+        || !(1..=9_007_199_254_740_991).contains(&record_version)
+    {
+        return Err(ServiceError::Invalid(
+            "Refresh the initial count flow before continuing.".into(),
+        ));
+    }
+    let step_key = count_text(step_key, 1, 100, "Choose a count step.")?;
+    let user_id = count_text(user_id, 1, 180, "Choose the responsible person.")?;
+    let reason = count_text(
+        reason,
+        3,
+        2000,
+        "Enter an assignment reason of 3 to 2000 characters.",
+    )?;
+    Ok(serde_json::json!({
+        "stepKey": step_key,
+        "userId": user_id,
+        "expectedVersion": expected_version,
+        "recordVersion": record_version,
+        "reason": reason,
+        "saveDefault": false,
+    })
+    .to_string())
+}
+
+fn initial_count_create_receipt(
+    data: &Value,
+    key: &str,
+) -> Result<InitialCountReceipt, ServiceError> {
+    let err = count_receipt_err;
+    let Some(object) = data.as_object() else {
+        return Err(err());
+    };
+    if object.len() != 3
+        || !object.contains_key("id")
+        || !object.contains_key("status")
+        || !object.contains_key("version")
+    {
+        return Err(err());
+    }
+    let want_id = format!("count-{key}");
+    if req_text(data, "id").as_deref() != Some(want_id.as_str())
+        || req_text(data, "status").as_deref() != Some("draft")
+        || req_int(data, "version") != Some(1)
+    {
+        return Err(err());
+    }
+    Ok(InitialCountReceipt {
+        id: want_id,
+        status: "draft".to_owned(),
+        version: 1,
+        journal_id: None,
+    })
+}
+
+fn initial_count_action_receipt(
+    data: &Value,
+    id: &str,
+    action: InitialCountAction,
+    expected_version: i64,
+) -> Result<InitialCountReceipt, ServiceError> {
+    let err = count_receipt_err;
+    let Some(object) = data.as_object() else {
+        return Err(err());
+    };
+    if object.len() != 4
+        || !object.contains_key("id")
+        || !object.contains_key("status")
+        || !object.contains_key("version")
+        || !object.contains_key("journalId")
+    {
+        return Err(err());
+    }
+    let journal_id = match data.get("journalId") {
+        Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return Err(err()),
+    };
+    if req_text(data, "id").as_deref() != Some(id)
+        || req_text(data, "status").as_deref() != Some(action.receipt_status())
+        || req_int(data, "version") != Some(expected_version + 1)
+    {
+        return Err(err());
+    }
+    Ok(InitialCountReceipt {
+        id: id.to_owned(),
+        status: action.receipt_status().to_owned(),
+        version: expected_version + 1,
+        journal_id,
+    })
+}
+
+fn initial_count_assign_receipt(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+    expected_record_version: i64,
+) -> Result<InitialCountAssignReceipt, ServiceError> {
+    let _ = expected_record_version;
+    let err = count_receipt_err;
+    let Some(object) = data.as_object() else {
+        return Err(err());
+    };
+    if object.len() != 2 || !object.contains_key("id") || !object.contains_key("version") {
+        return Err(err());
+    }
+    let want_version = if expected_version == 0 {
+        2
+    } else {
+        expected_version + 1
+    };
+    if req_text(data, "id").as_deref() != Some(id)
+        || req_int(data, "version") != Some(want_version)
+    {
+        return Err(err());
+    }
+    Ok(InitialCountAssignReceipt {
+        id: id.to_owned(),
+        version: want_version,
+    })
+}
+
+fn stock_text(value: &str, lo: usize, hi: usize, message: &str) -> Result<String, ServiceError> {
+    let trimmed = value.trim();
+    if (lo..=hi).contains(&trimmed.encode_utf16().count()) {
+        Ok(trimmed.to_owned())
+    } else {
+        Err(ServiceError::Invalid(message.to_owned()))
+    }
+}
+
+fn stock_receipt_err() -> ServiceError {
+    ServiceError::Unavailable(
+        "Saved, but the stock master receipt could not be verified. Refresh the count."
+            .into(),
+    )
+}
+
+fn stock_warehouse_body(
+    code: &str,
+    name: &str,
+    branch_id: &str,
+) -> Result<(String, String, String, String), ServiceError> {
+    let code = stock_text(code, 2, 40, "Enter a warehouse code of 2 to 40 characters.")?;
+    let name = stock_text(name, 2, 160, "Enter a warehouse name of 2 to 160 characters.")?;
+    let branch_id = stock_text(branch_id, 1, 2 * 1024 * 1024, "Choose a branch for the warehouse.")?;
+    let body = serde_json::json!({
+        "code": code,
+        "name": name,
+        "branchId": branch_id,
+    })
+    .to_string();
+    Ok((body, code, name, branch_id))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stock_product_body(
+    sku: &str,
+    name: &str,
+    unit: &str,
+    tracking_mode: &str,
+    price: &str,
+    tax_bps: i64,
+) -> Result<(String, String, String, String, String), ServiceError> {
+    let sku = stock_text(sku, 2, 40, "Enter a stock item code of 2 to 40 characters.")?;
+    let name = stock_text(name, 2, 160, "Enter a stock item name of 2 to 160 characters.")?;
+    let unit = if unit.trim().is_empty() {
+        "each".to_owned()
+    } else {
+        stock_text(unit, 1, 30, "Enter a unit of 1 to 30 characters.")?
+    };
+    let tracking_mode = tracking_mode.trim();
+    if !matches!(tracking_mode, "none" | "lot" | "serial") {
+        return Err(ServiceError::Invalid(
+            "Choose how this stock item is tracked.".into(),
+        ));
+    }
+    let price = count_decimal(price, 2, "Enter the verified stock price.")?;
+    if !(0..=10_000).contains(&tax_bps) {
+        return Err(ServiceError::Invalid(
+            "Enter tax of 0 to 10000 basis points.".into(),
+        ));
+    }
+    let body = serde_json::json!({
+        "sku": sku,
+        "name": name,
+        "unit": unit,
+        "trackingMode": tracking_mode,
+        "price": price,
+        "taxBps": tax_bps,
+    })
+    .to_string();
+    Ok((body, sku, name, unit, tracking_mode.to_owned()))
+}
+
+fn stock_master_receipt(
+    data: &Value,
+    kind: &str,
+    key: &str,
+) -> Result<StockMasterReceipt, ServiceError> {
+    let err = stock_receipt_err;
+    let Some(object) = data.as_object() else {
+        return Err(err());
+    };
+    if object.len() != 2 || !object.contains_key("id") || !object.contains_key("version") {
+        return Err(err());
+    }
+    let want_id = format!("{kind}-{key}");
+    if req_text(data, "id").as_deref() != Some(want_id.as_str())
+        || req_int(data, "version") != Some(1)
+    {
+        return Err(err());
+    }
+    Ok(StockMasterReceipt {
+        id: want_id,
+        version: 1,
+    })
+}
+
+fn count_nullable_text(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(value)) if !value.is_empty() => Some(Some(value.clone())),
+        _ => None,
+    }
+}
+
+fn initial_count_record_of(row: &Value) -> Option<InitialCountRecord> {
+    if req_text(row, "sourceKind").as_deref()
+        != Some("service-initial-physical-stock-count")
+    {
+        return None;
+    }
+    let text = |key: &str| -> Option<String> {
+        req_text(row, key).filter(|value| !value.is_empty())
+    };
+    let flag = |key: &str| -> Option<bool> { row.get(key).and_then(Value::as_bool) };
+    let version = req_int(row, "version")?;
+    if !(1..=9_007_199_254_740_991).contains(&version) {
+        return None;
+    }
+    let lot_rows = row.get("lots")?.as_array()?;
+    let mut lots = Vec::new();
+    for lot in lot_rows {
+        lots.push(InitialCountLot {
+            lot_code: count_nullable_text(lot, "lotCode")?,
+            serial_number: count_nullable_text(lot, "serialNumber")?,
+            manufactured_date: count_nullable_text(lot, "manufacturedDate")?,
+            expiry_date: count_nullable_text(lot, "expiryDate")?,
+            counted_quantity: req_text(lot, "countedQuantity")
+                .filter(|value| !value.is_empty())?,
+            unit_cost: count_nullable_text(lot, "unitCost")?,
+        });
+    }
+    let decision_rows = row.get("decisions")?.as_array()?;
+    let mut decisions = Vec::new();
+    for decision in decision_rows {
+        decisions.push(InitialCountDecision {
+            action: req_text(decision, "action").filter(|value| !value.is_empty())?,
+            reason: count_nullable_text(decision, "reason")?,
+            actor_name: req_text(decision, "actorName")
+                .filter(|value| !value.is_empty())?,
+            created_at: req_int(decision, "createdAt")?,
+        });
+    }
+    Some(InitialCountRecord {
+        id: text("id")?,
+        number: text("number")?,
+        status: text("status")?,
+        version,
+        count_date: text("countDate")?,
+        reason: text("reason")?,
+        warehouse_id: text("warehouseId")?,
+        warehouse_name: text("warehouseName")?,
+        product_id: text("productId")?,
+        sku: text("sku")?,
+        product_name: text("productName")?,
+        unit: text("unit")?,
+        tracking_mode: text("trackingMode")?,
+        counted_quantity: text("countedQuantity")?,
+        counted_value: text("countedValue")?,
+        unit_cost: count_nullable_text(row, "unitCost")?,
+        lots,
+        journal_id: count_nullable_text(row, "journalId")?,
+        can_submit: flag("canSubmit")?,
+        can_approve: flag("canApprove")?,
+        can_post: flag("canPost")?,
+        can_reject: flag("canReject")?,
+        can_cancel: flag("canCancel")?,
+        decisions,
+    })
+}
+
+fn initial_count_workspace_of(
+    data: &Value,
+    company: Option<&str>,
+) -> Result<InitialCountWorkspace, ServiceError> {
+    let err = || ServiceError::Unavailable("malformed initial physical stock count".into());
+    let text = |key: &str| -> Result<String, ServiceError> {
+        req_text(data, key).filter(|v| !v.is_empty()).ok_or_else(err)
+    };
+    let flag = |key: &str| -> Result<bool, ServiceError> {
+        data.get(key).and_then(Value::as_bool).ok_or_else(err)
+    };
+    let company_id = text("companyId")?;
+    if company.is_some_and(|known| known != company_id) {
+        return Err(err());
+    }
+    let available = flag("available")?;
+    let can_prepare = flag("canPrepare")?;
+    let can_create_warehouse = flag("canCreateWarehouse")?;
+    let can_create_product = flag("canCreateProduct")?;
+    let currency = count_nullable_text(data, "currency").ok_or_else(err)?;
+    let document_currency = count_nullable_text(data, "documentCurrency").ok_or_else(err)?;
+    let context_key = count_nullable_text(data, "contextKey").ok_or_else(err)?;
+    if let Some(key) = &context_key {
+        if key.len() != 64
+            || !key.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(err());
+        }
+    }
+    let unavailable_reason = count_nullable_text(data, "unavailableReason").ok_or_else(err)?;
+    if !matches!(
+        unavailable_reason.as_deref(),
+        None | Some(
+            "purchase-required"
+                | "stock-authority-required"
+                | "service-posting-required"
+                | "selection-required"
+                | "selection-unavailable"
+                | "variance-account-required"
+                | "period-required"
+                | "prior-stock-history"
+                | "schema-required"
+        )
+    ) {
+        return Err(err());
+    }
+    let selection_row = data.get("selection").filter(|v| v.is_object()).ok_or_else(err)?;
+    let selection = InitialCountSelection {
+        warehouse_id: count_nullable_text(selection_row, "warehouseId").ok_or_else(err)?,
+        product_id: count_nullable_text(selection_row, "productId").ok_or_else(err)?,
+        count_date: count_nullable_text(selection_row, "countDate").ok_or_else(err)?,
+    };
+    let readiness_row = data.get("readiness").filter(|v| v.is_object()).ok_or_else(err)?;
+    let readiness_flag = |key: &str| -> Result<bool, ServiceError> {
+        readiness_row.get(key).and_then(Value::as_bool).ok_or_else(err)
+    };
+    let readiness = InitialCountReadiness {
+        schema_available: readiness_flag("schemaAvailable")?,
+        posting_configured: readiness_flag("postingConfigured")?,
+        variance_account_available: readiness_flag("varianceAccountAvailable")?,
+        posting_period_available: readiness_flag("postingPeriodAvailable")?,
+    };
+    let branch_rows = data.get("branches").and_then(Value::as_array).ok_or_else(err)?;
+    let mut branches = Vec::new();
+    for row in branch_rows {
+        branches.push(InitialCountBranch {
+            id: req_text(row, "id").filter(|v| !v.is_empty()).ok_or_else(err)?,
+            name: req_text(row, "name").filter(|v| !v.is_empty()).ok_or_else(err)?,
+        });
+    }
+    let warehouse_rows = data
+        .get("warehouses")
+        .and_then(Value::as_array)
+        .ok_or_else(err)?;
+    let mut warehouses = Vec::new();
+    for row in warehouse_rows {
+        warehouses.push(InitialCountWarehouse {
+            id: req_text(row, "id").filter(|v| !v.is_empty()).ok_or_else(err)?,
+            name: req_text(row, "name").filter(|v| !v.is_empty()).ok_or_else(err)?,
+            branch_id: req_text(row, "branchId").filter(|v| !v.is_empty()).ok_or_else(err)?,
+        });
+    }
+    let product_rows = data.get("products").and_then(Value::as_array).ok_or_else(err)?;
+    let mut products = Vec::new();
+    for row in product_rows {
+        products.push(InitialCountProduct {
+            id: req_text(row, "id").filter(|v| !v.is_empty()).ok_or_else(err)?,
+            sku: req_text(row, "sku").filter(|v| !v.is_empty()).ok_or_else(err)?,
+            name: req_text(row, "name").filter(|v| !v.is_empty()).ok_or_else(err)?,
+            unit: req_text(row, "unit").filter(|v| !v.is_empty()).ok_or_else(err)?,
+            tracking_mode: req_text(row, "trackingMode")
+                .filter(|v| !v.is_empty())
+                .ok_or_else(err)?,
+        });
+    }
+    let record = match data.get("record") {
+        Some(Value::Null) => None,
+        Some(row @ Value::Object(_)) => Some(initial_count_record_of(row).ok_or_else(err)?),
+        _ => return Err(err()),
+    };
+    let shaped = if !available {
+        context_key.is_none()
+            && record.is_none()
+            && currency.is_none()
+            && !can_prepare
+            && !can_create_warehouse
+            && !can_create_product
+            && branches.is_empty()
+            && warehouses.is_empty()
+            && products.is_empty()
+    } else if record.is_none() {
+        !can_prepare
+            || context_key.is_some()
+                && selection.warehouse_id.as_deref().is_some_and(|v| !v.is_empty())
+                && selection.product_id.as_deref().is_some_and(|v| !v.is_empty())
+                && selection.count_date.as_deref().is_some_and(|v| !v.is_empty())
+    } else {
+        true
+    };
+    if !shaped {
+        return Err(err());
+    }
+    Ok(InitialCountWorkspace {
+        company_id,
+        available,
+        currency,
+        document_currency,
+        context_key,
+        unavailable_reason,
+        can_prepare,
+        can_create_warehouse,
+        can_create_product,
+        selection,
+        readiness,
+        branches,
+        warehouses,
+        products,
+        record,
+    })
+}
+
+fn count_flow_person_of(row: &Value) -> Option<InitialCountFlowPerson> {
+    Some(InitialCountFlowPerson {
+        user_id: req_text(row, "userId").filter(|v| !v.is_empty())?,
+        name: req_text(row, "name").filter(|v| !v.is_empty())?,
+        team_id: count_nullable_text(row, "teamId")?,
+        team_name: req_text(row, "teamName")?,
+    })
+}
+
+fn count_flow_step_of(row: &Value) -> Option<InitialCountFlowStep> {
+    let roles = row.get("allowedRoles")?.as_array()?;
+    let mut allowed_roles = Vec::new();
+    for role in roles {
+        allowed_roles.push(role.as_str().filter(|v| !v.is_empty())?.to_owned());
+    }
+    let candidate_rows = row.get("candidates")?.as_array()?;
+    let mut candidates = Vec::new();
+    for person in candidate_rows {
+        candidates.push(count_flow_person_of(person)?);
+    }
+    let primary = match row.get("primary") {
+        Some(Value::Null) => None,
+        Some(person @ Value::Object(_)) => Some(count_flow_person_of(person)?),
+        _ => return None,
+    };
+    let status = req_text(row, "status")?;
+    if !matches!(status.as_str(), "current" | "upcoming" | "recorded") {
+        return None;
+    }
+    Some(InitialCountFlowStep {
+        key: req_text(row, "key").filter(|v| !v.is_empty())?,
+        action: req_text(row, "action").filter(|v| !v.is_empty())?,
+        role: req_text(row, "role").filter(|v| !v.is_empty())?,
+        allowed_roles,
+        team_name: req_text(row, "teamName")?,
+        primary,
+        candidates,
+        status,
+        blocker: count_nullable_text(row, "blocker")?,
+    })
+}
+
+fn initial_count_flow_of(data: &Value, id: &str) -> Result<InitialCountFlow, ServiceError> {
+    let err = || ServiceError::Unavailable("malformed initial count flow".into());
+    let int = |key: &str| -> Result<i64, ServiceError> { req_int(data, key).ok_or_else(err) };
+    if req_text(data, "kind").as_deref() != Some("stock_count")
+        || req_text(data, "recordId").as_deref() != Some(id)
+        || req_text(data, "state").filter(|v| v.is_empty()).is_some()
+    {
+        return Err(err());
+    }
+    let record_version = int("recordVersion")?;
+    let version = int("version")?;
+    let defaults_revision = int("defaultsRevision")?;
+    if record_version < 1 || version < 0 || defaults_revision < 0 {
+        return Err(err());
+    }
+    let step_rows = data.get("steps").and_then(Value::as_array).ok_or_else(err)?;
+    let mut steps = Vec::new();
+    for row in step_rows {
+        steps.push(count_flow_step_of(row).ok_or_else(err)?);
+    }
+    let step_or_none = |key: &str| -> Result<Option<InitialCountFlowStep>, ServiceError> {
+        match data.get(key) {
+            Some(Value::Null) => Ok(None),
+            Some(row @ Value::Object(_)) => Ok(Some(count_flow_step_of(row).ok_or_else(err)?)),
+            _ => Err(err()),
+        }
+    };
+    let history_rows = data.get("history").and_then(Value::as_array).ok_or_else(err)?;
+    let mut history = Vec::new();
+    for row in history_rows {
+        history.push(InitialCountFlowHistory {
+            action: req_text(row, "action").filter(|v| !v.is_empty()).ok_or_else(err)?,
+            actor_name: req_text(row, "actorName")
+                .filter(|v| !v.is_empty())
+                .ok_or_else(err)?,
+            at: req_int(row, "at").ok_or_else(err)?,
+            reason: req_text(row, "reason").ok_or_else(err)?,
+            step: req_text(row, "step").ok_or_else(err)?,
+        });
+    }
+    Ok(InitialCountFlow {
+        record_id: id.to_owned(),
+        record_version,
+        version,
+        defaults_revision,
+        state: req_text(data, "state").ok_or_else(err)?,
+        steps,
+        current: step_or_none("current")?,
+        next: step_or_none("next")?,
+        can_act: data.get("canAct").and_then(Value::as_bool).ok_or_else(err)?,
+        can_manage: data.get("canManage").and_then(Value::as_bool).ok_or_else(err)?,
+        blocker: count_nullable_text(data, "blocker").ok_or_else(err)?,
+        history,
+    })
+}
+
+fn customer_preparation_of(
+    data: &Value,
+    company: Option<&str>,
+) -> Result<CustomerPreparation, ServiceError> {
+    let err = || ServiceError::Unavailable("malformed customer preparation".into());
+    let company_id = req_text(data, "companyId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(err)?;
+    if company.is_some_and(|known| known != company_id) {
+        return Err(err());
+    }
+    let available = data
+        .get("available")
+        .and_then(Value::as_bool)
+        .ok_or_else(err)?;
+    let can_create = data
+        .get("canCreate")
+        .and_then(Value::as_bool)
+        .ok_or_else(err)?;
+    let currency_rows = data
+        .get("currencies")
+        .and_then(Value::as_array)
+        .ok_or_else(err)?;
+    let customer_rows = data
+        .get("customers")
+        .and_then(Value::as_array)
+        .ok_or_else(err)?;
+    let mut currencies = Vec::new();
+    for row in currency_rows {
+        let code = req_text(row, "code").ok_or_else(err)?;
+        let name = req_text(row, "name").ok_or_else(err)?;
+        if code.len() != 3
+            || !code.bytes().all(|byte| byte.is_ascii_uppercase())
+            || name.is_empty()
+        {
+            return Err(err());
+        }
+        currencies.push(CustomerCurrency { code, name });
+    }
+    let mut customers = Vec::new();
+    for row in customer_rows {
+        let id = req_text(row, "id").filter(|value| !value.is_empty()).ok_or_else(err)?;
+        let code = req_text(row, "code")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(err)?;
+        let name = req_text(row, "name")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(err)?;
+        let currency = req_text(row, "currency")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(err)?;
+        customers.push(CustomerReference {
+            id,
+            code,
+            name,
+            currency,
+        });
+    }
+    let context_key = match data.get("contextKey") {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) => None,
+        _ => return Err(err()),
+    };
+    let unavailable_reason = match data.get("unavailableReason") {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) => None,
+        _ => return Err(err()),
+    };
+    let shaped = if available {
+        unavailable_reason.is_none()
+            && context_key.as_deref().is_some_and(|value| {
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+    } else {
+        context_key.is_none()
+            && !can_create
+            && currencies.is_empty()
+            && customers.is_empty()
+            && matches!(
+                unavailable_reason.as_deref(),
+                Some("authority-required" | "purchase-required")
+            )
+    };
+    if !shaped {
+        return Err(err());
+    }
+    Ok(CustomerPreparation {
+        company_id,
+        available,
+        context_key,
+        can_create,
+        currencies,
+        customers,
+        unavailable_reason,
+    })
+}
+
+fn parts_setup_of(data: &Value, company: Option<&str>) -> Result<PartsSetup, ServiceError> {
+    let err = || ServiceError::Unavailable("malformed parts setup".into());
+    let text = |row: &Value, key: &str| -> Result<String, ServiceError> {
+        req_text(row, key).filter(|v| !v.is_empty()).ok_or_else(err)
+    };
+    let flag = |key: &str| -> Result<bool, ServiceError> {
+        data.get(key).and_then(Value::as_bool).ok_or_else(err)
+    };
+    let company_id = text(data, "companyId")?;
+    if company.is_some_and(|known| known != company_id) {
+        return Err(err());
+    }
+    let available = flag("available")?;
+    let schema_available = flag("schemaAvailable")?;
+    let source_ready = flag("sourceReady")?;
+    let can_configure = flag("canConfigure")?;
+    let can_confirm_existing = flag("canConfirmExisting")?;
+    let configured = match data.get("configured") {
+        Some(Value::Null) => None,
+        Some(Value::Bool(value)) => Some(*value),
+        _ => return Err(err()),
+    };
+    let version = match data.get("version") {
+        Some(Value::Null) => None,
+        Some(Value::Number(number)) => Some(number.as_i64().ok_or_else(err)?),
+        _ => return Err(err()),
+    };
+    let context_key = match data.get("contextKey") {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) => None,
+        _ => return Err(err()),
+    };
+    let unavailable_reason = match data.get("unavailableReason") {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) => None,
+        _ => return Err(err()),
+    };
+    if !matches!(
+        unavailable_reason.as_deref(),
+        None | Some(
+            "authority-required"
+                | "purchase-required"
+                | "schema-required"
+                | "history-requires-review"
+                | "invalid-existing-mapping"
+                | "sales-defaults-required"
+        )
+    ) {
+        return Err(err());
+    }
+    let context_ok = context_key.as_deref().is_none_or(|value| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    });
+    let context_real = context_key.as_deref().is_some_and(|value| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    });
+    if !context_ok {
+        return Err(err());
+    }
+    let chart_rows = data.get("charts").and_then(Value::as_array).ok_or_else(err)?;
+    let mut charts = Vec::new();
+    for row in chart_rows {
+        charts.push(PartsChart {
+            id: text(row, "id")?,
+            name: text(row, "name")?,
+            base_currency: text(row, "baseCurrency")?,
+        });
+    }
+    let account_rows = data
+        .get("accounts")
+        .and_then(Value::as_array)
+        .ok_or_else(err)?;
+    let mut accounts = Vec::new();
+    for row in account_rows {
+        accounts.push(PartsAccount {
+            id: text(row, "id")?,
+            chart_id: text(row, "chartId")?,
+            code: text(row, "code")?,
+            name: text(row, "name")?,
+            category: text(row, "category")?,
+            currency: text(row, "currency")?,
+            control_kind: text(row, "controlKind")?,
+        });
+    }
+    let configuration = match data.get("configuration") {
+        Some(Value::Null) => None,
+        Some(row @ Value::Object(_)) => Some(PartsMapping {
+            chart_id: text(row, "chartId")?,
+            currency: text(row, "currency")?,
+            receivable_account_id: text(row, "receivableAccountId")?,
+            payable_account_id: text(row, "payableAccountId")?,
+            revenue_account_id: text(row, "revenueAccountId")?,
+            inventory_account_id: text(row, "inventoryAccountId")?,
+            clearing_account_id: text(row, "clearingAccountId")?,
+            cogs_account_id: text(row, "cogsAccountId")?,
+            input_tax_account_id: text(row, "inputTaxAccountId")?,
+            output_tax_account_id: text(row, "outputTaxAccountId")?,
+            cash_account_id: text(row, "cashAccountId")?,
+        }),
+        _ => return Err(err()),
+    };
+    let sales_row = |key: &str| -> Result<Option<Value>, ServiceError> {
+        match data.get(key) {
+            Some(Value::Null) => Ok(None),
+            Some(value @ Value::Object(_)) => Ok(Some(value.clone())),
+            _ => Err(err()),
+        }
+    };
+    let expected_row = sales_row("expectedSalesDefaults")?;
+    let approved_row = sales_row("approvedSalesDefaults")?;
+    let (expected_sales_defaults, approved_sales_defaults) = match (&expected_row, &approved_row) {
+        (None, None) => (None, None),
+        (Some(expected), Some(approved)) => {
+            let identity = SalesIdentity {
+                id: text(expected, "id")?,
+                version: req_int(expected, "version").filter(|v| *v >= 1).ok_or_else(err)?,
+            };
+            let tax_account_id = match approved.get("taxAccountId") {
+                Some(Value::Null) => None,
+                Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+                _ => return Err(err()),
+            };
+            let approved = ApprovedDefaults {
+                id: text(approved, "id")?,
+                version: req_int(approved, "version").filter(|v| *v >= 1).ok_or_else(err)?,
+                chart_id: text(approved, "chartId")?,
+                currency: text(approved, "currency")?,
+                receivable_account_id: text(approved, "receivableAccountId")?,
+                revenue_account_id: text(approved, "revenueAccountId")?,
+                tax_account_id,
+            };
+            if approved.id != identity.id || approved.version != identity.version {
+                return Err(err());
+            }
+            (Some(identity), Some(approved))
+        }
+        _ => return Err(err()),
+    };
+    let shaped = if !available {
+        configured.is_none()
+            && version.is_none()
+            && context_key.is_none()
+            && configuration.is_none()
+            && !can_configure
+            && !can_confirm_existing
+            && !source_ready
+            && charts.is_empty()
+            && accounts.is_empty()
+            && expected_sales_defaults.is_none()
+    } else {
+        (configured == Some(false) && version == Some(0) && configuration.is_none()
+            || configured == Some(true)
+                && matches!(version, Some(0) | Some(1))
+                && configuration.is_some())
+            && (!source_ready
+                || schema_available && configured == Some(true) && version == Some(1))
+            && (!can_configure
+                || schema_available && configured == Some(false) && context_real)
+            && (!can_confirm_existing
+                || schema_available
+                    && configured == Some(true)
+                    && !source_ready
+                    && context_real)
+    };
+    if !shaped {
+        return Err(err());
+    }
+    Ok(PartsSetup {
+        company_id,
+        available,
+        schema_available,
+        configured,
+        source_ready,
+        version,
+        can_configure,
+        can_confirm_existing,
+        context_key,
+        configuration,
+        charts,
+        accounts,
+        expected_sales_defaults,
+        approved_sales_defaults,
+        unavailable_reason,
     })
 }
 
@@ -1731,6 +5302,63 @@ fn reservation_of(row: &Value) -> Option<Reservation> {
     })
 }
 
+#[allow(dead_code)]
+struct StockRow {
+    warehouse_id: String,
+    warehouse_name: String,
+    product_id: String,
+    sku: String,
+    product_name: String,
+    unit: String,
+    tracking_mode: String,
+    available_milli: i64,
+}
+
+fn stock_of(row: &Value) -> Option<StockRow> {
+    let object = row.as_object()?;
+    if object.len() != 8 {
+        return None;
+    }
+    for key in [
+        "warehouse_id",
+        "warehouse_name",
+        "product_id",
+        "sku",
+        "product_name",
+        "unit",
+        "tracking_mode",
+        "available_milli",
+    ] {
+        if !object.contains_key(key) {
+            return None;
+        }
+    }
+    let warehouse_id = req_text(row, "warehouse_id")?;
+    let warehouse_name = req_text(row, "warehouse_name")?;
+    let product_id = req_text(row, "product_id")?;
+    let sku = req_text(row, "sku")?;
+    let product_name = req_text(row, "product_name")?;
+    let unit = req_text(row, "unit")?;
+    let tracking_mode = req_text(row, "tracking_mode")?;
+    if warehouse_id.is_empty() || product_id.is_empty() || tracking_mode.is_empty() {
+        return None;
+    }
+    let available_milli = req_int(row, "available_milli")?;
+    if available_milli < 0 {
+        return None;
+    }
+    Some(StockRow {
+        warehouse_id,
+        warehouse_name,
+        product_id,
+        sku,
+        product_name,
+        unit,
+        tracking_mode,
+        available_milli,
+    })
+}
+
 fn visit_exception_body(
     id: &str,
     expected_version: i64,
@@ -1791,12 +5419,14 @@ impl FetchError {
             FetchError::Transport(message) => ServiceError::Unavailable(message),
             FetchError::Invalid(message) => ServiceError::Invalid(message),
             FetchError::Http {
-                status, message, ..
+                status,
+                code,
+                message,
             } => match status {
                 401 => ServiceError::Unauthorized,
                 403 => ServiceError::Forbidden,
                 404 => ServiceError::NotFound,
-                409 => ServiceError::Conflict(message),
+                409 => ServiceError::Conflict(message, code),
                 400 | 422 => ServiceError::Invalid(message),
                 _ => ServiceError::Unavailable(message),
             },
@@ -1998,6 +5628,10 @@ fn job_detail_of(data: &Value, id: &str) -> Result<JobDetail, ServiceError> {
     if job.id != id {
         return Err(ServiceError::Unavailable("job id mismatch".into()));
     }
+    let stock = rows_of(spares, "stock")?;
+    if stock.iter().any(|row| stock_of(row).is_none()) {
+        return Err(ServiceError::Unavailable("malformed stock row".into()));
+    }
     Ok(JobDetail {
         job,
         can_use_parts,
@@ -2005,7 +5639,7 @@ fn job_detail_of(data: &Value, id: &str) -> Result<JobDetail, ServiceError> {
         parts: rows_of(data, "parts")?,
         consumptions: rows_of(data, "consumptions")?,
         history: rows_of(data, "history")?,
-        stock: rows_of(spares, "stock")?,
+        stock,
         lots: rows_of(spares, "lots")?,
         billing,
     })
@@ -2092,12 +5726,21 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 reason,
             )?;
             self.post("", &body, key.trim())?;
-            match self.job_detail_now(id)? {
-                Some(detail) => Ok(detail.job),
-                None => Err(ServiceError::Unavailable(
+            let saved_err = || {
+                ServiceError::Unavailable(
                     "Saved, but the updated job could not be re-read. Refresh the jobs list."
                         .into(),
-                )),
+                )
+            };
+            match self.job_detail_now(id)? {
+                Some(detail)
+                    if detail.job.id == id
+                        && detail.job.version == expected_version + 1
+                        && detail.job.status == action.status() =>
+                {
+                    Ok(detail.job)
+                }
+                _ => Err(saved_err()),
             }
         })
     }
@@ -2127,12 +5770,21 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 reason,
             )?;
             self.post("", &body, key.trim())?;
-            match self.job_detail_now(id)? {
-                Some(detail) => Ok(detail.job),
-                None => Err(ServiceError::Unavailable(
+            let saved_err = || {
+                ServiceError::Unavailable(
                     "Saved, but the updated job could not be re-read. Refresh the jobs list."
                         .into(),
-                )),
+                )
+            };
+            match self.job_detail_now(id)? {
+                Some(detail)
+                    if detail.job.id == id
+                        && detail.job.version == expected_version + 1
+                        && detail.job.status == "completed" =>
+                {
+                    Ok(detail.job)
+                }
+                _ => Err(saved_err()),
             }
         })
     }
@@ -2151,12 +5803,21 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             }
             let body = resume_body(id, expected_version, reason)?;
             self.post("", &body, key.trim())?;
-            match self.job_detail_now(id)? {
-                Some(detail) => Ok(detail.job),
-                None => Err(ServiceError::Unavailable(
+            let saved_err = || {
+                ServiceError::Unavailable(
                     "Saved, but the updated job could not be re-read. Refresh the jobs list."
                         .into(),
-                )),
+                )
+            };
+            match self.job_detail_now(id)? {
+                Some(detail)
+                    if detail.job.id == id
+                        && detail.job.version == expected_version + 1
+                        && detail.job.status == "in_visit" =>
+                {
+                    Ok(detail.job)
+                }
+                _ => Err(saved_err()),
             }
         })
     }
@@ -2175,12 +5836,21 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             }
             let body = visit_exception_body(id, expected_version, reason)?;
             self.post("", &body, key.trim())?;
-            match self.job_detail_now(id)? {
-                Some(detail) => Ok(detail.job),
-                None => Err(ServiceError::Unavailable(
+            let saved_err = || {
+                ServiceError::Unavailable(
                     "Saved, but the updated job could not be re-read. Refresh the jobs list."
                         .into(),
-                )),
+                )
+            };
+            match self.job_detail_now(id)? {
+                Some(detail)
+                    if detail.job.id == id
+                        && detail.job.version == expected_version + 1
+                        && detail.job.status == "exception" =>
+                {
+                    Ok(detail.job)
+                }
+                _ => Err(saved_err()),
             }
         })
     }
@@ -2199,12 +5869,21 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             }
             let body = billing_release_body(id, expected_version, reason)?;
             self.post("", &body, key.trim())?;
-            match self.job_detail_now(id)? {
-                Some(detail) => Ok(detail.job),
-                None => Err(ServiceError::Unavailable(
+            let saved_err = || {
+                ServiceError::Unavailable(
                     "Saved, but the updated job could not be re-read. Refresh the jobs list."
                         .into(),
-                )),
+                )
+            };
+            match self.job_detail_now(id)? {
+                Some(detail)
+                    if detail.job.id == id
+                        && detail.job.version == expected_version + 1
+                        && detail.job.status == "billed" =>
+                {
+                    Ok(detail.job)
+                }
+                _ => Err(saved_err()),
             }
         })
     }
@@ -2348,12 +6027,21 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 reason,
             )?;
             self.post(&format!("/operations/{}", escape(id)), &body, key.trim())?;
-            match self.exception_detail_now(id)? {
-                Some(detail) => Ok(detail.exception),
-                None => Err(ServiceError::Unavailable(
+            let saved_err = || {
+                ServiceError::Unavailable(
                     "Saved, but the updated exception could not be re-read. Refresh the exceptions list."
                         .into(),
-                )),
+                )
+            };
+            match self.exception_detail_now(id)? {
+                Some(detail)
+                    if detail.exception.id == id
+                        && detail.exception.version == expected_version + 1
+                        && action.result_matches(&detail.exception.status) =>
+                {
+                    Ok(detail.exception)
+                }
+                _ => Err(saved_err()),
             }
         })
     }
@@ -2585,6 +6273,565 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                     "Saved, but the updated collaboration list could not be re-read. Refresh the list."
                         .into(),
                 ))
+            }
+        })
+    }
+
+    fn list_inbox<'a>(&'a self) -> Fut<'a, InboxPage> {
+        Box::pin(async move { self.inbox_now() })
+    }
+
+    fn set_inbox_state<'a>(
+        &'a self,
+        id: &'a str,
+        read: Option<bool>,
+        archived: Option<bool>,
+        key: &'a str,
+    ) -> Fut<'a, InboxReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "inbox delivery id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = inbox_state_body(read, archived)?;
+            let page = self.inbox_now()?;
+            let Some(before) = page.items.iter().find(|item| item.id == id) else {
+                return Err(ServiceError::NotFound);
+            };
+            let before_read_at = before.read_at;
+            let before_archived_at = before.archived_at;
+            let suffix = format!("/inbox/{}/state", escape(id));
+            let reply = self.post(&suffix, &body, key.trim())?;
+            let receipt = inbox_receipt_of(
+                &reply.body,
+                id,
+                read,
+                archived,
+                before_read_at,
+                before_archived_at,
+            )?;
+            let after = self.inbox_now()?;
+            let verified = if receipt.archived_at.is_some() {
+                after.items.iter().all(|item| item.id != receipt.id)
+            } else {
+                after.items.iter().any(|item| {
+                    item.id == receipt.id
+                        && item.read_at == receipt.read_at
+                        && item.archived_at == receipt.archived_at
+                })
+            };
+            if verified {
+                Ok(receipt)
+            } else {
+                Err(ServiceError::Unavailable(
+                    "Saved, but the updated inbox could not be re-read. Refresh the inbox.".into(),
+                ))
+            }
+        })
+    }
+
+    fn get_customer_preparation<'a>(&'a self) -> Fut<'a, CustomerPreparation> {
+        Box::pin(async move { self.customer_preparation_now() })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_customer<'a>(
+        &'a self,
+        expected_version: i64,
+        context_key: &'a str,
+        code: &'a str,
+        name: &'a str,
+        currency: &'a str,
+        tax_registration: Option<&'a str>,
+        payment_terms_days: i64,
+        credit_limit: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CustomerConfirmation> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let (body, want) = customer_body(
+                expected_version,
+                context_key,
+                code,
+                name,
+                currency,
+                tax_registration,
+                payment_terms_days,
+                credit_limit,
+            )?;
+            let trimmed_key = key.trim();
+            let reply = self.post("/customer-preparation", &body, trimmed_key)?;
+            let data = data_of(&reply.body)?;
+            let id = customer_result_id(&data, &want)?;
+            let confirmed = self.post("/customer-preparation/confirmations", &body, trimmed_key)?;
+            let data = data_of(&confirmed.body)?;
+            customer_confirmation_of(
+                &data,
+                trimmed_key,
+                self.context.as_ref().map(|context| context.company()),
+                &id,
+                &want.code,
+                &want.name,
+                &want.currency,
+            )
+        })
+    }
+
+    fn get_parts_setup<'a>(&'a self) -> Fut<'a, PartsSetup> {
+        Box::pin(async move { self.parts_setup_now() })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn configure_parts_setup<'a>(
+        &'a self,
+        expected_version: i64,
+        context_key: &'a str,
+        mapping: &'a PartsMapping,
+        reason: &'a str,
+        expected_sales_defaults: Option<&'a SalesIdentity>,
+        key: &'a str,
+    ) -> Fut<'a, PartsReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let (body, normalized) = parts_configure_body(
+                expected_version,
+                context_key,
+                mapping,
+                reason,
+                expected_sales_defaults,
+            )?;
+            let reply = self.post("/parts-setup", &body, key.trim())?;
+            let data = data_of(&reply.body)?;
+            let receipt = parts_receipt_of(&data, "configured")?;
+            let saved = self.parts_setup_now()?;
+            if receipt.id != saved.company_id
+                || saved.configured != Some(true)
+                || !saved.source_ready
+                || saved.configuration.as_ref() != Some(&normalized)
+            {
+                return Err(parts_receipt_err());
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn confirm_parts_setup<'a>(
+        &'a self,
+        expected_version: i64,
+        context_key: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PartsReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = parts_confirm_body(expected_version, context_key, reason)?;
+            let reply = self.post("/parts-setup/existing", &body, key.trim())?;
+            let data = data_of(&reply.body)?;
+            let receipt = parts_receipt_of(&data, "confirmed-existing")?;
+            let saved = self.parts_setup_now()?;
+            if receipt.id != saved.company_id
+                || saved.configured != Some(true)
+                || !saved.source_ready
+                || saved.configuration.is_none()
+            {
+                return Err(parts_receipt_err());
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn get_initial_count<'a>(
+        &'a self,
+        warehouse_id: Option<&'a str>,
+        product_id: Option<&'a str>,
+        count_date: Option<&'a str>,
+    ) -> Fut<'a, InitialCountWorkspace> {
+        Box::pin(async move { self.initial_count_now(warehouse_id, product_id, count_date) })
+    }
+
+    fn get_initial_count_record<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, InitialCountWorkspace> {
+        Box::pin(async move { self.initial_count_record_now(id) })
+    }
+
+    fn get_initial_count_flow<'a>(&'a self, id: &'a str) -> Fut<'a, InitialCountFlow> {
+        Box::pin(async move { self.initial_count_flow_now(id) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_initial_count<'a>(
+        &'a self,
+        expected_version: i64,
+        context_key: &'a str,
+        warehouse_id: &'a str,
+        product_id: &'a str,
+        count_date: &'a str,
+        reason: &'a str,
+        counted_quantity: &'a str,
+        unit_cost: Option<&'a str>,
+        allocations: &'a [InitialCountAllocation],
+        key: &'a str,
+    ) -> Fut<'a, InitialCountReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let (body, warehouse, product, date, reason) = initial_count_create_body(
+                expected_version,
+                context_key,
+                warehouse_id,
+                product_id,
+                count_date,
+                reason,
+                counted_quantity,
+                unit_cost,
+                allocations,
+            )?;
+            let trimmed_key = key.trim();
+            let reply = self.post("/initial-physical-stock", &body, trimmed_key)?;
+            let data = data_of(&reply.body)?;
+            let receipt = initial_count_create_receipt(&data, trimmed_key)?;
+            let saved = self.initial_count_record_now(&receipt.id)?;
+            match saved.record {
+                Some(record)
+                    if record.id == receipt.id
+                        && record.status == "draft"
+                        && record.version == 1
+                        && record.warehouse_id == warehouse
+                        && record.product_id == product
+                        && record.count_date == date
+                        && record.reason == reason =>
+                {
+                    Ok(receipt)
+                }
+                _ => Err(count_receipt_err()),
+            }
+        })
+    }
+
+    fn initial_count_action<'a>(
+        &'a self,
+        id: &'a str,
+        action: InitialCountAction,
+        expected_version: i64,
+        reason: Option<&'a str>,
+        attachment_set_ids: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, InitialCountReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "initial count id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body =
+                initial_count_action_body(action, expected_version, reason, attachment_set_ids)?;
+            let suffix = format!(
+                "/initial-physical-stock/{}/{}",
+                escape(id),
+                action.wire()
+            );
+            let reply = self.post(&suffix, &body, key.trim())?;
+            let data = data_of(&reply.body)?;
+            let receipt =
+                initial_count_action_receipt(&data, id, action, expected_version)?;
+            let saved = self.initial_count_record_now(id)?;
+            match saved.record {
+                Some(record)
+                    if record.id == id
+                        && record.status == receipt.status
+                        && record.version == receipt.version
+                        && record.journal_id == receipt.journal_id =>
+                {
+                    Ok(receipt)
+                }
+                _ => Err(count_receipt_err()),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assign_initial_count<'a>(
+        &'a self,
+        id: &'a str,
+        step_key: &'a str,
+        user_id: &'a str,
+        expected_version: i64,
+        record_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, InitialCountAssignReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "initial count id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = initial_count_assign_body(
+                step_key,
+                user_id,
+                expected_version,
+                record_version,
+                reason,
+            )?;
+            let suffix = format!("/initial-physical-stock/{}/flow", escape(id));
+            let reply = self.post(&suffix, &body, key.trim())?;
+            let data = data_of(&reply.body)?;
+            let receipt =
+                initial_count_assign_receipt(&data, id, expected_version, record_version)?;
+            let saved = self.initial_count_flow_now(id)?;
+            if saved.record_id == id && saved.version == receipt.version {
+                Ok(receipt)
+            } else {
+                Err(count_receipt_err())
+            }
+        })
+    }
+
+    fn create_stock_warehouse<'a>(
+        &'a self,
+        code: &'a str,
+        name: &'a str,
+        branch_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, StockMasterReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let (body, _code, name, branch_id) = stock_warehouse_body(code, name, branch_id)?;
+            let trimmed_key = key.trim();
+            let reply = self.post("/parts-setup/masters/warehouses", &body, trimmed_key)?;
+            let data = data_of(&reply.body)?;
+            let receipt = stock_master_receipt(&data, "warehouses", trimmed_key)?;
+            let saved = self.initial_count_now(None, None, None)?;
+            if saved.warehouses.iter().any(|row| {
+                row.id == receipt.id && row.name == name && row.branch_id == branch_id
+            }) {
+                Ok(receipt)
+            } else {
+                Err(stock_receipt_err())
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_stock_product<'a>(
+        &'a self,
+        sku: &'a str,
+        name: &'a str,
+        unit: &'a str,
+        tracking_mode: &'a str,
+        price: &'a str,
+        tax_bps: i64,
+        key: &'a str,
+    ) -> Fut<'a, StockMasterReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let (body, sku, name, unit, tracking_mode) =
+                stock_product_body(sku, name, unit, tracking_mode, price, tax_bps)?;
+            let trimmed_key = key.trim();
+            let reply = self.post("/parts-setup/masters/products", &body, trimmed_key)?;
+            let data = data_of(&reply.body)?;
+            let receipt = stock_master_receipt(&data, "products", trimmed_key)?;
+            let saved = self.initial_count_now(None, None, None)?;
+            if saved.products.iter().any(|row| {
+                row.id == receipt.id
+                    && row.sku == sku
+                    && row.name == name
+                    && row.unit == unit
+                    && row.tracking_mode == tracking_mode
+            }) {
+                Ok(receipt)
+            } else {
+                Err(stock_receipt_err())
+            }
+        })
+    }
+
+    fn get_agreement_workspace<'a>(&'a self) -> Fut<'a, AgreementWorkspace> {
+        Box::pin(async move { self.agreement_workspace_now() })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_agreement<'a>(
+        &'a self,
+        branch_id: &'a str,
+        department_id: Option<&'a str>,
+        customer_id: &'a str,
+        asset_id: Option<&'a str>,
+        title: &'a str,
+        start_date: &'a str,
+        end_date: &'a str,
+        currency: &'a str,
+        visit_rate_minor: i64,
+        warranty_discount_bps: i64,
+        key: &'a str,
+    ) -> Fut<'a, AgreementReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let (body, want) = agreement_create_body(
+                branch_id,
+                department_id,
+                customer_id,
+                asset_id,
+                title,
+                start_date,
+                end_date,
+                currency,
+                visit_rate_minor,
+                warranty_discount_bps,
+            )?;
+            let trimmed_key = key.trim();
+            let reply = self.post("", &body, trimmed_key)?;
+            let data = data_of(&reply.body)?;
+            let receipt = agreement_post_receipt(
+                &data,
+                &format!("service-agreement-{trimmed_key}"),
+                "draft",
+                1,
+            )?;
+            match self.agreement_create_readback_now(trimmed_key, &want)? {
+                Some(saved) if saved == receipt => Ok(receipt),
+                _ => Err(agreement_receipt_err()),
+            }
+        })
+    }
+
+    fn agreement_review<'a>(
+        &'a self,
+        id: &'a str,
+        action: AgreementReviewAction,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, AgreementReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            self.check_record(id, "agreement id is required")?;
+            let (body, reason) = agreement_review_body(id, action, expected_version, reason)?;
+            let trimmed_key = key.trim();
+            let trimmed_id = id.trim();
+            let reply = self.post("", &body, trimmed_key)?;
+            let data = data_of(&reply.body)?;
+            let receipt = agreement_post_receipt(
+                &data,
+                trimmed_id,
+                action.receipt_status(),
+                expected_version + 1,
+            )?;
+            match self.agreement_review_readback_now(
+                trimmed_key,
+                trimmed_id,
+                action,
+                expected_version,
+                &reason,
+            )? {
+                Some(saved) if saved == receipt => Ok(receipt),
+                _ => Err(agreement_receipt_err()),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_request<'a>(
+        &'a self,
+        agreement_id: &'a str,
+        agreement_version: i64,
+        title: &'a str,
+        issue: &'a str,
+        site: &'a str,
+        technician_id: &'a str,
+        scheduled_at: Option<i64>,
+        key: &'a str,
+    ) -> Fut<'a, RequestReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let (body, want) = request_create_body(
+                agreement_id,
+                agreement_version,
+                title,
+                issue,
+                site,
+                technician_id,
+                scheduled_at,
+            )?;
+            let trimmed_key = key.trim();
+            let reply = self.post("", &body, trimmed_key)?;
+            let data = data_of(&reply.body)?;
+            let receipt = request_post_receipt(
+                &data,
+                &format!("service-order-{trimmed_key}"),
+                &format!("ticket-{trimmed_key}"),
+                want.status,
+            )?;
+            match self.request_readback_now(trimmed_key, &want)? {
+                Some(saved) if saved == receipt => Ok(receipt),
+                _ => Err(request_receipt_err()),
+            }
+        })
+    }
+
+    fn order_create_source<'a>(&'a self) -> Fut<'a, OrderCreateSource> {
+        Box::pin(async move { self.order_create_source_now() })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_order<'a>(
+        &'a self,
+        ticket_id: &'a str,
+        ticket_version: i64,
+        customer_id: &'a str,
+        agreement_id: &'a str,
+        agreement_version: i64,
+        asset_id: Option<&'a str>,
+        issue: &'a str,
+        site: &'a str,
+        technician_id: &'a str,
+        scheduled_at: Option<i64>,
+        key: &'a str,
+    ) -> Fut<'a, OrderCreateReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let (body, want) = order_create_body(
+                ticket_id,
+                ticket_version,
+                customer_id,
+                agreement_id,
+                agreement_version,
+                asset_id,
+                issue,
+                site,
+                technician_id,
+                scheduled_at,
+            )?;
+            let trimmed_key = key.trim();
+            let reply = self.post("", &body, trimmed_key)?;
+            let data = data_of(&reply.body)?;
+            let receipt = order_post_receipt(
+                &data,
+                &format!("service-order-{trimmed_key}"),
+                want.status,
+            )?;
+            match self.order_create_readback_now(trimmed_key, &want)? {
+                Some(saved) if saved == receipt => Ok(receipt),
+                _ => Err(order_receipt_err()),
             }
         })
     }
@@ -2878,7 +7125,7 @@ mod tests {
             "key-2",
         ))
         .expect_err("conflict");
-        assert!(matches!(err, ServiceError::Conflict(_)));
+        assert!(matches!(err, ServiceError::Conflict(..)));
         let stub = Stub::new(
             403,
             r#"{"error":{"code":"FIELD_SERVICE_OWNER_REQUIRED","message":"The technician or an eligible reviewer must perform this action."}}"#,
@@ -3156,7 +7403,7 @@ mod tests {
             "key-10",
         ))
         .expect_err("conflict");
-        assert!(matches!(err, ServiceError::Conflict(_)));
+        assert!(matches!(err, ServiceError::Conflict(..)));
     }
 
     #[test]
@@ -3311,7 +7558,7 @@ mod tests {
             "key-complete-2",
         ))
         .expect_err("conflict");
-        assert!(matches!(err, ServiceError::Conflict(_)));
+        assert!(matches!(err, ServiceError::Conflict(..)));
     }
 
     #[test]
@@ -3409,7 +7656,7 @@ mod tests {
         );
         let err = run(port(stub).resume_visit("job1", 4, "Access restored", "key-resume-2"))
             .expect_err("conflict");
-        assert!(matches!(err, ServiceError::Conflict(_)));
+        assert!(matches!(err, ServiceError::Conflict(..)));
     }
 
     #[test]
@@ -3510,7 +7757,7 @@ mod tests {
             "key-exception-2",
         ))
         .expect_err("conflict");
-        assert!(matches!(err, ServiceError::Conflict(_)));
+        assert!(matches!(err, ServiceError::Conflict(..)));
     }
 
     #[test]
@@ -3629,7 +7876,7 @@ mod tests {
             "key-billing-2",
         ))
         .expect_err("conflict");
-        assert!(matches!(err, ServiceError::Conflict(_)));
+        assert!(matches!(err, ServiceError::Conflict(..)));
     }
 
     #[test]
@@ -3645,7 +7892,7 @@ mod tests {
             "key-billing-3",
         ))
         .expect_err("independence conflict");
-        assert!(matches!(err, ServiceError::Conflict(_)));
+        assert!(matches!(err, ServiceError::Conflict(..)));
     }
 
     #[test]
@@ -3671,6 +7918,173 @@ mod tests {
             .expect_err("invalid");
         assert!(matches!(err, ServiceError::Invalid(_)));
         assert!(stub.calls().is_empty());
+    }
+
+    #[test]
+    fn visit_action_stale_reread_is_saved_but_unverified() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":3,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+        );
+        let err = run(port(stub).visit_action(
+            "job1",
+            DispatchAction::Dispatch,
+            3,
+            None,
+            None,
+            "Ready now",
+            "key-stale-1",
+        ))
+        .expect_err("stale reread must fail");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn complete_visit_wrong_status_reread_is_saved_but_unverified() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":5,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+        );
+        let err = run(port(stub).complete_visit(
+            "job1",
+            4,
+            90,
+            "Photo of repaired compressor",
+            "Site manager confirmed by phone",
+            "Work finished and tested",
+            "key-stale-2",
+        ))
+        .expect_err("wrong status must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn exception_action_wrong_status_reread_is_saved_but_unverified() {
+        let stub = Stub::new(200, exception_body_text());
+        let err = run(port(stub).exception_action(
+            "exc1",
+            ExceptionAction::Start,
+            3,
+            None,
+            None,
+            None,
+            "Begin work",
+            "key-stale-3",
+        ))
+        .expect_err("wrong status must fail");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated exception could not be re-read. Refresh the exceptions list."
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn conflict_carries_error_code() {
+        let stub = Stub::new(
+            409,
+            r#"{"error":{"code":"FIELD_SERVICE_STATE_CHANGED","message":"Refresh the service order before continuing."}}"#,
+        );
+        let err = run(port(stub).visit_action(
+            "job1",
+            DispatchAction::Dispatch,
+            3,
+            None,
+            None,
+            "Ready now",
+            "key-code-1",
+        ))
+        .expect_err("conflict");
+        assert_eq!(
+            err,
+            ServiceError::Conflict(
+                "Refresh the service order before continuing.".to_owned(),
+                Some("FIELD_SERVICE_STATE_CHANGED".to_owned())
+            )
+        );
+    }
+
+    #[test]
+    fn stock_of_requires_exact_typed_fields() {
+        let good = serde_json::json!({
+            "warehouse_id": "wh1",
+            "warehouse_name": "Main",
+            "product_id": "p1",
+            "sku": "VLV-1",
+            "product_name": "Valve",
+            "unit": "pcs",
+            "tracking_mode": "none",
+            "available_milli": 2500
+        });
+        assert!(stock_of(&good).is_some());
+        let partial = serde_json::json!({
+            "warehouse_id": "wh1",
+            "product_name": "Valve",
+            "available_milli": 2500
+        });
+        assert!(stock_of(&partial).is_none());
+        let mut extra = good.clone();
+        extra["id"] = serde_json::json!("stock1");
+        assert!(stock_of(&extra).is_none());
+        let mut negative = good.clone();
+        negative["available_milli"] = serde_json::json!(-1);
+        assert!(stock_of(&negative).is_none());
+        let mut blank_tracking = good.clone();
+        blank_tracking["tracking_mode"] = serde_json::json!("");
+        assert!(stock_of(&blank_tracking).is_none());
+    }
+
+    #[test]
+    fn job_detail_partial_stock_row_fails_whole_read() {
+        let partial = serde_json::json!({
+            "order": {"id": "job1", "version": 4, "status": "in_visit", "technician_id": "tech1", "issue": "Compressor fault", "site": "Plant 2", "scheduled_at": 1700003600000, "exception_reason": null},
+            "spares": {"stock": [{"warehouse_id": "wh1", "available_milli": 2500}], "lots": []},
+            "parts": [], "consumptions": [], "history": [],
+            "canEditVisitFiles": false, "billing": null
+        });
+        let err = job_detail_of(&partial, "job1").expect_err("partial stock must fail");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable("malformed stock row".to_owned())
+        );
+        let full = serde_json::json!({
+            "order": {"id": "job1", "version": 4, "status": "in_visit", "technician_id": "tech1", "issue": "Compressor fault", "site": "Plant 2", "scheduled_at": 1700003600000, "exception_reason": null},
+            "spares": {"stock": [{"warehouse_id": "wh1", "warehouse_name": "Main", "product_id": "p1", "sku": "VLV-1", "product_name": "Valve", "unit": "pcs", "tracking_mode": "none", "available_milli": 2500}], "lots": []},
+            "parts": [], "consumptions": [], "history": [],
+            "canEditVisitFiles": false, "billing": null
+        });
+        let detail = job_detail_of(&full, "job1").expect("full stock row");
+        assert_eq!(detail.stock.len(), 1);
+    }
+
+    #[test]
+    fn initial_count_action_body_rejects_duplicate_attachments() {
+        let err = initial_count_action_body(
+            InitialCountAction::Submit,
+            1,
+            None,
+            &["set-1".to_owned(), " set-1 ".to_owned()],
+        )
+        .expect_err("duplicates must fail");
+        assert_eq!(
+            err,
+            ServiceError::Invalid("Attach each evidence set only once.".to_owned())
+        );
+        assert!(initial_count_action_body(
+            InitialCountAction::Submit,
+            1,
+            None,
+            &["set-1".to_owned(), "set-2".to_owned()],
+        )
+        .is_ok());
     }
 
     #[derive(Clone)]
@@ -3869,7 +8283,7 @@ mod tests {
             "k2",
         ))
         .expect_err("conflict");
-        assert!(matches!(err, ServiceError::Conflict(_)));
+        assert!(matches!(err, ServiceError::Conflict(..)));
     }
 
     #[test]
@@ -4628,7 +9042,7 @@ mod tests {
             .expect_err("conflict must map");
         assert_eq!(
             err,
-            ServiceError::Conflict("Refresh the collaboration record.".to_owned())
+            ServiceError::Conflict("Refresh the collaboration record.".to_owned(), None)
         );
     }
 
@@ -4643,5 +9057,779 @@ mod tests {
             .expect_err("short reason must fail");
         assert!(matches!(err, ServiceError::Invalid(_)));
         assert!(stub.calls().is_empty());
+    }
+
+    fn inbox_row_text(id: &str, read_at: Option<i64>, archived_at: Option<i64>) -> String {
+        let stamp = |value: Option<i64>| match value {
+            Some(value) => value.to_string(),
+            None => "null".to_owned(),
+        };
+        let row = r#"{"id":"__ID__","event_id":"evt-1","company_id":"co1","user_id":"u1","delivered_at":1700000000000,"read_at":__READ__,"archived_at":__ARCH__,"source_type":"field_service_order","source_id":"job1","source_version":3,"category":"work","preview":"Visit scheduled","native_field_item":{"id":"__ID__","eventId":"evt-1","category":"work","message":"Visit scheduled","href":"/field-service/job1","createdAt":1700000000000,"readAt":__READ__,"archivedAt":__ARCH__,"sourceType":"field_service_order","sourceId":"job1","source":{"kind":"field_service_order","id":"job1","href":"/field-service/job1","label":"Field service order"}}}"#;
+        row.replace("__ID__", id)
+            .replace("__READ__", &stamp(read_at))
+            .replace("__ARCH__", &stamp(archived_at))
+    }
+
+    fn inbox_page_text(rows: &str, permissions: &str) -> String {
+        format!(
+            r#"{{"data":[{rows}],"context":{{"companyId":"co1","userId":"u1","permissions":[{permissions}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn inbox_page_parses_items_and_write_flag_from_permissions() {
+        let rows = format!(
+            "{},{}",
+            inbox_row_text("d1", None, None),
+            inbox_row_text("d2", Some(1_700_000_100_000), None)
+        );
+        let page = run(port(Stub::new(
+            200,
+            &inbox_page_text(&rows, r#""records.read""#),
+        ))
+        .list_inbox())
+        .expect("inbox page");
+        assert!(page.can_write);
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].id, "d1");
+        assert_eq!(page.items[0].read_at, None);
+        assert_eq!(page.items[0].href, "/field-service/job1");
+        assert_eq!(page.items[0].preview, "Visit scheduled");
+        assert_eq!(page.items[1].read_at, Some(1_700_000_100_000));
+        let denied = run(port(Stub::new(
+            200,
+            &inbox_page_text(&rows, r#""finance.write""#),
+        ))
+        .list_inbox())
+        .expect("denied inbox page");
+        assert!(!denied.can_write);
+        assert_eq!(denied.items.len(), 2);
+    }
+
+    #[test]
+    fn inbox_page_malformed_fails_closed() {
+        let row = inbox_row_text("d1", None, None);
+        let cases = [
+            inbox_page_text(&row, r#""records.read""#).replace(r#""companyId":"co1""#, r#""companyId":"co2""#),
+            inbox_page_text(&row.replace("/field-service/job1", "/field-service/job2"), r#""records.read""#),
+            inbox_page_text(&row.replace(r#""category":"work""#, r#""category":"bogus""#), r#""records.read""#),
+            inbox_page_text(&format!("{row},{row}"), r#""records.read""#),
+            format!(r#"{{"data":[{row}]}}"#),
+            inbox_page_text(&row, "1"),
+        ];
+        for body in cases {
+            let err = run(port(Stub::new(200, &body)).list_inbox()).expect_err("malformed inbox");
+            assert!(matches!(err, ServiceError::Unavailable(_)), "{err:?} {body}");
+        }
+    }
+
+    #[test]
+    fn inbox_list_request_shape() {
+        let stub = Stub::new(
+            200,
+            &inbox_page_text(&inbox_row_text("d1", None, None), r#""support.read""#),
+        );
+        let page = run(port(stub.clone()).list_inbox()).expect("inbox page");
+        assert!(page.can_write);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0]
+            .1
+            .ends_with("/inbox-candidates?all=true&search=&limit=100"));
+    }
+
+    #[test]
+    fn inbox_state_body_shapes_and_gaps() {
+        let read: Value =
+            serde_json::from_str(&inbox_state_body(Some(true), None).expect("read body"))
+                .expect("json");
+        assert_eq!(read, serde_json::json!({"read": true}));
+        let archive: Value =
+            serde_json::from_str(&inbox_state_body(None, Some(false)).expect("archive body"))
+                .expect("json");
+        assert_eq!(archive, serde_json::json!({"archived": false}));
+        let both: Value = serde_json::from_str(
+            &inbox_state_body(Some(false), Some(true)).expect("both body"),
+        )
+        .expect("json");
+        assert_eq!(both, serde_json::json!({"read": false, "archived": true}));
+        assert!(matches!(
+            inbox_state_body(None, None),
+            Err(ServiceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn inbox_receipt_matches_patch_plan() {
+        let body = r#"{"data":{"id":"d1","readAt":1700000001000,"archivedAt":null},"context":{}}"#;
+        let receipt = inbox_receipt_of(body, "d1", Some(true), None, None, None).expect("receipt");
+        assert_eq!(receipt.read_at, Some(1_700_000_001_000));
+        assert_eq!(receipt.archived_at, None);
+        for (id, read, archived) in [
+            ("d2", Some(true), None),
+            ("d1", Some(false), None),
+            ("d1", None, Some(true)),
+        ] {
+            let err = inbox_receipt_of(body, id, read, archived, None, None)
+                .expect_err("receipt must not verify");
+            assert!(matches!(err, ServiceError::Unavailable(_)));
+        }
+        let extra = r#"{"data":{"id":"d1","readAt":1700000001000,"archivedAt":null,"x":1},"context":{}}"#;
+        assert!(matches!(
+            inbox_receipt_of(extra, "d1", Some(true), None, None, None),
+            Err(ServiceError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn inbox_mark_read_posts_verifies_and_reads_back() {
+        let before = inbox_page_text(&inbox_row_text("d1", None, None), r#""records.read""#);
+        let receipt = r#"{"data":{"id":"d1","readAt":1700000001000,"archivedAt":null},"context":{}}"#;
+        let after = inbox_page_text(
+            &inbox_row_text("d1", Some(1_700_000_001_000), None),
+            r#""records.read""#,
+        );
+        let stub = StubSeq::new(&[(200, &before), (200, receipt), (200, &after)]);
+        let got = run(seq_port(stub.clone()).set_inbox_state("d1", Some(true), None, "key-inbox-1"))
+            .expect("mark read");
+        assert_eq!(got.id, "d1");
+        assert_eq!(got.read_at, Some(1_700_000_001_000));
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[1].0, "POST");
+        assert!(calls[1].1.ends_with("/inbox/d1/state"));
+        assert_eq!(calls[1].3, r#"{"read":true}"#);
+        assert!(calls[1]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "key-inbox-1"));
+    }
+
+    #[test]
+    fn inbox_archive_verifies_absence_on_read_back() {
+        let before = inbox_page_text(&inbox_row_text("d1", None, None), r#""records.read""#);
+        let receipt = r#"{"data":{"id":"d1","readAt":null,"archivedAt":1700000002000},"context":{}}"#;
+        let empty = inbox_page_text("", r#""records.read""#);
+        let stub = StubSeq::new(&[(200, &before), (200, receipt), (200, &empty)]);
+        let got = run(seq_port(stub.clone()).set_inbox_state("d1", None, Some(true), "key-inbox-2"))
+            .expect("archive");
+        assert_eq!(got.archived_at, Some(1_700_000_002_000));
+        assert_eq!(stub.calls().len(), 3);
+        let still_there = StubSeq::new(&[(200, &before), (200, receipt), (200, &before)]);
+        let err = run(seq_port(still_there).set_inbox_state("d1", None, Some(true), "key-inbox-3"))
+            .expect_err("archive must verify absence");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn inbox_state_receipt_mismatch_and_forbidden_stop_after_post() {
+        let before = inbox_page_text(&inbox_row_text("d1", None, None), r#""records.read""#);
+        let wrong = r#"{"data":{"id":"d1","readAt":null,"archivedAt":null},"context":{}}"#;
+        let stub = StubSeq::new(&[(200, &before), (200, wrong)]);
+        let err = run(seq_port(stub.clone()).set_inbox_state("d1", Some(true), None, "key-inbox-4"))
+            .expect_err("receipt mismatch");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(stub.calls().len(), 2);
+        let denied = StubSeq::new(&[
+            (200, &before),
+            (403, r#"{"error":{"code":"FORBIDDEN","message":"No permission."}}"#),
+        ]);
+        let err = run(seq_port(denied.clone()).set_inbox_state("d1", Some(true), None, "key-inbox-5"))
+            .expect_err("denied");
+        assert!(matches!(err, ServiceError::Forbidden));
+        assert_eq!(denied.calls().len(), 2);
+    }
+
+    #[test]
+    fn inbox_state_missing_delivery_and_local_validation_skip_network() {
+        let empty = inbox_page_text("", r#""records.read""#);
+        let stub = StubSeq::new(&[(200, &empty)]);
+        let err = run(seq_port(stub.clone()).set_inbox_state("d9", Some(true), None, "key-inbox-6"))
+            .expect_err("missing delivery");
+        assert!(matches!(err, ServiceError::NotFound));
+        assert_eq!(stub.calls().len(), 1);
+        let stub = Stub::new(200, "{}");
+        for (id, read, archived, key) in [
+            ("", Some(true), None, "key-inbox-7"),
+            ("d1", None, None, "key-inbox-7"),
+            ("d1", Some(true), None, "  "),
+        ] {
+            let err = run(port(stub.clone()).set_inbox_state(id, read, archived, key))
+                .expect_err("local validation");
+            assert!(matches!(err, ServiceError::Invalid(_)));
+        }
+        assert!(stub.calls().is_empty());
+    }
+
+    fn stock_workspace_text(warehouses: &str, products: &str) -> String {
+        format!(
+            r#"{{"data":{{"companyId":"co1","available":true,"currency":null,"documentCurrency":"THB","contextKey":null,"unavailableReason":"selection-required","canPrepare":false,"canCreateWarehouse":true,"canCreateProduct":true,"selection":{{"warehouseId":null,"productId":null,"countDate":null}},"readiness":{{"schemaAvailable":true,"postingConfigured":true,"varianceAccountAvailable":false,"postingPeriodAvailable":false}},"branches":[{{"id":"br1","name":"Bangkok"}}],"warehouses":{warehouses},"products":{products},"record":null}},"context":{{}}}}"#
+        )
+    }
+
+    #[test]
+    fn stock_body_shapes_and_gaps() {
+        let (body, code, name, branch) =
+            stock_warehouse_body("  WH1 ", " Main warehouse ", "br1").expect("warehouse body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["code"], "WH1");
+        assert_eq!(value["name"], "Main warehouse");
+        assert_eq!(value["branchId"], "br1");
+        assert!(value.get("status").is_none());
+        assert_eq!(
+            (code.as_str(), name.as_str(), branch.as_str()),
+            ("WH1", "Main warehouse", "br1")
+        );
+        assert!(matches!(
+            stock_warehouse_body("W", "Main warehouse", "br1"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            stock_warehouse_body("WH1", "x", "br1"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            stock_warehouse_body("WH1", "Main warehouse", "  "),
+            Err(ServiceError::Invalid(_))
+        ));
+
+        let (body, sku, name, unit, tracking) =
+            stock_product_body(" SKU1 ", " Filter ", "", " none ", " 12.5 ", 700)
+                .expect("product body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["sku"], "SKU1");
+        assert_eq!(value["name"], "Filter");
+        assert_eq!(value["unit"], "each");
+        assert_eq!(value["trackingMode"], "none");
+        assert_eq!(value["price"], "12.5");
+        assert_eq!(value["taxBps"], 700);
+        assert_eq!(
+            (
+                sku.as_str(),
+                name.as_str(),
+                unit.as_str(),
+                tracking.as_str()
+            ),
+            ("SKU1", "Filter", "each", "none")
+        );
+        assert!(matches!(
+            stock_product_body("SKU1", "Filter", "each", "batch", "1", 0),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            stock_product_body("SKU1", "Filter", "each", "none", "1.234", 0),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            stock_product_body("SKU1", "Filter", "each", "none", "12.", 0),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            stock_product_body("SKU1", "Filter", "each", "none", "1", 10_001),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            stock_product_body("S", "Filter", "each", "none", "1", 0),
+            Err(ServiceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn stock_master_receipt_binds_kind_and_key() {
+        let ok: Value = serde_json::json!({"id": "warehouses-k1", "version": 1});
+        let receipt = stock_master_receipt(&ok, "warehouses", "k1").expect("receipt");
+        assert_eq!(receipt.id, "warehouses-k1");
+        assert_eq!(receipt.version, 1);
+        let foreign: Value = serde_json::json!({"id": "products-k1", "version": 1});
+        assert!(matches!(
+            stock_master_receipt(&foreign, "warehouses", "k1"),
+            Err(ServiceError::Unavailable(_))
+        ));
+        let extra: Value =
+            serde_json::json!({"id": "warehouses-k1", "version": 1, "status": "active"});
+        assert!(matches!(
+            stock_master_receipt(&extra, "warehouses", "k1"),
+            Err(ServiceError::Unavailable(_))
+        ));
+        let version: Value = serde_json::json!({"id": "warehouses-k1", "version": 2});
+        assert!(matches!(
+            stock_master_receipt(&version, "warehouses", "k1"),
+            Err(ServiceError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn create_stock_warehouse_posts_verifies_and_reads_back() {
+        let saved = stock_workspace_text(
+            r#"[{"id":"warehouses-k1","name":"Main warehouse","branchId":"br1"}]"#,
+            "[]",
+        );
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{"id":"warehouses-k1","version":1},"context":{}}"#),
+            (200, saved.as_str()),
+        ]);
+        let receipt = run(
+            seq_port(stub.clone())
+                .create_stock_warehouse(" WH1 ", " Main warehouse ", "br1", "k1"),
+        )
+        .expect("warehouse created");
+        assert_eq!(receipt.id, "warehouses-k1");
+        assert_eq!(receipt.version, 1);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0]
+            .1
+            .ends_with("/field-service/parts-setup/masters/warehouses"));
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(key, value)| key.eq_ignore_ascii_case("idempotency-key") && value == "k1"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["code"], "WH1");
+        assert_eq!(sent["name"], "Main warehouse");
+        assert_eq!(sent["branchId"], "br1");
+        assert_eq!(calls[1].0, "GET");
+        assert!(calls[1].1.ends_with("/field-service/initial-physical-stock"));
+    }
+
+    #[test]
+    fn create_stock_product_posts_verifies_and_reads_back() {
+        let saved = stock_workspace_text(
+            "[]",
+            r#"[{"id":"products-k2","sku":"SKU1","name":"Filter","unit":"each","trackingMode":"lot"}]"#,
+        );
+        let stub = StubSeq::new(&[
+            (201, r#"{"data":{"id":"products-k2","version":1},"context":{}}"#),
+            (200, saved.as_str()),
+        ]);
+        let receipt = run(
+            seq_port(stub.clone()).create_stock_product(
+                " SKU1 ",
+                " Filter ",
+                "",
+                "lot",
+                "9.99",
+                700,
+                "k2",
+            ),
+        )
+        .expect("product created");
+        assert_eq!(receipt.id, "products-k2");
+        assert_eq!(receipt.version, 1);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0]
+            .1
+            .ends_with("/field-service/parts-setup/masters/products"));
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(key, value)| key.eq_ignore_ascii_case("idempotency-key") && value == "k2"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["sku"], "SKU1");
+        assert_eq!(sent["unit"], "each");
+        assert_eq!(sent["trackingMode"], "lot");
+        assert_eq!(sent["price"], "9.99");
+        assert_eq!(sent["taxBps"], 700);
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn create_stock_master_rejects_mismatch_and_maps_denial() {
+        let empty = stock_workspace_text("[]", "[]");
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{"id":"warehouses-k1","version":1},"context":{}}"#),
+            (200, empty.as_str()),
+        ]);
+        let err = run(
+            seq_port(stub.clone())
+                .create_stock_warehouse("WH1", "Main warehouse", "br1", "k1"),
+        )
+        .expect_err("readback mismatch");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(stub.calls().len(), 2);
+
+        let stub = StubSeq::new(&[(
+            200,
+            r#"{"data":{"id":"warehouses-other","version":1},"context":{}}"#,
+        )]);
+        let err = run(
+            seq_port(stub.clone())
+                .create_stock_warehouse("WH1", "Main warehouse", "br1", "k1"),
+        )
+        .expect_err("foreign receipt");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(stub.calls().len(), 1);
+
+        let denied = Stub::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Stock assignment required."}}"#,
+        );
+        let err = run(
+            port(denied).create_stock_product("SKU1", "Filter", "each", "none", "1.00", 0, "k9"),
+        )
+        .expect_err("denied");
+        assert!(matches!(err, ServiceError::Forbidden));
+
+        let conflict = Stub::new(
+            409,
+            r#"{"error":{"code":"SERVICE_INITIAL_PHYSICAL_STOCK_SETUP_REQUIRED","message":"Configure the posting mapping first."}}"#,
+        );
+        let err =
+            run(port(conflict).create_stock_warehouse("WH1", "Main warehouse", "br1", "k9"))
+                .expect_err("conflict");
+        assert_eq!(
+            err,
+            ServiceError::Conflict("Configure the posting mapping first.".to_owned(), None)
+        );
+    }
+
+    #[test]
+    fn create_stock_master_local_validation_skips_network() {
+        let stub = Stub::new(200, "{}");
+        let client = port(stub.clone());
+        let err = run(client.create_stock_warehouse("W", "Main warehouse", "br1", "k1"))
+            .expect_err("short code");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        let err = run(client.create_stock_warehouse("WH1", "Main warehouse", "br1", "  "))
+            .expect_err("empty key");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        let err = run(client.create_stock_product("SKU1", "Filter", "each", "batch", "1", 0, "k1"))
+            .expect_err("tracking");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        let err =
+            run(client.create_stock_product("SKU1", "Filter", "each", "none", "1", 10_001, "k1"))
+                .expect_err("tax");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+    }
+
+    fn order_agreement_row() -> &'static str {
+        r#"{"id":"agr1","title":"Annual cover","status":"active","version":2,"customer_id":"party1","customer_name":"Existing Co","branch_id":"br1","department_id":"dept1","asset_id":null,"asset_code":null,"start_date":"2026-01-01","end_date":"2026-12-31","currency":"THB","visit_rate_minor":150000,"warranty_discount_bps":500,"can_review":0,"can_activate":0,"can_reject":0,"can_retire":0,"can_request":1}"#
+    }
+
+    fn order_source_text(tickets: &str) -> String {
+        format!(
+            r#"{{"data":{{"agreements":[{agreement}],"orders":[],"customers":[],"assets":[{{"id":"asset1","code":"CMP-1","name":"Compressor","version":3,"branch_id":"br1","department_id":"dept1"}}],"tickets":[{tickets}],"people":[],"nodes":[],"referenceScope":{{"branchId":"br1","departmentId":"dept1"}},"workspaceKey":"wk1","canWrite":true,"canCreateAgreement":false,"canCreateOrder":true,"canUseParts":false,"canUseAssetReferences":true}},"context":{{}}}}"#,
+            agreement = order_agreement_row(),
+            tickets = tickets,
+        )
+    }
+
+    fn order_readback_text() -> &'static str {
+        r#"{"context":{"companyId":"co1"},"receipt":{"id":"service-order-k1","status":"open","version":1},"order":{"id":"service-order-k1","ticketId":"ticket1","ticketVersion":2,"agreementId":"agr1","agreementVersion":2,"customerId":"party1","assetId":null,"status":"open","version":1},"ticket":{"id":"ticket1","status":"open","version":2},"event":{"actorId":"user1","status":"open","version":1,"issue":"Compressor fault","site":"Plant 2","technicianId":"tech1","scheduledAt":null}}"#
+    }
+
+    #[test]
+    fn order_create_body_field_shapes() {
+        let (body, want) = order_create_body(
+            " ticket1 ",
+            2,
+            " party1 ",
+            " agr1 ",
+            2,
+            Some(" asset1 "),
+            " Compressor fault ",
+            " Plant 2 ",
+            " tech1 ",
+            Some(1_700_003_600_000),
+        )
+        .expect("order body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["ticketId"], "ticket1");
+        assert_eq!(value["ticketVersion"], 2);
+        assert_eq!(value["agreementId"], "agr1");
+        assert_eq!(value["agreementVersion"], 2);
+        assert_eq!(value["assetId"], "asset1");
+        assert_eq!(value["issue"], "Compressor fault");
+        assert_eq!(value["site"], "Plant 2");
+        assert_eq!(value["technicianId"], "tech1");
+        assert_eq!(value["scheduledAt"], 1_700_003_600_000_i64);
+        assert!(value.get("entity").is_none());
+        assert!(value.get("title").is_none());
+        assert!(value.get("customerId").is_none());
+        assert_eq!(want.status, "scheduled");
+
+        let (body, want) = order_create_body(
+            "ticket1", 2, "party1", "agr1", 2, None, "Compressor fault", "Plant 2", "tech1", None,
+        )
+        .expect("order body without optionals");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert!(value.get("assetId").is_none());
+        assert!(value.get("scheduledAt").is_none());
+        assert_eq!(want.status, "open");
+        assert_eq!(want.asset_id, None);
+    }
+
+    #[test]
+    fn order_create_body_rejects_local_gaps() {
+        let ok = |ticket: &str,
+                  ticket_version: i64,
+                  customer: &str,
+                  agreement: &str,
+                  agreement_version: i64,
+                  issue: &str,
+                  site: &str,
+                  technician: &str,
+                  scheduled: Option<i64>| {
+            order_create_body(
+                ticket,
+                ticket_version,
+                customer,
+                agreement,
+                agreement_version,
+                None,
+                issue,
+                site,
+                technician,
+                scheduled,
+            )
+        };
+        assert!(matches!(
+            ok("", 1, "party1", "agr1", 1, "Broken", "Shop", "tech1", None),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            ok("ticket1", 0, "party1", "agr1", 1, "Broken", "Shop", "tech1", None),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            ok("ticket1", 1, " ", "agr1", 1, "Broken", "Shop", "tech1", None),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            ok("ticket1", 1, "party1", "agr1", 0, "Broken", "Shop", "tech1", None),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            ok("ticket1", 1, "party1", "agr1", 1, "no", "Shop", "tech1", None),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            ok("ticket1", 1, "party1", "agr1", 1, "Broken", "no", "tech1", None),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            ok("ticket1", 1, "party1", "agr1", 1, "Broken", "Shop", "", None),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            ok("ticket1", 1, "party1", "agr1", 1, "Broken", "Shop", "tech1", Some(0)),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            ok(
+                "ticket1",
+                1,
+                "party1",
+                "agr1",
+                1,
+                "Broken",
+                "Shop",
+                "tech1",
+                Some(9_007_199_254_740_992)
+            ),
+            Err(ServiceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn order_source_parses_tickets_agreements_and_flags() {
+        let body = order_source_text(
+            r#"{"id":"ticket1","title":"Compressor down","version":2,"customer_id":"party1","branch_id":"br1","department_id":"dept1"}"#,
+        );
+        let stub = Stub::new(200, &body);
+        let source = run(port(stub).order_create_source()).expect("order source");
+        assert!(source.can_create_order);
+        assert!(source.can_use_asset_references);
+        assert_eq!(source.tickets.len(), 1);
+        assert_eq!(source.tickets[0].id, "ticket1");
+        assert_eq!(source.tickets[0].title, "Compressor down");
+        assert_eq!(source.tickets[0].version, 2);
+        assert_eq!(source.tickets[0].customer_id, "party1");
+        assert_eq!(source.tickets[0].branch_id, "br1");
+        assert_eq!(source.tickets[0].department_id.as_deref(), Some("dept1"));
+        assert_eq!(source.agreements.len(), 1);
+        assert_eq!(source.agreements[0].id, "agr1");
+        assert_eq!(source.assets.len(), 1);
+        assert_eq!(source.assets[0].code, "CMP-1");
+    }
+
+    #[test]
+    fn order_source_malformed_fails_closed() {
+        let missing = order_source_text("").replace(r#""tickets":[],"#, "");
+        let err = run(port(Stub::new(200, &missing)).order_create_source())
+            .expect_err("missing tickets");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+
+        let bad_ticket = order_source_text(
+            r#"{"id":"ticket1","title":"Compressor down","version":0,"customer_id":"party1","branch_id":"br1","department_id":null}"#,
+        );
+        let err = run(port(Stub::new(200, &bad_ticket)).order_create_source())
+            .expect_err("zero ticket version");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+
+        let foreign = order_source_text(
+            r#"{"id":"ticket1","version":2,"customer_id":"party1","branch_id":"br1","department_id":null}"#,
+        );
+        let err = run(port(Stub::new(200, &foreign)).order_create_source())
+            .expect_err("ticket without title");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn create_order_posts_then_reads_back() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"service-order-k1","status":"open","version":1},"context":{}}"#,
+            ),
+            (200, order_readback_text()),
+        ]);
+        let receipt = run(seq_port(stub.clone()).create_order(
+            " ticket1 ",
+            2,
+            " party1 ",
+            " agr1 ",
+            2,
+            None,
+            " Compressor fault ",
+            " Plant 2 ",
+            " tech1 ",
+            None,
+            "k1",
+        ))
+        .expect("order created");
+        assert_eq!(receipt.id, "service-order-k1");
+        assert_eq!(receipt.status, "open");
+        assert_eq!(receipt.version, 1);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0]
+            .1
+            .ends_with("/api/v1/holdings/acme/field-service"));
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("idempotency-key") && value == "k1"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["ticketId"], "ticket1");
+        assert_eq!(sent["ticketVersion"], 2);
+        assert_eq!(sent["agreementId"], "agr1");
+        assert_eq!(sent["issue"], "Compressor fault");
+        assert!(sent.get("entity").is_none());
+        assert_eq!(calls[1].0, "GET");
+        assert!(calls[1].1.ends_with("/field-service/orders/k1"));
+    }
+
+    #[test]
+    fn create_order_validation_and_denial_stop_after_post() {
+        let stub = Stub::new(200, "{}");
+        let err = run(port(stub.clone()).create_order(
+            "ticket1", 2, "party1", "agr1", 2, None, "no", "Plant 2", "tech1", None, "k1",
+        ))
+        .expect_err("short issue");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        let err = run(port(stub.clone()).create_order(
+            "ticket1", 2, "party1", "agr1", 2, None, "Broken", "Plant 2", "tech1", None, " ",
+        ))
+        .expect_err("empty key");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+
+        let denied = Stub::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Field service write required."}}"#,
+        );
+        let err = run(port(denied).create_order(
+            "ticket1", 2, "party1", "agr1", 2, None, "Broken", "Plant 2", "tech1", None, "k1",
+        ))
+        .expect_err("denied");
+        assert!(matches!(err, ServiceError::Forbidden));
+
+        let conflict = StubSeq::new(&[(
+            409,
+            r#"{"error":{"code":"CONFLICT","message":"The record changed, a reference is unavailable, or this value already exists. Refresh and review again."}}"#,
+        )]);
+        let err = run(seq_port(conflict.clone()).create_order(
+            "ticket1", 2, "party1", "agr1", 2, None, "Broken", "Plant 2", "tech1", None, "k1",
+        ))
+        .expect_err("conflict");
+        assert!(matches!(err, ServiceError::Conflict(..)));
+        assert_eq!(conflict.calls().len(), 1);
+    }
+
+    #[test]
+    fn create_order_result_unknown_on_mismatch() {
+        let stub = StubSeq::new(&[(
+            200,
+            r#"{"data":{"id":"service-order-other","status":"open","version":1},"context":{}}"#,
+        )]);
+        let err = run(seq_port(stub.clone()).create_order(
+            "ticket1", 2, "party1", "agr1", 2, None, "Broken", "Plant 2", "tech1", None, "k1",
+        ))
+        .expect_err("foreign receipt");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(stub.calls().len(), 1);
+
+        let readback = order_readback_text().replace(r#""customerId":"party1""#, r#""customerId":"party2""#);
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"service-order-k1","status":"open","version":1},"context":{}}"#,
+            ),
+            (200, readback.as_str()),
+        ]);
+        let err = run(seq_port(stub.clone()).create_order(
+            "ticket1", 2, "party1", "agr1", 2, None, "Compressor fault", "Plant 2", "tech1", None,
+            "k1",
+        ))
+        .expect_err("readback customer mismatch");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(stub.calls().len(), 2);
+
+        let missing = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"service-order-k1","status":"open","version":1},"context":{}}"#,
+            ),
+            (
+                404,
+                r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+            ),
+        ]);
+        let err = run(seq_port(missing.clone()).create_order(
+            "ticket1", 2, "party1", "agr1", 2, None, "Compressor fault", "Plant 2", "tech1", None,
+            "k1",
+        ))
+        .expect_err("readback missing");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(missing.calls().len(), 2);
+    }
+
+    #[test]
+    fn create_order_replay_same_key_same_receipt() {
+        let run_once = || {
+            let stub = StubSeq::new(&[
+                (
+                    200,
+                    r#"{"data":{"id":"service-order-k1","status":"open","version":1},"context":{}}"#,
+                ),
+                (200, order_readback_text()),
+            ]);
+            run(seq_port(stub.clone()).create_order(
+                "ticket1", 2, "party1", "agr1", 2, None, "Compressor fault", "Plant 2", "tech1",
+                None, "k1",
+            ))
+            .expect("order replay")
+        };
+        let first = run_once();
+        let second = run_once();
+        assert_eq!(first, second);
+        assert_eq!(first.id, "service-order-k1");
     }
 }

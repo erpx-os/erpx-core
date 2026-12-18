@@ -5,17 +5,31 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_service_product_ui::port::{
-    Card, CardAct, CollabPage, CollabReceipt, CustomerConfirmation, CustomerCurrency,
-    CustomerPreparation, CustomerReference, DispatchAction, DispatchRoster, Exception,
-    ExceptionAction, ExceptionDetail, ExceptionPage, Fut, HttpServicePort, Job, JobDetail,
-    JobPage, OpenContext, Person, Policy, Relation, Reservation, ServiceError, ServicePort,
+    Agreement, AgreementAsset, AgreementNode, AgreementReceipt, AgreementReviewAction,
+    AgreementWorkspace, Card, CardAct, CollabPage, CollabReceipt, CustomerConfirmation,
+    CustomerCurrency, CustomerPreparation, CustomerReference, DispatchAction, DispatchRoster,
+    Exception, ExceptionAction, ExceptionDetail, ExceptionPage, Fut, HttpServicePort,
+    InitialCountAction, InitialCountAllocation, InitialCountAssignReceipt, InitialCountBranch,
+    InitialCountDecision, InitialCountFlow, InitialCountFlowPerson, InitialCountFlowStep,
+    InitialCountProduct, InitialCountReadiness, InitialCountReceipt, InitialCountRecord,
+    InitialCountSelection, InitialCountWarehouse, InitialCountWorkspace, Job, JobDetail, JobPage,
+    OpenContext, PartsAccount, PartsChart, PartsMapping, PartsReceipt, PartsSetup, Person,
+    Policy, Relation, RequestReceipt, Reservation, SalesIdentity, ServiceError, ServicePort,
     Support, SupportDetail,
 };
 use erpx_service_product_ui::screens::{
-    actions_for, card_actions, card_row, customer_create_open, customer_draft_ok,
-    customer_terms_of, customer_unavailable_text, error_line, exception_actions_for,
-    exception_rows, job_rows, quantity_milli_of, relation_row, reserve_draft_ok, reserve_open,
-    retryable, spare_choices, stamp,
+    account_choices, actions_for, agreement_actions, agreement_assets, agreement_branches,
+    agreement_create_open, agreement_currency_of, agreement_departments, agreement_draft_ok,
+    agreement_minor_of, agreement_review_draft_ok, agreement_review_open, agreement_row,
+    card_actions, card_row, customer_create_open, customer_draft_ok, customer_terms_of,
+    customer_unavailable_text, error_line, exception_actions_for, exception_rows,
+    existing_draft_ok, initial_action_ok, initial_actions, initial_allocation_ok,
+    initial_assign_ok, initial_assign_open, initial_attachment_ids, initial_lot_total,
+    initial_prepare_ok, initial_prepare_open, initial_selection_reviewed, initial_unavailable_text,
+    job_rows, minor_label, parts_configure_open, parts_confirm_open, parts_draft_ok,
+    parts_unavailable_text, quantity_milli_of, relation_row, request_draft_ok, request_open,
+    request_scheduled_of, reserve_draft_ok, reserve_open, retryable, spare_choices, stamp,
+    warranty_bps_of,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -110,6 +124,10 @@ struct Mock {
     relations: Vec<Relation>,
     cards: Vec<Card>,
     preparation: CustomerPreparation,
+    parts_setup: PartsSetup,
+    initial_workspace: InitialCountWorkspace,
+    initial_flow: InitialCountFlow,
+    agreement_workspace: AgreementWorkspace,
     can_write: bool,
     can_review: bool,
     fail: Option<ServiceError>,
@@ -117,6 +135,335 @@ struct Mock {
 
 const CUSTOMER_CONTEXT_KEY: &str =
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn parts_accounts() -> Vec<PartsAccount> {
+    [
+        ("acc-rec", "1100", "Receivables", "asset", "receivable"),
+        ("acc-pay", "2100", "Payables", "liability", "payable"),
+        ("acc-rev", "4100", "Revenue", "revenue", "none"),
+        ("acc-inv", "1200", "Inventory", "asset", "none"),
+        ("acc-clr", "2200", "Receipt clearing", "liability", "none"),
+        ("acc-cogs", "5100", "Cost of goods sold", "expense", "none"),
+        ("acc-intax", "1300", "Input tax", "asset", "none"),
+        ("acc-outtax", "2300", "Output tax", "liability", "none"),
+        ("acc-cash", "1000", "Bank", "asset", "bank"),
+    ]
+    .iter()
+    .map(|(id, code, name, category, control)| PartsAccount {
+        id: (*id).to_owned(),
+        chart_id: "chart1".to_owned(),
+        code: (*code).to_owned(),
+        name: (*name).to_owned(),
+        category: (*category).to_owned(),
+        currency: "THB".to_owned(),
+        control_kind: (*control).to_owned(),
+    })
+    .collect()
+}
+
+fn parts_mapping_sample() -> PartsMapping {
+    PartsMapping {
+        chart_id: "chart1".to_owned(),
+        currency: "THB".to_owned(),
+        receivable_account_id: "acc-rec".to_owned(),
+        payable_account_id: "acc-pay".to_owned(),
+        revenue_account_id: "acc-rev".to_owned(),
+        inventory_account_id: "acc-inv".to_owned(),
+        clearing_account_id: "acc-clr".to_owned(),
+        cogs_account_id: "acc-cogs".to_owned(),
+        input_tax_account_id: "acc-intax".to_owned(),
+        output_tax_account_id: "acc-outtax".to_owned(),
+        cash_account_id: "acc-cash".to_owned(),
+    }
+}
+
+fn parts_setup_unavailable() -> PartsSetup {
+    PartsSetup {
+        company_id: "co1".to_owned(),
+        available: false,
+        schema_available: false,
+        configured: None,
+        source_ready: false,
+        version: None,
+        can_configure: false,
+        can_confirm_existing: false,
+        context_key: None,
+        configuration: None,
+        charts: Vec::new(),
+        accounts: Vec::new(),
+        expected_sales_defaults: None,
+        approved_sales_defaults: None,
+        unavailable_reason: Some("authority-required".to_owned()),
+    }
+}
+
+fn parts_setup_sample() -> PartsSetup {
+    PartsSetup {
+        company_id: "co1".to_owned(),
+        available: true,
+        schema_available: true,
+        configured: Some(false),
+        source_ready: false,
+        version: Some(0),
+        can_configure: true,
+        can_confirm_existing: false,
+        context_key: Some(CUSTOMER_CONTEXT_KEY.to_owned()),
+        configuration: None,
+        charts: vec![PartsChart {
+            id: "chart1".to_owned(),
+            name: "Main Chart".to_owned(),
+            base_currency: "THB".to_owned(),
+        }],
+        accounts: parts_accounts(),
+        expected_sales_defaults: None,
+        approved_sales_defaults: None,
+        unavailable_reason: None,
+    }
+}
+
+fn initial_record_sample() -> InitialCountRecord {
+    InitialCountRecord {
+        id: "count-1".to_owned(),
+        number: "CNT-1".to_owned(),
+        status: "draft".to_owned(),
+        version: 1,
+        count_date: "2026-01-15".to_owned(),
+        reason: "First physical count".to_owned(),
+        warehouse_id: "wh1".to_owned(),
+        warehouse_name: "Main Warehouse".to_owned(),
+        product_id: "prod1".to_owned(),
+        sku: "SKU-1".to_owned(),
+        product_name: "Spare Part".to_owned(),
+        unit: "pcs".to_owned(),
+        tracking_mode: "none".to_owned(),
+        counted_quantity: "12.500".to_owned(),
+        counted_value: "12500".to_owned(),
+        unit_cost: Some("10.00".to_owned()),
+        lots: Vec::new(),
+        journal_id: None,
+        can_submit: true,
+        can_approve: false,
+        can_post: false,
+        can_reject: false,
+        can_cancel: true,
+        decisions: vec![InitialCountDecision {
+            action: "prepare".to_owned(),
+            reason: None,
+            actor_name: "Preparer One".to_owned(),
+            created_at: 1_700_000_000_000,
+        }],
+    }
+}
+
+fn initial_count_products() -> Vec<InitialCountProduct> {
+    vec![
+        InitialCountProduct {
+            id: "prod1".to_owned(),
+            sku: "SKU-1".to_owned(),
+            name: "Spare Part".to_owned(),
+            unit: "pcs".to_owned(),
+            tracking_mode: "none".to_owned(),
+        },
+        InitialCountProduct {
+            id: "prod2".to_owned(),
+            sku: "SKU-2".to_owned(),
+            name: "Lot Part".to_owned(),
+            unit: "pcs".to_owned(),
+            tracking_mode: "lot".to_owned(),
+        },
+    ]
+}
+
+fn initial_workspace_sample() -> InitialCountWorkspace {
+    InitialCountWorkspace {
+        company_id: "co1".to_owned(),
+        available: true,
+        currency: Some("THB".to_owned()),
+        document_currency: Some("THB".to_owned()),
+        context_key: Some(CUSTOMER_CONTEXT_KEY.to_owned()),
+        unavailable_reason: None,
+        can_prepare: true,
+        can_create_warehouse: false,
+        can_create_product: false,
+        selection: InitialCountSelection {
+            warehouse_id: Some("wh1".to_owned()),
+            product_id: Some("prod1".to_owned()),
+            count_date: Some("2026-01-15".to_owned()),
+        },
+        readiness: InitialCountReadiness {
+            schema_available: true,
+            posting_configured: true,
+            variance_account_available: true,
+            posting_period_available: true,
+        },
+        branches: vec![InitialCountBranch {
+            id: "br1".to_owned(),
+            name: "Bangkok".to_owned(),
+        }],
+        warehouses: vec![InitialCountWarehouse {
+            id: "wh1".to_owned(),
+            name: "Main Warehouse".to_owned(),
+            branch_id: "br1".to_owned(),
+        }],
+        products: initial_count_products(),
+        record: None,
+    }
+}
+
+fn initial_workspace_unavailable() -> InitialCountWorkspace {
+    InitialCountWorkspace {
+        company_id: "co1".to_owned(),
+        available: false,
+        currency: None,
+        document_currency: None,
+        context_key: None,
+        unavailable_reason: Some("stock-authority-required".to_owned()),
+        can_prepare: false,
+        can_create_warehouse: false,
+        can_create_product: false,
+        selection: InitialCountSelection {
+            warehouse_id: None,
+            product_id: None,
+            count_date: None,
+        },
+        readiness: InitialCountReadiness {
+            schema_available: false,
+            posting_configured: false,
+            variance_account_available: false,
+            posting_period_available: false,
+        },
+        branches: Vec::new(),
+        warehouses: Vec::new(),
+        products: Vec::new(),
+        record: None,
+    }
+}
+
+fn initial_flow_sample() -> InitialCountFlow {
+    let preparer = InitialCountFlowPerson {
+        user_id: "prep1".to_owned(),
+        name: "Preparer One".to_owned(),
+        team_id: None,
+        team_name: "Stock".to_owned(),
+    };
+    let reviewer = InitialCountFlowPerson {
+        user_id: "rev1".to_owned(),
+        name: "Reviewer One".to_owned(),
+        team_id: None,
+        team_name: "Stock".to_owned(),
+    };
+    InitialCountFlow {
+        record_id: "count-1".to_owned(),
+        record_version: 1,
+        version: 0,
+        defaults_revision: 0,
+        state: "draft".to_owned(),
+        steps: vec![
+            InitialCountFlowStep {
+                key: "draft".to_owned(),
+                action: "Prepare count".to_owned(),
+                role: "preparer".to_owned(),
+                allowed_roles: vec!["stock-preparer".to_owned()],
+                team_name: "Stock".to_owned(),
+                primary: Some(preparer.clone()),
+                candidates: vec![preparer],
+                status: "current".to_owned(),
+                blocker: None,
+            },
+            InitialCountFlowStep {
+                key: "submitted".to_owned(),
+                action: "Review count".to_owned(),
+                role: "reviewer".to_owned(),
+                allowed_roles: vec!["stock-reviewer".to_owned()],
+                team_name: "Stock".to_owned(),
+                primary: None,
+                candidates: vec![reviewer],
+                status: "upcoming".to_owned(),
+                blocker: None,
+            },
+        ],
+        current: None,
+        next: None,
+        can_act: true,
+        can_manage: true,
+        blocker: None,
+        history: Vec::new(),
+    }
+}
+
+fn agreement_sample(id: &str, status: &str, version: i64) -> Agreement {
+    Agreement {
+        id: id.to_owned(),
+        title: "Annual compressor cover".to_owned(),
+        status: status.to_owned(),
+        version,
+        customer_id: "party-existing".to_owned(),
+        customer_name: "Existing Co".to_owned(),
+        branch_id: "br1".to_owned(),
+        department_id: None,
+        asset_id: None,
+        asset_code: None,
+        start_date: "2026-01-01".to_owned(),
+        end_date: "2026-12-31".to_owned(),
+        currency: "THB".to_owned(),
+        visit_rate_minor: 150_000,
+        warranty_discount_bps: 500,
+        can_review: true,
+        can_activate: status == "draft",
+        can_reject: status == "draft",
+        can_retire: status == "active",
+        can_request: status == "active",
+    }
+}
+
+fn agreement_workspace_sample() -> AgreementWorkspace {
+    AgreementWorkspace {
+        workspace_key: "wk-agreements-1".to_owned(),
+        can_create_agreement: true,
+        can_use_asset_references: true,
+        scope_branch_id: Some("br1".to_owned()),
+        scope_department_id: None,
+        agreements: vec![
+            agreement_sample("agr-draft", "draft", 1),
+            agreement_sample("agr-active", "active", 2),
+            agreement_sample("agr-rejected", "rejected", 2),
+        ],
+        customers: vec![CustomerReference {
+            id: "party-existing".to_owned(),
+            code: String::new(),
+            name: "Existing Co".to_owned(),
+            currency: "THB".to_owned(),
+        }],
+        nodes: vec![
+            AgreementNode {
+                id: "br1".to_owned(),
+                kind: "branch".to_owned(),
+                display_name: "Bangkok".to_owned(),
+                branch_id: "br1".to_owned(),
+            },
+            AgreementNode {
+                id: "br2".to_owned(),
+                kind: "branch".to_owned(),
+                display_name: "Chiang Mai".to_owned(),
+                branch_id: "br2".to_owned(),
+            },
+            AgreementNode {
+                id: "dept1".to_owned(),
+                kind: "department".to_owned(),
+                display_name: "Field Team".to_owned(),
+                branch_id: "br1".to_owned(),
+            },
+        ],
+        assets: vec![AgreementAsset {
+            id: "asset1".to_owned(),
+            code: "CMP-1".to_owned(),
+            name: "Compressor".to_owned(),
+            version: 3,
+            branch_id: "br1".to_owned(),
+            department_id: None,
+        }],
+    }
+}
 
 impl Mock {
     fn sample() -> Self {
@@ -227,6 +574,16 @@ impl Mock {
                 }],
                 unavailable_reason: None,
             },
+            parts_setup: parts_setup_sample(),
+            initial_workspace: {
+                let mut workspace = initial_workspace_sample();
+                workspace.record = Some(initial_record_sample());
+                workspace.can_prepare = false;
+                workspace.context_key = None;
+                workspace
+            },
+            initial_flow: initial_flow_sample(),
+            agreement_workspace: agreement_workspace_sample(),
             can_write: true,
             can_review: true,
             fail: None,
@@ -560,6 +917,258 @@ impl ServicePort for Mock {
             }
         })
     }
+
+    fn get_parts_setup<'a>(&'a self) -> Fut<'a, PartsSetup> {
+        let setup = self.parts_setup.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(setup),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn configure_parts_setup<'a>(
+        &'a self,
+        _expected_version: i64,
+        _context_key: &'a str,
+        _mapping: &'a PartsMapping,
+        _reason: &'a str,
+        _expected_sales_defaults: Option<&'a SalesIdentity>,
+        _key: &'a str,
+    ) -> Fut<'a, PartsReceipt> {
+        let receipt = PartsReceipt {
+            id: self.parts_setup.company_id.clone(),
+            status: "configured".to_owned(),
+            version: 1,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn confirm_parts_setup<'a>(
+        &'a self,
+        _expected_version: i64,
+        _context_key: &'a str,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, PartsReceipt> {
+        let receipt = PartsReceipt {
+            id: self.parts_setup.company_id.clone(),
+            status: "confirmed-existing".to_owned(),
+            version: 1,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    fn get_initial_count<'a>(
+        &'a self,
+        _warehouse_id: Option<&'a str>,
+        _product_id: Option<&'a str>,
+        _count_date: Option<&'a str>,
+    ) -> Fut<'a, InitialCountWorkspace> {
+        let workspace = self.initial_workspace.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(workspace),
+            }
+        })
+    }
+
+    fn get_initial_count_record<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, InitialCountWorkspace> {
+        let workspace = match &self.initial_workspace.record {
+            Some(record) if record.id == id => self.initial_workspace.clone(),
+            _ => initial_workspace_unavailable(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(workspace),
+            }
+        })
+    }
+
+    fn get_initial_count_flow<'a>(&'a self, id: &'a str) -> Fut<'a, InitialCountFlow> {
+        let flow = if self.initial_flow.record_id == id {
+            Ok(self.initial_flow.clone())
+        } else {
+            Err(ServiceError::NotFound)
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => flow,
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_initial_count<'a>(
+        &'a self,
+        _expected_version: i64,
+        _context_key: &'a str,
+        _warehouse_id: &'a str,
+        _product_id: &'a str,
+        _count_date: &'a str,
+        _reason: &'a str,
+        _counted_quantity: &'a str,
+        _unit_cost: Option<&'a str>,
+        _allocations: &'a [InitialCountAllocation],
+        key: &'a str,
+    ) -> Fut<'a, InitialCountReceipt> {
+        let receipt = InitialCountReceipt {
+            id: format!("count-{key}"),
+            status: "draft".to_owned(),
+            version: 1,
+            journal_id: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    fn initial_count_action<'a>(
+        &'a self,
+        id: &'a str,
+        action: InitialCountAction,
+        expected_version: i64,
+        _reason: Option<&'a str>,
+        _attachment_set_ids: &'a [String],
+        _key: &'a str,
+    ) -> Fut<'a, InitialCountReceipt> {
+        let receipt = InitialCountReceipt {
+            id: id.to_owned(),
+            status: action.receipt_status().to_owned(),
+            version: expected_version + 1,
+            journal_id: if action == InitialCountAction::Post {
+                Some("journal-1".to_owned())
+            } else {
+                None
+            },
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assign_initial_count<'a>(
+        &'a self,
+        id: &'a str,
+        _step_key: &'a str,
+        _user_id: &'a str,
+        expected_version: i64,
+        _record_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, InitialCountAssignReceipt> {
+        let receipt = InitialCountAssignReceipt {
+            id: id.to_owned(),
+            version: if expected_version == 0 {
+                2
+            } else {
+                expected_version + 1
+            },
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    fn get_agreement_workspace<'a>(&'a self) -> Fut<'a, AgreementWorkspace> {
+        let workspace = self.agreement_workspace.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(workspace),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_agreement<'a>(
+        &'a self,
+        _branch_id: &'a str,
+        _department_id: Option<&'a str>,
+        _customer_id: &'a str,
+        _asset_id: Option<&'a str>,
+        _title: &'a str,
+        _start_date: &'a str,
+        _end_date: &'a str,
+        _currency: &'a str,
+        _visit_rate_minor: i64,
+        _warranty_discount_bps: i64,
+        key: &'a str,
+    ) -> Fut<'a, AgreementReceipt> {
+        let receipt = AgreementReceipt {
+            id: format!("service-agreement-{key}"),
+            status: "draft".to_owned(),
+            version: 1,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    fn agreement_review<'a>(
+        &'a self,
+        id: &'a str,
+        action: AgreementReviewAction,
+        expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, AgreementReceipt> {
+        let receipt = AgreementReceipt {
+            id: id.to_owned(),
+            status: action.receipt_status().to_owned(),
+            version: expected_version + 1,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
 }
 
 #[test]
@@ -630,6 +1239,10 @@ fn empty_pages_have_no_rows() {
             customers: Vec::new(),
             unavailable_reason: Some("authority-required".to_owned()),
         },
+        parts_setup: parts_setup_unavailable(),
+        agreement_workspace: agreement_workspace_sample(),
+        initial_workspace: initial_workspace_unavailable(),
+        initial_flow: initial_flow_sample(),
         can_write: false,
         can_review: false,
         fail: None,
@@ -652,7 +1265,7 @@ fn error_lines_and_retry_flags() {
     assert!(retryable(&ServiceError::Unauthorized));
     assert!(error_line(&ServiceError::Forbidden).contains("don't have permission"));
     assert!(!error_line(&ServiceError::Forbidden).contains("Sign-in required"));
-    assert!(retryable(&ServiceError::Forbidden));
+    assert!(!retryable(&ServiceError::Forbidden));
     assert_eq!(
         error_line(&ServiceError::NotFound),
         "That record was not found."
@@ -1214,7 +1827,7 @@ fn mock_reserve_part_uses_detail_stock_and_role_gate() {
 fn http_get_job_detail_full_fidelity() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"order":{"id":"job1","version":4,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[{"id":"stock1","product_name":"Valve","available_milli":42000}],"lots":[{"id":"lot1","lot_code":"L7"}]},"parts":[{"id":"part1","product_name":"Gasket","quantity_milli":2000}],"consumptions":[{"id":"cons1","invoice_id":"inv1"}],"history":[{"id":"hist1","action":"schedule","version":2}],"canEditVisitFiles":true,"billing":{"id":"bill1","status":"open"}},"context":{}}"#,
+        r#"{"data":{"order":{"id":"job1","version":4,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[{"warehouse_id":"wh1","warehouse_name":"Main","product_id":"prod1","sku":"VLV-1","product_name":"Valve","unit":"pcs","tracking_mode":"none","available_milli":42000}],"lots":[{"id":"lot1","lot_code":"L7"}]},"parts":[{"id":"part1","product_name":"Gasket","quantity_milli":2000}],"consumptions":[{"id":"cons1","invoice_id":"inv1"}],"history":[{"id":"hist1","action":"schedule","version":2}],"canEditVisitFiles":true,"billing":{"id":"bill1","status":"open"}},"context":{}}"#,
     );
     let port = http(rec.clone());
     let detail = run(port.get_job_detail("job1"))
@@ -3440,7 +4053,7 @@ fn http_open_exception_unknown_receipt_holds_replay_lock() {
     assert!(!open_replay_held(
         Some(&draft),
         "job1",
-        Some(&ServiceError::Conflict("changed".to_owned()))
+        Some(&ServiceError::Conflict("changed".to_owned(), None))
     ));
     let mut good = Exception {
         id: "operations-exception-k1".to_owned(),
@@ -3896,6 +4509,14 @@ fn customer_root(props: ListProps) -> dioxus::prelude::Element {
     erpx_service_product_ui::screens::CustomerPreparationScreen(props.port, props.slug)
 }
 
+fn parts_root(props: ListProps) -> dioxus::prelude::Element {
+    erpx_service_product_ui::screens::PartsSetupScreen(props.port, props.slug)
+}
+
+fn initial_root(props: ListProps) -> dioxus::prelude::Element {
+    erpx_service_product_ui::screens::InitialCountScreen(props.port, props.slug)
+}
+
 #[derive(Clone)]
 struct RecordProps {
     port: Arc<dyn ServicePort>,
@@ -3921,6 +4542,10 @@ fn support_root(props: RecordProps) -> dioxus::prelude::Element {
     erpx_service_product_ui::screens::SupportRecord(props.port, props.slug, props.id)
 }
 
+fn initial_record_root(props: RecordProps) -> dioxus::prelude::Element {
+    erpx_service_product_ui::screens::InitialCountRecordScreen(props.port, props.slug, props.id)
+}
+
 fn arc_port(mock: Mock) -> Arc<dyn ServicePort> {
     Arc::new(mock)
 }
@@ -3942,6 +4567,28 @@ fn empty_mock() -> Mock {
             currencies: Vec::new(),
             customers: Vec::new(),
             unavailable_reason: Some("authority-required".to_owned()),
+        },
+        parts_setup: parts_setup_unavailable(),
+        agreement_workspace: {
+            let mut workspace = agreement_workspace_sample();
+            workspace.can_create_agreement = false;
+            workspace.agreements.clear();
+            workspace
+        },
+        initial_workspace: initial_workspace_unavailable(),
+        initial_flow: InitialCountFlow {
+            record_id: "count-1".to_owned(),
+            record_version: 1,
+            version: 0,
+            defaults_revision: 0,
+            state: "draft".to_owned(),
+            steps: Vec::new(),
+            current: None,
+            next: None,
+            can_act: false,
+            can_manage: false,
+            blocker: None,
+            history: Vec::new(),
         },
         can_write: false,
         can_review: false,
@@ -4401,4 +5048,1931 @@ fn rendered_customer_preparation_view_only_without_create_right() {
     has(&all, "Service customers");
     has(&all, "View only");
     has(&all, "Ask a current Company Finance preparer");
+}
+
+const PARTS_ACCOUNTS_JSON: &str = r#"[{"id":"acc-rec","chartId":"chart1","code":"1100","name":"Receivables","category":"asset","currency":"THB","controlKind":"receivable"},{"id":"acc-pay","chartId":"chart1","code":"2100","name":"Payables","category":"liability","currency":"THB","controlKind":"payable"},{"id":"acc-rev","chartId":"chart1","code":"4100","name":"Revenue","category":"revenue","currency":"THB","controlKind":"none"},{"id":"acc-inv","chartId":"chart1","code":"1200","name":"Inventory","category":"asset","currency":"THB","controlKind":"none"},{"id":"acc-clr","chartId":"chart1","code":"2200","name":"Receipt clearing","category":"liability","currency":"THB","controlKind":"none"},{"id":"acc-cogs","chartId":"chart1","code":"5100","name":"Cost of goods sold","category":"expense","currency":"THB","controlKind":"none"},{"id":"acc-intax","chartId":"chart1","code":"1300","name":"Input tax","category":"asset","currency":"THB","controlKind":"none"},{"id":"acc-outtax","chartId":"chart1","code":"2300","name":"Output tax","category":"liability","currency":"THB","controlKind":"none"},{"id":"acc-cash","chartId":"chart1","code":"1000","name":"Bank","category":"asset","currency":"THB","controlKind":"bank"}]"#;
+
+const PARTS_SETUP_OK: &str = r#"{"data":{"companyId":"co1","available":true,"schemaAvailable":true,"configured":false,"sourceReady":false,"version":0,"canConfigure":true,"canConfirmExisting":false,"contextKey":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","configuration":null,"charts":[{"id":"chart1","name":"Main Chart","baseCurrency":"THB"}],"accounts":XXX_ACCOUNTS,"expectedSalesDefaults":null,"approvedSalesDefaults":null,"unavailableReason":null},"context":{}}"#;
+
+const PARTS_SETUP_SAVED: &str = r#"{"data":{"companyId":"co1","available":true,"schemaAvailable":true,"configured":true,"sourceReady":true,"version":1,"canConfigure":false,"canConfirmExisting":false,"contextKey":null,"configuration":{"chartId":"chart1","currency":"THB","receivableAccountId":"acc-rec","payableAccountId":"acc-pay","revenueAccountId":"acc-rev","inventoryAccountId":"acc-inv","clearingAccountId":"acc-clr","cogsAccountId":"acc-cogs","inputTaxAccountId":"acc-intax","outputTaxAccountId":"acc-outtax","cashAccountId":"acc-cash"},"charts":[{"id":"chart1","name":"Main Chart","baseCurrency":"THB"}],"accounts":XXX_ACCOUNTS,"expectedSalesDefaults":null,"approvedSalesDefaults":null,"unavailableReason":null},"context":{}}"#;
+
+const PARTS_SETUP_UNAVAILABLE: &str = r#"{"data":{"companyId":"co1","available":false,"schemaAvailable":false,"configured":null,"sourceReady":false,"version":null,"canConfigure":false,"canConfirmExisting":false,"contextKey":null,"configuration":null,"charts":[],"accounts":[],"expectedSalesDefaults":null,"approvedSalesDefaults":null,"unavailableReason":"purchase-required"},"context":{}}"#;
+
+const PARTS_RECEIPT_OK: &str =
+    r#"{"data":{"id":"co1","status":"configured","version":1},"context":{}}"#;
+
+const PARTS_RECEIPT_EXISTING: &str =
+    r#"{"data":{"id":"co1","status":"confirmed-existing","version":1},"context":{}}"#;
+
+fn parts_json(template: &str) -> String {
+    template.replace("XXX_ACCOUNTS", PARTS_ACCOUNTS_JSON)
+}
+
+fn parts_configure(
+    port: &HttpServicePort<SeqB>,
+    key: &str,
+) -> Result<PartsReceipt, ServiceError> {
+    run(port.configure_parts_setup(
+        0,
+        CUSTOMER_CONTEXT_KEY,
+        &parts_mapping_sample(),
+        "Initial parts mapping",
+        None,
+        key,
+    ))
+}
+
+#[test]
+fn http_get_parts_setup_parse_and_unavailable_shape() {
+    let url = api("/parts-setup");
+    let body = parts_json(PARTS_SETUP_OK);
+    let map = Map::new(&[(url.as_str(), 200, body.as_str())]);
+    let port = http_map(map.clone());
+    let setup = run(port.get_parts_setup()).expect("parts setup");
+    assert!(setup.available);
+    assert!(setup.can_configure);
+    assert_eq!(setup.company_id, "co1");
+    assert_eq!(setup.configured, Some(false));
+    assert_eq!(setup.version, Some(0));
+    assert_eq!(setup.context_key.as_deref(), Some(CUSTOMER_CONTEXT_KEY));
+    assert_eq!(setup.charts.len(), 1);
+    assert_eq!(setup.charts[0].base_currency, "THB");
+    assert_eq!(setup.accounts.len(), 9);
+    assert_eq!(setup.accounts[0].code, "1100");
+    assert_eq!(setup.configuration, None);
+    assert_eq!(setup.expected_sales_defaults, None);
+    let calls = map.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, url);
+    let map = Map::new(&[(url.as_str(), 200, PARTS_SETUP_UNAVAILABLE)]);
+    let port = http_map(map);
+    let setup = run(port.get_parts_setup()).expect("unavailable setup");
+    assert!(!setup.available);
+    assert!(!setup.can_configure);
+    assert_eq!(setup.configured, None);
+    assert_eq!(setup.context_key, None);
+    assert_eq!(
+        setup.unavailable_reason.as_deref(),
+        Some("purchase-required")
+    );
+    assert!(setup.charts.is_empty());
+    assert!(setup.accounts.is_empty());
+}
+
+#[test]
+fn http_parts_setup_malformed_foreign_and_denied_fail_closed() {
+    let url = api("/parts-setup");
+    let foreign = parts_json(PARTS_SETUP_OK).replace("\"co1\"", "\"other-co\"");
+    let map = Map::new(&[(url.as_str(), 200, foreign.as_str())]);
+    let port = http_map(map);
+    let err = run(port.get_parts_setup()).expect_err("foreign company must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    let no_context =
+        parts_json(PARTS_SETUP_OK).replace(CUSTOMER_CONTEXT_KEY, "not-a-context-key");
+    let map = Map::new(&[(url.as_str(), 200, no_context.as_str())]);
+    let port = http_map(map);
+    let err = run(port.get_parts_setup()).expect_err("bad context key must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    let map = Map::new(&[(
+        url.as_str(),
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    )]);
+    let port = http_map(map);
+    let err = run(port.get_parts_setup()).expect_err("denied read must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+}
+
+#[test]
+fn http_configure_parts_setup_posts_verifies_and_reads_back() {
+    let saved = parts_json(PARTS_SETUP_SAVED);
+    let seq = SeqB::new(&[(200, PARTS_RECEIPT_OK), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let receipt = parts_configure(&port, "kparts1").expect("parts receipt");
+    assert_eq!(receipt.id, "co1");
+    assert_eq!(receipt.status, "configured");
+    assert_eq!(receipt.version, 1);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, api("/parts-setup"));
+    assert_eq!(calls[1].1, api("/parts-setup"));
+    assert!(calls[0].0.starts_with("POST"));
+    assert_eq!(calls[1].0, "GET");
+    for needle in [
+        r#""expectedVersion":0"#,
+        CUSTOMER_CONTEXT_KEY,
+        r#""chartId":"chart1""#,
+        r#""currency":"THB""#,
+        r#""receivableAccountId":"acc-rec""#,
+        r#""payableAccountId":"acc-pay""#,
+        r#""revenueAccountId":"acc-rev""#,
+        r#""inventoryAccountId":"acc-inv""#,
+        r#""clearingAccountId":"acc-clr""#,
+        r#""cogsAccountId":"acc-cogs""#,
+        r#""inputTaxAccountId":"acc-intax""#,
+        r#""outputTaxAccountId":"acc-outtax""#,
+        r#""cashAccountId":"acc-cash""#,
+        r#""reason":"Initial parts mapping""#,
+        r#""expectedSalesDefaults":null"#,
+    ] {
+        assert!(calls[0].0.contains(needle), "missing {needle} in {}", calls[0].0);
+    }
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kparts1"));
+}
+
+#[test]
+fn http_configure_parts_setup_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let mapping = parts_mapping_sample();
+    let mut short_currency = mapping.clone();
+    short_currency.currency = "TH".to_owned();
+    let mut missing_account = mapping.clone();
+    missing_account.receivable_account_id = String::new();
+    let sales = SalesIdentity {
+        id: String::new(),
+        version: 1,
+    };
+    for err in [
+        run(port.configure_parts_setup(1, CUSTOMER_CONTEXT_KEY, &mapping, "Initial parts mapping", None, "kparts-val")),
+        run(port.configure_parts_setup(0, "short", &mapping, "Initial parts mapping", None, "kparts-val")),
+        run(port.configure_parts_setup(0, CUSTOMER_CONTEXT_KEY, &short_currency, "Initial parts mapping", None, "kparts-val")),
+        run(port.configure_parts_setup(0, CUSTOMER_CONTEXT_KEY, &missing_account, "Initial parts mapping", None, "kparts-val")),
+        run(port.configure_parts_setup(0, CUSTOMER_CONTEXT_KEY, &mapping, "ab", None, "kparts-val")),
+        run(port.configure_parts_setup(0, CUSTOMER_CONTEXT_KEY, &mapping, "Initial parts mapping", Some(&sales), "kparts-val")),
+        run(port.configure_parts_setup(0, CUSTOMER_CONTEXT_KEY, &mapping, "Initial parts mapping", None, "  ")),
+    ] {
+        let err = err.expect_err("invalid parts setup must fail locally");
+        assert!(matches!(err, ServiceError::Invalid(_)), "{err:?}");
+    }
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_configure_parts_setup_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = parts_configure(&port, "kparts-forbid").expect_err("denied configure must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, api("/parts-setup"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("kparts-forbid")
+    );
+}
+
+#[test]
+fn http_configure_parts_setup_replay_same_key_same_receipt() {
+    let saved = parts_json(PARTS_SETUP_SAVED);
+    let seq = SeqB::new(&[
+        (200, PARTS_RECEIPT_OK),
+        (200, saved.as_str()),
+        (200, PARTS_RECEIPT_OK),
+        (200, saved.as_str()),
+    ]);
+    let port = seq_http(seq.clone());
+    let first = parts_configure(&port, "kparts1").expect("first receipt");
+    let second = parts_configure(&port, "kparts1").expect("replay receipt");
+    assert_eq!(first, second);
+    assert_eq!(first.id, "co1");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(calls
+        .iter()
+        .filter(|call| call.0.starts_with("POST"))
+        .all(|call| header(&call.2, "idempotency-key") == Some("kparts1")));
+    assert_eq!(calls[0].0, calls[2].0);
+}
+
+#[test]
+fn http_configure_parts_setup_result_unknown_on_receipt_mismatch() {
+    let wrong_status = PARTS_RECEIPT_OK.replace("configured", "confirmed-existing");
+    let seq = SeqB::new(&[(200, wrong_status.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = parts_configure(&port, "kparts1").expect_err("wrong status must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 1);
+    let saved = parts_json(PARTS_SETUP_SAVED);
+    let foreign = PARTS_RECEIPT_OK.replace("\"co1\"", "\"other-co\"");
+    let seq = SeqB::new(&[(200, foreign.as_str()), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = parts_configure(&port, "kparts1").expect_err("foreign receipt must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_configure_parts_setup_result_unknown_on_reread_mismatch() {
+    let saved = parts_json(PARTS_SETUP_SAVED).replace("acc-cash", "acc-inv");
+    let seq = SeqB::new(&[(200, PARTS_RECEIPT_OK), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = parts_configure(&port, "kparts1").expect_err("reread mismatch must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_confirm_parts_setup_posts_and_reads_back() {
+    let saved = parts_json(PARTS_SETUP_SAVED);
+    let seq = SeqB::new(&[(200, PARTS_RECEIPT_EXISTING), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let receipt = run(port.confirm_parts_setup(
+        0,
+        CUSTOMER_CONTEXT_KEY,
+        "Confirm existing mapping",
+        "kparts-exist",
+    ))
+    .expect("confirm receipt");
+    assert_eq!(receipt.id, "co1");
+    assert_eq!(receipt.status, "confirmed-existing");
+    assert_eq!(receipt.version, 1);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, api("/parts-setup/existing"));
+    assert_eq!(calls[1].1, api("/parts-setup"));
+    assert!(calls[0].0.contains(r#""expectedVersion":0"#));
+    assert!(calls[0].0.contains(r#""reason":"Confirm existing mapping""#));
+    assert!(!calls[0].0.contains("chartId"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("kparts-exist")
+    );
+}
+
+#[test]
+fn http_confirm_parts_setup_validation_and_forbidden() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let err = run(port.confirm_parts_setup(
+        0,
+        CUSTOMER_CONTEXT_KEY,
+        "ab",
+        "kparts-exist",
+    ))
+    .expect_err("short reason must fail locally");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = run(port.confirm_parts_setup(
+        0,
+        CUSTOMER_CONTEXT_KEY,
+        "Confirm existing mapping",
+        "kparts-exist",
+    ))
+    .expect_err("denied confirm must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, api("/parts-setup/existing"));
+}
+
+#[test]
+fn mock_parts_setup_gates_and_draft_rules() {
+    let mock = Mock::sample();
+    let setup = run(mock.get_parts_setup()).expect("parts setup");
+    assert!(parts_configure_open(&setup));
+    assert!(!parts_confirm_open(&setup));
+    let good = parts_mapping_sample()
+        .account_ids()
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect::<Vec<String>>();
+    assert!(parts_draft_ok(&setup, "chart1", "THB", &good, "Initial mapping"));
+    assert!(!parts_draft_ok(&setup, "chart1", "TH", &good, "Initial mapping"));
+    assert!(!parts_draft_ok(&setup, "chart1", "THB", &good, "ab"));
+    let mut wrong_role = good.clone();
+    wrong_role[0] = "acc-rev".to_owned();
+    assert!(!parts_draft_ok(
+        &setup,
+        "chart1",
+        "THB",
+        &wrong_role,
+        "Initial mapping"
+    ));
+    assert_eq!(
+        account_choices(&setup, "chart1", "THB", "asset", "receivable").len(),
+        1
+    );
+    assert_eq!(
+        account_choices(&setup, "chart1", "THB", "asset", "none").len(),
+        2
+    );
+    assert!(existing_draft_ok("Confirm mapping"));
+    assert!(!existing_draft_ok("ab"));
+    let mut confirm = setup.clone();
+    confirm.configured = Some(true);
+    confirm.source_ready = false;
+    confirm.version = Some(1);
+    confirm.can_configure = false;
+    confirm.can_confirm_existing = true;
+    confirm.configuration = Some(parts_mapping_sample());
+    assert!(parts_confirm_open(&confirm));
+    assert!(!parts_configure_open(&confirm));
+    assert_eq!(
+        parts_unavailable_text(Some("schema-required")),
+        "Service parts preparation is not ready. Contact your administrator to finish setup."
+    );
+    assert_ne!(
+        parts_unavailable_text(Some("purchase-required")),
+        parts_unavailable_text(Some("authority-required"))
+    );
+    let receipt = run(mock.configure_parts_setup(
+        0,
+        CUSTOMER_CONTEXT_KEY,
+        &parts_mapping_sample(),
+        "Initial mapping",
+        None,
+        "kmock-parts",
+    ))
+    .expect("mock configure receipt");
+    assert_eq!(receipt.id, "co1");
+    assert_eq!(receipt.status, "configured");
+    assert_eq!(receipt.version, 1);
+    let receipt = run(mock.confirm_parts_setup(
+        0,
+        CUSTOMER_CONTEXT_KEY,
+        "Confirm mapping",
+        "kmock-parts2",
+    ))
+    .expect("mock confirm receipt");
+    assert_eq!(receipt.status, "confirmed-existing");
+}
+
+#[test]
+fn rendered_parts_setup_form_from_fake_port() {
+    let (_, all) = rendered(parts_root, list_props(arc_port(Mock::sample())));
+    has(&all, "Service parts accounts");
+    has(&all, "Prepare Service parts accounts before the first parts reservation");
+    has(&all, "Main Chart");
+    has(&all, "Actual chart");
+    has(&all, "Document currency");
+    has(&all, "Receivables");
+    has(&all, "Save parts mapping");
+}
+
+#[test]
+fn rendered_parts_setup_saved_mapping_view_only() {
+    let mut mock = Mock::sample();
+    mock.parts_setup.configured = Some(true);
+    mock.parts_setup.source_ready = true;
+    mock.parts_setup.version = Some(1);
+    mock.parts_setup.can_configure = false;
+    mock.parts_setup.configuration = Some(parts_mapping_sample());
+    let (_, all) = rendered(parts_root, list_props(arc_port(mock)));
+    has(&all, "Service parts accounts");
+    has(&all, "Saved mapping · read-only");
+    has(&all, "Receivables: Receivables");
+    assert!(!all.contains("Save parts mapping"));
+}
+
+#[test]
+fn rendered_parts_setup_confirm_existing_form() {
+    let mut mock = Mock::sample();
+    mock.parts_setup.configured = Some(true);
+    mock.parts_setup.source_ready = false;
+    mock.parts_setup.version = Some(1);
+    mock.parts_setup.can_configure = false;
+    mock.parts_setup.can_confirm_existing = true;
+    mock.parts_setup.configuration = Some(parts_mapping_sample());
+    let (_, all) = rendered(parts_root, list_props(arc_port(mock)));
+    has(&all, "Saved mapping · read-only");
+    has(&all, "Confirm existing mapping");
+    has(&all, "Reviewed reason");
+}
+
+#[test]
+fn rendered_parts_setup_unavailable_state() {
+    let (_, all) = rendered(parts_root, list_props(arc_port(empty_mock())));
+    has(&all, "Service parts accounts");
+    has(&all, "View only");
+    has(&all, "Company Finance administrator");
+}
+
+const INITIAL_PRODUCTS_JSON: &str = r#"[{"id":"prod1","sku":"SKU-1","name":"Spare Part","unit":"pcs","trackingMode":"none"},{"id":"prod2","sku":"SKU-2","name":"Lot Part","unit":"pcs","trackingMode":"lot"}]"#;
+
+const INITIAL_SELECTION_OK: &str = r#"{"data":{"companyId":"co1","available":true,"currency":"THB","documentCurrency":"THB","contextKey":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","unavailableReason":null,"canPrepare":true,"canCreateWarehouse":false,"canCreateProduct":false,"selection":{"warehouseId":"wh1","productId":"prod1","countDate":"2026-01-15"},"readiness":{"schemaAvailable":true,"postingConfigured":true,"varianceAccountAvailable":true,"postingPeriodAvailable":true},"branches":[{"id":"br1","name":"Bangkok"}],"warehouses":[{"id":"wh1","name":"Main Warehouse","branchId":"br1"}],"products":XXX_PRODUCTS,"record":null},"context":{}}"#;
+
+const INITIAL_RECORD_JSON: &str = r#"{"sourceKind":"service-initial-physical-stock-count","id":"count-kcount1","number":"CNT-1","status":"draft","version":1,"countDate":"2026-01-15","reason":"First physical count","warehouseId":"wh1","warehouseName":"Main Warehouse","productId":"prod1","sku":"SKU-1","productName":"Spare Part","unit":"pcs","trackingMode":"none","countedQuantity":"12.500","countedValue":"12500","unitCost":"10.00","lots":[],"journalId":null,"canSubmit":true,"canApprove":false,"canPost":false,"canReject":false,"canCancel":true,"decisions":[]}"#;
+
+const INITIAL_FLOW_STEP: &str = r#"{"key":"draft","action":"Prepare count","role":"preparer","allowedRoles":["stock-preparer"],"teamName":"Stock","primary":{"userId":"prep1","name":"Preparer One","teamId":null,"teamName":"Stock"},"candidates":[{"userId":"prep1","name":"Preparer One","teamId":null,"teamName":"Stock"}],"status":"current","blocker":null}"#;
+
+const INITIAL_FLOW_STEP2: &str = r#"{"key":"submitted","action":"Review count","role":"reviewer","allowedRoles":["stock-reviewer"],"teamName":"Stock","primary":null,"candidates":[{"userId":"rev1","name":"Reviewer One","teamId":null,"teamName":"Stock"}],"status":"upcoming","blocker":null}"#;
+
+fn initial_json(template: &str) -> String {
+    template.replace("XXX_PRODUCTS", INITIAL_PRODUCTS_JSON)
+}
+
+fn initial_record_body(record: &str) -> String {
+    let workspace = format!(
+        r#"{{"companyId":"co1","available":true,"currency":"THB","documentCurrency":"THB","contextKey":null,"unavailableReason":null,"canPrepare":false,"canCreateWarehouse":false,"canCreateProduct":false,"selection":{{"warehouseId":"wh1","productId":"prod1","countDate":"2026-01-15"}},"readiness":{{"schemaAvailable":true,"postingConfigured":true,"varianceAccountAvailable":true,"postingPeriodAvailable":true}},"branches":[{{"id":"br1","name":"Bangkok"}}],"warehouses":[{{"id":"wh1","name":"Main Warehouse","branchId":"br1"}}],"products":XXX_PRODUCTS,"record":{record}}}"#,
+        record = record
+    );
+    format!(
+        r#"{{"data":{},"context":{{}}}}"#,
+        workspace.replace("XXX_PRODUCTS", INITIAL_PRODUCTS_JSON)
+    )
+}
+
+fn initial_flow_body(version: i64) -> String {
+    format!(
+        r#"{{"data":{{"kind":"stock_count","recordId":"count-kcount1","recordVersion":1,"version":{version},"defaultsRevision":0,"state":"draft","steps":[{STEP},{STEP2}],"current":{STEP},"next":null,"canAct":true,"canManage":true,"blocker":null,"history":[]}},"context":{{}}}}"#,
+        STEP = INITIAL_FLOW_STEP,
+        STEP2 = INITIAL_FLOW_STEP2
+    )
+}
+
+const INITIAL_CREATE_RECEIPT: &str =
+    r#"{"data":{"id":"count-kcount1","status":"draft","version":1},"context":{}}"#;
+
+const INITIAL_APPROVE_RECEIPT: &str =
+    r#"{"data":{"id":"count-kcount1","status":"approved","version":2,"journalId":null},"context":{}}"#;
+
+const INITIAL_ASSIGN_RECEIPT: &str =
+    r#"{"data":{"id":"count-kcount1","version":2},"context":{}}"#;
+
+fn initial_create(
+    port: &HttpServicePort<SeqB>,
+    key: &str,
+) -> Result<InitialCountReceipt, ServiceError> {
+    run(port.create_initial_count(
+        0,
+        CUSTOMER_CONTEXT_KEY,
+        "wh1",
+        "prod1",
+        "2026-01-15",
+        "First physical count",
+        "12.500",
+        Some("10.00"),
+        &[],
+        key,
+    ))
+}
+
+#[test]
+fn http_get_initial_count_selection_parse_and_query() {
+    let url = api("/initial-physical-stock?warehouseId=wh1&productId=prod1&countDate=2026-01-15");
+    let body = initial_json(INITIAL_SELECTION_OK);
+    let map = Map::new(&[(url.as_str(), 200, body.as_str())]);
+    let port = http_map(map.clone());
+    let workspace = run(port.get_initial_count(
+        Some("wh1"),
+        Some("prod1"),
+        Some("2026-01-15"),
+    ))
+    .expect("initial selection");
+    assert!(workspace.available);
+    assert!(workspace.can_prepare);
+    assert_eq!(workspace.company_id, "co1");
+    assert_eq!(workspace.context_key.as_deref(), Some(CUSTOMER_CONTEXT_KEY));
+    assert_eq!(workspace.currency.as_deref(), Some("THB"));
+    assert_eq!(workspace.selection.warehouse_id.as_deref(), Some("wh1"));
+    assert_eq!(workspace.selection.product_id.as_deref(), Some("prod1"));
+    assert_eq!(workspace.selection.count_date.as_deref(), Some("2026-01-15"));
+    assert!(workspace.readiness.posting_configured);
+    assert!(workspace.readiness.variance_account_available);
+    assert_eq!(workspace.branches.len(), 1);
+    assert_eq!(workspace.warehouses.len(), 1);
+    assert_eq!(workspace.warehouses[0].branch_id, "br1");
+    assert_eq!(workspace.products.len(), 2);
+    assert_eq!(workspace.products[1].tracking_mode, "lot");
+    assert_eq!(workspace.record, None);
+    let calls = map.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, url);
+}
+
+#[test]
+fn http_get_initial_count_record_and_flow_parse() {
+    let record_url = api("/initial-physical-stock/count-kcount1");
+    let body = initial_record_body(INITIAL_RECORD_JSON);
+    let map = Map::new(&[(record_url.as_str(), 200, body.as_str())]);
+    let port = http_map(map.clone());
+    let workspace = run(port.get_initial_count_record("count-kcount1")).expect("record");
+    let record = workspace.record.expect("count record");
+    assert_eq!(record.id, "count-kcount1");
+    assert_eq!(record.number, "CNT-1");
+    assert_eq!(record.status, "draft");
+    assert_eq!(record.version, 1);
+    assert_eq!(record.warehouse_name, "Main Warehouse");
+    assert_eq!(record.counted_quantity, "12.500");
+    assert_eq!(record.counted_value, "12500");
+    assert_eq!(record.unit_cost.as_deref(), Some("10.00"));
+    assert!(record.can_submit);
+    assert!(!record.can_approve);
+    assert!(record.can_cancel);
+    assert_eq!(record.journal_id, None);
+    let calls = map.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, record_url);
+    let flow_url = api("/initial-physical-stock/count-kcount1/flow");
+    let flow_body = initial_flow_body(0);
+    let map = Map::new(&[(flow_url.as_str(), 200, flow_body.as_str())]);
+    let port = http_map(map);
+    let flow = run(port.get_initial_count_flow("count-kcount1")).expect("flow");
+    assert_eq!(flow.record_id, "count-kcount1");
+    assert_eq!(flow.record_version, 1);
+    assert_eq!(flow.version, 0);
+    assert_eq!(flow.state, "draft");
+    assert_eq!(flow.steps.len(), 2);
+    assert_eq!(flow.steps[0].key, "draft");
+    assert_eq!(flow.steps[0].primary.as_ref().map(|p| p.user_id.as_str()), Some("prep1"));
+    assert_eq!(flow.steps[1].candidates[0].user_id, "rev1");
+    assert!(flow.can_manage);
+    assert_eq!(flow.current.as_ref().map(|s| s.key.as_str()), Some("draft"));
+}
+
+#[test]
+fn http_initial_count_malformed_foreign_and_denied_fail_closed() {
+    let selection_url = api("/initial-physical-stock");
+    let foreign = initial_json(INITIAL_SELECTION_OK).replace("\"co1\"", "\"other-co\"");
+    let map = Map::new(&[(selection_url.as_str(), 200, foreign.as_str())]);
+    let port = http_map(map);
+    let err = run(port.get_initial_count(None, None, None)).expect_err("foreign company must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    let bad_context = initial_json(INITIAL_SELECTION_OK).replace(CUSTOMER_CONTEXT_KEY, "short");
+    let map = Map::new(&[(selection_url.as_str(), 200, bad_context.as_str())]);
+    let port = http_map(map);
+    let err = run(port.get_initial_count(None, None, None)).expect_err("bad context must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    let map = Map::new(&[(
+        selection_url.as_str(),
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    )]);
+    let port = http_map(map);
+    let err = run(port.get_initial_count(None, None, None)).expect_err("denied read must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let record_url = api("/initial-physical-stock/count-kcount1");
+    let other = initial_record_body(&INITIAL_RECORD_JSON.replace("count-kcount1", "count-other"));
+    let map = Map::new(&[(record_url.as_str(), 200, other.as_str())]);
+    let port = http_map(map);
+    let err = run(port.get_initial_count_record("count-kcount1")).expect_err("wrong record must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    let flow_url = api("/initial-physical-stock/count-kcount1/flow");
+    let wrong_flow = initial_flow_body(0).replace("count-kcount1", "count-other");
+    let map = Map::new(&[(flow_url.as_str(), 200, wrong_flow.as_str())]);
+    let port = http_map(map);
+    let err = run(port.get_initial_count_flow("count-kcount1")).expect_err("wrong flow must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+}
+
+#[test]
+fn http_create_initial_count_posts_verifies_and_reads_back() {
+    let saved = initial_record_body(INITIAL_RECORD_JSON);
+    let seq = SeqB::new(&[(201, INITIAL_CREATE_RECEIPT), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let receipt = initial_create(&port, "kcount1").expect("create receipt");
+    assert_eq!(receipt.id, "count-kcount1");
+    assert_eq!(receipt.status, "draft");
+    assert_eq!(receipt.version, 1);
+    assert_eq!(receipt.journal_id, None);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, api("/initial-physical-stock"));
+    assert_eq!(calls[1].1, api("/initial-physical-stock/count-kcount1"));
+    assert!(calls[0].0.starts_with("POST"));
+    assert_eq!(calls[1].0, "GET");
+    for needle in [
+        r#""expectedVersion":0"#,
+        CUSTOMER_CONTEXT_KEY,
+        r#""warehouseId":"wh1""#,
+        r#""countDate":"2026-01-15""#,
+        r#""reason":"First physical count""#,
+        r#""productId":"prod1""#,
+        r#""countedQuantity":"12.500""#,
+        r#""unitCost":"10.00""#,
+        r#""allocations":[]"#,
+    ] {
+        assert!(calls[0].0.contains(needle), "missing {needle} in {}", calls[0].0);
+    }
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kcount1"));
+}
+
+#[test]
+fn http_create_initial_count_with_lot_allocation_posts_and_reads_back() {
+    let saved_record = INITIAL_RECORD_JSON
+        .replace("\"productId\":\"prod1\"", "\"productId\":\"prod2\"")
+        .replace("\"reason\":\"First physical count\"", "\"reason\":\"Lot physical count\"");
+    let saved = initial_record_body(&saved_record);
+    let seq = SeqB::new(&[(201, INITIAL_CREATE_RECEIPT), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let allocations = vec![InitialCountAllocation {
+        lot_id: None,
+        lot_code: Some("LOT-1".to_owned()),
+        serial_number: None,
+        manufactured_date: Some("2026-01-01".to_owned()),
+        expiry_date: Some("2027-01-01".to_owned()),
+        counted_quantity: "5".to_owned(),
+        unit_cost: Some("2.50".to_owned()),
+    }];
+    let receipt = run(port.create_initial_count(
+        0,
+        CUSTOMER_CONTEXT_KEY,
+        "wh1",
+        "prod2",
+        "2026-01-15",
+        "Lot physical count",
+        "5",
+        None,
+        &allocations,
+        "kcount1",
+    ))
+    .expect("lot create receipt");
+    assert_eq!(receipt.id, "count-kcount1");
+    assert_eq!(receipt.status, "draft");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    for needle in [
+        r#""productId":"prod2""#,
+        r#""lotCode":"LOT-1""#,
+        r#""manufacturedDate":"2026-01-01""#,
+        r#""expiryDate":"2027-01-01""#,
+        r#""countedQuantity":"5""#,
+        r#""unitCost":"2.50""#,
+    ] {
+        assert!(calls[0].0.contains(needle), "missing {needle} in {}", calls[0].0);
+    }
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kcount1"));
+}
+
+#[test]
+fn http_create_initial_count_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let base = |port: &HttpServicePort<SeqB>,
+                version: i64,
+                context: &str,
+                date: &str,
+                reason: &str,
+                quantity: &str,
+                cost: Option<&str>,
+                allocations: &[InitialCountAllocation],
+                key: &str| {
+        run(port.create_initial_count(
+            version, context, "wh1", "prod1", date, reason, quantity, cost, allocations, key,
+        ))
+    };
+    let mut with_lot_id = vec![InitialCountAllocation {
+        lot_id: Some("lot-old".to_owned()),
+        lot_code: Some("LOT-1".to_owned()),
+        serial_number: None,
+        manufactured_date: None,
+        expiry_date: None,
+        counted_quantity: "5".to_owned(),
+        unit_cost: Some("2.50".to_owned()),
+    }];
+    let mut bad_expiry = with_lot_id.clone();
+    bad_expiry[0].lot_id = None;
+    bad_expiry[0].expiry_date = Some("2027-02-30".to_owned());
+    with_lot_id[0].unit_cost = Some("2.50".to_owned());
+    for err in [
+        base(&port, 1, CUSTOMER_CONTEXT_KEY, "2026-01-15", "First physical count", "12.500", Some("10.00"), &[], "kcount-val"),
+        base(&port, 0, "short", "2026-01-15", "First physical count", "12.500", Some("10.00"), &[], "kcount-val"),
+        base(&port, 0, CUSTOMER_CONTEXT_KEY, "2026-02-30", "First physical count", "12.500", Some("10.00"), &[], "kcount-val"),
+        base(&port, 0, CUSTOMER_CONTEXT_KEY, "2026-01-15", "abc", "12.500", Some("10.00"), &[], "kcount-val"),
+        base(&port, 0, CUSTOMER_CONTEXT_KEY, "2026-01-15", "First physical count", "1.0001", Some("10.00"), &[], "kcount-val"),
+        base(&port, 0, CUSTOMER_CONTEXT_KEY, "2026-01-15", "First physical count", "12.500", Some("10.005"), &[], "kcount-val"),
+        base(&port, 0, CUSTOMER_CONTEXT_KEY, "2026-01-15", "First physical count", "5", None, &with_lot_id, "kcount-val"),
+        base(&port, 0, CUSTOMER_CONTEXT_KEY, "2026-01-15", "First physical count", "5", None, &bad_expiry, "kcount-val"),
+        base(&port, 0, CUSTOMER_CONTEXT_KEY, "2026-01-15", "First physical count", "12.500", Some("10.00"), &[], "  "),
+    ] {
+        let err = err.expect_err("invalid create must fail locally");
+        assert!(matches!(err, ServiceError::Invalid(_)), "{err:?}");
+    }
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_create_initial_count_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = initial_create(&port, "kcount-forbid").expect_err("denied create must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, api("/initial-physical-stock"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kcount-forbid"));
+}
+
+#[test]
+fn http_create_initial_count_replay_same_key_same_receipt() {
+    let saved = initial_record_body(INITIAL_RECORD_JSON);
+    let seq = SeqB::new(&[
+        (201, INITIAL_CREATE_RECEIPT),
+        (200, saved.as_str()),
+        (200, INITIAL_CREATE_RECEIPT),
+        (200, saved.as_str()),
+    ]);
+    let port = seq_http(seq.clone());
+    let first = initial_create(&port, "kcount1").expect("first receipt");
+    let second = initial_create(&port, "kcount1").expect("replay receipt");
+    assert_eq!(first, second);
+    assert_eq!(first.id, "count-kcount1");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(calls
+        .iter()
+        .filter(|call| call.0.starts_with("POST"))
+        .all(|call| header(&call.2, "idempotency-key") == Some("kcount1")));
+    assert_eq!(calls[0].0, calls[2].0);
+    assert_eq!(calls[1].1, calls[3].1);
+}
+
+#[test]
+fn http_create_initial_count_result_unknown_on_receipt_mismatch() {
+    let wrong = INITIAL_CREATE_RECEIPT.replace("count-kcount1", "count-other");
+    let seq = SeqB::new(&[(201, wrong.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = initial_create(&port, "kcount1").expect_err("wrong receipt must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 1);
+}
+
+#[test]
+fn http_create_initial_count_result_unknown_on_reread_mismatch() {
+    let wrong_record = INITIAL_RECORD_JSON.replace("First physical count", "Other reason here");
+    let saved = initial_record_body(&wrong_record);
+    let seq = SeqB::new(&[(201, INITIAL_CREATE_RECEIPT), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = initial_create(&port, "kcount1").expect_err("reread mismatch must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+fn initial_approved_record() -> String {
+    INITIAL_RECORD_JSON
+        .replace("\"status\":\"draft\"", "\"status\":\"approved\"")
+        .replace("\"version\":1", "\"version\":2")
+}
+
+fn initial_approve(
+    port: &HttpServicePort<SeqB>,
+    key: &str,
+) -> Result<InitialCountReceipt, ServiceError> {
+    run(port.initial_count_action(
+        "count-kcount1",
+        InitialCountAction::Approve,
+        1,
+        Some("Count reviewed and approved"),
+        &[],
+        key,
+    ))
+}
+
+#[test]
+fn http_initial_count_action_posts_verifies_and_reads_back() {
+    let saved = initial_record_body(&initial_approved_record());
+    let seq = SeqB::new(&[(200, INITIAL_APPROVE_RECEIPT), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let receipt = initial_approve(&port, "kapprove1").expect("approve receipt");
+    assert_eq!(receipt.id, "count-kcount1");
+    assert_eq!(receipt.status, "approved");
+    assert_eq!(receipt.version, 2);
+    assert_eq!(receipt.journal_id, None);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, api("/initial-physical-stock/count-kcount1/approve"));
+    assert_eq!(calls[1].1, api("/initial-physical-stock/count-kcount1"));
+    assert!(calls[0].0.starts_with("POST"));
+    assert_eq!(calls[1].0, "GET");
+    for needle in [
+        r#""expectedVersion":1"#,
+        r#""attachmentSetIds":[]"#,
+        r#""reason":"Count reviewed and approved""#,
+    ] {
+        assert!(calls[0].0.contains(needle), "missing {needle} in {}", calls[0].0);
+    }
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kapprove1"));
+}
+
+#[test]
+fn http_initial_count_action_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    let many = vec!["set1".to_owned(); 11];
+    let some_ids = vec!["set1".to_owned()];
+    for err in [
+        run(port.initial_count_action("count-kcount1", InitialCountAction::Approve, 0, Some("Count reviewed and approved"), &[], "kact-val")),
+        run(port.initial_count_action("count-kcount1", InitialCountAction::Approve, 1, None, &[], "kact-val")),
+        run(port.initial_count_action("count-kcount1", InitialCountAction::Approve, 1, Some("ab"), &[], "kact-val")),
+        run(port.initial_count_action("count-kcount1", InitialCountAction::Submit, 1, Some("Submit with reason"), &[], "kact-val")),
+        run(port.initial_count_action("count-kcount1", InitialCountAction::Submit, 1, None, &many, "kact-val")),
+        run(port.initial_count_action("count-kcount1", InitialCountAction::Approve, 1, Some("Count reviewed and approved"), &some_ids, "kact-val")),
+        run(port.initial_count_action("count-kcount1", InitialCountAction::Approve, 1, Some("Count reviewed and approved"), &[], "  ")),
+        run(port.initial_count_action("", InitialCountAction::Approve, 1, Some("Count reviewed and approved"), &[], "kact-val")),
+    ] {
+        let err = err.expect_err("invalid action must fail locally");
+        assert!(matches!(err, ServiceError::Invalid(_)), "{err:?}");
+    }
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_initial_count_action_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = initial_approve(&port, "kapprove-forbid").expect_err("denied action must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, api("/initial-physical-stock/count-kcount1/approve"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kapprove-forbid"));
+}
+
+#[test]
+fn http_initial_count_action_replay_same_key_same_receipt() {
+    let saved = initial_record_body(&initial_approved_record());
+    let seq = SeqB::new(&[
+        (200, INITIAL_APPROVE_RECEIPT),
+        (200, saved.as_str()),
+        (200, INITIAL_APPROVE_RECEIPT),
+        (200, saved.as_str()),
+    ]);
+    let port = seq_http(seq.clone());
+    let first = initial_approve(&port, "kapprove1").expect("first receipt");
+    let second = initial_approve(&port, "kapprove1").expect("replay receipt");
+    assert_eq!(first, second);
+    assert_eq!(first.version, 2);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(calls
+        .iter()
+        .filter(|call| call.0.starts_with("POST"))
+        .all(|call| header(&call.2, "idempotency-key") == Some("kapprove1")));
+    assert_eq!(calls[0].0, calls[2].0);
+}
+
+#[test]
+fn http_initial_count_action_result_unknown_on_receipt_mismatch() {
+    let wrong = INITIAL_APPROVE_RECEIPT.replace("approved", "posted");
+    let seq = SeqB::new(&[(200, wrong.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = initial_approve(&port, "kapprove1").expect_err("wrong receipt must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 1);
+}
+
+#[test]
+fn http_initial_count_action_result_unknown_on_reread_mismatch() {
+    let saved = initial_record_body(INITIAL_RECORD_JSON);
+    let seq = SeqB::new(&[(200, INITIAL_APPROVE_RECEIPT), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = initial_approve(&port, "kapprove1").expect_err("reread mismatch must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+fn initial_assign(
+    port: &HttpServicePort<SeqB>,
+    key: &str,
+) -> Result<erpx_service_product_ui::port::InitialCountAssignReceipt, ServiceError> {
+    run(port.assign_initial_count(
+        "count-kcount1",
+        "submitted",
+        "rev1",
+        0,
+        1,
+        "Assign reviewer",
+        key,
+    ))
+}
+
+#[test]
+fn http_assign_initial_count_posts_verifies_and_reads_back() {
+    let saved = initial_flow_body(2);
+    let seq = SeqB::new(&[(200, INITIAL_ASSIGN_RECEIPT), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let receipt = initial_assign(&port, "kassign1").expect("assign receipt");
+    assert_eq!(receipt.id, "count-kcount1");
+    assert_eq!(receipt.version, 2);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, api("/initial-physical-stock/count-kcount1/flow"));
+    assert_eq!(calls[1].1, api("/initial-physical-stock/count-kcount1/flow"));
+    assert!(calls[0].0.starts_with("POST"));
+    assert_eq!(calls[1].0, "GET");
+    for needle in [
+        r#""stepKey":"submitted""#,
+        r#""userId":"rev1""#,
+        r#""expectedVersion":0"#,
+        r#""recordVersion":1"#,
+        r#""reason":"Assign reviewer""#,
+        r#""saveDefault":false"#,
+    ] {
+        assert!(calls[0].0.contains(needle), "missing {needle} in {}", calls[0].0);
+    }
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kassign1"));
+}
+
+#[test]
+fn http_assign_initial_count_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    for err in [
+        run(port.assign_initial_count("count-kcount1", "submitted", "rev1", 0, 0, "Assign reviewer", "kassign-val")),
+        run(port.assign_initial_count("count-kcount1", "submitted", "rev1", 0, 1, "ab", "kassign-val")),
+        run(port.assign_initial_count("count-kcount1", "submitted", "", 0, 1, "Assign reviewer", "kassign-val")),
+        run(port.assign_initial_count("count-kcount1", "", "rev1", 0, 1, "Assign reviewer", "kassign-val")),
+        run(port.assign_initial_count("count-kcount1", "submitted", "rev1", -1, 1, "Assign reviewer", "kassign-val")),
+        run(port.assign_initial_count("count-kcount1", "submitted", "rev1", 0, 1, "Assign reviewer", "  ")),
+    ] {
+        let err = err.expect_err("invalid assign must fail locally");
+        assert!(matches!(err, ServiceError::Invalid(_)), "{err:?}");
+    }
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_assign_initial_count_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = initial_assign(&port, "kassign-forbid").expect_err("denied assign must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, api("/initial-physical-stock/count-kcount1/flow"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kassign-forbid"));
+}
+
+#[test]
+fn http_assign_initial_count_replay_same_key_same_receipt() {
+    let saved = initial_flow_body(2);
+    let seq = SeqB::new(&[
+        (200, INITIAL_ASSIGN_RECEIPT),
+        (200, saved.as_str()),
+        (200, INITIAL_ASSIGN_RECEIPT),
+        (200, saved.as_str()),
+    ]);
+    let port = seq_http(seq.clone());
+    let first = initial_assign(&port, "kassign1").expect("first receipt");
+    let second = initial_assign(&port, "kassign1").expect("replay receipt");
+    assert_eq!(first, second);
+    assert_eq!(first.version, 2);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(calls
+        .iter()
+        .filter(|call| call.0.starts_with("POST"))
+        .all(|call| header(&call.2, "idempotency-key") == Some("kassign1")));
+    assert_eq!(calls[0].0, calls[2].0);
+}
+
+#[test]
+fn http_assign_initial_count_result_unknown_on_reread_mismatch() {
+    let saved = initial_flow_body(0);
+    let seq = SeqB::new(&[(200, INITIAL_ASSIGN_RECEIPT), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = initial_assign(&port, "kassign1").expect_err("reread mismatch must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn mock_initial_count_gates_receipts_and_draft_rules() {
+    let mock = Mock::sample();
+    let mut workspace = initial_workspace_sample();
+    assert!(initial_selection_reviewed(&workspace, "wh1", "prod1", "2026-01-15"));
+    assert!(!initial_selection_reviewed(&workspace, "wh1", "prod1", "2026-01-16"));
+    assert!(initial_prepare_open(&workspace, "wh1", "prod1", "2026-01-15"));
+    assert!(!initial_prepare_open(&workspace, "wh1", "prod2", "2026-01-15"));
+    assert!(initial_prepare_ok(
+        &workspace, "wh1", "prod1", "2026-01-15", "First physical count", "12.500", "10.00", &[]
+    ));
+    assert!(!initial_prepare_ok(
+        &workspace, "wh1", "prod1", "2026-01-15", "abc", "12.500", "10.00", &[]
+    ));
+    assert!(!initial_prepare_ok(
+        &workspace, "wh1", "prod1", "2026-01-15", "First physical count", "1.0001", "10.00", &[]
+    ));
+    let lot = InitialCountAllocation {
+        lot_id: None,
+        lot_code: Some("LOT-1".to_owned()),
+        serial_number: None,
+        manufactured_date: Some("2026-01-01".to_owned()),
+        expiry_date: Some("2027-01-01".to_owned()),
+        counted_quantity: "5".to_owned(),
+        unit_cost: Some("2.50".to_owned()),
+    };
+    let lot2 = InitialCountAllocation {
+        counted_quantity: "7.500".to_owned(),
+        ..lot.clone()
+    };
+    assert!(initial_allocation_ok(&lot, "lot"));
+    assert!(!initial_allocation_ok(
+        &InitialCountAllocation {
+            lot_id: Some("lot-old".to_owned()),
+            ..lot.clone()
+        },
+        "lot"
+    ));
+    assert!(!initial_allocation_ok(&lot, "serial"));
+    assert_eq!(
+        initial_lot_total(&[lot.clone(), lot2.clone()]).as_deref(),
+        Some("12.500")
+    );
+    workspace.selection.product_id = Some("prod2".to_owned());
+    assert!(initial_prepare_ok(
+        &workspace,
+        "wh1",
+        "prod2",
+        "2026-01-15",
+        "Lot physical count",
+        "12.500",
+        "",
+        &[lot.clone(), lot2.clone()]
+    ));
+    assert!(!initial_prepare_ok(
+        &workspace,
+        "wh1",
+        "prod2",
+        "2026-01-15",
+        "Lot physical count",
+        "6",
+        "",
+        &[lot.clone()]
+    ));
+    let record = initial_record_sample();
+    assert_eq!(
+        initial_actions(&record),
+        vec![InitialCountAction::Submit, InitialCountAction::Cancel]
+    );
+    assert!(initial_action_ok(
+        &record,
+        InitialCountAction::Submit,
+        "",
+        &["set-1".to_owned()]
+    ));
+    assert!(!initial_action_ok(
+        &record,
+        InitialCountAction::Submit,
+        "A reason",
+        &[]
+    ));
+    assert!(!initial_action_ok(
+        &record,
+        InitialCountAction::Approve,
+        "Count reviewed and approved",
+        &[]
+    ));
+    assert!(initial_action_ok(
+        &record,
+        InitialCountAction::Cancel,
+        "Cancel this count",
+        &[]
+    ));
+    assert_eq!(
+        initial_attachment_ids(" set-1, set-2 ,, ").len(),
+        2
+    );
+    let flow = initial_flow_sample();
+    assert!(initial_assign_open(&flow));
+    assert!(initial_assign_ok(&flow, "submitted", "rev1", "Assign reviewer"));
+    assert!(!initial_assign_ok(&flow, "submitted", "prep1", "Assign reviewer"));
+    assert!(!initial_assign_ok(&flow, "draft", "rev1", "Assign reviewer"));
+    assert!(!initial_assign_ok(&flow, "submitted", "rev1", "ab"));
+    assert_ne!(
+        initial_unavailable_text(Some("prior-stock-history")),
+        initial_unavailable_text(Some("stock-authority-required"))
+    );
+    assert_eq!(
+        initial_unavailable_text(Some("schema-required")),
+        "Initial physical-count preparation is not ready. An authorized administrator must finish the reviewed setup first. Existing records are retained."
+    );
+    let receipt = run(mock.create_initial_count(
+        0,
+        CUSTOMER_CONTEXT_KEY,
+        "wh1",
+        "prod1",
+        "2026-01-15",
+        "First physical count",
+        "12.500",
+        Some("10.00"),
+        &[],
+        "kmock-count",
+    ))
+    .expect("mock create receipt");
+    assert_eq!(receipt.id, "count-kmock-count");
+    assert_eq!(receipt.status, "draft");
+    assert_eq!(receipt.version, 1);
+    let receipt = run(mock.initial_count_action(
+        "count-1",
+        InitialCountAction::Post,
+        3,
+        Some("Post this count"),
+        &[],
+        "kmock-post",
+    ))
+    .expect("mock post receipt");
+    assert_eq!(receipt.status, "posted");
+    assert_eq!(receipt.version, 4);
+    assert_eq!(receipt.journal_id.as_deref(), Some("journal-1"));
+    let receipt = run(mock.assign_initial_count(
+        "count-1",
+        "submitted",
+        "rev1",
+        0,
+        1,
+        "Assign reviewer",
+        "kmock-assign",
+    ))
+    .expect("mock assign receipt");
+    assert_eq!(receipt.id, "count-1");
+    assert_eq!(receipt.version, 2);
+    let _ = workspace.record.is_none();
+}
+
+#[test]
+fn rendered_initial_count_form_from_fake_port() {
+    let mut mock = Mock::sample();
+    mock.initial_workspace.record = None;
+    mock.initial_workspace.can_prepare = true;
+    mock.initial_workspace.context_key = Some(CUSTOMER_CONTEXT_KEY.to_owned());
+    let (_, all) = rendered(initial_root, list_props(arc_port(mock)));
+    has(&all, "Service initial physical stock count");
+    has(&all, "Actual warehouse");
+    has(&all, "Main Warehouse");
+    has(&all, "Stock item");
+    has(&all, "SKU-1 · Spare Part");
+    has(&all, "Review warehouse, item, accounts and current period");
+    has(&all, "Physical-count evidence and reason");
+    has(&all, "Record counted quantity and verified cost");
+}
+
+#[test]
+fn rendered_initial_count_view_only_without_prepare_right() {
+    let (_, all) = rendered(initial_root, list_props(arc_port(empty_mock())));
+    has(&all, "Service initial physical stock count");
+    has(&all, "View only");
+    has(&all, "Stock assignment");
+    assert!(!all.contains("Record counted quantity and verified cost"));
+}
+
+#[test]
+fn rendered_initial_count_record_detail_actions_and_flow() {
+    let (_, all) = rendered(
+        initial_record_root,
+        record_props(arc_port(Mock::sample()), "count-1"),
+    );
+    has(&all, "CNT-1 · draft");
+    has(&all, "Main Warehouse · SKU-1 · Spare Part");
+    has(&all, "12.500 pcs");
+    has(&all, "Submit for independent review");
+    has(&all, "Attached evidence set ids");
+    has(&all, "Original workflow responsibility");
+    has(&all, "Prepare count");
+    has(&all, "Assign this count only");
+    has(&all, "Assignment reason");
+}
+
+#[test]
+fn rendered_initial_count_record_view_only_without_actions() {
+    let mut mock = Mock::sample();
+    if let Some(record) = &mut mock.initial_workspace.record {
+        record.can_submit = false;
+        record.can_approve = false;
+        record.can_post = false;
+        record.can_reject = false;
+        record.can_cancel = false;
+    }
+    mock.initial_flow.can_manage = false;
+    let (_, all) = rendered(
+        initial_record_root,
+        record_props(arc_port(mock), "count-1"),
+    );
+    has(&all, "CNT-1 · draft");
+    has(&all, "No further step is available for this count in your role.");
+    assert!(!all.contains("Assign this count only"));
+    assert!(!all.contains("Submit for independent review"));
+}
+
+fn agreement_workspace_denied() -> AgreementWorkspace {
+    let mut workspace = agreement_workspace_sample();
+    workspace.can_create_agreement = false;
+    workspace
+}
+
+#[test]
+fn mock_agreement_workspace_rows_and_role_gates() {
+    let mock = Mock::sample();
+    let workspace = run(mock.get_agreement_workspace()).expect("agreement workspace");
+    assert!(agreement_create_open(&workspace));
+    assert_eq!(workspace.workspace_key, "wk-agreements-1");
+    assert_eq!(agreement_currency_of(&workspace, "party-existing"), "THB");
+    assert_eq!(agreement_currency_of(&workspace, "missing"), "");
+    assert_eq!(agreement_branches(&workspace).len(), 2);
+    assert_eq!(agreement_departments(&workspace, "br1").len(), 1);
+    assert!(agreement_departments(&workspace, "br2").is_empty());
+    assert_eq!(agreement_assets(&workspace, "br1").len(), 1);
+    assert!(agreement_assets(&workspace, "br2").is_empty());
+    let draft = &workspace.agreements[0];
+    let row = agreement_row(draft);
+    assert_eq!(row.title, "Annual compressor cover");
+    assert_eq!(row.tag, "draft");
+    assert_eq!(
+        agreement_actions(draft),
+        vec![
+            AgreementReviewAction::Activate,
+            AgreementReviewAction::Reject
+        ]
+    );
+    assert!(agreement_review_open(draft));
+    let active = &workspace.agreements[1];
+    assert_eq!(
+        agreement_actions(active),
+        vec![AgreementReviewAction::Retire]
+    );
+    let rejected = &workspace.agreements[2];
+    assert!(agreement_actions(rejected).is_empty());
+    assert!(!agreement_review_open(rejected));
+    assert!(!agreement_create_open(&agreement_workspace_denied()));
+    assert_eq!(minor_label(150_000), "1500.00");
+    assert_eq!(minor_label(5), "0.05");
+    assert_eq!(AgreementReviewAction::Activate.receipt_status(), "active");
+    assert_eq!(AgreementReviewAction::Reject.receipt_status(), "rejected");
+    assert_eq!(AgreementReviewAction::Retire.expected_status(), "active");
+    let mut denied = Mock::sample();
+    denied.fail = Some(ServiceError::Forbidden);
+    assert_eq!(
+        run(denied.get_agreement_workspace()).expect_err("denied workspace must fail"),
+        ServiceError::Forbidden
+    );
+}
+
+#[test]
+fn mock_agreement_create_and_review_receipts() {
+    let mock = Mock::sample();
+    let created = run(mock.create_agreement(
+        "br1",
+        None,
+        "party-existing",
+        None,
+        "Annual compressor cover",
+        "2026-01-01",
+        "2026-12-31",
+        "THB",
+        150_000,
+        500,
+        "kag1",
+    ))
+    .expect("agreement receipt");
+    assert_eq!(created.id, "service-agreement-kag1");
+    assert_eq!(created.status, "draft");
+    assert_eq!(created.version, 1);
+    let reviewed = run(mock.agreement_review(
+        "agr-draft",
+        AgreementReviewAction::Activate,
+        1,
+        "Terms reviewed",
+        "krev1",
+    ))
+    .expect("review receipt");
+    assert_eq!(reviewed.id, "agr-draft");
+    assert_eq!(reviewed.status, "active");
+    assert_eq!(reviewed.version, 2);
+    let mut denied = Mock::sample();
+    denied.fail = Some(ServiceError::Forbidden);
+    assert_eq!(
+        run(denied.agreement_review(
+            "agr-draft",
+            AgreementReviewAction::Reject,
+            1,
+            "Terms reviewed",
+            "krev2",
+        ))
+        .expect_err("denied review must fail"),
+        ServiceError::Forbidden
+    );
+}
+
+#[test]
+fn agreement_draft_validation_matrix() {
+    let workspace = agreement_workspace_sample();
+    let good = |title: &str,
+                start: &str,
+                end: &str,
+                rate: &str,
+                warranty: &str| {
+        agreement_draft_ok(
+            &workspace,
+            "br1",
+            "dept1",
+            "party-existing",
+            "asset1",
+            title,
+            start,
+            end,
+            rate,
+            warranty,
+        )
+    };
+    assert!(good("Annual compressor cover", "2026-01-01", "2026-12-31", "1500.00", "5"));
+    assert!(good("Annual compressor cover", "2024-02-29", "2024-02-29", "0", "100"));
+    assert!(!good("Sh", "2026-01-01", "2026-12-31", "1500.00", "5"));
+    assert!(!good(
+        &"a".repeat(161),
+        "2026-01-01",
+        "2026-12-31",
+        "1500.00",
+        "5"
+    ));
+    assert!(!good("Annual compressor cover", "2026-12-31", "2026-01-01", "1", "5"));
+    assert!(!good("Annual compressor cover", "2026-02-29", "2026-12-31", "1", "5"));
+    assert!(!good("Annual compressor cover", "2026-01-01", "2026-12-31", "-1", "5"));
+    assert!(!good("Annual compressor cover", "2026-01-01", "2026-12-31", "12.345", "5"));
+    assert!(!good("Annual compressor cover", "2026-01-01", "2026-12-31", "1", "100.01"));
+    assert!(!good("Annual compressor cover", "2026-01-01", "2026-12-31", "1", "-1"));
+    assert!(!agreement_draft_ok(
+        &workspace, "brX", "", "party-existing", "", "Annual cover", "2026-01-01",
+        "2026-12-31", "1", "0"
+    ));
+    assert!(!agreement_draft_ok(
+        &workspace, "br2", "dept1", "party-existing", "", "Annual cover", "2026-01-01",
+        "2026-12-31", "1", "0"
+    ));
+    assert!(!agreement_draft_ok(
+        &workspace, "br1", "", "party-missing", "", "Annual cover", "2026-01-01",
+        "2026-12-31", "1", "0"
+    ));
+    assert!(!agreement_draft_ok(
+        &workspace, "br1", "", "party-existing", "asset-missing", "Annual cover",
+        "2026-01-01", "2026-12-31", "1", "0"
+    ));
+    let mut scoped = agreement_workspace_sample();
+    scoped.scope_department_id = Some("dept1".to_owned());
+    assert!(!agreement_draft_ok(
+        &scoped, "br1", "", "party-existing", "", "Annual cover", "2026-01-01",
+        "2026-12-31", "1", "0"
+    ));
+    assert!(agreement_draft_ok(
+        &scoped, "br1", "dept1", "party-existing", "", "Annual cover", "2026-01-01",
+        "2026-12-31", "1", "0"
+    ));
+    let mut no_assets = agreement_workspace_sample();
+    no_assets.can_use_asset_references = false;
+    assert!(!agreement_draft_ok(
+        &no_assets, "br1", "dept1", "party-existing", "asset1", "Annual cover",
+        "2026-01-01", "2026-12-31", "1", "0"
+    ));
+    assert_eq!(agreement_minor_of("1500.00"), Some(150_000));
+    assert_eq!(agreement_minor_of("0.05"), Some(5));
+    assert_eq!(agreement_minor_of("-1"), None);
+    assert_eq!(warranty_bps_of("5"), Some(500));
+    assert_eq!(warranty_bps_of("12.5"), Some(1250));
+    assert_eq!(warranty_bps_of("100"), Some(10_000));
+    assert_eq!(warranty_bps_of("100.01"), None);
+    assert!(agreement_review_draft_ok("Terms reviewed"));
+    assert!(!agreement_review_draft_ok("no"));
+    assert!(!agreement_review_draft_ok(&"a".repeat(3001)));
+}
+
+const AGREEMENT_WORKSPACE_OK: &str = r#"{"data":{"agreements":[{"id":"agr-draft","title":"Annual compressor cover","status":"draft","version":1,"customer_id":"party-existing","customer_name":"Existing Co","branch_id":"br1","department_id":null,"asset_id":null,"asset_code":null,"start_date":"2026-01-01","end_date":"2026-12-31","currency":"THB","visit_rate_minor":150000,"warranty_discount_bps":500,"can_review":1,"can_activate":1,"can_reject":0,"can_retire":0,"can_request":0}],"orders":[],"customers":[{"id":"party-existing","name":"Existing Co","currency":"THB"}],"assets":[{"id":"asset1","code":"CMP-1","name":"Compressor","version":3,"branch_id":"br1","department_id":null}],"tickets":[],"people":[],"nodes":[{"id":"br1","kind":"branch","display_name":"Bangkok","branch_id":"br1"},{"id":"dept1","kind":"department","display_name":"Field Team","branch_id":"br1"}],"referenceScope":{"branchId":"br1","departmentId":null},"workspaceKey":"wk1","canWrite":true,"canCreateAgreement":true,"canCreateOrder":true,"canUseParts":true,"canUseAssetReferences":true},"context":{}}"#;
+
+#[test]
+fn http_agreement_workspace_parse_and_malformed() {
+    let map = Map::new(&[(
+        &api("/workspace"),
+        200,
+        AGREEMENT_WORKSPACE_OK,
+    )]);
+    let port = http_map(map.clone());
+    let workspace = run(port.get_agreement_workspace()).expect("agreement workspace");
+    assert!(workspace.can_create_agreement);
+    assert!(workspace.can_use_asset_references);
+    assert_eq!(workspace.workspace_key, "wk1");
+    assert_eq!(workspace.scope_branch_id.as_deref(), Some("br1"));
+    assert_eq!(workspace.agreements.len(), 1);
+    assert!(workspace.agreements[0].can_activate);
+    assert!(!workspace.agreements[0].can_reject);
+    assert_eq!(workspace.customers[0].currency, "THB");
+    assert_eq!(workspace.nodes.len(), 2);
+    assert_eq!(workspace.assets[0].code, "CMP-1");
+    assert_eq!(map.calls().len(), 1);
+    assert_eq!(map.calls()[0].0, "GET");
+    let missing_flags = AGREEMENT_WORKSPACE_OK.replace(r#""canCreateAgreement":true,"#, "");
+    assert!(!missing_flags.contains("canCreateAgreement"));
+    let port = http_map(Map::new(&[(&api("/workspace"), 200, missing_flags.as_str())]));
+    let err = run(port.get_agreement_workspace()).expect_err("missing flag must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    let bad_status = AGREEMENT_WORKSPACE_OK.replace(r#""status":"draft""#, r#""status":"paused""#);
+    let port = http_map(Map::new(&[(&api("/workspace"), 200, bad_status.as_str())]));
+    let err = run(port.get_agreement_workspace()).expect_err("bad status must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    let denied = http_map(Map::new(&[(&api("/workspace"), 403, r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#)]));
+    assert_eq!(
+        run(denied.get_agreement_workspace()).expect_err("denied workspace must fail"),
+        ServiceError::Forbidden
+    );
+}
+
+const AGREEMENT_CREATE_OK: &str =
+    r#"{"data":{"id":"service-agreement-kag1","status":"draft","version":1},"context":{}}"#;
+const AGREEMENT_CREATE_READ_OK: &str = r#"{"context":{"companyId":"co1"},"receipt":{"id":"service-agreement-kag1","status":"draft","version":1},"agreement":{"id":"service-agreement-kag1","status":"draft","version":1},"event":{"version":1,"action":"create","actorId":"user1","reason":"Agreement drafted for independent review","status":"draft"},"money":{"transactionDate":"2026-01-01","currency":"THB","currencyScale":2,"amountUnits":"150000","usdUnits":"4300","fxRateId":null,"usedLatestFallback":false}}"#;
+const AGREEMENT_REVIEW_OK: &str =
+    r#"{"data":{"id":"agr-draft","status":"active","version":2},"context":{}}"#;
+const AGREEMENT_REVIEW_READ_OK: &str = r#"{"context":{"companyId":"co1"},"receipt":{"id":"agr-draft","status":"active","version":2},"agreement":{"id":"agr-draft","status":"active","version":2},"event":{"version":2,"action":"activate","actorId":"user2","reason":"Terms reviewed","status":"active"}}"#;
+
+fn agreement_create(
+    port: &HttpServicePort<SeqB>,
+    key: &str,
+) -> Result<AgreementReceipt, ServiceError> {
+    run(port.create_agreement(
+        "br1",
+        None,
+        "party-existing",
+        None,
+        "Annual compressor cover",
+        "2026-01-01",
+        "2026-12-31",
+        "THB",
+        150_000,
+        500,
+        key,
+    ))
+}
+
+fn agreement_review_call(
+    port: &HttpServicePort<SeqB>,
+    key: &str,
+) -> Result<AgreementReceipt, ServiceError> {
+    run(port.agreement_review(
+        "agr-draft",
+        AgreementReviewAction::Activate,
+        1,
+        "Terms reviewed",
+        key,
+    ))
+}
+
+#[test]
+fn http_create_agreement_posts_verifies_and_reads_back() {
+    let seq = SeqB::new(&[(200, AGREEMENT_CREATE_OK), (200, AGREEMENT_CREATE_READ_OK)]);
+    let port = seq_http(seq.clone());
+    let receipt = agreement_create(&port, "kag1").expect("agreement receipt");
+    assert_eq!(receipt.id, "service-agreement-kag1");
+    assert_eq!(receipt.status, "draft");
+    assert_eq!(receipt.version, 1);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""entity":"agreement""#));
+    assert!(calls[0].0.contains(r#""branchId":"br1""#));
+    assert!(calls[0].0.contains(r#""departmentId":null"#));
+    assert!(calls[0].0.contains(r#""customerId":"party-existing""#));
+    assert!(calls[0].0.contains(r#""assetId":null"#));
+    assert!(calls[0].0.contains(r#""visitRateMinor":150000"#));
+    assert!(calls[0].0.contains(r#""warrantyDiscountBps":500"#));
+    assert!(calls[0].1.ends_with("/field-service"));
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "kag1"));
+    assert_eq!(calls[1].0, "GET");
+    assert!(calls[1].1.ends_with("/field-service/agreements/creates/kag1"));
+}
+
+#[test]
+fn http_create_agreement_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    for (title, start, end, currency, rate, warranty, key) in [
+        ("Annual compressor cover", "2026-01-01", "2026-12-31", "THB", 150_000, 500, ""),
+        ("Sh", "2026-01-01", "2026-12-31", "THB", 150_000, 500, "kag1"),
+        ("Annual compressor cover", "2026-12-31", "2026-01-01", "THB", 150_000, 500, "kag1"),
+        ("Annual compressor cover", "2026-02-29", "2026-12-31", "THB", 150_000, 500, "kag1"),
+        ("Annual compressor cover", "2026-01-01", "2026-12-31", "TH", 150_000, 500, "kag1"),
+        ("Annual compressor cover", "2026-01-01", "2026-12-31", "THB", -1, 500, "kag1"),
+        ("Annual compressor cover", "2026-01-01", "2026-12-31", "THB", 150_000, 10_001, "kag1"),
+    ] {
+        let err = run(port.create_agreement(
+            "br1", None, "party-existing", None, title, start, end, currency, rate, warranty,
+            key,
+        ))
+        .expect_err("invalid agreement must fail locally");
+        assert!(matches!(err, ServiceError::Invalid(_)), "{err:?}");
+    }
+    let err = run(port.create_agreement(
+        "", None, "party-existing", None, "Annual compressor cover", "2026-01-01",
+        "2026-12-31", "THB", 150_000, 500, "kag1",
+    ))
+    .expect_err("missing branch must fail locally");
+    assert!(matches!(err, ServiceError::Invalid(_)));
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_create_agreement_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    assert_eq!(
+        agreement_create(&port, "kag-forbid").expect_err("denied create must fail"),
+        ServiceError::Forbidden
+    );
+    assert_eq!(seq.calls().len(), 1);
+    assert!(seq.calls()[0].0.starts_with("POST "));
+}
+
+#[test]
+fn http_create_agreement_replay_same_key_same_receipt() {
+    let seq = SeqB::new(&[
+        (200, AGREEMENT_CREATE_OK),
+        (200, AGREEMENT_CREATE_READ_OK),
+        (200, AGREEMENT_CREATE_OK),
+        (200, AGREEMENT_CREATE_READ_OK),
+    ]);
+    let port = seq_http(seq.clone());
+    let first = agreement_create(&port, "kag1").expect("first agreement receipt");
+    let second = agreement_create(&port, "kag1").expect("replayed agreement receipt");
+    assert_eq!(first, second);
+    assert_eq!(seq.calls().len(), 4);
+    for call in seq.calls().iter().filter(|call| call.0.starts_with("POST ")) {
+        assert!(call
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "kag1"));
+    }
+}
+
+#[test]
+fn http_create_agreement_result_unknown_on_mismatch() {
+    let wrong_post = r#"{"data":{"id":"service-agreement-other","status":"draft","version":1},"context":{}}"#;
+    let seq = SeqB::new(&[(200, wrong_post)]);
+    let port = seq_http(seq.clone());
+    let err = agreement_create(&port, "kag1").expect_err("mismatched receipt must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 1);
+    let wrong_money = AGREEMENT_CREATE_READ_OK.replace("150000", "999");
+    let seq = SeqB::new(&[(200, AGREEMENT_CREATE_OK), (200, wrong_money.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = agreement_create(&port, "kag1").expect_err("mismatched readback must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 2);
+    let wrong_event = AGREEMENT_CREATE_READ_OK.replace("independent review", "no review");
+    let seq = SeqB::new(&[(200, AGREEMENT_CREATE_OK), (200, wrong_event.as_str())]);
+    let port = seq_http(seq.clone());
+    assert!(matches!(
+        agreement_create(&port, "kag1").expect_err("mismatched event must fail"),
+        ServiceError::Unavailable(_)
+    ));
+    let missing = SeqB::new(&[
+        (200, AGREEMENT_CREATE_OK),
+        (404, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#),
+    ]);
+    let port = seq_http(missing);
+    assert!(matches!(
+        agreement_create(&port, "kag1").expect_err("missing readback must fail"),
+        ServiceError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_agreement_review_posts_verifies_and_reads_back() {
+    let seq = SeqB::new(&[(200, AGREEMENT_REVIEW_OK), (200, AGREEMENT_REVIEW_READ_OK)]);
+    let port = seq_http(seq.clone());
+    let receipt = agreement_review_call(&port, "krev1").expect("review receipt");
+    assert_eq!(receipt.id, "agr-draft");
+    assert_eq!(receipt.status, "active");
+    assert_eq!(receipt.version, 2);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.contains(r#""entity":"agreement""#));
+    assert!(calls[0].0.contains(r#""id":"agr-draft""#));
+    assert!(calls[0].0.contains(r#""action":"activate""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#));
+    assert!(calls[0].0.contains(r#""reason":"Terms reviewed""#));
+    assert!(calls[0].1.ends_with("/field-service"));
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "krev1"));
+    assert_eq!(calls[1].0, "GET");
+    assert!(calls[1].1.ends_with("/field-service/agreements/reviews/krev1"));
+}
+
+#[test]
+fn http_agreement_review_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    for (id, version, reason, key) in [
+        ("", 1, "Terms reviewed", "krev1"),
+        ("agr-draft", 0, "Terms reviewed", "krev1"),
+        ("agr-draft", 1, "no", "krev1"),
+        ("agr-draft", 1, "Terms reviewed", ""),
+    ] {
+        let err = run(port.agreement_review(
+            id,
+            AgreementReviewAction::Activate,
+            version,
+            reason,
+            key,
+        ))
+        .expect_err("invalid review must fail locally");
+        assert!(matches!(err, ServiceError::Invalid(_)), "{err:?}");
+    }
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_agreement_review_forbidden_and_conflict_stop_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    assert_eq!(
+        agreement_review_call(&port, "krev-forbid").expect_err("denied review must fail"),
+        ServiceError::Forbidden
+    );
+    assert_eq!(seq.calls().len(), 1);
+    let conflict = (409, r#"{"error":{"code":"CONFLICT","message":"The record changed"}}"#);
+    let seq = SeqB::new(&[conflict]);
+    let port = seq_http(seq.clone());
+    let err = agreement_review_call(&port, "krev-conflict").expect_err("stale review must fail");
+    assert!(matches!(err, ServiceError::Conflict(..)));
+    assert_eq!(seq.calls().len(), 1);
+}
+
+#[test]
+fn http_agreement_review_replay_same_key_same_receipt() {
+    let seq = SeqB::new(&[
+        (200, AGREEMENT_REVIEW_OK),
+        (200, AGREEMENT_REVIEW_READ_OK),
+        (200, AGREEMENT_REVIEW_OK),
+        (200, AGREEMENT_REVIEW_READ_OK),
+    ]);
+    let port = seq_http(seq.clone());
+    let first = agreement_review_call(&port, "krev1").expect("first review receipt");
+    let second = agreement_review_call(&port, "krev1").expect("replayed review receipt");
+    assert_eq!(first, second);
+    assert_eq!(seq.calls().len(), 4);
+}
+
+#[test]
+fn http_agreement_review_result_unknown_on_mismatch() {
+    let wrong_post = r#"{"data":{"id":"agr-draft","status":"active","version":3},"context":{}}"#;
+    let seq = SeqB::new(&[(200, wrong_post)]);
+    let port = seq_http(seq.clone());
+    let err = agreement_review_call(&port, "krev1").expect_err("mismatched receipt must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 1);
+    let wrong_event = AGREEMENT_REVIEW_READ_OK.replace(r#""action":"activate""#, r#""action":"reject""#);
+    let seq = SeqB::new(&[(200, AGREEMENT_REVIEW_OK), (200, wrong_event.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = agreement_review_call(&port, "krev1").expect_err("mismatched readback must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 2);
+    let wrong_company = AGREEMENT_REVIEW_READ_OK.replace("co1", "co2");
+    let seq = SeqB::new(&[(200, AGREEMENT_REVIEW_OK), (200, wrong_company.as_str())]);
+    let port = seq_http(seq.clone());
+    assert!(matches!(
+        agreement_review_call(&port, "krev1").expect_err("foreign readback must fail"),
+        ServiceError::Unavailable(_)
+    ));
+}
+
+const REQUEST_CREATE_OK: &str =
+    r#"{"data":{"id":"service-order-kreq1","ticketId":"ticket-kreq1","version":1,"status":"open"},"context":{}}"#;
+const REQUEST_CREATE_READ_OK: &str = r#"{"context":{"companyId":"co1"},"receipt":{"id":"service-order-kreq1","ticketId":"ticket-kreq1","version":1,"status":"open"},"order":{"id":"service-order-kreq1","ticketId":"ticket-kreq1","agreementId":"agr-active","agreementVersion":2,"customerId":"party-existing","status":"open","version":1},"ticket":{"id":"ticket-kreq1","status":"new","version":1},"event":{"actorId":"user1","status":"open","version":1,"issue":"Compressor fault","site":"Plant 2","technicianId":"tech1","scheduledAt":null}}"#;
+const REQUEST_SCHEDULED_OK: &str =
+    r#"{"data":{"id":"service-order-kreq2","ticketId":"ticket-kreq2","version":1,"status":"scheduled"},"context":{}}"#;
+const REQUEST_SCHEDULED_READ_OK: &str = r#"{"context":{"companyId":"co1"},"receipt":{"id":"service-order-kreq2","ticketId":"ticket-kreq2","version":1,"status":"scheduled"},"order":{"id":"service-order-kreq2","ticketId":"ticket-kreq2","agreementId":"agr-active","agreementVersion":2,"customerId":"party-existing","status":"scheduled","version":1},"ticket":{"id":"ticket-kreq2","status":"new","version":1},"event":{"actorId":"user1","status":"scheduled","version":1,"issue":"Compressor fault","site":"Plant 2","technicianId":"tech1","scheduledAt":1700003600000}}"#;
+
+fn request_call(
+    port: &HttpServicePort<SeqB>,
+    key: &str,
+) -> Result<RequestReceipt, ServiceError> {
+    run(port.create_request(
+        "agr-active",
+        2,
+        "Compressor fault visit",
+        "Compressor fault",
+        "Plant 2",
+        "tech1",
+        None,
+        key,
+    ))
+}
+
+#[test]
+fn http_create_request_posts_verifies_and_reads_back() {
+    let seq = SeqB::new(&[(200, REQUEST_CREATE_OK), (200, REQUEST_CREATE_READ_OK)]);
+    let port = seq_http(seq.clone());
+    let receipt = request_call(&port, "kreq1").expect("request receipt");
+    assert_eq!(receipt.id, "service-order-kreq1");
+    assert_eq!(receipt.ticket_id, "ticket-kreq1");
+    assert_eq!(receipt.status, "open");
+    assert_eq!(receipt.version, 1);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""entity":"request""#));
+    assert!(calls[0].0.contains(r#""agreementId":"agr-active""#));
+    assert!(calls[0].0.contains(r#""agreementVersion":2"#));
+    assert!(calls[0].0.contains(r#""title":"Compressor fault visit""#));
+    assert!(calls[0].0.contains(r#""issue":"Compressor fault""#));
+    assert!(calls[0].0.contains(r#""site":"Plant 2""#));
+    assert!(calls[0].0.contains(r#""technicianId":"tech1""#));
+    assert!(!calls[0].0.contains("scheduledAt"));
+    assert!(calls[0].1.ends_with("/field-service"));
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "kreq1"));
+    assert_eq!(calls[1].0, "GET");
+    assert!(calls[1].1.ends_with("/field-service/requests/kreq1"));
+}
+
+#[test]
+fn http_create_request_scheduled_posts_and_reads_back() {
+    let seq = SeqB::new(&[
+        (200, REQUEST_SCHEDULED_OK),
+        (200, REQUEST_SCHEDULED_READ_OK),
+    ]);
+    let port = seq_http(seq.clone());
+    let receipt = run(port.create_request(
+        "agr-active",
+        2,
+        "Compressor fault visit",
+        "Compressor fault",
+        "Plant 2",
+        "tech1",
+        Some(1_700_003_600_000),
+        "kreq2",
+    ))
+    .expect("scheduled request receipt");
+    assert_eq!(receipt.status, "scheduled");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.contains(r#""scheduledAt":1700003600000"#));
+    assert!(calls[1].1.ends_with("/field-service/requests/kreq2"));
+}
+
+#[test]
+fn http_create_request_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    for (agreement, version, title, issue, site, technician, scheduled, key) in [
+        ("agr-active", 2, "Compressor fault visit", "Compressor fault", "Plant 2", "tech1", None, ""),
+        ("", 2, "Compressor fault visit", "Compressor fault", "Plant 2", "tech1", None, "kreq1"),
+        ("agr-active", 0, "Compressor fault visit", "Compressor fault", "Plant 2", "tech1", None, "kreq1"),
+        ("agr-active", 2, "Sh", "Compressor fault", "Plant 2", "tech1", None, "kreq1"),
+        ("agr-active", 2, "Compressor fault visit", "no", "Plant 2", "tech1", None, "kreq1"),
+        ("agr-active", 2, "Compressor fault visit", "Compressor fault", "x", "tech1", None, "kreq1"),
+        ("agr-active", 2, "Compressor fault visit", "Compressor fault", "Plant 2", "", None, "kreq1"),
+        ("agr-active", 2, "Compressor fault visit", "Compressor fault", "Plant 2", "tech1", Some(0), "kreq1"),
+    ] {
+        let err = run(port.create_request(
+            agreement, version, title, issue, site, technician, scheduled, key,
+        ))
+        .expect_err("invalid request must fail locally");
+        assert!(matches!(err, ServiceError::Invalid(_)), "{err:?}");
+    }
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_create_request_forbidden_and_conflict_stop_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    assert_eq!(
+        request_call(&port, "kreq-forbid").expect_err("denied request must fail"),
+        ServiceError::Forbidden
+    );
+    assert_eq!(seq.calls().len(), 1);
+    let conflict = (409, r#"{"error":{"code":"CONFLICT","message":"The record changed"}}"#);
+    let seq = SeqB::new(&[conflict]);
+    let port = seq_http(seq.clone());
+    let err = request_call(&port, "kreq-conflict").expect_err("stale agreement must fail");
+    assert!(matches!(err, ServiceError::Conflict(..)));
+    assert_eq!(seq.calls().len(), 1);
+}
+
+#[test]
+fn http_create_request_replay_same_key_same_receipt() {
+    let seq = SeqB::new(&[
+        (200, REQUEST_CREATE_OK),
+        (200, REQUEST_CREATE_READ_OK),
+        (200, REQUEST_CREATE_OK),
+        (200, REQUEST_CREATE_READ_OK),
+    ]);
+    let port = seq_http(seq.clone());
+    let first = request_call(&port, "kreq1").expect("first request receipt");
+    let second = request_call(&port, "kreq1").expect("replayed request receipt");
+    assert_eq!(first, second);
+    assert_eq!(seq.calls().len(), 4);
+    for call in seq.calls().iter().filter(|call| call.0.starts_with("POST ")) {
+        assert!(call
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "kreq1"));
+    }
+}
+
+#[test]
+fn http_create_request_result_unknown_on_mismatch() {
+    let wrong_post = r#"{"data":{"id":"service-order-kreq1","ticketId":"ticket-other","version":1,"status":"open"},"context":{}}"#;
+    let seq = SeqB::new(&[(200, wrong_post)]);
+    let port = seq_http(seq.clone());
+    let err = request_call(&port, "kreq1").expect_err("mismatched ticket must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 1);
+    let wrong_event = REQUEST_CREATE_READ_OK.replace("Compressor fault", "Wrong fault");
+    let seq = SeqB::new(&[(200, REQUEST_CREATE_OK), (200, wrong_event.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = request_call(&port, "kreq1").expect_err("mismatched readback must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 2);
+    let wrong_company = REQUEST_CREATE_READ_OK.replace("co1", "co2");
+    let seq = SeqB::new(&[(200, REQUEST_CREATE_OK), (200, wrong_company.as_str())]);
+    let port = seq_http(seq.clone());
+    assert!(matches!(
+        request_call(&port, "kreq1").expect_err("foreign readback must fail"),
+        ServiceError::Unavailable(_)
+    ));
+    let missing = SeqB::new(&[
+        (200, REQUEST_CREATE_OK),
+        (404, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#),
+    ]);
+    let port = seq_http(missing);
+    assert!(matches!(
+        request_call(&port, "kreq1").expect_err("missing readback must fail"),
+        ServiceError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn request_draft_gates_on_can_request_and_text() {
+    let workspace = agreement_workspace_sample();
+    let active = workspace
+        .agreements
+        .iter()
+        .find(|row| row.id == "agr-active")
+        .expect("active agreement");
+    let draft = workspace
+        .agreements
+        .iter()
+        .find(|row| row.id == "agr-draft")
+        .expect("draft agreement");
+    assert!(request_open(active));
+    assert!(!request_open(draft));
+    assert!(request_draft_ok(
+        &workspace,
+        "agr-active",
+        "tech1",
+        "Compressor fault visit",
+        "Compressor fault",
+        "Plant 2",
+        ""
+    ));
+    assert!(request_draft_ok(
+        &workspace,
+        "agr-active",
+        "tech1",
+        "Compressor fault visit",
+        "Compressor fault",
+        "Plant 2",
+        "2026-01-02T03:04"
+    ));
+    assert!(!request_draft_ok(
+        &workspace,
+        "agr-draft",
+        "tech1",
+        "Compressor fault visit",
+        "Compressor fault",
+        "Plant 2",
+        ""
+    ));
+    assert!(!request_draft_ok(
+        &workspace,
+        "agr-active",
+        "",
+        "Compressor fault visit",
+        "Compressor fault",
+        "Plant 2",
+        ""
+    ));
+    assert!(!request_draft_ok(
+        &workspace,
+        "agr-active",
+        "tech1",
+        "Sh",
+        "Compressor fault",
+        "Plant 2",
+        ""
+    ));
+    assert!(!request_draft_ok(
+        &workspace,
+        "agr-active",
+        "tech1",
+        "Compressor fault visit",
+        "Compressor fault",
+        "Plant 2",
+        "2026-13-02T03:04"
+    ));
+    assert_eq!(request_scheduled_of(""), Some(None));
+    assert!(request_scheduled_of("2026-01-02T03:04")
+        .is_some_and(|value| value.is_some_and(|ms| ms > 0)));
+    assert_eq!(request_scheduled_of("not-a-time"), None);
 }

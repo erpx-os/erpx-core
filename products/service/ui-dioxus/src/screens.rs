@@ -5,9 +5,15 @@ use dioxus::prelude::*;
 use serde_json::Value;
 
 use crate::port::{
-    Card, CardAct, CollabPage, CollabReceipt, DispatchAction, DispatchRoster, Exception,
-    ExceptionAction, ExceptionDetail, ExceptionPage, Job, JobDetail, JobPage, OpenContext, Person,
-    Relation, Reservation, ServiceError, ServicePort, Support, SupportDetail,
+    Agreement, AgreementAsset, AgreementReceipt, AgreementReviewAction, AgreementWorkspace, Card,
+    CardAct, CollabReceipt, CustomerConfirmation, CustomerPreparation, DispatchAction,
+    DispatchRoster, Exception, ExceptionAction, ExceptionDetail, ExceptionPage, InboxAct,
+    InboxItem, InboxPage, InboxReceipt, InitialCountAction, InitialCountAllocation,
+    InitialCountFlow, InitialCountRecord, InitialCountReceipt, InitialCountWorkspace, Job,
+    JobDetail, JobPage, OpenContext, OrderCreateReceipt, OrderCreateSource, PartsAccount,
+    PartsMapping, PartsReceipt, PartsSetup, Person, Relation, RequestReceipt, Reservation,
+    SalesIdentity, ServiceError, ServicePort, StockMasterReceipt, Support, SupportDetail,
+    TicketReference,
 };
 
 const CSS: &str = include_str!("service.css");
@@ -41,7 +47,7 @@ pub fn error_line(error: &ServiceError) -> String {
         ServiceError::Unauthorized => SIGN_IN_TEXT.to_owned(),
         ServiceError::Forbidden => "You don't have permission to do this in this workspace. Ask an administrator if you need access.".to_owned(),
         ServiceError::NotFound => "That record was not found.".to_owned(),
-        ServiceError::Conflict(message) => message.clone(),
+        ServiceError::Conflict(message, _) => message.clone(),
         ServiceError::Unavailable(message) => message.clone(),
         ServiceError::Invalid(message) => message.clone(),
     }
@@ -50,7 +56,7 @@ pub fn error_line(error: &ServiceError) -> String {
 pub fn retryable(error: &ServiceError) -> bool {
     matches!(
         error,
-        ServiceError::Unauthorized | ServiceError::Forbidden | ServiceError::Unavailable(_)
+        ServiceError::Unauthorized | ServiceError::Unavailable(_)
     )
 }
 
@@ -274,6 +280,897 @@ pub fn billing_release_draft_ok(reason: &str) -> bool {
 
 pub fn billing_release_open(job: &Job) -> bool {
     job.status == "completed"
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomerDraft {
+    pub expected_version: i64,
+    pub context_key: String,
+    pub code: String,
+    pub name: String,
+    pub currency: String,
+    pub tax_registration: Option<String>,
+    pub payment_terms_days: i64,
+    pub credit_limit: String,
+    pub key: String,
+}
+
+pub fn customer_terms_of(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let value: i64 = trimmed.parse().ok()?;
+    if (0..=365).contains(&value) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+pub fn customer_draft_ok(
+    prep: &CustomerPreparation,
+    code: &str,
+    name: &str,
+    currency: &str,
+    tax_registration: &str,
+    terms: &str,
+    credit_limit: &str,
+) -> bool {
+    customer_create_open(prep)
+        && (1..=64).contains(&code.trim().encode_utf16().count())
+        && (1..=200).contains(&name.trim().encode_utf16().count())
+        && prep
+            .currencies
+            .iter()
+            .any(|row| row.code == currency.trim())
+        && tax_registration.trim().encode_utf16().count() <= 100
+        && customer_terms_of(terms).is_some()
+        && crate::port::credit_minor_of(credit_limit).is_some()
+}
+
+pub fn customer_create_open(prep: &CustomerPreparation) -> bool {
+    prep.available
+        && prep.can_create
+        && prep
+            .context_key
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestDraft {
+    pub agreement_id: String,
+    pub agreement_version: i64,
+    pub title: String,
+    pub issue: String,
+    pub site: String,
+    pub technician_id: String,
+    pub scheduled_at: Option<i64>,
+    pub key: String,
+}
+
+pub fn request_open(agreement: &Agreement) -> bool {
+    agreement.can_request
+}
+
+pub fn request_scheduled_of(text: &str) -> Option<Option<i64>> {
+    if text.trim().is_empty() {
+        Some(None)
+    } else {
+        epoch_at(text.trim()).map(Some)
+    }
+}
+
+pub fn request_draft_ok(
+    workspace: &AgreementWorkspace,
+    agreement_id: &str,
+    technician_id: &str,
+    title: &str,
+    issue: &str,
+    site: &str,
+    scheduled: &str,
+) -> bool {
+    workspace
+        .agreements
+        .iter()
+        .find(|row| row.id == agreement_id.trim())
+        .is_some_and(request_open)
+        && (1..=400).contains(&technician_id.trim().encode_utf16().count())
+        && (3..=160).contains(&title.trim().chars().count())
+        && (3..=3000).contains(&issue.trim().chars().count())
+        && (3..=300).contains(&site.trim().chars().count())
+        && request_scheduled_of(scheduled).is_some()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderDraft {
+    pub ticket_id: String,
+    pub ticket_version: i64,
+    pub customer_id: String,
+    pub agreement_id: String,
+    pub agreement_version: i64,
+    pub asset_id: Option<String>,
+    pub issue: String,
+    pub site: String,
+    pub technician_id: String,
+    pub scheduled_at: Option<i64>,
+    pub key: String,
+}
+
+pub fn order_create_open(source: &OrderCreateSource) -> bool {
+    source.can_create_order
+}
+
+pub fn order_agreements_for<'a>(
+    source: &'a OrderCreateSource,
+    ticket: &TicketReference,
+) -> Vec<&'a Agreement> {
+    source
+        .agreements
+        .iter()
+        .filter(|row| {
+            request_open(row)
+                && row.customer_id == ticket.customer_id
+                && row.branch_id == ticket.branch_id
+                && row.department_id == ticket.department_id
+        })
+        .collect()
+}
+
+pub fn order_assets_for<'a>(
+    source: &'a OrderCreateSource,
+    ticket: &TicketReference,
+) -> Vec<&'a AgreementAsset> {
+    source
+        .assets
+        .iter()
+        .filter(|row| row.branch_id == ticket.branch_id)
+        .collect()
+}
+
+pub fn order_asset_of(
+    source: &OrderCreateSource,
+    agreement: &Agreement,
+    chosen: &str,
+) -> Option<String> {
+    if let Some(id) = &agreement.asset_id {
+        return Some(id.clone());
+    }
+    let chosen = chosen.trim();
+    if chosen.is_empty() || !source.can_use_asset_references {
+        return None;
+    }
+    Some(chosen.to_owned())
+}
+
+pub fn order_draft_ok(
+    source: &OrderCreateSource,
+    people: &[Person],
+    ticket_id: &str,
+    agreement_id: &str,
+    asset_pick: &str,
+    technician_id: &str,
+    issue: &str,
+    site: &str,
+    scheduled: &str,
+) -> bool {
+    if !order_create_open(source) {
+        return false;
+    }
+    let Some(ticket) = source
+        .tickets
+        .iter()
+        .find(|row| row.id == ticket_id.trim())
+    else {
+        return false;
+    };
+    let Some(agreement) = order_agreements_for(source, ticket)
+        .into_iter()
+        .find(|row| row.id == agreement_id.trim())
+    else {
+        return false;
+    };
+    let asset_ok = match &agreement.asset_id {
+        Some(id) => {
+            let pick = asset_pick.trim();
+            pick.is_empty() || pick == id
+        }
+        None => {
+            let pick = asset_pick.trim();
+            pick.is_empty()
+                || (source.can_use_asset_references
+                    && order_assets_for(source, ticket)
+                        .iter()
+                        .any(|row| row.id == pick))
+        }
+    };
+    asset_ok
+        && people
+            .iter()
+            .any(|row| row.id == technician_id.trim())
+        && (3..=3000).contains(&issue.trim().chars().count())
+        && (3..=300).contains(&site.trim().chars().count())
+        && request_scheduled_of(scheduled).is_some()
+}
+
+pub fn customer_unavailable_text(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("purchase-required") => {
+            "Service customer preparation needs an active Service and Finance purchase for this company."
+        }
+        _ => "Ask a current Company Finance preparer to create the customer, then choose it in the service agreement.",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgreementDraft {
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub customer_id: String,
+    pub asset_id: Option<String>,
+    pub title: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub currency: String,
+    pub visit_rate_minor: i64,
+    pub warranty_discount_bps: i64,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgreementReviewDraft {
+    pub id: String,
+    pub action: AgreementReviewAction,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+pub fn agreement_minor_of(text: &str) -> Option<i64> {
+    crate::port::credit_minor_of(text).filter(|value| *value >= 0)
+}
+
+pub fn warranty_bps_of(text: &str) -> Option<i64> {
+    agreement_minor_of(text).filter(|value| *value <= 10_000)
+}
+
+pub fn minor_label(minor: i64) -> String {
+    let sign = if minor < 0 { "-" } else { "" };
+    let value = minor.unsigned_abs();
+    format!("{sign}{}.{:02}", value / 100, value % 100)
+}
+
+pub fn agreement_currency_of(ws: &AgreementWorkspace, customer_id: &str) -> String {
+    ws.customers
+        .iter()
+        .find(|row| row.id == customer_id.trim())
+        .map(|row| row.currency.clone())
+        .unwrap_or_default()
+}
+
+pub fn agreement_branches(ws: &AgreementWorkspace) -> Vec<crate::port::AgreementNode> {
+    ws.nodes
+        .iter()
+        .filter(|node| node.kind != "department")
+        .cloned()
+        .collect()
+}
+
+pub fn agreement_departments(ws: &AgreementWorkspace, branch_id: &str) -> Vec<crate::port::AgreementNode> {
+    ws.nodes
+        .iter()
+        .filter(|node| node.kind == "department" && node.branch_id == branch_id.trim())
+        .cloned()
+        .collect()
+}
+
+pub fn agreement_assets(ws: &AgreementWorkspace, branch_id: &str) -> Vec<crate::port::AgreementAsset> {
+    if !ws.can_use_asset_references {
+        return Vec::new();
+    }
+    ws.assets
+        .iter()
+        .filter(|asset| asset.branch_id == branch_id.trim())
+        .cloned()
+        .collect()
+}
+
+pub fn agreement_create_open(ws: &AgreementWorkspace) -> bool {
+    ws.can_create_agreement && !ws.customers.is_empty() && !agreement_branches(ws).is_empty()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn agreement_draft_ok(
+    ws: &AgreementWorkspace,
+    branch_id: &str,
+    department_id: &str,
+    customer_id: &str,
+    asset_id: &str,
+    title: &str,
+    start_date: &str,
+    end_date: &str,
+    visit_rate: &str,
+    warranty_percent: &str,
+) -> bool {
+    if !agreement_create_open(ws) {
+        return false;
+    }
+    let branch = branch_id.trim();
+    if !agreement_branches(ws).iter().any(|node| node.id == branch) {
+        return false;
+    }
+    let department = department_id.trim();
+    if ws.scope_department_id.is_some() {
+        if department.is_empty()
+            || !agreement_departments(ws, branch)
+                .iter()
+                .any(|node| node.id == department)
+        {
+            return false;
+        }
+    } else if !department.is_empty()
+        && !agreement_departments(ws, branch)
+            .iter()
+            .any(|node| node.id == department)
+    {
+        return false;
+    }
+    let customer = customer_id.trim();
+    if !ws.customers.iter().any(|row| row.id == customer) {
+        return false;
+    }
+    let asset = asset_id.trim();
+    if !asset.is_empty() && !agreement_assets(ws, branch).iter().any(|row| row.id == asset) {
+        return false;
+    }
+    if !(3..=160).contains(&title.trim().encode_utf16().count()) {
+        return false;
+    }
+    let start = start_date.trim();
+    let end = end_date.trim();
+    if !crate::port::count_date_ok(start) || !crate::port::count_date_ok(end) || end < start {
+        return false;
+    }
+    agreement_minor_of(visit_rate).is_some() && warranty_bps_of(warranty_percent).is_some()
+}
+
+pub fn agreement_actions(agreement: &Agreement) -> Vec<AgreementReviewAction> {
+    let mut out = Vec::new();
+    if agreement.status == "draft" {
+        if agreement.can_activate {
+            out.push(AgreementReviewAction::Activate);
+        }
+        if agreement.can_reject {
+            out.push(AgreementReviewAction::Reject);
+        }
+    } else if agreement.status == "active" && agreement.can_retire {
+        out.push(AgreementReviewAction::Retire);
+    }
+    out
+}
+
+pub fn agreement_review_open(agreement: &Agreement) -> bool {
+    !agreement_actions(agreement).is_empty()
+}
+
+pub fn agreement_review_draft_ok(reason: &str) -> bool {
+    (3..=3000).contains(&reason.trim().chars().count())
+}
+
+pub fn agreement_row(agreement: &Agreement) -> Row {
+    Row {
+        id: agreement.id.clone(),
+        title: agreement.title.trim().to_owned(),
+        sub: join_bits(&[
+            &agreement.customer_name,
+            &agreement.start_date,
+            &agreement.end_date,
+            &agreement.currency,
+        ]),
+        tag: agreement.status.clone(),
+    }
+}
+
+pub const PARTS_ROLES: [(&str, &str, &str); 9] = [
+    ("Receivables", "asset", "receivable"),
+    ("Payables", "liability", "payable"),
+    ("Revenue", "revenue", "none"),
+    ("Inventory", "asset", "none"),
+    ("Receipt clearing", "liability", "none"),
+    ("Cost of goods sold", "expense", "none"),
+    ("Input tax", "asset", "none"),
+    ("Output tax", "liability", "none"),
+    ("Bank", "asset", "bank"),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetupDraft {
+    pub expected_version: i64,
+    pub context_key: String,
+    pub mapping: PartsMapping,
+    pub reason: String,
+    pub sales_defaults: Option<SalesIdentity>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExistingDraft {
+    pub expected_version: i64,
+    pub context_key: String,
+    pub reason: String,
+    pub key: String,
+}
+
+pub fn account_choices(
+    setup: &PartsSetup,
+    chart_id: &str,
+    currency: &str,
+    category: &str,
+    control_kind: &str,
+) -> Vec<PartsAccount> {
+    let wanted = currency.trim().to_uppercase();
+    let base = setup
+        .charts
+        .iter()
+        .find(|chart| chart.id == chart_id)
+        .map(|chart| chart.base_currency.as_str());
+    setup
+        .accounts
+        .iter()
+        .filter(|account| account.chart_id == chart_id)
+        .filter(|account| account.category == category)
+        .filter(|account| account.control_kind == control_kind)
+        .filter(|account| account.currency == wanted || Some(account.currency.as_str()) == base)
+        .cloned()
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn parts_draft_ok(
+    setup: &PartsSetup,
+    chart_id: &str,
+    currency: &str,
+    accounts: &[String],
+    reason: &str,
+) -> bool {
+    if accounts.len() != 9
+        || !setup.charts.iter().any(|chart| chart.id == chart_id)
+        || !(3..=1000).contains(&reason.trim().encode_utf16().count())
+    {
+        return false;
+    }
+    let wanted = currency.trim().to_uppercase();
+    if wanted.len() != 3 || !wanted.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return false;
+    }
+    accounts.iter().enumerate().all(|(index, picked)| {
+        let (_, category, control) = PARTS_ROLES[index];
+        account_choices(setup, chart_id, &wanted, category, control)
+            .iter()
+            .any(|account| &account.id == picked)
+    })
+}
+
+pub fn existing_draft_ok(reason: &str) -> bool {
+    (3..=1000).contains(&reason.trim().encode_utf16().count())
+}
+
+pub fn parts_configure_open(setup: &PartsSetup) -> bool {
+    setup.available
+        && setup.can_configure
+        && setup.configured == Some(false)
+        && setup
+            .context_key
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+}
+
+pub fn parts_confirm_open(setup: &PartsSetup) -> bool {
+    setup.available
+        && setup.can_confirm_existing
+        && setup.configured == Some(true)
+        && !setup.source_ready
+        && setup
+            .context_key
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+}
+
+pub fn parts_account_label(setup: &PartsSetup, id: &str) -> String {
+    setup
+        .accounts
+        .iter()
+        .find(|account| account.id == id)
+        .map(|account| account.name.clone())
+        .unwrap_or_else(|| id.to_owned())
+}
+
+pub fn parts_unavailable_text(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("schema-required") => {
+            "Service parts preparation is not ready. Contact your administrator to finish setup."
+        }
+        Some("invalid-existing-mapping") => {
+            "The existing mapping needs owner review. This page cannot rebind saved accounts."
+        }
+        Some("history-requires-review") => {
+            "Existing history requires owner review before initial mapping."
+        }
+        Some("sales-defaults-required") => {
+            "The current approved Sales defaults need owner review before an initial parts mapping can be created."
+        }
+        Some("purchase-required") => {
+            "Service parts preparation needs an active Service and Finance purchase for this company."
+        }
+        _ => "Ask a current Company Finance administrator to prepare Service parts.",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialPrepareDraft {
+    pub expected_version: i64,
+    pub context_key: String,
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub count_date: String,
+    pub reason: String,
+    pub counted_quantity: String,
+    pub unit_cost: Option<String>,
+    pub allocations: Vec<InitialCountAllocation>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialDecisionDraft {
+    pub id: String,
+    pub action: InitialCountAction,
+    pub expected_version: i64,
+    pub reason: Option<String>,
+    pub attachment_set_ids: Vec<String>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialAssignDraft {
+    pub id: String,
+    pub step_key: String,
+    pub user_id: String,
+    pub expected_version: i64,
+    pub record_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockWarehouseDraft {
+    pub code: String,
+    pub name: String,
+    pub branch_id: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockProductDraft {
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub price: String,
+    pub tax_bps: i64,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StockMasterFields {
+    pub branch_id: String,
+    pub warehouse_code: String,
+    pub warehouse_name: String,
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub price: String,
+    pub tax_bps: String,
+}
+
+pub fn initial_unavailable_text(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("purchase-required") => {
+            "Service, its parts add-on and included invoicing purchases are required."
+        }
+        Some("service-posting-required") => {
+            "Service parts posting must be configured before an initial count."
+        }
+        Some("variance-account-required") => {
+            "Variance needs a real active expense account 5400 in the same chart and currency."
+        }
+        Some("period-required") => {
+            "An open current posting period is required for this count date."
+        }
+        Some("prior-stock-history") => {
+            "This warehouse and item already have Stock history. Use the original workflow; an initial count cannot replace existing economics."
+        }
+        Some("schema-required") => {
+            "Initial physical-count preparation is not ready. An authorized administrator must finish the reviewed setup first. Existing records are retained."
+        }
+        Some("selection-required") => {
+            "Choose the actual warehouse, stock item and count date, then review those sources."
+        }
+        Some("selection-unavailable") => {
+            "The reviewed warehouse, stock item and date are no longer available. Review the current sources again."
+        }
+        _ => "Use a current Stock assignment for the actual Company and branch scope.",
+    }
+}
+
+pub fn initial_selection_reviewed(
+    workspace: &InitialCountWorkspace,
+    warehouse_id: &str,
+    product_id: &str,
+    count_date: &str,
+) -> bool {
+    let picked = |picked: &str, reviewed: &Option<String>| -> bool {
+        let trimmed = picked.trim();
+        !trimmed.is_empty() && reviewed.as_deref() == Some(trimmed)
+    };
+    picked(warehouse_id, &workspace.selection.warehouse_id)
+        && picked(product_id, &workspace.selection.product_id)
+        && picked(count_date, &workspace.selection.count_date)
+}
+
+pub fn initial_prepare_open(
+    workspace: &InitialCountWorkspace,
+    warehouse_id: &str,
+    product_id: &str,
+    count_date: &str,
+) -> bool {
+    workspace.available
+        && workspace.can_prepare
+        && workspace.record.is_none()
+        && workspace
+            .context_key
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+        && initial_selection_reviewed(workspace, warehouse_id, product_id, count_date)
+}
+
+fn decimal_milli(value: &str) -> Option<i64> {
+    if !crate::port::count_decimal_ok(value, 3) {
+        return None;
+    }
+    let trimmed = value.trim();
+    let (whole, frac) = match trimmed.split_once('.') {
+        Some((whole, frac)) => (whole, frac),
+        None => (trimmed, ""),
+    };
+    let whole: i64 = whole.parse().ok()?;
+    let mut milli = whole.checked_mul(1000)?;
+    if !frac.is_empty() {
+        let padded = format!("{frac:<03}");
+        let part: i64 = padded.parse().ok()?;
+        milli = milli.checked_add(part)?;
+    }
+    Some(milli)
+}
+
+pub fn initial_lot_total(allocations: &[InitialCountAllocation]) -> Option<String> {
+    let mut total: i64 = 0;
+    for allocation in allocations {
+        total = total.checked_add(decimal_milli(&allocation.counted_quantity)?)?;
+    }
+    Some(format!("{}.{:03}", total / 1000, total % 1000))
+}
+
+pub fn initial_allocation_ok(
+    allocation: &InitialCountAllocation,
+    tracking_mode: &str,
+) -> bool {
+    if allocation.lot_id.is_some() || decimal_milli(&allocation.counted_quantity).is_none() {
+        return false;
+    }
+    if allocation
+        .unit_cost
+        .as_deref()
+        .is_some_and(|cost| !crate::port::count_decimal_ok(cost, 2))
+    {
+        return false;
+    }
+    for date in [
+        &allocation.manufactured_date,
+        &allocation.expiry_date,
+    ] {
+        if let Some(value) = date.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            if !crate::port::count_date_ok(value) {
+                return false;
+            }
+        }
+    }
+    match tracking_mode {
+        "lot" => allocation
+            .lot_code
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty() && value.chars().count() <= 100)
+            && allocation.unit_cost.is_some(),
+        "serial" => allocation
+            .serial_number
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty() && value.chars().count() <= 160)
+            && allocation.unit_cost.is_some(),
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn initial_prepare_ok(
+    workspace: &InitialCountWorkspace,
+    warehouse_id: &str,
+    product_id: &str,
+    count_date: &str,
+    reason: &str,
+    counted_quantity: &str,
+    unit_cost: &str,
+    allocations: &[InitialCountAllocation],
+) -> bool {
+    if !initial_prepare_open(workspace, warehouse_id, product_id, count_date)
+        || !(5..=2000).contains(&reason.trim().chars().count())
+    {
+        return false;
+    }
+    let Some(product) = workspace
+        .products
+        .iter()
+        .find(|row| row.id == product_id.trim())
+    else {
+        return false;
+    };
+    if workspace
+        .warehouses
+        .iter()
+        .all(|row| row.id != warehouse_id.trim())
+    {
+        return false;
+    }
+    match product.tracking_mode.as_str() {
+        "none" => {
+            allocations.is_empty()
+                && decimal_milli(counted_quantity).is_some()
+                && crate::port::count_decimal_ok(unit_cost, 2)
+        }
+        "lot" | "serial" => {
+            !allocations.is_empty()
+                && allocations.len() <= 500
+                && allocations
+                    .iter()
+                    .all(|row| initial_allocation_ok(row, &product.tracking_mode))
+                && decimal_milli(counted_quantity)
+                    == allocations.iter().try_fold(0i64, |sum, row| {
+                        decimal_milli(&row.counted_quantity)
+                            .and_then(|value| sum.checked_add(value))
+                    })
+        }
+        _ => false,
+    }
+}
+
+pub fn initial_actions(record: &InitialCountRecord) -> Vec<InitialCountAction> {
+    InitialCountAction::ALL
+        .into_iter()
+        .filter(|action| action.allowed_on(record))
+        .collect()
+}
+
+pub fn initial_attachment_ids(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for value in text.split(',').map(str::trim).filter(|value| !value.is_empty()) {
+        if !out.iter().any(|seen| seen == value) {
+            out.push(value.to_owned());
+        }
+    }
+    out
+}
+
+pub fn initial_action_ok(
+    record: &InitialCountRecord,
+    action: InitialCountAction,
+    reason: &str,
+    attachment_set_ids: &[String],
+) -> bool {
+    if !action.allowed_on(record) {
+        return false;
+    }
+    if action == InitialCountAction::Submit {
+        reason.trim().is_empty()
+            && attachment_set_ids.len() <= 10
+            && attachment_set_ids
+                .iter()
+                .all(|id| !id.trim().is_empty() && id.trim().chars().count() <= 400)
+            && !attachment_set_ids.iter().enumerate().any(|(index, id)| {
+                attachment_set_ids[..index]
+                    .iter()
+                    .any(|seen| seen.trim() == id.trim())
+            })
+    } else {
+        attachment_set_ids.is_empty()
+            && (3..=2000).contains(&reason.trim().chars().count())
+    }
+}
+
+pub fn initial_assign_open(flow: &InitialCountFlow) -> bool {
+    flow.can_manage
+}
+
+pub fn initial_assign_ok(
+    flow: &InitialCountFlow,
+    step_key: &str,
+    user_id: &str,
+    reason: &str,
+) -> bool {
+    (3..=2000).contains(&reason.trim().chars().count())
+        && flow.steps.iter().any(|step| {
+            step.key == step_key.trim()
+                && step.status != "recorded"
+                && step
+                    .candidates
+                    .iter()
+                    .any(|person| person.user_id == user_id.trim())
+        })
+}
+
+pub fn stock_warehouse_open(workspace: &InitialCountWorkspace) -> bool {
+    workspace.available
+        && workspace.can_create_warehouse
+        && !workspace.branches.is_empty()
+}
+
+pub fn stock_product_open(workspace: &InitialCountWorkspace) -> bool {
+    workspace.available && workspace.can_create_product
+}
+
+pub fn stock_warehouse_draft_ok(
+    workspace: &InitialCountWorkspace,
+    branch_id: &str,
+    code: &str,
+    name: &str,
+) -> bool {
+    workspace
+        .branches
+        .iter()
+        .any(|row| row.id == branch_id.trim())
+        && (2..=40).contains(&code.trim().encode_utf16().count())
+        && (2..=160).contains(&name.trim().encode_utf16().count())
+}
+
+pub fn stock_tax_of(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        Some(0)
+    } else {
+        trimmed
+            .parse::<i64>()
+            .ok()
+            .filter(|value| (0..=10_000).contains(value))
+    }
+}
+
+pub fn stock_product_draft_ok(
+    sku: &str,
+    name: &str,
+    unit: &str,
+    tracking_mode: &str,
+    price: &str,
+    tax_bps: &str,
+) -> bool {
+    let unit_ok = unit.trim().is_empty()
+        || (1..=30).contains(&unit.trim().encode_utf16().count());
+    unit_ok
+        && (2..=40).contains(&sku.trim().encode_utf16().count())
+        && (2..=160).contains(&name.trim().encode_utf16().count())
+        && matches!(tracking_mode.trim(), "none" | "lot" | "serial")
+        && crate::port::count_decimal_ok(price, 2)
+        && stock_tax_of(tax_bps).is_some()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -536,6 +1433,76 @@ pub fn open_replay_held(
     held.is_some_and(|draft| draft.job_id == job_id) && error.is_some_and(retryable)
 }
 
+pub fn customer_replay_held(
+    held: Option<&CustomerDraft>,
+    context_key: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.context_key == context_key) && error.is_some_and(retryable)
+}
+
+pub fn request_replay_held(
+    held: Option<&RequestDraft>,
+    agreement_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.agreement_id == agreement_id) && error.is_some_and(retryable)
+}
+
+pub fn order_replay_held(
+    held: Option<&OrderDraft>,
+    ticket_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.ticket_id == ticket_id) && error.is_some_and(retryable)
+}
+
+pub fn agreement_replay_held(
+    held: Option<&AgreementDraft>,
+    customer_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.customer_id == customer_id) && error.is_some_and(retryable)
+}
+
+pub fn initial_prepare_replay_held(
+    held: Option<&InitialPrepareDraft>,
+    warehouse_id: &str,
+    product_id: &str,
+    count_date: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| {
+        draft.warehouse_id == warehouse_id
+            && draft.product_id == product_id
+            && draft.count_date == count_date
+    }) && error.is_some_and(retryable)
+}
+
+pub fn stock_warehouse_replay_held(
+    held: Option<&StockWarehouseDraft>,
+    branch_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.branch_id == branch_id) && error.is_some_and(retryable)
+}
+
+pub fn stock_product_replay_held(
+    held: Option<&StockProductDraft>,
+    sku: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.sku == sku.trim()) && error.is_some_and(retryable)
+}
+
+pub fn link_replay_held(held: Option<&LinkDraft>, error: Option<&ServiceError>) -> bool {
+    held.is_some() && error.is_some_and(retryable)
+}
+
+pub fn new_card_replay_held(held: Option<&NewCardDraft>, error: Option<&ServiceError>) -> bool {
+    held.is_some() && error.is_some_and(retryable)
+}
+
 pub fn open_receipt_matches(draft: &OpenDraft, exc: &Exception) -> bool {
     exc.id == format!("operations-exception-{}", draft.key.trim())
         && exc.source_id == draft.job_id
@@ -590,6 +1557,77 @@ pub fn card_actions(card: &Card, can_write: bool, can_review: bool) -> Vec<CardA
         out.push(CardAct::Cancel);
     }
     out
+}
+
+pub fn inbox_actions(item: &InboxItem, can_write: bool) -> Vec<InboxAct> {
+    if !can_write || item.id.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if item.read_at.is_none() {
+        out.push(InboxAct::MarkRead);
+    } else {
+        out.push(InboxAct::MarkUnread);
+    }
+    if item.archived_at.is_none() {
+        out.push(InboxAct::Archive);
+    } else {
+        out.push(InboxAct::Restore);
+    }
+    out
+}
+
+pub fn inbox_draft_ok(act: InboxAct, item: &InboxItem, can_write: bool) -> bool {
+    inbox_actions(item, can_write).contains(&act)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxDraft {
+    pub id: String,
+    pub act: InboxAct,
+    pub key: String,
+}
+
+pub fn inbox_receipt_matches(draft: &InboxDraft, receipt: &InboxReceipt) -> bool {
+    if receipt.id != draft.id.trim() || draft.key.trim().is_empty() {
+        return false;
+    }
+    let (read, archived) = draft.act.patch();
+    let stamp_ok = |want: Option<bool>, got: Option<i64>| match want {
+        None => true,
+        Some(true) => got.is_some(),
+        Some(false) => got.is_none(),
+    };
+    stamp_ok(read, receipt.read_at) && stamp_ok(archived, receipt.archived_at)
+}
+
+pub fn inbox_row(item: &InboxItem) -> Row {
+    let title = if item.preview.trim().is_empty() {
+        join_bits(&[&item.category, &item.source_type])
+    } else {
+        item.preview.trim().to_owned()
+    };
+    let tag = if item.archived_at.is_some() {
+        "archived"
+    } else if item.read_at.is_some() {
+        "read"
+    } else {
+        "unread"
+    };
+    Row {
+        id: item.id.clone(),
+        title,
+        sub: join_bits(&[
+            &item.source_type,
+            &item.source_id,
+            &stamp_at(&Some(item.delivered_at)),
+        ]),
+        tag: tag.to_owned(),
+    }
+}
+
+pub fn inbox_rows(page: &InboxPage) -> Vec<Row> {
+    page.items.iter().map(inbox_row).collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -881,11 +1919,6 @@ fn fail_block(error: &ServiceError, retry: Callback<()>) -> Element {
             div { class: "svc-signin", role: "alert",
                 p { class: "svc-signin-title", "No permission" }
                 p { class: "svc-muted", "{error_line(error)}" }
-                button {
-                    class: "svc-btn svc-btn-ghost",
-                    onclick: move |_| retry.call(()),
-                    "Try again"
-                }
             }
         }
     } else if *error == ServiceError::Unauthorized {
@@ -1110,7 +2143,7 @@ fn dispatch_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(_)) {
+                if matches!(error, ServiceError::Conflict(..)) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -1261,7 +2294,7 @@ fn completion_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(_)) {
+                if matches!(error, ServiceError::Conflict(..)) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -1369,7 +2402,7 @@ fn resume_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(_)) {
+                if matches!(error, ServiceError::Conflict(..)) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -1473,7 +2506,7 @@ fn visit_exception_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(_)) {
+                if matches!(error, ServiceError::Conflict(..)) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -1577,7 +2610,7 @@ fn billing_release_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(_)) {
+                if matches!(error, ServiceError::Conflict(..)) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -1741,7 +2774,7 @@ fn reserve_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(_)) {
+                if matches!(error, ServiceError::Conflict(..)) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -1920,7 +2953,7 @@ fn open_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(_)) {
+                if matches!(error, ServiceError::Conflict(..)) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -2193,7 +3226,7 @@ fn exception_action_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(_)) {
+                if matches!(error, ServiceError::Conflict(..)) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh exception" }
@@ -2235,6 +3268,37 @@ fn card_detail(card: &Card) -> Element {
     }
 }
 
+fn inbox_detail(item: &InboxItem) -> Element {
+    rsx! {
+        dl { class: "svc-fields",
+            div { class: "svc-field", dt { "Category" } dd { "{item.category}" } }
+            div { class: "svc-field", dt { "Message" } dd { "{item.preview}" } }
+            div { class: "svc-field", dt { "Source" } dd { "{item.source_type} {item.source_id}" } }
+            div { class: "svc-field", dt { "Delivered" } dd { "{stamp_at(&Some(item.delivered_at))}" } }
+            div { class: "svc-field", dt { "Read" } dd { "{stamp(&item.read_at)}" } }
+            div { class: "svc-field", dt { "Archived" } dd { "{stamp(&item.archived_at)}" } }
+            div { class: "svc-field", dt { "Link" }
+                dd {
+                    a { href: "{item.href}", "{item.href}" }
+                }
+            }
+        }
+    }
+}
+
+fn inbox_saved(receipt: &InboxReceipt, refresh: Callback<()>, dismiss: Callback<()>) -> Element {
+    rsx! {
+        div { class: "svc-notice", role: "status",
+            p { class: "svc-notice-title", "Saved" }
+            p { class: "svc-muted", "{receipt.id} · read {stamp(&receipt.read_at)} · archived {stamp(&receipt.archived_at)}. Refresh to reload the inbox." }
+            div { class: "svc-actions",
+                button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh inbox" }
+                button { class: "svc-btn svc-btn-ghost", onclick: move |_| dismiss.call(()), "Dismiss" }
+            }
+        }
+    }
+}
+
 fn collab_saved(receipt: &CollabReceipt, refresh: Callback<()>, dismiss: Callback<()>) -> Element {
     rsx! {
         div { class: "svc-notice", role: "status",
@@ -2251,7 +3315,7 @@ fn collab_saved(receipt: &CollabReceipt, refresh: Callback<()>, dismiss: Callbac
 fn collab_error(error: Option<&ServiceError>, retry: Callback<()>, refresh: Callback<()>) -> Element {
     match error {
         None => rsx! {},
-        Some(error) if matches!(error, ServiceError::Conflict(_)) => rsx! {
+        Some(error) if matches!(error, ServiceError::Conflict(..)) => rsx! {
             div { class: "svc-load-error",
                 p { class: "svc-error", role: "alert", "{error_line(error)}" }
                 button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh list" }
@@ -2293,6 +3357,7 @@ fn link_view(
     relation: &str,
     reason: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&CollabReceipt>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
@@ -2320,7 +3385,7 @@ fn link_view(
                             id: "svc-link-source-type",
                             class: "svc-input",
                             value: "{source_type}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             onchange: move |event| h.source_type.call(event.value()),
                             option { value: "field_service_order", "Field Service order" }
                             option { value: "support_ticket", "Support ticket" }
@@ -2334,7 +3399,7 @@ fn link_view(
                             r#type: "text",
                             placeholder: "Service order or ticket id",
                             value: "{source_id}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             oninput: move |event| h.source_id.call(event.value()),
                         }
                     }
@@ -2344,7 +3409,7 @@ fn link_view(
                             id: "svc-link-target-type",
                             class: "svc-input",
                             value: "{target_type}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             onchange: move |event| h.target_type.call(event.value()),
                             option { value: "field_service_order", "Field Service order" }
                             option { value: "support_ticket", "Support ticket" }
@@ -2358,7 +3423,7 @@ fn link_view(
                             r#type: "text",
                             placeholder: "Service order or ticket id",
                             value: "{target_id}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             oninput: move |event| h.target_id.call(event.value()),
                         }
                     }
@@ -2368,7 +3433,7 @@ fn link_view(
                             id: "svc-link-relation",
                             class: "svc-input",
                             value: "{relation}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             onchange: move |event| h.relation.call(event.value()),
                             option { value: "related", "Related" }
                             option { value: "blocks", "Blocks" }
@@ -2384,7 +3449,7 @@ fn link_view(
                             r#type: "text",
                             placeholder: "Why are these records linked?",
                             value: "{reason}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             oninput: move |event| h.reason.call(event.value()),
                         }
                     }
@@ -2392,9 +3457,9 @@ fn link_view(
                 div { class: "svc-actions",
                     button {
                         class: "svc-btn",
-                        disabled: saving || !ready_ok,
+                        disabled: saving || (!locked && !ready_ok),
                         onclick: move |_| h.submit.call(()),
-                        if saving { "Saving…" } else { "Create link" }
+                        if saving { "Saving…" } else if locked { "Try again" } else { "Create link" }
                     }
                     if saving {
                         span { class: "svc-muted", role: "status", "Saving…" }
@@ -2491,6 +3556,7 @@ fn new_card_view(
     due: &str,
     reason: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&CollabReceipt>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
@@ -2522,7 +3588,7 @@ fn new_card_view(
                             r#type: "text",
                             placeholder: "Service order id",
                             value: "{source_id}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             oninput: move |event| h.source_id.call(event.value()),
                         }
                     }
@@ -2534,7 +3600,7 @@ fn new_card_view(
                             r#type: "text",
                             placeholder: "What must be done?",
                             value: "{title}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             oninput: move |event| h.title.call(event.value()),
                         }
                     }
@@ -2544,7 +3610,7 @@ fn new_card_view(
                             id: "svc-card-owner",
                             class: "svc-input",
                             value: "{owner}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             onchange: move |event| h.owner.call(event.value()),
                             option { value: "", "Choose owner" }
                             for person in people.iter().cloned() {
@@ -2559,7 +3625,7 @@ fn new_card_view(
                             class: "svc-input",
                             r#type: "datetime-local",
                             value: "{due}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             oninput: move |event| h.due.call(event.value()),
                         }
                     }
@@ -2571,7 +3637,7 @@ fn new_card_view(
                             r#type: "text",
                             placeholder: "Why is this action needed?",
                             value: "{reason}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             oninput: move |event| h.reason.call(event.value()),
                         }
                     }
@@ -2579,9 +3645,9 @@ fn new_card_view(
                 div { class: "svc-actions",
                     button {
                         class: "svc-btn",
-                        disabled: saving || !ready_ok,
+                        disabled: saving || (!locked && !ready_ok),
                         onclick: move |_| h.submit.call(()),
-                        if saving { "Saving…" } else { "Create action card" }
+                        if saving { "Saving…" } else if locked { "Try again" } else { "Create action card" }
                     }
                     if saving {
                         span { class: "svc-muted", role: "status", "Saving…" }
@@ -3182,10 +4248,20 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             let job_for_submit = shown_job.clone();
             let tech_for_submit = tech_now.clone();
             let at_for_submit = at_now.clone();
+            let roster_can_write = match view((*got_roster).as_ref()) {
+                View::Ready(roster) => roster.can_write,
+                _ => false,
+            };
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if !roster_can_write
+                    || !job.can_work
+                    || !actions_for(&job).contains(&action_now)
+                {
+                    return;
+                }
                 let text = reason.read().clone();
                 if !draft_ok(action_now, &tech_for_submit, &at_for_submit, &text) {
                     return;
@@ -3235,10 +4311,17 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         reason: Callback::new(move |value: String| complete_reason.set(value)),
         submit: {
             let job_for_submit = shown_job.clone();
+            let roster_can_write = match view((*got_roster).as_ref()) {
+                View::Ready(roster) => roster.can_write,
+                _ => false,
+            };
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if !roster_can_write || !job.can_work || !completion_open(&job) {
+                    return;
+                }
                 let labor = labor_text.read().clone();
                 let evidence = evidence_text.read().clone();
                 let confirmation = confirmation_text.read().clone();
@@ -3474,6 +4557,7 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         div { class: "svc-root",
             style { "{CSS}" }
             {head("Jobs", &holding_slug)}
+            {CustomerPreparationScreen(port.clone(), holding_slug.clone())}
             section { class: "svc-card", aria_label: "Jobs",
                 h2 { class: "svc-h2", "Jobs" }
                 if waiting {
@@ -4052,10 +5136,20 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             let job_for_submit = shown_job.clone();
             let tech_for_submit = tech_now.clone();
             let at_for_submit = at_now.clone();
+            let roster_can_write = match view((*got_roster).as_ref()) {
+                View::Ready(roster) => roster.can_write,
+                _ => false,
+            };
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if !roster_can_write
+                    || !job.can_work
+                    || !actions_for(&job).contains(&action_now)
+                {
+                    return;
+                }
                 let text = reason.read().clone();
                 if !draft_ok(action_now, &tech_for_submit, &at_for_submit, &text) {
                     return;
@@ -4105,10 +5199,17 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         reason: Callback::new(move |value: String| complete_reason.set(value)),
         submit: {
             let job_for_submit = shown_job.clone();
+            let roster_can_write = match view((*got_roster).as_ref()) {
+                View::Ready(roster) => roster.can_write,
+                _ => false,
+            };
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if !roster_can_write || !job.can_work || !completion_open(&job) {
+                    return;
+                }
                 let labor = labor_text.read().clone();
                 let evidence = evidence_text.read().clone();
                 let confirmation = confirmation_text.read().clone();
@@ -4623,10 +5724,29 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
             let exc_for_submit = shown_exc.clone();
             let owner_for_submit = owner_now.clone();
             let priority_for_submit = priority_now.clone();
+            let review_for_submit = detail_review;
+            let actor_for_submit = detail_actor.clone();
+            let owner_id_for_submit = detail_owner.clone();
+            let write_for_submit = match view((*got_record).as_ref()) {
+                View::Ready(Some(detail)) => detail.can_write,
+                _ => false,
+            };
             Callback::new(move |_: ()| {
                 let Some(exc) = exc_for_submit.clone() else {
                     return;
                 };
+                if !write_for_submit
+                    || !exception_actions_for(
+                        &exc.status,
+                        review_for_submit,
+                        actor_for_submit.as_deref(),
+                        owner_id_for_submit.as_deref(),
+                        exc.resolved_by.as_deref(),
+                    )
+                    .contains(&action_now)
+                {
+                    return;
+                }
                 let text = reason.read().clone();
                 let res_text = resolution.read().clone();
                 if !exception_draft_ok(
@@ -4884,10 +6004,29 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
             let exc_for_submit = shown_exc.clone();
             let owner_for_submit = owner_now.clone();
             let priority_for_submit = priority_now.clone();
+            let review_for_submit = detail_review;
+            let actor_for_submit = detail_actor.clone();
+            let owner_id_for_submit = detail_owner.clone();
+            let write_for_submit = match view((*got).as_ref()) {
+                View::Ready(Some(detail)) => detail.can_write,
+                _ => false,
+            };
             Callback::new(move |_: ()| {
                 let Some(exc) = exc_for_submit.clone() else {
                     return;
                 };
+                if !write_for_submit
+                    || !exception_actions_for(
+                        &exc.status,
+                        review_for_submit,
+                        actor_for_submit.as_deref(),
+                        owner_id_for_submit.as_deref(),
+                        exc.resolved_by.as_deref(),
+                    )
+                    .contains(&action_now)
+                {
+                    return;
+                }
                 let text = reason.read().clone();
                 let res_text = resolution.read().clone();
                 if !exception_draft_ok(
@@ -4989,6 +6128,4125 @@ pub fn SupportRecord(port: Arc<dyn ServicePort>, holding_slug: String, ticket_id
                         }
                     },
                     View::Ready(None) => not_found("Support case not found"),
+                }
+            }
+        }
+    }
+}
+
+pub struct CustomerHandlers {
+    pub code: Callback<String>,
+    pub name: Callback<String>,
+    pub currency: Callback<String>,
+    pub tax: Callback<String>,
+    pub terms: Callback<String>,
+    pub credit: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_prep: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn customer_preparation_view(
+    prep: View<CustomerPreparation>,
+    code: &str,
+    name: &str,
+    currency: &str,
+    tax: &str,
+    terms: &str,
+    credit: &str,
+    saving: bool,
+    locked: bool,
+    saved: Option<&CustomerConfirmation>,
+    error: Option<&ServiceError>,
+    key_error: Option<&str>,
+    h: CustomerHandlers,
+) -> Element {
+    let customers_block = match &prep {
+        View::Ready(current) if !current.customers.is_empty() => rsx! {
+            div { class: "svc-form",
+                for customer in current.customers.clone() {
+                    p { key: "{customer.id}", class: "svc-muted", "{customer.code} · {customer.name} · {customer.currency}" }
+                }
+            }
+        },
+        _ => rsx! {},
+    };
+    rsx! {
+        section { class: "svc-card", aria_label: "Service customers",
+            h2 { class: "svc-h2", "Service customers" }
+            p { class: "svc-muted", "Prepare a customer before drafting a service agreement. This uses the original Company Finance permissions." }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.code} · {done.name} · {done.currency}" }
+                    if done.status == "blocked" {
+                        p { class: "svc-muted", "Blocked; unavailable for a new agreement." }
+                    }
+                    p { class: "svc-muted", "Choose this customer in the service agreement. Refresh to reload customers." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh customers" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            {customers_block}
+            match prep {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                View::Fail(prep_error) => fail_block(prep_error, h.retry_prep),
+                View::Ready(prep) => {
+                    if !prep.available {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "{customer_unavailable_text(prep.unavailable_reason.as_deref())}" }
+                            }
+                        }
+                    } else if !prep.can_create {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "Ask a current Company Finance preparer to create the customer, then choose it in the service agreement." }
+                            }
+                        }
+                    } else if saved.is_some() {
+                        rsx! { p { class: "svc-muted", "This customer has been prepared. Refresh to reload customers." } }
+                    } else {
+                        rsx! {
+                            div { class: "svc-form",
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-customer-code", "Customer code" }
+                                    input {
+                                        id: "svc-customer-code",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "Customer code",
+                                        value: "{code}",
+                                        disabled: saving || locked,
+                                        oninput: move |event| h.code.call(event.value()),
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-customer-name", "Customer name" }
+                                    input {
+                                        id: "svc-customer-name",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "Customer name",
+                                        value: "{name}",
+                                        disabled: saving || locked,
+                                        oninput: move |event| h.name.call(event.value()),
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-customer-currency", "Currency" }
+                                    select {
+                                        id: "svc-customer-currency",
+                                        class: "svc-input",
+                                        value: "{currency}",
+                                        disabled: saving || locked,
+                                        onchange: move |event| h.currency.call(event.value()),
+                                        option { value: "", "Choose a currency" }
+                                        for row in prep.currencies.clone() {
+                                            option { key: "{row.code}", value: "{row.code}", "{row.code} · {row.name}" }
+                                        }
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-customer-tax", "Tax registration" }
+                                    input {
+                                        id: "svc-customer-tax",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "Tax registration (optional)",
+                                        value: "{tax}",
+                                        disabled: saving || locked,
+                                        oninput: move |event| h.tax.call(event.value()),
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-customer-terms", "Payment terms (days)" }
+                                    input {
+                                        id: "svc-customer-terms",
+                                        class: "svc-input",
+                                        r#type: "number",
+                                        min: "0",
+                                        max: "365",
+                                        value: "{terms}",
+                                        disabled: saving || locked,
+                                        oninput: move |event| h.terms.call(event.value()),
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-customer-credit", "Credit limit" }
+                                    input {
+                                        id: "svc-customer-credit",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "0",
+                                        value: "{credit}",
+                                        disabled: saving || locked,
+                                        oninput: move |event| h.credit.call(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "svc-actions",
+                                button {
+                                    class: "svc-btn",
+                                    disabled: saving || (!locked && !customer_draft_ok(prep, code, name, currency, tax, terms, credit)),
+                                    onclick: move |_| h.submit.call(()),
+                                    if saving { "Saving…" } else if locked { "Try again" } else { "Prepare customer" }
+                                }
+                                if saving {
+                                    span { class: "svc-muted", role: "status", "Saving…" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(..)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh customers" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CustomerPreparationScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let prep = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_customer_preparation().await }
+    });
+    let mut code_text = use_signal(String::new);
+    let mut name_text = use_signal(String::new);
+    let mut currency_pick = use_signal(String::new);
+    let mut tax_text = use_signal(String::new);
+    let mut terms_text = use_signal(|| "30".to_owned());
+    let mut credit_text = use_signal(|| "0".to_owned());
+    let mut customer_draft = use_signal(|| None::<CustomerDraft>);
+    let mut customer_key_error = use_signal(|| None::<String>);
+    let second = port.clone();
+    let created = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = customer_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .create_customer(
+                        want.expected_version,
+                        &want.context_key,
+                        &want.code,
+                        &want.name,
+                        &want.currency,
+                        want.tax_registration.as_deref(),
+                        want.payment_terms_days,
+                        &want.credit_limit,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_prep = prep.read();
+    let prep_view = view((*got_prep).as_ref());
+    let ready_prep = match &prep_view {
+        View::Ready(current) if customer_create_open(current) => Some((*current).clone()),
+        _ => None,
+    };
+    let currency_now = {
+        let held = currency_pick.read().clone();
+        match &prep_view {
+            View::Ready(current)
+                if current.currencies.iter().any(|row| row.code == held) =>
+            {
+                held
+            }
+            View::Ready(current) => current
+                .currencies
+                .first()
+                .map(|row| row.code.clone())
+                .unwrap_or_default(),
+            _ => held,
+        }
+    };
+    let retry_prep = Callback::new(move |_: ()| {
+        let mut r = prep;
+        r.restart();
+    });
+    let retry_created = Callback::new(move |_: ()| {
+        let mut r = created;
+        r.restart();
+    });
+    let customer_replay_held_now = {
+        let got = created.read();
+        let error = match view((*got).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        let held = customer_draft.read().clone();
+        let context_key = ready_prep
+            .as_ref()
+            .and_then(|prep| prep.context_key.clone())
+            .unwrap_or_default();
+        customer_replay_held(held.as_ref(), &context_key, error.as_ref())
+    };
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = prep;
+        r.restart();
+        customer_draft.set(None);
+        customer_key_error.set(None);
+        code_text.set(String::new());
+        name_text.set(String::new());
+        currency_pick.set(String::new());
+        tax_text.set(String::new());
+        terms_text.set("30".to_owned());
+        credit_text.set("0".to_owned());
+    });
+    let handlers = CustomerHandlers {
+        code: Callback::new(move |value: String| code_text.set(value)),
+        name: Callback::new(move |value: String| name_text.set(value)),
+        currency: Callback::new(move |value: String| currency_pick.set(value)),
+        tax: Callback::new(move |value: String| tax_text.set(value)),
+        terms: Callback::new(move |value: String| terms_text.set(value)),
+        credit: Callback::new(move |value: String| credit_text.set(value)),
+        submit: {
+            let current_prep = ready_prep.clone();
+            let currency_now = currency_now.clone();
+            let replay_for_submit = customer_replay_held_now;
+            let created_for_submit = created;
+            Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    customer_key_error.set(None);
+                    let mut r = created_for_submit;
+                    r.restart();
+                    return;
+                }
+                let Some(current) = current_prep.clone() else {
+                    return;
+                };
+                let code = code_text.read().clone();
+                let name = name_text.read().clone();
+                let tax = tax_text.read().clone();
+                let terms = terms_text.read().clone();
+                let credit = credit_text.read().clone();
+                if !customer_draft_ok(&current, &code, &name, &currency_now, &tax, &terms, &credit)
+                {
+                    return;
+                }
+                let Some(context_key) = current.context_key.clone() else {
+                    return;
+                };
+                let Some(days) = customer_terms_of(&terms) else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    customer_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                customer_key_error.set(None);
+                customer_draft.set(Some(CustomerDraft {
+                    expected_version: 0,
+                    context_key,
+                    code: code.trim().to_owned(),
+                    name: name.trim().to_owned(),
+                    currency: currency_now.trim().to_owned(),
+                    tax_registration: {
+                        let trimmed = tax.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_owned())
+                        }
+                    },
+                    payment_terms_days: days,
+                    credit_limit: credit.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_created,
+        retry_prep,
+        dismiss: Callback::new(move |_: ()| {
+            customer_draft.set(None);
+            customer_key_error.set(None);
+        }),
+    };
+    let got_created = created.read();
+    let (saving, saved, create_error) = match (*got_created).as_ref() {
+        Some(Ok(Some(done))) => (false, Some(done.clone()), None),
+        Some(Ok(None)) => (customer_draft.read().is_some(), None, None),
+        Some(Err(error)) => (false, None, Some(error.clone())),
+        None => (customer_draft.read().is_some(), None, None),
+    };
+    let _ = holding_slug;
+    rsx! {
+        {customer_preparation_view(
+            prep_view,
+            &code_text.read().clone(),
+            &name_text.read().clone(),
+            &currency_now,
+            &tax_text.read().clone(),
+            &terms_text.read().clone(),
+            &credit_text.read().clone(),
+            saving,
+            customer_replay_held_now,
+            saved.as_ref(),
+            create_error.as_ref(),
+            customer_key_error.read().as_deref(),
+            handlers,
+        )}
+    }
+}
+
+pub struct RequestHandlers {
+    pub agreement: Callback<String>,
+    pub technician: Callback<String>,
+    pub title: Callback<String>,
+    pub issue: Callback<String>,
+    pub site: Callback<String>,
+    pub scheduled: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_workspace: Callback<()>,
+    pub retry_roster: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn request_view(
+    workspace: View<AgreementWorkspace>,
+    roster: View<DispatchRoster>,
+    agreement_pick: &str,
+    technician_pick: &str,
+    title: &str,
+    issue: &str,
+    site: &str,
+    scheduled: &str,
+    saving: bool,
+    locked: bool,
+    saved: Option<&RequestReceipt>,
+    error: Option<&ServiceError>,
+    key_error: Option<&str>,
+    h: RequestHandlers,
+) -> Element {
+    rsx! {
+        section { class: "svc-card", aria_label: "Service requests",
+            h2 { class: "svc-h2", "Service requests" }
+            p { class: "svc-muted", "Open a service request under an active agreement. It creates the intake ticket and the service order together for the chosen technician." }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.status} · {done.id} · {done.ticket_id}" }
+                    p { class: "svc-muted", "Refresh to reload agreements." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh agreements" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            match workspace {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                View::Fail(ws_error) => fail_block(ws_error, h.retry_workspace),
+                View::Ready(current) => match roster {
+                    View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                    View::Fail(roster_error) => fail_block(roster_error, h.retry_roster),
+                    View::Ready(current_roster) => {
+                        let actionable: Vec<Agreement> = current
+                            .agreements
+                            .iter()
+                            .filter(|row| request_open(row))
+                            .cloned()
+                            .collect();
+                        if actionable.is_empty() {
+                            rsx! {
+                                div { class: "svc-notice",
+                                    p { class: "svc-notice-title", "View only" }
+                                    p { class: "svc-muted", "No active agreement can take a new request. Activate an agreement covering today, then request service under it." }
+                                }
+                            }
+                        } else if current_roster.people.is_empty() {
+                            rsx! {
+                                div { class: "svc-notice",
+                                    p { class: "svc-notice-title", "View only" }
+                                    p { class: "svc-muted", "No eligible technician can be dispatched in this workspace yet." }
+                                }
+                            }
+                        } else if saved.is_some() {
+                            rsx! { p { class: "svc-muted", "This service request has been opened. Refresh to reload agreements." } }
+                        } else {
+                            rsx! {
+                                div { class: "svc-form",
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-request-agreement", "Agreement" }
+                                        select {
+                                            id: "svc-request-agreement",
+                                            class: "svc-input",
+                                            value: "{agreement_pick}",
+                                            disabled: saving || locked,
+                                            onchange: move |event| h.agreement.call(event.value()),
+                                            for row in actionable.clone() {
+                                                option { key: "{row.id}", value: "{row.id}", "{row.title} · {row.customer_name}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-request-technician", "Technician" }
+                                        select {
+                                            id: "svc-request-technician",
+                                            class: "svc-input",
+                                            value: "{technician_pick}",
+                                            disabled: saving || locked,
+                                            onchange: move |event| h.technician.call(event.value()),
+                                            for row in current_roster.people.clone() {
+                                                option { key: "{row.id}", value: "{row.id}", "{row.name}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-request-title", "Title" }
+                                        input {
+                                            id: "svc-request-title",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            placeholder: "Request title",
+                                            value: "{title}",
+                                            disabled: saving || locked,
+                                            oninput: move |event| h.title.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-request-issue", "Issue" }
+                                        input {
+                                            id: "svc-request-issue",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            placeholder: "What is broken?",
+                                            value: "{issue}",
+                                            disabled: saving || locked,
+                                            oninput: move |event| h.issue.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-request-site", "Site" }
+                                        input {
+                                            id: "svc-request-site",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            placeholder: "Service site",
+                                            value: "{site}",
+                                            disabled: saving || locked,
+                                            oninput: move |event| h.site.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-request-scheduled", "Scheduled (optional)" }
+                                        input {
+                                            id: "svc-request-scheduled",
+                                            class: "svc-input",
+                                            r#type: "datetime-local",
+                                            value: "{scheduled}",
+                                            disabled: saving || locked,
+                                            oninput: move |event| h.scheduled.call(event.value()),
+                                        }
+                                    }
+                                }
+                                div { class: "svc-actions",
+                                    button {
+                                        class: "svc-btn",
+                                        disabled: saving || (!locked && !request_draft_ok(current, agreement_pick, technician_pick, title, issue, site, scheduled)),
+                                        onclick: move |_| h.submit.call(()),
+                                        if saving { "Saving…" } else if locked { "Try again" } else { "Request service" }
+                                    }
+                                    if saving {
+                                        span { class: "svc-muted", role: "status", "Saving…" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(..)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh agreements" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RequestScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_agreement_workspace().await }
+    });
+    let second = port.clone();
+    let roster = use_resource(move || {
+        let p = second.clone();
+        async move { p.dispatch_roster().await }
+    });
+    let mut agreement_pick = use_signal(String::new);
+    let mut technician_pick = use_signal(String::new);
+    let mut title_text = use_signal(String::new);
+    let mut issue_text = use_signal(String::new);
+    let mut site_text = use_signal(String::new);
+    let mut scheduled_text = use_signal(String::new);
+    let mut request_draft = use_signal(|| None::<RequestDraft>);
+    let mut request_key_error = use_signal(|| None::<String>);
+    let third = port.clone();
+    let created = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = request_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .create_request(
+                        &want.agreement_id,
+                        want.agreement_version,
+                        &want.title,
+                        &want.issue,
+                        &want.site,
+                        &want.technician_id,
+                        want.scheduled_at,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_workspace = workspace.read();
+    let workspace_view = view((*got_workspace).as_ref());
+    let got_roster = roster.read();
+    let roster_view = view((*got_roster).as_ref());
+    let agreement_now = {
+        let held = agreement_pick.read().clone();
+        match &workspace_view {
+            View::Ready(current)
+                if current
+                    .agreements
+                    .iter()
+                    .any(|row| row.id == held && request_open(row)) =>
+            {
+                held
+            }
+            View::Ready(current) => current
+                .agreements
+                .iter()
+                .find(|row| request_open(row))
+                .map(|row| row.id.clone())
+                .unwrap_or_default(),
+            _ => held,
+        }
+    };
+    let technician_now = {
+        let held = technician_pick.read().clone();
+        match &roster_view {
+            View::Ready(current) if current.people.iter().any(|row| row.id == held) => held,
+            View::Ready(current) => current
+                .people
+                .first()
+                .map(|row| row.id.clone())
+                .unwrap_or_default(),
+            _ => held,
+        }
+    };
+    let ready_workspace = match &workspace_view {
+        View::Ready(current) => Some((*current).clone()),
+        _ => None,
+    };
+    let request_replay_held_now = {
+        let got = created.read();
+        let error = match view((*got).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        let held = request_draft.read().clone();
+        request_replay_held(held.as_ref(), &agreement_now, error.as_ref())
+    };
+    let refresh = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+        let mut r = roster;
+        r.restart();
+        request_draft.set(None);
+        request_key_error.set(None);
+        agreement_pick.set(String::new());
+        technician_pick.set(String::new());
+        title_text.set(String::new());
+        issue_text.set(String::new());
+        site_text.set(String::new());
+        scheduled_text.set(String::new());
+    });
+    let handlers = RequestHandlers {
+        agreement: Callback::new(move |value: String| agreement_pick.set(value)),
+        technician: Callback::new(move |value: String| technician_pick.set(value)),
+        title: Callback::new(move |value: String| title_text.set(value)),
+        issue: Callback::new(move |value: String| issue_text.set(value)),
+        site: Callback::new(move |value: String| site_text.set(value)),
+        scheduled: Callback::new(move |value: String| scheduled_text.set(value)),
+        submit: {
+            let current_workspace = ready_workspace.clone();
+            let agreement_now = agreement_now.clone();
+            let technician_now = technician_now.clone();
+            let replay_for_submit = request_replay_held_now;
+            let created_for_submit = created;
+            Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    request_key_error.set(None);
+                    let mut r = created_for_submit;
+                    r.restart();
+                    return;
+                }
+                let Some(current) = current_workspace.clone() else {
+                    return;
+                };
+                let title = title_text.read().clone();
+                let issue = issue_text.read().clone();
+                let site = site_text.read().clone();
+                let scheduled = scheduled_text.read().clone();
+                if !request_draft_ok(
+                    &current,
+                    &agreement_now,
+                    &technician_now,
+                    &title,
+                    &issue,
+                    &site,
+                    &scheduled,
+                ) {
+                    return;
+                }
+                let Some(agreement) = current
+                    .agreements
+                    .iter()
+                    .find(|row| row.id == agreement_now)
+                    .cloned()
+                else {
+                    return;
+                };
+                let Some(scheduled_at) = request_scheduled_of(&scheduled) else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    request_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                request_key_error.set(None);
+                request_draft.set(Some(RequestDraft {
+                    agreement_id: agreement.id,
+                    agreement_version: agreement.version,
+                    title: title.trim().to_owned(),
+                    issue: issue.trim().to_owned(),
+                    site: site.trim().to_owned(),
+                    technician_id: technician_now.trim().to_owned(),
+                    scheduled_at,
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: Callback::new(move |_: ()| {
+            let mut r = created;
+            r.restart();
+        }),
+        retry_workspace: Callback::new(move |_: ()| {
+            let mut w = workspace;
+            w.restart();
+        }),
+        retry_roster: Callback::new(move |_: ()| {
+            let mut r = roster;
+            r.restart();
+        }),
+        dismiss: Callback::new(move |_: ()| {
+            request_draft.set(None);
+            request_key_error.set(None);
+        }),
+    };
+    let got_created = created.read();
+    let (saving, saved, create_error) = match (*got_created).as_ref() {
+        Some(Ok(Some(done))) => (false, Some(done.clone()), None),
+        Some(Ok(None)) => (request_draft.read().is_some(), None, None),
+        Some(Err(error)) => (false, None, Some(error.clone())),
+        None => (request_draft.read().is_some(), None, None),
+    };
+    let _ = holding_slug;
+    rsx! {
+        {request_view(
+            workspace_view,
+            roster_view,
+            &agreement_now,
+            &technician_now,
+            &title_text.read().clone(),
+            &issue_text.read().clone(),
+            &site_text.read().clone(),
+            &scheduled_text.read().clone(),
+            saving,
+            request_replay_held_now,
+            saved.as_ref(),
+            create_error.as_ref(),
+            request_key_error.read().as_deref(),
+            handlers,
+        )}
+    }
+}
+
+pub struct OrderHandlers {
+    pub ticket: Callback<String>,
+    pub agreement: Callback<String>,
+    pub asset: Callback<String>,
+    pub technician: Callback<String>,
+    pub issue: Callback<String>,
+    pub site: Callback<String>,
+    pub scheduled: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_source: Callback<()>,
+    pub retry_roster: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn order_view(
+    source: View<OrderCreateSource>,
+    roster: View<DispatchRoster>,
+    ticket_pick: &str,
+    agreement_pick: &str,
+    asset_pick: &str,
+    technician_pick: &str,
+    issue: &str,
+    site: &str,
+    scheduled: &str,
+    saving: bool,
+    locked: bool,
+    saved: Option<&OrderCreateReceipt>,
+    error: Option<&ServiceError>,
+    key_error: Option<&str>,
+    h: OrderHandlers,
+) -> Element {
+    rsx! {
+        section { class: "svc-card", aria_label: "Create service order",
+            h2 { class: "svc-h2", "Create service order" }
+            p { class: "svc-muted", "Open a service order from an existing support case under a matching active agreement. The support case itself is not changed." }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.status} · {done.id}" }
+                    p { class: "svc-muted", "Refresh to reload support cases." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh support cases" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            match source {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                View::Fail(source_error) => fail_block(source_error, h.retry_source),
+                View::Ready(current) => match roster {
+                    View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                    View::Fail(roster_error) => fail_block(roster_error, h.retry_roster),
+                    View::Ready(current_roster) => {
+                        let ticket = current.tickets.iter().find(|row| row.id == ticket_pick);
+                        let agreements: Vec<Agreement> = ticket
+                            .map(|row| {
+                                order_agreements_for(&current, row)
+                                    .into_iter()
+                                    .cloned()
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let agreement = agreements.iter().find(|row| row.id == agreement_pick);
+                        if !order_create_open(&current) {
+                            rsx! {
+                                div { class: "svc-notice",
+                                    p { class: "svc-notice-title", "View only" }
+                                    p { class: "svc-muted", "Your role cannot create service orders from existing support cases." }
+                                }
+                            }
+                        } else if current.tickets.is_empty() {
+                            rsx! {
+                                div { class: "svc-notice",
+                                    p { class: "svc-notice-title", "View only" }
+                                    p { class: "svc-muted", "No eligible source case can take a new service order yet." }
+                                }
+                            }
+                        } else if current_roster.people.is_empty() {
+                            rsx! {
+                                div { class: "svc-notice",
+                                    p { class: "svc-notice-title", "View only" }
+                                    p { class: "svc-muted", "No eligible technician can be dispatched in this workspace yet." }
+                                }
+                            }
+                        } else if agreement.is_none() {
+                            rsx! {
+                                div { class: "svc-notice",
+                                    p { class: "svc-notice-title", "View only" }
+                                    p { class: "svc-muted", "No active agreement matches this support case. Choose a case covered by an active agreement for the same customer, branch and department." }
+                                }
+                            }
+                        } else if saved.is_some() {
+                            rsx! { p { class: "svc-muted", "This service order has been created. Refresh to reload support cases." } }
+                        } else {
+                            let agreement_row = agreement.cloned().unwrap();
+                            let assets: Vec<AgreementAsset> = ticket
+                                .map(|row| {
+                                    order_assets_for(&current, row)
+                                        .into_iter()
+                                        .cloned()
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let show_asset = current.can_use_asset_references
+                                && agreement_row.asset_id.is_none();
+                            rsx! {
+                                div { class: "svc-form",
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-order-ticket", "Support case" }
+                                        select {
+                                            id: "svc-order-ticket",
+                                            class: "svc-input",
+                                            value: "{ticket_pick}",
+                                            disabled: saving || locked,
+                                            onchange: move |event| h.ticket.call(event.value()),
+                                            for row in current.tickets.clone() {
+                                                option { key: "{row.id}", value: "{row.id}", "{row.title}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-order-agreement", "Active agreement" }
+                                        select {
+                                            id: "svc-order-agreement",
+                                            class: "svc-input",
+                                            value: "{agreement_pick}",
+                                            disabled: saving || locked,
+                                            onchange: move |event| h.agreement.call(event.value()),
+                                            for row in agreements.clone() {
+                                                option { key: "{row.id}", value: "{row.id}", "{row.title} · {row.customer_name}" }
+                                            }
+                                        }
+                                    }
+                                    if let Some(asset_code) = &agreement_row.asset_code {
+                                        p { class: "svc-muted", "Covered asset: {asset_code}" }
+                                    }
+                                    if show_asset {
+                                        div { class: "svc-filter",
+                                            label { class: "svc-label", r#for: "svc-order-asset", "Asset" }
+                                            select {
+                                                id: "svc-order-asset",
+                                                class: "svc-input",
+                                                value: "{asset_pick}",
+                                                disabled: saving || locked,
+                                                onchange: move |event| h.asset.call(event.value()),
+                                                option { value: "", "No linked asset" }
+                                                for row in assets.clone() {
+                                                    option { key: "{row.id}", value: "{row.id}", "{row.code} · {row.name}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-order-technician", "Technician" }
+                                        select {
+                                            id: "svc-order-technician",
+                                            class: "svc-input",
+                                            value: "{technician_pick}",
+                                            disabled: saving || locked,
+                                            onchange: move |event| h.technician.call(event.value()),
+                                            for row in current_roster.people.clone() {
+                                                option { key: "{row.id}", value: "{row.id}", "{row.name}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-order-issue", "Issue" }
+                                        input {
+                                            id: "svc-order-issue",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            placeholder: "What is broken?",
+                                            value: "{issue}",
+                                            disabled: saving || locked,
+                                            oninput: move |event| h.issue.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-order-site", "Site" }
+                                        input {
+                                            id: "svc-order-site",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            placeholder: "Service site",
+                                            value: "{site}",
+                                            disabled: saving || locked,
+                                            oninput: move |event| h.site.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-order-scheduled", "Scheduled (optional)" }
+                                        input {
+                                            id: "svc-order-scheduled",
+                                            class: "svc-input",
+                                            r#type: "datetime-local",
+                                            value: "{scheduled}",
+                                            disabled: saving || locked,
+                                            oninput: move |event| h.scheduled.call(event.value()),
+                                        }
+                                    }
+                                }
+                                div { class: "svc-actions",
+                                    button {
+                                        class: "svc-btn",
+                                        disabled: saving || (!locked && !order_draft_ok(&current, &current_roster.people, ticket_pick, agreement_pick, asset_pick, technician_pick, issue, site, scheduled)),
+                                        onclick: move |_| h.submit.call(()),
+                                        if saving { "Saving…" } else if locked { "Try again" } else { "Create service order" }
+                                    }
+                                    if saving {
+                                        span { class: "svc-muted", role: "status", "Saving…" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(..)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh support cases" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn OrderCreateScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let source = use_resource(move || {
+        let p = first.clone();
+        async move { p.order_create_source().await }
+    });
+    let second = port.clone();
+    let roster = use_resource(move || {
+        let p = second.clone();
+        async move { p.dispatch_roster().await }
+    });
+    let mut ticket_pick = use_signal(String::new);
+    let mut agreement_pick = use_signal(String::new);
+    let mut asset_pick = use_signal(String::new);
+    let mut technician_pick = use_signal(String::new);
+    let mut issue_text = use_signal(String::new);
+    let mut site_text = use_signal(String::new);
+    let mut scheduled_text = use_signal(String::new);
+    let mut order_draft = use_signal(|| None::<OrderDraft>);
+    let mut order_key_error = use_signal(|| None::<String>);
+    let third = port.clone();
+    let created = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = order_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .create_order(
+                        &want.ticket_id,
+                        want.ticket_version,
+                        &want.customer_id,
+                        &want.agreement_id,
+                        want.agreement_version,
+                        want.asset_id.as_deref(),
+                        &want.issue,
+                        &want.site,
+                        &want.technician_id,
+                        want.scheduled_at,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_source = source.read();
+    let source_view = view((*got_source).as_ref());
+    let got_roster = roster.read();
+    let roster_view = view((*got_roster).as_ref());
+    let ticket_now = {
+        let held = ticket_pick.read().clone();
+        match &source_view {
+            View::Ready(current) if current.tickets.iter().any(|row| row.id == held) => held,
+            View::Ready(current) => current
+                .tickets
+                .first()
+                .map(|row| row.id.clone())
+                .unwrap_or_default(),
+            _ => held,
+        }
+    };
+    let agreement_now = {
+        let held = agreement_pick.read().clone();
+        match &source_view {
+            View::Ready(current) => {
+                let ticket = current.tickets.iter().find(|row| row.id == ticket_now);
+                let eligible: Vec<&Agreement> = ticket
+                    .map(|row| order_agreements_for(current, row))
+                    .unwrap_or_default();
+                if eligible.iter().any(|row| row.id == held) {
+                    held
+                } else {
+                    eligible
+                        .first()
+                        .map(|row| row.id.clone())
+                        .unwrap_or_default()
+                }
+            }
+            _ => held,
+        }
+    };
+    let asset_now = {
+        let held = asset_pick.read().clone();
+        match &source_view {
+            View::Ready(current) => {
+                let ticket = current.tickets.iter().find(|row| row.id == ticket_now);
+                let agreement = current
+                    .agreements
+                    .iter()
+                    .find(|row| row.id == agreement_now);
+                let allowed = ticket.is_some()
+                    && agreement.is_some_and(|row| row.asset_id.is_none())
+                    && current.can_use_asset_references;
+                if allowed
+                    && ticket.is_some_and(|row| {
+                        order_assets_for(current, row)
+                            .iter()
+                            .any(|asset| asset.id == held)
+                    })
+                {
+                    held
+                } else {
+                    String::new()
+                }
+            }
+            _ => held,
+        }
+    };
+    let technician_now = {
+        let held = technician_pick.read().clone();
+        match &roster_view {
+            View::Ready(current) if current.people.iter().any(|row| row.id == held) => held,
+            View::Ready(current) => current
+                .people
+                .first()
+                .map(|row| row.id.clone())
+                .unwrap_or_default(),
+            _ => held,
+        }
+    };
+    let ready_source = match &source_view {
+        View::Ready(current) => Some((*current).clone()),
+        _ => None,
+    };
+    let ready_people = match &roster_view {
+        View::Ready(current) => Some(current.people.clone()),
+        _ => None,
+    };
+    let order_replay_held_now = {
+        let got = created.read();
+        let error = match view((*got).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        let held = order_draft.read().clone();
+        order_replay_held(held.as_ref(), &ticket_now, error.as_ref())
+    };
+    let refresh = Callback::new(move |_: ()| {
+        let mut s = source;
+        s.restart();
+        let mut r = roster;
+        r.restart();
+        order_draft.set(None);
+        order_key_error.set(None);
+        ticket_pick.set(String::new());
+        agreement_pick.set(String::new());
+        asset_pick.set(String::new());
+        technician_pick.set(String::new());
+        issue_text.set(String::new());
+        site_text.set(String::new());
+        scheduled_text.set(String::new());
+    });
+    let handlers = OrderHandlers {
+        ticket: Callback::new(move |value: String| ticket_pick.set(value)),
+        agreement: Callback::new(move |value: String| agreement_pick.set(value)),
+        asset: Callback::new(move |value: String| asset_pick.set(value)),
+        technician: Callback::new(move |value: String| technician_pick.set(value)),
+        issue: Callback::new(move |value: String| issue_text.set(value)),
+        site: Callback::new(move |value: String| site_text.set(value)),
+        scheduled: Callback::new(move |value: String| scheduled_text.set(value)),
+        submit: {
+            let current_source = ready_source.clone();
+            let current_people = ready_people.clone();
+            let ticket_now = ticket_now.clone();
+            let agreement_now = agreement_now.clone();
+            let asset_now = asset_now.clone();
+            let technician_now = technician_now.clone();
+            let replay_for_submit = order_replay_held_now;
+            let created_for_submit = created;
+            Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    order_key_error.set(None);
+                    let mut r = created_for_submit;
+                    r.restart();
+                    return;
+                }
+                let (Some(current), Some(people)) = (current_source.clone(), current_people.clone())
+                else {
+                    return;
+                };
+                let issue = issue_text.read().clone();
+                let site = site_text.read().clone();
+                let scheduled = scheduled_text.read().clone();
+                if !order_draft_ok(
+                    &current,
+                    &people,
+                    &ticket_now,
+                    &agreement_now,
+                    &asset_now,
+                    &technician_now,
+                    &issue,
+                    &site,
+                    &scheduled,
+                ) {
+                    return;
+                }
+                let Some(ticket) = current
+                    .tickets
+                    .iter()
+                    .find(|row| row.id == ticket_now)
+                    .cloned()
+                else {
+                    return;
+                };
+                let Some(agreement) = current
+                    .agreements
+                    .iter()
+                    .find(|row| row.id == agreement_now)
+                    .cloned()
+                else {
+                    return;
+                };
+                let Some(scheduled_at) = request_scheduled_of(&scheduled) else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    order_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                order_key_error.set(None);
+                order_draft.set(Some(OrderDraft {
+                    ticket_id: ticket.id,
+                    ticket_version: ticket.version,
+                    customer_id: ticket.customer_id,
+                    agreement_id: agreement.id.clone(),
+                    agreement_version: agreement.version,
+                    asset_id: order_asset_of(&current, &agreement, &asset_now),
+                    issue: issue.trim().to_owned(),
+                    site: site.trim().to_owned(),
+                    technician_id: technician_now.trim().to_owned(),
+                    scheduled_at,
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: Callback::new(move |_: ()| {
+            let mut r = created;
+            r.restart();
+        }),
+        retry_source: Callback::new(move |_: ()| {
+            let mut s = source;
+            s.restart();
+        }),
+        retry_roster: Callback::new(move |_: ()| {
+            let mut r = roster;
+            r.restart();
+        }),
+        dismiss: Callback::new(move |_: ()| {
+            order_draft.set(None);
+            order_key_error.set(None);
+        }),
+    };
+    let got_created = created.read();
+    let (saving, saved, create_error) = match (*got_created).as_ref() {
+        Some(Ok(Some(done))) => (false, Some(done.clone()), None),
+        Some(Ok(None)) => (order_draft.read().is_some(), None, None),
+        Some(Err(error)) => (false, None, Some(error.clone())),
+        None => (order_draft.read().is_some(), None, None),
+    };
+    let _ = holding_slug;
+    rsx! {
+        {order_view(
+            source_view,
+            roster_view,
+            &ticket_now,
+            &agreement_now,
+            &asset_now,
+            &technician_now,
+            &issue_text.read().clone(),
+            &site_text.read().clone(),
+            &scheduled_text.read().clone(),
+            saving,
+            order_replay_held_now,
+            saved.as_ref(),
+            create_error.as_ref(),
+            order_key_error.read().as_deref(),
+            handlers,
+        )}
+    }
+}
+
+pub struct AgreementHandlers {
+    pub branch: Callback<String>,
+    pub department: Callback<String>,
+    pub customer: Callback<String>,
+    pub asset: Callback<String>,
+    pub title: Callback<String>,
+    pub start: Callback<String>,
+    pub end: Callback<String>,
+    pub rate: Callback<String>,
+    pub warranty: Callback<String>,
+    pub review_id: Callback<String>,
+    pub review_action: Callback<String>,
+    pub review_reason: Callback<String>,
+    pub submit_create: Callback<()>,
+    pub submit_review: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry_create: Callback<()>,
+    pub retry_review: Callback<()>,
+    pub retry_workspace: Callback<()>,
+    pub dismiss_create: Callback<()>,
+    pub dismiss_review: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn agreement_view(
+    workspace: View<AgreementWorkspace>,
+    branch: &str,
+    department: &str,
+    customer: &str,
+    asset: &str,
+    title: &str,
+    start: &str,
+    end: &str,
+    rate: &str,
+    warranty: &str,
+    review_id: &str,
+    review_action: &str,
+    review_reason: &str,
+    saving_create: bool,
+    create_locked: bool,
+    saved_create: Option<&AgreementReceipt>,
+    create_error: Option<&ServiceError>,
+    create_key_error: Option<&str>,
+    saving_review: bool,
+    saved_review: Option<&AgreementReceipt>,
+    review_error: Option<&ServiceError>,
+    review_key_error: Option<&str>,
+    h: AgreementHandlers,
+) -> Element {
+    let (list_block, create_block, review_block) = match &workspace {
+        View::Ready(current) => {
+            let list = if current.agreements.is_empty() {
+                rsx! { p { class: "svc-muted", "No service agreements yet." } }
+            } else {
+                rsx! {
+                    for agreement in current.agreements.clone() {
+                        p { key: "{agreement.id}", class: "svc-muted",
+                            "{agreement.title} · {agreement.status} · {agreement.customer_name} · {agreement.start_date} to {agreement.end_date} · {minor_label(agreement.visit_rate_minor)} {agreement.currency}"
+                        }
+                    }
+                }
+            };
+            let create = if !current.can_create_agreement {
+                rsx! {
+                    div { class: "svc-notice",
+                        p { class: "svc-notice-title", "View only" }
+                        p { class: "svc-muted", "Ask a current Company Finance administrator to draft service agreements." }
+                    }
+                }
+            } else if current.customers.is_empty() {
+                rsx! {
+                    div { class: "svc-notice",
+                        p { class: "svc-notice-title", "View only" }
+                        p { class: "svc-muted", "Prepare a Service customer first, then draft the agreement for that customer." }
+                    }
+                }
+            } else if saved_create.is_some() {
+                rsx! { p { class: "svc-muted", "This agreement draft has been saved. Refresh to reload agreements." } }
+            } else {
+                rsx! {
+                    div { class: "svc-form",
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-agreement-branch", "Branch" }
+                            select {
+                                id: "svc-agreement-branch",
+                                class: "svc-input",
+                                value: "{branch}",
+                                disabled: saving_create || create_locked,
+                                onchange: move |event| h.branch.call(event.value()),
+                                for node in agreement_branches(current) {
+                                    option { key: "{node.id}", value: "{node.id}", "{node.display_name}" }
+                                }
+                            }
+                        }
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-agreement-department", "Department" }
+                            select {
+                                id: "svc-agreement-department",
+                                class: "svc-input",
+                                value: "{department}",
+                                disabled: saving_create || create_locked,
+                                onchange: move |event| h.department.call(event.value()),
+                                if current.scope_department_id.is_none() {
+                                    option { value: "", "No department" }
+                                }
+                                for node in agreement_departments(current, branch) {
+                                    option { key: "{node.id}", value: "{node.id}", "{node.display_name}" }
+                                }
+                            }
+                        }
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-agreement-customer", "Customer" }
+                            select {
+                                id: "svc-agreement-customer",
+                                class: "svc-input",
+                                value: "{customer}",
+                                disabled: saving_create || create_locked,
+                                onchange: move |event| h.customer.call(event.value()),
+                                for row in current.customers.clone() {
+                                    option { key: "{row.id}", value: "{row.id}", "{row.name}" }
+                                }
+                            }
+                        }
+                        if current.can_use_asset_references {
+                            div { class: "svc-filter",
+                                label { class: "svc-label", r#for: "svc-agreement-asset", "Asset" }
+                                select {
+                                    id: "svc-agreement-asset",
+                                    class: "svc-input",
+                                    value: "{asset}",
+                                    disabled: saving_create || create_locked,
+                                    onchange: move |event| h.asset.call(event.value()),
+                                    option { value: "", "Any covered asset" }
+                                    for row in agreement_assets(current, branch) {
+                                        option { key: "{row.id}", value: "{row.id}", "{row.code} · {row.name}" }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-agreement-currency", "Currency" }
+                            input {
+                                id: "svc-agreement-currency",
+                                class: "svc-input",
+                                r#type: "text",
+                                value: "{agreement_currency_of(current, customer)}",
+                                readonly: true,
+                                disabled: true,
+                            }
+                        }
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-agreement-title", "Title" }
+                            input {
+                                id: "svc-agreement-title",
+                                class: "svc-input",
+                                r#type: "text",
+                                placeholder: "Agreement title",
+                                value: "{title}",
+                                disabled: saving_create || create_locked,
+                                oninput: move |event| h.title.call(event.value()),
+                            }
+                        }
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-agreement-start", "Start" }
+                            input {
+                                id: "svc-agreement-start",
+                                class: "svc-input",
+                                r#type: "date",
+                                value: "{start}",
+                                disabled: saving_create || create_locked,
+                                oninput: move |event| h.start.call(event.value()),
+                            }
+                        }
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-agreement-end", "End" }
+                            input {
+                                id: "svc-agreement-end",
+                                class: "svc-input",
+                                r#type: "date",
+                                value: "{end}",
+                                disabled: saving_create || create_locked,
+                                oninput: move |event| h.end.call(event.value()),
+                            }
+                        }
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-agreement-rate", "Visit rate" }
+                            input {
+                                id: "svc-agreement-rate",
+                                class: "svc-input",
+                                r#type: "text",
+                                placeholder: "0.00",
+                                value: "{rate}",
+                                disabled: saving_create || create_locked,
+                                oninput: move |event| h.rate.call(event.value()),
+                            }
+                        }
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-agreement-warranty", "Warranty discount (%)" }
+                            input {
+                                id: "svc-agreement-warranty",
+                                class: "svc-input",
+                                r#type: "text",
+                                placeholder: "0",
+                                value: "{warranty}",
+                                disabled: saving_create || create_locked,
+                                oninput: move |event| h.warranty.call(event.value()),
+                            }
+                            p { class: "svc-muted", "0 = full rate; 100 = free while the linked asset is under warranty." }
+                        }
+                    }
+                    div { class: "svc-actions",
+                        button {
+                            class: "svc-btn",
+                            disabled: saving_create || (!create_locked && !agreement_draft_ok(current, branch, department, customer, asset, title, start, end, rate, warranty)),
+                            onclick: move |_| h.submit_create.call(()),
+                            if saving_create { "Saving…" } else if create_locked { "Try again" } else { "Draft agreement" }
+                        }
+                        if saving_create {
+                            span { class: "svc-muted", role: "status", "Saving…" }
+                        }
+                    }
+                }
+            };
+            let actionable: Vec<Agreement> = current
+                .agreements
+                .iter()
+                .filter(|row| agreement_review_open(row))
+                .cloned()
+                .collect();
+            let selected = actionable.iter().find(|row| row.id == review_id).cloned();
+            let review = if actionable.is_empty() {
+                rsx! { p { class: "svc-muted", "No agreement is waiting for your review." } }
+            } else if saved_review.is_some() {
+                rsx! { p { class: "svc-muted", "This agreement decision has been saved. Refresh to reload agreements." } }
+            } else {
+                let selected_actions = selected
+                    .as_ref()
+                    .map(|row| agreement_actions(row))
+                    .unwrap_or_default();
+                let can_submit = selected
+                    .as_ref()
+                    .is_some_and(|row| row.can_review)
+                    && selected_actions
+                        .iter()
+                        .any(|action| action.wire() == review_action)
+                    && agreement_review_draft_ok(review_reason);
+                rsx! {
+                    div { class: "svc-form",
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-agreement-review-pick", "Agreement" }
+                            select {
+                                id: "svc-agreement-review-pick",
+                                class: "svc-input",
+                                value: "{review_id}",
+                                disabled: saving_review,
+                                onchange: move |event| h.review_id.call(event.value()),
+                                for row in actionable.clone() {
+                                    option { key: "{row.id}", value: "{row.id}", "{row.title} · {row.status}" }
+                                }
+                            }
+                        }
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-agreement-review-action", "Decision" }
+                            select {
+                                id: "svc-agreement-review-action",
+                                class: "svc-input",
+                                value: "{review_action}",
+                                disabled: saving_review,
+                                onchange: move |event| h.review_action.call(event.value()),
+                                for action in selected_actions.clone() {
+                                    option { key: "{action.wire()}", value: "{action.wire()}", "{action.label()}" }
+                                }
+                            }
+                        }
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-agreement-review-reason", "Reason" }
+                            input {
+                                id: "svc-agreement-review-reason",
+                                class: "svc-input",
+                                r#type: "text",
+                                placeholder: "Review reason",
+                                value: "{review_reason}",
+                                disabled: saving_review,
+                                oninput: move |event| h.review_reason.call(event.value()),
+                            }
+                        }
+                        if selected.as_ref().is_some_and(|row| !row.can_review) {
+                            p { class: "svc-muted", "You cannot review this agreement. An independent reviewer must record the decision." }
+                        }
+                    }
+                    div { class: "svc-actions",
+                        button {
+                            class: "svc-btn",
+                            disabled: saving_review || !can_submit,
+                            onclick: move |_| h.submit_review.call(()),
+                            if saving_review { "Saving…" } else { "Record decision" }
+                        }
+                        if saving_review {
+                            span { class: "svc-muted", role: "status", "Saving…" }
+                        }
+                    }
+                }
+            };
+            (list, create, review)
+        }
+        _ => (rsx! {}, rsx! {}, rsx! {}),
+    };
+    rsx! {
+        section { class: "svc-card", aria_label: "Service agreements",
+            h2 { class: "svc-h2", "Service agreements" }
+            p { class: "svc-muted", "Draft a service agreement for independent review, then activate, reject or retire it from here." }
+            if let Some(done) = saved_create {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.status} · {done.id}" }
+                    p { class: "svc-muted", "Refresh to reload agreements." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh agreements" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss_create.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(done) = saved_review {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.status} · {done.id}" }
+                    p { class: "svc-muted", "Refresh to reload agreements." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh agreements" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss_review.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = create_key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            if let Some(key_error) = review_key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            match workspace {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                View::Fail(ws_error) => fail_block(ws_error, h.retry_workspace),
+                View::Ready(current) => rsx! {
+                    div { class: "svc-form", {list_block} }
+                    h3 { class: "svc-h3", "Draft service agreement" }
+                    {create_block}
+                    h3 { class: "svc-h3", "Agreement review" }
+                    {review_block}
+                    p { class: "svc-muted", "{current.agreements.len()} agreements" }
+                },
+            }
+            if let Some(error) = create_error {
+                if matches!(error, ServiceError::Conflict(..)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh agreements" }
+                    }
+                } else {
+                    {fail_block(error, h.retry_create)}
+                }
+            }
+            if let Some(error) = review_error {
+                if matches!(error, ServiceError::Conflict(..)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh agreements" }
+                    }
+                } else {
+                    {fail_block(error, h.retry_review)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AgreementScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_agreement_workspace().await }
+    });
+    let mut branch_pick = use_signal(String::new);
+    let mut department_pick = use_signal(String::new);
+    let mut customer_pick = use_signal(String::new);
+    let mut asset_pick = use_signal(String::new);
+    let mut title_text = use_signal(String::new);
+    let mut start_text = use_signal(String::new);
+    let mut end_text = use_signal(String::new);
+    let mut rate_text = use_signal(|| "0".to_owned());
+    let mut warranty_text = use_signal(|| "0".to_owned());
+    let mut review_id_pick = use_signal(String::new);
+    let mut review_action_pick = use_signal(String::new);
+    let mut review_reason_text = use_signal(String::new);
+    let mut create_draft = use_signal(|| None::<AgreementDraft>);
+    let mut create_key_error = use_signal(|| None::<String>);
+    let mut review_draft = use_signal(|| None::<AgreementReviewDraft>);
+    let mut review_key_error = use_signal(|| None::<String>);
+    let second = port.clone();
+    let created = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match create_draft.read().clone() {
+                Some(want) => p
+                    .create_agreement(
+                        &want.branch_id,
+                        want.department_id.as_deref(),
+                        &want.customer_id,
+                        want.asset_id.as_deref(),
+                        &want.title,
+                        &want.start_date,
+                        &want.end_date,
+                        &want.currency,
+                        want.visit_rate_minor,
+                        want.warranty_discount_bps,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let third = port.clone();
+    let reviewed = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match review_draft.read().clone() {
+                Some(want) => p
+                    .agreement_review(
+                        &want.id,
+                        want.action,
+                        want.expected_version,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_workspace = workspace.read();
+    let workspace_view = view((*got_workspace).as_ref());
+    let ready_workspace = match &workspace_view {
+        View::Ready(current) => Some((*current).clone()),
+        _ => None,
+    };
+    let branch_now = {
+        let held = branch_pick.read().clone();
+        match &ready_workspace {
+            Some(current) if agreement_branches(current).iter().any(|node| node.id == held) => held,
+            Some(current) => current
+                .scope_branch_id
+                .clone()
+                .filter(|id| agreement_branches(current).iter().any(|node| &node.id == id))
+                .or_else(|| agreement_branches(current).first().map(|node| node.id.clone()))
+                .unwrap_or_default(),
+            None => held,
+        }
+    };
+    let department_now = {
+        let held = department_pick.read().clone();
+        match &ready_workspace {
+            Some(current)
+                if agreement_departments(current, &branch_now)
+                    .iter()
+                    .any(|node| node.id == held) =>
+            {
+                held
+            }
+            Some(current) => current
+                .scope_department_id
+                .clone()
+                .filter(|id| {
+                    agreement_departments(current, &branch_now)
+                        .iter()
+                        .any(|node| &node.id == id)
+                })
+                .unwrap_or_default(),
+            None => held,
+        }
+    };
+    let customer_now = {
+        let held = customer_pick.read().clone();
+        match &ready_workspace {
+            Some(current) if current.customers.iter().any(|row| row.id == held) => held,
+            Some(current) => current
+                .customers
+                .first()
+                .map(|row| row.id.clone())
+                .unwrap_or_default(),
+            None => held,
+        }
+    };
+    let asset_now = {
+        let held = asset_pick.read().clone();
+        match &ready_workspace {
+            Some(current)
+                if agreement_assets(current, &branch_now)
+                    .iter()
+                    .any(|row| row.id == held) =>
+            {
+                held
+            }
+            _ => String::new(),
+        }
+    };
+    let review_now = {
+        let held = review_id_pick.read().clone();
+        match &ready_workspace {
+            Some(current) => current
+                .agreements
+                .iter()
+                .filter(|row| agreement_review_open(row))
+                .find(|row| row.id == held)
+                .cloned()
+                .or_else(|| {
+                    current
+                        .agreements
+                        .iter()
+                        .filter(|row| agreement_review_open(row))
+                        .next()
+                        .cloned()
+                }),
+            None => None,
+        }
+    };
+    let review_action_now = {
+        let held = review_action_pick.read().clone();
+        match &review_now {
+            Some(row) if agreement_actions(row).iter().any(|a| a.wire() == held) => held,
+            Some(row) => agreement_actions(row)
+                .first()
+                .map(|action| action.wire().to_owned())
+                .unwrap_or_default(),
+            None => held,
+        }
+    };
+    let agreement_replay_held_now = {
+        let got = created.read();
+        let error = match view((*got).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        let held = create_draft.read().clone();
+        agreement_replay_held(held.as_ref(), &customer_now, error.as_ref())
+    };
+    let retry_workspace = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+    });
+    let retry_created = Callback::new(move |_: ()| {
+        let mut r = created;
+        r.restart();
+    });
+    let retry_reviewed = Callback::new(move |_: ()| {
+        let mut r = reviewed;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+        create_draft.set(None);
+        create_key_error.set(None);
+        review_draft.set(None);
+        review_key_error.set(None);
+        review_reason_text.set(String::new());
+    });
+    let handlers = AgreementHandlers {
+        branch: Callback::new(move |value: String| {
+            branch_pick.set(value);
+            department_pick.set(String::new());
+            asset_pick.set(String::new());
+        }),
+        department: Callback::new(move |value: String| department_pick.set(value)),
+        customer: Callback::new(move |value: String| customer_pick.set(value)),
+        asset: Callback::new(move |value: String| asset_pick.set(value)),
+        title: Callback::new(move |value: String| title_text.set(value)),
+        start: Callback::new(move |value: String| start_text.set(value)),
+        end: Callback::new(move |value: String| end_text.set(value)),
+        rate: Callback::new(move |value: String| rate_text.set(value)),
+        warranty: Callback::new(move |value: String| warranty_text.set(value)),
+        review_id: Callback::new(move |value: String| {
+            review_id_pick.set(value);
+            review_action_pick.set(String::new());
+        }),
+        review_action: Callback::new(move |value: String| review_action_pick.set(value)),
+        review_reason: Callback::new(move |value: String| review_reason_text.set(value)),
+        submit_create: {
+            let current_workspace = ready_workspace.clone();
+            let branch_now = branch_now.clone();
+            let department_now = department_now.clone();
+            let customer_now = customer_now.clone();
+            let asset_now = asset_now.clone();
+            let replay_for_submit = agreement_replay_held_now;
+            let created_for_submit = created;
+            Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    create_key_error.set(None);
+                    let mut r = created_for_submit;
+                    r.restart();
+                    return;
+                }
+                let Some(current) = current_workspace.clone() else {
+                    return;
+                };
+                let title = title_text.read().clone();
+                let start = start_text.read().clone();
+                let end = end_text.read().clone();
+                let rate = rate_text.read().clone();
+                let warranty = warranty_text.read().clone();
+                if !agreement_draft_ok(
+                    &current, &branch_now, &department_now, &customer_now, &asset_now, &title,
+                    &start, &end, &rate, &warranty,
+                ) {
+                    return;
+                }
+                let (Some(minor), Some(bps)) =
+                    (agreement_minor_of(&rate), warranty_bps_of(&warranty))
+                else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    create_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                create_key_error.set(None);
+                create_draft.set(Some(AgreementDraft {
+                    branch_id: branch_now.trim().to_owned(),
+                    department_id: {
+                        let trimmed = department_now.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_owned())
+                        }
+                    },
+                    customer_id: customer_now.trim().to_owned(),
+                    asset_id: {
+                        let trimmed = asset_now.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_owned())
+                        }
+                    },
+                    title: title.trim().to_owned(),
+                    start_date: start.trim().to_owned(),
+                    end_date: end.trim().to_owned(),
+                    currency: agreement_currency_of(&current, &customer_now)
+                        .trim()
+                        .to_uppercase(),
+                    visit_rate_minor: minor,
+                    warranty_discount_bps: bps,
+                    key,
+                }));
+            })
+        },
+        submit_review: {
+            let current_review = review_now.clone();
+            let action_now = review_action_now.clone();
+            Callback::new(move |_: ()| {
+                let Some(row) = current_review.clone() else {
+                    return;
+                };
+                let reason = review_reason_text.read().clone();
+                let Some(action) = agreement_actions(&row)
+                    .into_iter()
+                    .find(|candidate| candidate.wire() == action_now)
+                else {
+                    return;
+                };
+                if !row.can_review || !agreement_review_draft_ok(&reason) {
+                    return;
+                }
+                let Some(key) = intent_key() else {
+                    review_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                review_key_error.set(None);
+                review_draft.set(Some(AgreementReviewDraft {
+                    id: row.id.clone(),
+                    action,
+                    expected_version: row.version,
+                    reason: reason.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry_create: retry_created,
+        retry_review: retry_reviewed,
+        retry_workspace,
+        dismiss_create: Callback::new(move |_: ()| {
+            create_draft.set(None);
+            create_key_error.set(None);
+        }),
+        dismiss_review: Callback::new(move |_: ()| {
+            review_draft.set(None);
+            review_key_error.set(None);
+            review_reason_text.set(String::new());
+        }),
+    };
+    let got_created = created.read();
+    let (saving_create, saved_create, create_error) = match (*got_created).as_ref() {
+        Some(Ok(Some(done))) => (false, Some(done.clone()), None),
+        Some(Ok(None)) => (create_draft.read().is_some(), None, None),
+        Some(Err(error)) => (false, None, Some(error.clone())),
+        None => (create_draft.read().is_some(), None, None),
+    };
+    let got_reviewed = reviewed.read();
+    let (saving_review, saved_review, review_error) = match (*got_reviewed).as_ref() {
+        Some(Ok(Some(done))) => (false, Some(done.clone()), None),
+        Some(Ok(None)) => (review_draft.read().is_some(), None, None),
+        Some(Err(error)) => (false, None, Some(error.clone())),
+        None => (review_draft.read().is_some(), None, None),
+    };
+    let _ = holding_slug;
+    rsx! {
+        {agreement_view(
+            workspace_view,
+            &branch_now,
+            &department_now,
+            &customer_now,
+            &asset_now,
+            &title_text.read().clone(),
+            &start_text.read().clone(),
+            &end_text.read().clone(),
+            &rate_text.read().clone(),
+            &warranty_text.read().clone(),
+            &review_now.as_ref().map(|row| row.id.clone()).unwrap_or_default(),
+            &review_action_now,
+            &review_reason_text.read().clone(),
+            saving_create,
+            agreement_replay_held_now,
+            saved_create.as_ref(),
+            create_error.as_ref(),
+            create_key_error.read().as_deref(),
+            saving_review,
+            saved_review.as_ref(),
+            review_error.as_ref(),
+            review_key_error.read().as_deref(),
+            handlers,
+        )}
+    }
+}
+
+pub struct PartsHandlers {
+    pub chart: Callback<String>,
+    pub currency: Callback<String>,
+    pub account: Callback<(usize, String)>,
+    pub reason: Callback<String>,
+    pub existing_reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub submit_existing: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_setup: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parts_setup_view(
+    setup_view: View<PartsSetup>,
+    chart: &str,
+    currency: &str,
+    accounts: &[String],
+    reason: &str,
+    existing_reason: &str,
+    saving: bool,
+    saved: Option<&PartsReceipt>,
+    error: Option<&ServiceError>,
+    key_error: Option<&str>,
+    h: PartsHandlers,
+) -> Element {
+    let (approved_block, mapping_block, role_choices) = match &setup_view {
+        View::Ready(current) => {
+            let approved = match &current.approved_sales_defaults {
+                Some(defaults) if current.configured != Some(true) => {
+                    let chart_name = current
+                        .charts
+                        .iter()
+                        .find(|row| row.id == defaults.chart_id)
+                        .map(|row| row.name.clone())
+                        .unwrap_or_else(|| defaults.chart_id.clone());
+                    let tax = defaults
+                        .tax_account_id
+                        .as_deref()
+                        .map(|id| parts_account_label(current, id))
+                        .unwrap_or_else(|| "No VAT in the approved defaults".to_owned());
+                    rsx! {
+                        div { class: "svc-notice",
+                            p { class: "svc-notice-title", "Independently approved Sales defaults" }
+                            p { class: "svc-muted", "{defaults.id} · version {defaults.version}" }
+                            p { class: "svc-muted", "{chart_name} · {defaults.currency}" }
+                            p { class: "svc-muted", "Receivables: {parts_account_label(current, &defaults.receivable_account_id)}" }
+                            p { class: "svc-muted", "Revenue: {parts_account_label(current, &defaults.revenue_account_id)}" }
+                            p { class: "svc-muted", "Sales VAT: {tax}" }
+                        }
+                    }
+                }
+                _ => rsx! {},
+            };
+            let mapping = match &current.configuration {
+                Some(saved_mapping) => {
+                    let ids = saved_mapping.account_ids();
+                    rsx! {
+                        div { class: "svc-notice",
+                            p { class: "svc-notice-title", "Saved mapping · read-only" }
+                            p { class: "svc-muted", "{saved_mapping.currency}" }
+                            for (index, role) in PARTS_ROLES.iter().enumerate() {
+                                p { key: "{role.0}", class: "svc-muted", "{role.0}: {parts_account_label(current, ids[index])}" }
+                            }
+                        }
+                    }
+                }
+                _ => rsx! {},
+            };
+            let choices = PARTS_ROLES
+                .iter()
+                .enumerate()
+                .map(|(index, role)| {
+                    (
+                        index,
+                        role.0,
+                        account_choices(current, chart, currency, role.1, role.2),
+                    )
+                })
+                .collect::<Vec<_>>();
+            (approved, mapping, choices)
+        }
+        _ => (rsx! {}, rsx! {}, Vec::new()),
+    };
+    rsx! {
+        section { class: "svc-card", aria_label: "Service parts accounts",
+            h2 { class: "svc-h2", "Service parts accounts" }
+            p { class: "svc-muted", "Prepare Service parts accounts before the first parts reservation. This uses the original Company Finance permissions." }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.status} · {done.id}" }
+                    p { class: "svc-muted", "Refresh to reload the saved mapping." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh parts setup" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            {approved_block}
+            {mapping_block}
+            match setup_view {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                View::Fail(setup_error) => fail_block(setup_error, h.retry_setup),
+                View::Ready(setup) => {
+                    if !setup.available {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "{parts_unavailable_text(setup.unavailable_reason.as_deref())}" }
+                            }
+                        }
+                    } else if saved.is_some() {
+                        rsx! { p { class: "svc-muted", "This parts setup has been saved. Refresh to reload the saved mapping." } }
+                    } else if parts_configure_open(setup) {
+                        rsx! {
+                            div { class: "svc-form",
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-parts-chart", "Actual chart" }
+                                    select {
+                                        id: "svc-parts-chart",
+                                        class: "svc-input",
+                                        value: "{chart}",
+                                        disabled: saving,
+                                        onchange: move |event| h.chart.call(event.value()),
+                                        option { value: "", "Choose an actual chart" }
+                                        for row in setup.charts.clone() {
+                                            option { key: "{row.id}", value: "{row.id}", "{row.name} · {row.base_currency}" }
+                                        }
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-parts-currency", "Document currency" }
+                                    input {
+                                        id: "svc-parts-currency",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        maxlength: "3",
+                                        placeholder: "THB",
+                                        value: "{currency}",
+                                        disabled: saving,
+                                        oninput: move |event| h.currency.call(event.value()),
+                                    }
+                                }
+                                for (index, label, choices) in role_choices.clone() {
+                                    div { key: "{label}", class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-parts-account-{index}", "{label}" }
+                                        select {
+                                            id: "svc-parts-account-{index}",
+                                            class: "svc-input",
+                                            value: "{accounts.get(index).cloned().unwrap_or_default()}",
+                                            disabled: saving,
+                                            onchange: move |event| h.account.call((index, event.value())),
+                                            option { value: "", "Choose an actual account" }
+                                            for account in choices {
+                                                option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-parts-reason", "Reviewed reason" }
+                                    input {
+                                        id: "svc-parts-reason",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "Reviewed reason",
+                                        value: "{reason}",
+                                        disabled: saving,
+                                        oninput: move |event| h.reason.call(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "svc-actions",
+                                button {
+                                    class: "svc-btn",
+                                    disabled: saving || !parts_draft_ok(setup, chart, currency, accounts, reason),
+                                    onclick: move |_| h.submit.call(()),
+                                    if saving { "Saving…" } else { "Save parts mapping" }
+                                }
+                                if saving {
+                                    span { class: "svc-muted", role: "status", "Saving…" }
+                                }
+                            }
+                        }
+                    } else if parts_confirm_open(setup) {
+                        rsx! {
+                            p { class: "svc-muted", "An existing mapping is present. Review the saved mapping above, then explicitly confirm it for Service parts. No replacement mapping is created." }
+                            div { class: "svc-form",
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-parts-existing-reason", "Reviewed reason" }
+                                    input {
+                                        id: "svc-parts-existing-reason",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "Reviewed reason",
+                                        value: "{existing_reason}",
+                                        disabled: saving,
+                                        oninput: move |event| h.existing_reason.call(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "svc-actions",
+                                button {
+                                    class: "svc-btn",
+                                    disabled: saving || !existing_draft_ok(existing_reason),
+                                    onclick: move |_| h.submit_existing.call(()),
+                                    if saving { "Saving…" } else { "Confirm existing mapping" }
+                                }
+                                if saving {
+                                    span { class: "svc-muted", role: "status", "Saving…" }
+                                }
+                            }
+                        }
+                    } else if setup.configuration.is_some() {
+                        rsx! { p { class: "svc-muted", "This mapping is read-only. Refresh to reload parts setup." } }
+                    } else {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "{parts_unavailable_text(setup.unavailable_reason.as_deref())}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(..)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh parts setup" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PartsWant {
+    Configure(SetupDraft),
+    Confirm(ExistingDraft),
+}
+
+#[allow(non_snake_case)]
+pub fn PartsSetupScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let setup = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_parts_setup().await }
+    });
+    let mut chart_pick = use_signal(String::new);
+    let mut currency_text = use_signal(String::new);
+    let mut account_picks = use_signal(|| vec![String::new(); 9]);
+    let mut reason_text = use_signal(String::new);
+    let mut existing_reason_text = use_signal(String::new);
+    let mut parts_draft = use_signal(|| None::<PartsWant>);
+    let mut parts_key_error = use_signal(|| None::<String>);
+    let second = port.clone();
+    let saved = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = parts_draft.read().clone();
+            match current {
+                Some(PartsWant::Configure(want)) => p
+                    .configure_parts_setup(
+                        want.expected_version,
+                        &want.context_key,
+                        &want.mapping,
+                        &want.reason,
+                        want.sales_defaults.as_ref(),
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                Some(PartsWant::Confirm(want)) => p
+                    .confirm_parts_setup(
+                        want.expected_version,
+                        &want.context_key,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_setup = setup.read();
+    let setup_view = view((*got_setup).as_ref());
+    let ready_configure = match &setup_view {
+        View::Ready(current) if parts_configure_open(current) => Some((*current).clone()),
+        _ => None,
+    };
+    let ready_confirm = match &setup_view {
+        View::Ready(current) if parts_confirm_open(current) => Some((*current).clone()),
+        _ => None,
+    };
+    let chart_now = {
+        let held = chart_pick.read().clone();
+        match &setup_view {
+            View::Ready(current) if current.charts.iter().any(|row| row.id == held) => held,
+            View::Ready(current) => current
+                .charts
+                .first()
+                .map(|row| row.id.clone())
+                .unwrap_or_default(),
+            _ => held,
+        }
+    };
+    let retry_setup = Callback::new(move |_: ()| {
+        let mut r = setup;
+        r.restart();
+    });
+    let retry_saved = Callback::new(move |_: ()| {
+        let mut r = saved;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = setup;
+        r.restart();
+        parts_draft.set(None);
+        parts_key_error.set(None);
+        chart_pick.set(String::new());
+        currency_text.set(String::new());
+        account_picks.set(vec![String::new(); 9]);
+        reason_text.set(String::new());
+        existing_reason_text.set(String::new());
+    });
+    let handlers = PartsHandlers {
+        chart: Callback::new(move |value: String| {
+            chart_pick.set(value);
+            account_picks.set(vec![String::new(); 9]);
+        }),
+        currency: Callback::new(move |value: String| {
+            currency_text.set(value.to_uppercase());
+        }),
+        account: Callback::new(move |(index, value): (usize, String)| {
+            let mut next = account_picks.read().clone();
+            if index < next.len() {
+                next[index] = value;
+                account_picks.set(next);
+            }
+        }),
+        reason: Callback::new(move |value: String| reason_text.set(value)),
+        existing_reason: Callback::new(move |value: String| {
+            existing_reason_text.set(value)
+        }),
+        submit: {
+            let current_setup = ready_configure.clone();
+            let chart_now = chart_now.clone();
+            Callback::new(move |_: ()| {
+                let Some(current) = current_setup.clone() else {
+                    return;
+                };
+                let currency = currency_text.read().clone();
+                let accounts = account_picks.read().clone();
+                let reason = reason_text.read().clone();
+                if !parts_draft_ok(&current, &chart_now, &currency, &accounts, &reason) {
+                    return;
+                }
+                let Some(context_key) = current.context_key.clone() else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    parts_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                parts_key_error.set(None);
+                let mut mapping = PartsMapping {
+                    chart_id: chart_now.clone(),
+                    currency: currency.trim().to_owned(),
+                    receivable_account_id: String::new(),
+                    payable_account_id: String::new(),
+                    revenue_account_id: String::new(),
+                    inventory_account_id: String::new(),
+                    clearing_account_id: String::new(),
+                    cogs_account_id: String::new(),
+                    input_tax_account_id: String::new(),
+                    output_tax_account_id: String::new(),
+                    cash_account_id: String::new(),
+                };
+                for (index, picked) in accounts.iter().enumerate() {
+                    mapping.set_account(index, picked);
+                }
+                parts_draft.set(Some(PartsWant::Configure(SetupDraft {
+                    expected_version: 0,
+                    context_key,
+                    mapping,
+                    reason: reason.trim().to_owned(),
+                    sales_defaults: current.expected_sales_defaults.clone(),
+                    key,
+                })));
+            })
+        },
+        submit_existing: {
+            let current_setup = ready_confirm.clone();
+            Callback::new(move |_: ()| {
+                let Some(current) = current_setup.clone() else {
+                    return;
+                };
+                let reason = existing_reason_text.read().clone();
+                if !existing_draft_ok(&reason) {
+                    return;
+                }
+                let Some(context_key) = current.context_key.clone() else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    parts_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                parts_key_error.set(None);
+                parts_draft.set(Some(PartsWant::Confirm(ExistingDraft {
+                    expected_version: 0,
+                    context_key,
+                    reason: reason.trim().to_owned(),
+                    key,
+                })));
+            })
+        },
+        refresh,
+        retry: retry_saved,
+        retry_setup,
+        dismiss: Callback::new(move |_: ()| {
+            parts_draft.set(None);
+            parts_key_error.set(None);
+        }),
+    };
+    let got_saved = saved.read();
+    let (saving, done, save_error) = match (*got_saved).as_ref() {
+        Some(Ok(Some(receipt))) => (false, Some(receipt.clone()), None),
+        Some(Ok(None)) => (parts_draft.read().is_some(), None, None),
+        Some(Err(error)) => (false, None, Some(error.clone())),
+        None => (parts_draft.read().is_some(), None, None),
+    };
+    let _ = holding_slug;
+    rsx! {
+        {parts_setup_view(
+            setup_view,
+            &chart_now,
+            &currency_text.read().clone(),
+            &account_picks.read().clone(),
+            &reason_text.read().clone(),
+            &existing_reason_text.read().clone(),
+            saving,
+            done.as_ref(),
+            save_error.as_ref(),
+            parts_key_error.read().as_deref(),
+            handlers,
+        )}
+    }
+}
+
+pub struct InitialCountHandlers {
+    pub warehouse: Callback<String>,
+    pub product: Callback<String>,
+    pub date: Callback<String>,
+    pub review: Callback<()>,
+    pub reason: Callback<String>,
+    pub quantity: Callback<String>,
+    pub unit_cost: Callback<String>,
+    pub lot_code: Callback<String>,
+    pub serial: Callback<String>,
+    pub lot_quantity: Callback<String>,
+    pub lot_cost: Callback<String>,
+    pub manufactured: Callback<String>,
+    pub expiry: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_workspace: Callback<()>,
+    pub dismiss: Callback<()>,
+    pub stock_branch: Callback<String>,
+    pub stock_warehouse_code: Callback<String>,
+    pub stock_warehouse_name: Callback<String>,
+    pub stock_submit_warehouse: Callback<()>,
+    pub stock_sku: Callback<String>,
+    pub stock_name: Callback<String>,
+    pub stock_unit: Callback<String>,
+    pub stock_tracking: Callback<String>,
+    pub stock_price: Callback<String>,
+    pub stock_tax: Callback<String>,
+    pub stock_submit_product: Callback<()>,
+    pub stock_retry: Callback<()>,
+    pub stock_dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn initial_count_view(
+    workspace_view: View<InitialCountWorkspace>,
+    warehouse: &str,
+    product: &str,
+    count_date: &str,
+    reason: &str,
+    quantity: &str,
+    unit_cost: &str,
+    lot_code: &str,
+    serial: &str,
+    lot_quantity: &str,
+    lot_cost: &str,
+    manufactured: &str,
+    expiry: &str,
+    saving: bool,
+    locked: bool,
+    saved: Option<&InitialCountReceipt>,
+    error: Option<&ServiceError>,
+    key_error: Option<&str>,
+    master_fields: &StockMasterFields,
+    master_saving: bool,
+    warehouse_locked: bool,
+    product_locked: bool,
+    master_saved: Option<&StockMasterReceipt>,
+    master_error: Option<&ServiceError>,
+    master_key_error: Option<&str>,
+    h: InitialCountHandlers,
+) -> Element {
+    rsx! {
+        section { class: "svc-card", aria_label: "Service initial physical stock count",
+            h2 { class: "svc-h2", "Service initial physical stock count" }
+            p { class: "svc-muted", "Record actual counted quantities and verified costs. An independent Stock reviewer approves and posts current-period variance. This is not a Purchase receipt, opening balance or equity contribution." }
+            p { class: "svc-muted", "If the actual warehouse or stock item does not exist yet, create it below, refresh the count, then review it above." }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.status} · {done.id} · version {done.version}" }
+                    p { class: "svc-muted", "Refresh to reload the current count." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh initial count" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            match workspace_view {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                View::Fail(workspace_error) => fail_block(workspace_error, h.retry_workspace),
+                View::Ready(workspace) => {
+                    if !workspace.available {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "{initial_unavailable_text(workspace.unavailable_reason.as_deref())}" }
+                            }
+                        }
+                    } else if let Some(record) = &workspace.record {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "{record.number} · {record.status}" }
+                                p { class: "svc-muted", "{record.warehouse_name} · {record.sku} · {record.product_name}" }
+                                p { class: "svc-muted", "{record.counted_quantity} {record.unit} · {record.count_date} · {record.reason}" }
+                            }
+                        }
+                    } else {
+                        let reviewed = initial_selection_reviewed(workspace, warehouse, product, count_date);
+                        let selected_product = workspace.products.iter().find(|row| row.id == product);
+                        let tracking = selected_product.map(|row| row.tracking_mode.as_str()).unwrap_or("");
+                        let allocations = if tracking == "lot" || tracking == "serial" {
+                            vec![InitialCountAllocation {
+                                lot_id: None,
+                                lot_code: if tracking == "lot" { Some(lot_code.to_owned()) } else { None },
+                                serial_number: if tracking == "serial" { Some(serial.to_owned()) } else { None },
+                                manufactured_date: if manufactured.trim().is_empty() { None } else { Some(manufactured.to_owned()) },
+                                expiry_date: if expiry.trim().is_empty() { None } else { Some(expiry.to_owned()) },
+                                counted_quantity: lot_quantity.to_owned(),
+                                unit_cost: if lot_cost.trim().is_empty() { None } else { Some(lot_cost.to_owned()) },
+                            }]
+                        } else {
+                            Vec::new()
+                        };
+                        let counted_for_check = if tracking == "lot" || tracking == "serial" {
+                            initial_lot_total(&allocations).unwrap_or_default()
+                        } else {
+                            quantity.to_owned()
+                        };
+                        let prepare_ok = initial_prepare_ok(workspace, warehouse, product, count_date, reason, &counted_for_check, unit_cost, &allocations);
+                        let variance_text = if !reviewed {
+                            "Review selected sources first"
+                        } else if workspace.readiness.variance_account_available {
+                            "Ready"
+                        } else {
+                            "Not ready"
+                        };
+                        let period_text = if !reviewed {
+                            "Review selected sources first"
+                        } else if workspace.readiness.posting_period_available {
+                            "Ready"
+                        } else {
+                            "Not ready"
+                        };
+                        let posting_text = if workspace.readiness.posting_configured { "Configured" } else { "Not ready" };
+                        rsx! {
+                            div { class: "svc-form",
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-count-warehouse", "Actual warehouse" }
+                                    select {
+                                        id: "svc-count-warehouse",
+                                        class: "svc-input",
+                                        value: "{warehouse}",
+                                        disabled: saving || locked,
+                                        onchange: move |event| h.warehouse.call(event.value()),
+                                        option { value: "", "Choose warehouse" }
+                                        for row in workspace.warehouses.clone() {
+                                            option { key: "{row.id}", value: "{row.id}", "{row.name}" }
+                                        }
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-count-product", "Stock item" }
+                                    select {
+                                        id: "svc-count-product",
+                                        class: "svc-input",
+                                        value: "{product}",
+                                        disabled: saving || locked,
+                                        onchange: move |event| h.product.call(event.value()),
+                                        option { value: "", "Choose stock item" }
+                                        for row in workspace.products.clone() {
+                                            option { key: "{row.id}", value: "{row.id}", "{row.sku} · {row.name}" }
+                                        }
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-count-date", "Physical count date" }
+                                    input {
+                                        id: "svc-count-date",
+                                        class: "svc-input",
+                                        r#type: "date",
+                                        value: "{count_date}",
+                                        disabled: saving || locked,
+                                        onchange: move |event| h.date.call(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "svc-actions",
+                                button {
+                                    class: "svc-btn svc-btn-ghost",
+                                    disabled: saving || locked || warehouse.trim().is_empty() || product.trim().is_empty() || count_date.trim().is_empty(),
+                                    onclick: move |_| h.review.call(()),
+                                    "Review warehouse, item, accounts and current period"
+                                }
+                            }
+                            p { class: "svc-muted", "Service parts posting: {posting_text} · Variance account 5400: {variance_text} · Open period: {period_text}" }
+                            if stock_warehouse_open(workspace) || stock_product_open(workspace) {
+                                div { class: "svc-notice",
+                                    p { class: "svc-notice-title", "Warehouse or stock item missing?" }
+                                    p { class: "svc-muted", "Create the actual warehouse or stock item with your current Stock assignment. After saving, refresh the count and choose it above." }
+                                    if let Some(done) = master_saved {
+                                        p { class: "svc-muted", role: "status", "Saved {done.id} · version {done.version}" }
+                                    }
+                                    if let Some(key_error) = master_key_error {
+                                        p { class: "svc-error", role: "alert", "{key_error}" }
+                                    }
+                                    if stock_warehouse_open(workspace) {
+                                        div { class: "svc-form",
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-stock-branch", "Warehouse branch" }
+                                                select {
+                                                    id: "svc-stock-branch",
+                                                    class: "svc-input",
+                                                    value: "{master_fields.branch_id}",
+                                                    disabled: master_saving || warehouse_locked,
+                                                    onchange: move |event| h.stock_branch.call(event.value()),
+                                                    option { value: "", "Choose branch" }
+                                                    for row in workspace.branches.clone() {
+                                                        option { key: "{row.id}", value: "{row.id}", "{row.name}" }
+                                                    }
+                                                }
+                                            }
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-stock-wh-code", "Warehouse code" }
+                                                input {
+                                                    id: "svc-stock-wh-code",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "Warehouse code",
+                                                    value: "{master_fields.warehouse_code}",
+                                                    disabled: master_saving || warehouse_locked,
+                                                    oninput: move |event| h.stock_warehouse_code.call(event.value()),
+                                                }
+                                            }
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-stock-wh-name", "Warehouse name" }
+                                                input {
+                                                    id: "svc-stock-wh-name",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "Warehouse name",
+                                                    value: "{master_fields.warehouse_name}",
+                                                    disabled: master_saving || warehouse_locked,
+                                                    oninput: move |event| h.stock_warehouse_name.call(event.value()),
+                                                }
+                                            }
+                                        }
+                                        div { class: "svc-actions",
+                                            button {
+                                                class: "svc-btn",
+                                                disabled: master_saving || (!warehouse_locked && !stock_warehouse_draft_ok(workspace, &master_fields.branch_id, &master_fields.warehouse_code, &master_fields.warehouse_name)),
+                                                onclick: move |_| h.stock_submit_warehouse.call(()),
+                                                if master_saving { "Saving…" } else if warehouse_locked { "Try again" } else { "Create warehouse" }
+                                            }
+                                        }
+                                    }
+                                    if stock_product_open(workspace) {
+                                        div { class: "svc-form",
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-stock-sku", "Stock item code" }
+                                                input {
+                                                    id: "svc-stock-sku",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "Stock item code",
+                                                    value: "{master_fields.sku}",
+                                                    disabled: master_saving || product_locked,
+                                                    oninput: move |event| h.stock_sku.call(event.value()),
+                                                }
+                                            }
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-stock-name", "Stock item name" }
+                                                input {
+                                                    id: "svc-stock-name",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "Stock item name",
+                                                    value: "{master_fields.name}",
+                                                    disabled: master_saving || product_locked,
+                                                    oninput: move |event| h.stock_name.call(event.value()),
+                                                }
+                                            }
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-stock-unit", "Unit" }
+                                                input {
+                                                    id: "svc-stock-unit",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "each",
+                                                    value: "{master_fields.unit}",
+                                                    disabled: master_saving || product_locked,
+                                                    oninput: move |event| h.stock_unit.call(event.value()),
+                                                }
+                                            }
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-stock-tracking", "Tracking" }
+                                                select {
+                                                    id: "svc-stock-tracking",
+                                                    class: "svc-input",
+                                                    value: "{master_fields.tracking_mode}",
+                                                    disabled: master_saving || product_locked,
+                                                    onchange: move |event| h.stock_tracking.call(event.value()),
+                                                    option { value: "none", "No tracking" }
+                                                    option { value: "lot", "Lot tracked" }
+                                                    option { value: "serial", "Serial tracked" }
+                                                }
+                                            }
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-stock-price", "Price" }
+                                                input {
+                                                    id: "svc-stock-price",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    inputmode: "decimal",
+                                                    placeholder: "0.00",
+                                                    value: "{master_fields.price}",
+                                                    disabled: master_saving || product_locked,
+                                                    oninput: move |event| h.stock_price.call(event.value()),
+                                                }
+                                            }
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-stock-tax", "Tax (basis points)" }
+                                                input {
+                                                    id: "svc-stock-tax",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    inputmode: "numeric",
+                                                    placeholder: "0",
+                                                    value: "{master_fields.tax_bps}",
+                                                    disabled: master_saving || product_locked,
+                                                    oninput: move |event| h.stock_tax.call(event.value()),
+                                                }
+                                            }
+                                        }
+                                        div { class: "svc-actions",
+                                            button {
+                                                class: "svc-btn",
+                                                disabled: master_saving || (!product_locked && !stock_product_draft_ok(&master_fields.sku, &master_fields.name, &master_fields.unit, &master_fields.tracking_mode, &master_fields.price, &master_fields.tax_bps)),
+                                                onclick: move |_| h.stock_submit_product.call(()),
+                                                if master_saving { "Saving…" } else if product_locked { "Try again" } else { "Create stock item" }
+                                            }
+                                        }
+                                    }
+                                    if master_saved.is_some() {
+                                        div { class: "svc-actions",
+                                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh initial count" }
+                                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.stock_dismiss.call(()), "Dismiss" }
+                                        }
+                                    }
+                                    if let Some(error) = master_error {
+                                        if matches!(error, ServiceError::Conflict(..)) {
+                                            div { class: "svc-load-error",
+                                                p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                                                button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh initial count" }
+                                            }
+                                        } else {
+                                            {fail_block(error, h.stock_retry)}
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(unavailable) = workspace.unavailable_reason.as_deref() {
+                                if matches!(unavailable, "prior-stock-history" | "schema-required" | "selection-required" | "selection-unavailable" | "variance-account-required" | "period-required") {
+                                    div { class: "svc-notice",
+                                        p { class: "svc-muted", "{initial_unavailable_text(Some(unavailable))}" }
+                                    }
+                                }
+                            }
+                            if saved.is_some() {
+                                p { class: "svc-muted", "This count has been prepared. Refresh to reload the current count." }
+                            } else if initial_prepare_open(workspace, warehouse, product, count_date) {
+                                div { class: "svc-form",
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-count-reason", "Physical-count evidence and reason" }
+                                        input {
+                                            id: "svc-count-reason",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            placeholder: "Physical-count evidence and reason",
+                                            value: "{reason}",
+                                            disabled: saving || locked,
+                                            oninput: move |event| h.reason.call(event.value()),
+                                        }
+                                    }
+                                    if tracking == "serial" {
+                                        div { class: "svc-filter",
+                                            label { class: "svc-label", r#for: "svc-count-serial", "Serial" }
+                                            input {
+                                                id: "svc-count-serial",
+                                                class: "svc-input",
+                                                r#type: "text",
+                                                placeholder: "Serial",
+                                                value: "{serial}",
+                                                disabled: saving || locked,
+                                                oninput: move |event| h.serial.call(event.value()),
+                                            }
+                                        }
+                                    } else if tracking == "lot" {
+                                        div { class: "svc-filter",
+                                            label { class: "svc-label", r#for: "svc-count-lot", "Actual lot code" }
+                                            input {
+                                                id: "svc-count-lot",
+                                                class: "svc-input",
+                                                r#type: "text",
+                                                placeholder: "Actual lot code",
+                                                value: "{lot_code}",
+                                                disabled: saving || locked,
+                                                oninput: move |event| h.lot_code.call(event.value()),
+                                            }
+                                        }
+                                    }
+                                    if tracking == "lot" || tracking == "serial" {
+                                        div { class: "svc-filter",
+                                            label { class: "svc-label", r#for: "svc-count-lot-qty", "Physical quantity" }
+                                            input {
+                                                id: "svc-count-lot-qty",
+                                                class: "svc-input",
+                                                r#type: "text",
+                                                placeholder: "0",
+                                                value: "{lot_quantity}",
+                                                disabled: saving || locked,
+                                                oninput: move |event| h.lot_quantity.call(event.value()),
+                                            }
+                                        }
+                                        div { class: "svc-filter",
+                                            label { class: "svc-label", r#for: "svc-count-lot-cost", "Verified unit cost" }
+                                            input {
+                                                id: "svc-count-lot-cost",
+                                                class: "svc-input",
+                                                r#type: "text",
+                                                placeholder: "0",
+                                                value: "{lot_cost}",
+                                                disabled: saving || locked,
+                                                oninput: move |event| h.lot_cost.call(event.value()),
+                                            }
+                                        }
+                                        div { class: "svc-filter",
+                                            label { class: "svc-label", r#for: "svc-count-manufactured", "Manufactured date" }
+                                            input {
+                                                id: "svc-count-manufactured",
+                                                class: "svc-input",
+                                                r#type: "date",
+                                                value: "{manufactured}",
+                                                disabled: saving || locked,
+                                                onchange: move |event| h.manufactured.call(event.value()),
+                                            }
+                                        }
+                                        div { class: "svc-filter",
+                                            label { class: "svc-label", r#for: "svc-count-expiry", "Expiry date" }
+                                            input {
+                                                id: "svc-count-expiry",
+                                                class: "svc-input",
+                                                r#type: "date",
+                                                value: "{expiry}",
+                                                disabled: saving || locked,
+                                                onchange: move |event| h.expiry.call(event.value()),
+                                            }
+                                        }
+                                    } else {
+                                        div { class: "svc-filter",
+                                            label { class: "svc-label", r#for: "svc-count-qty", "Actual counted quantity" }
+                                            input {
+                                                id: "svc-count-qty",
+                                                class: "svc-input",
+                                                r#type: "text",
+                                                placeholder: "0",
+                                                value: "{quantity}",
+                                                disabled: saving || locked,
+                                                oninput: move |event| h.quantity.call(event.value()),
+                                            }
+                                        }
+                                        div { class: "svc-filter",
+                                            label { class: "svc-label", r#for: "svc-count-cost", "Verified unit cost" }
+                                            input {
+                                                id: "svc-count-cost",
+                                                class: "svc-input",
+                                                r#type: "text",
+                                                placeholder: "0",
+                                                value: "{unit_cost}",
+                                                disabled: saving || locked,
+                                                oninput: move |event| h.unit_cost.call(event.value()),
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "svc-actions",
+                                    button {
+                                        class: "svc-btn",
+                                        disabled: saving || (!locked && !prepare_ok),
+                                        onclick: move |_| h.submit.call(()),
+                                        if saving { "Saving…" } else if locked { "Try again" } else { "Record counted quantity and verified cost" }
+                                    }
+                                    if saving {
+                                        span { class: "svc-muted", role: "status", "Saving…" }
+                                    }
+                                }
+                            } else {
+                                p { class: "svc-muted", "Review the actual warehouse, stock item and count date before recording a count." }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(..)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh initial count" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn InitialCountScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let mut review = use_signal(|| None::<(String, String, String)>);
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let picked = review.read().clone();
+            match picked {
+                Some((warehouse, product, date)) => {
+                    p.get_initial_count(Some(&warehouse), Some(&product), Some(&date))
+                        .await
+                }
+                None => p.get_initial_count(None, None, None).await,
+            }
+        }
+    });
+    let mut warehouse_pick = use_signal(String::new);
+    let mut product_pick = use_signal(String::new);
+    let mut date_text = use_signal(String::new);
+    let mut reason_text = use_signal(String::new);
+    let mut quantity_text = use_signal(String::new);
+    let mut unit_cost_text = use_signal(String::new);
+    let mut lot_code_text = use_signal(String::new);
+    let mut serial_text = use_signal(String::new);
+    let mut lot_quantity_text = use_signal(String::new);
+    let mut lot_cost_text = use_signal(String::new);
+    let mut manufactured_text = use_signal(String::new);
+    let mut expiry_text = use_signal(String::new);
+    let mut prepare_draft = use_signal(|| None::<InitialPrepareDraft>);
+    let mut prepare_key_error = use_signal(|| None::<String>);
+    let mut stock_branch_pick = use_signal(String::new);
+    let mut stock_wh_code_text = use_signal(String::new);
+    let mut stock_wh_name_text = use_signal(String::new);
+    let mut stock_sku_text = use_signal(String::new);
+    let mut stock_name_text = use_signal(String::new);
+    let mut stock_unit_text = use_signal(String::new);
+    let mut stock_tracking_text = use_signal(|| "none".to_owned());
+    let mut stock_price_text = use_signal(String::new);
+    let mut stock_tax_text = use_signal(String::new);
+    let mut stock_warehouse_want = use_signal(|| None::<StockWarehouseDraft>);
+    let mut stock_product_want = use_signal(|| None::<StockProductDraft>);
+    let mut stock_key_error = use_signal(|| None::<String>);
+    let second = port.clone();
+    let created = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = prepare_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .create_initial_count(
+                        want.expected_version,
+                        &want.context_key,
+                        &want.warehouse_id,
+                        &want.product_id,
+                        &want.count_date,
+                        &want.reason,
+                        &want.counted_quantity,
+                        want.unit_cost.as_deref(),
+                        &want.allocations,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_workspace = workspace.read();
+    let workspace_view = view((*got_workspace).as_ref());
+    let ready_workspace = match &workspace_view {
+        View::Ready(current) => Some((*current).clone()),
+        _ => None,
+    };
+    let third = port.clone();
+    let warehouse_created = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = stock_warehouse_want.read().clone();
+            match current {
+                Some(want) => p
+                    .create_stock_warehouse(
+                        &want.code,
+                        &want.name,
+                        &want.branch_id,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let fourth = port.clone();
+    let product_created = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let current = stock_product_want.read().clone();
+            match current {
+                Some(want) => p
+                    .create_stock_product(
+                        &want.sku,
+                        &want.name,
+                        &want.unit,
+                        &want.tracking_mode,
+                        &want.price,
+                        want.tax_bps,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let warehouse_now = {
+        let held = warehouse_pick.read().clone();
+        match &workspace_view {
+            View::Ready(current) if current.warehouses.iter().any(|row| row.id == held) => held,
+            View::Ready(current) => current
+                .selection
+                .warehouse_id
+                .clone()
+                .filter(|value| current.warehouses.iter().any(|row| row.id == *value))
+                .or_else(|| current.warehouses.first().map(|row| row.id.clone()))
+                .unwrap_or_default(),
+            _ => held,
+        }
+    };
+    let product_now = {
+        let held = product_pick.read().clone();
+        match &workspace_view {
+            View::Ready(current) if current.products.iter().any(|row| row.id == held) => held,
+            View::Ready(current) => current
+                .selection
+                .product_id
+                .clone()
+                .filter(|value| current.products.iter().any(|row| row.id == *value))
+                .or_else(|| current.products.first().map(|row| row.id.clone()))
+                .unwrap_or_default(),
+            _ => held,
+        }
+    };
+    let date_now = {
+        let held = date_text.read().clone();
+        if !held.trim().is_empty() {
+            held
+        } else {
+            match &workspace_view {
+                View::Ready(current) => current.selection.count_date.clone().unwrap_or_default(),
+                _ => held,
+            }
+        }
+    };
+    let stock_branch_now = {
+        let held = stock_branch_pick.read().clone();
+        match &workspace_view {
+            View::Ready(current) if current.branches.iter().any(|row| row.id == held) => held,
+            View::Ready(current) => current
+                .branches
+                .first()
+                .map(|row| row.id.clone())
+                .unwrap_or_default(),
+            _ => held,
+        }
+    };
+    let master_fields = StockMasterFields {
+        branch_id: stock_branch_now.clone(),
+        warehouse_code: stock_wh_code_text.read().clone(),
+        warehouse_name: stock_wh_name_text.read().clone(),
+        sku: stock_sku_text.read().clone(),
+        name: stock_name_text.read().clone(),
+        unit: stock_unit_text.read().clone(),
+        tracking_mode: stock_tracking_text.read().clone(),
+        price: stock_price_text.read().clone(),
+        tax_bps: stock_tax_text.read().clone(),
+    };
+    let initial_replay_held_now = {
+        let got = created.read();
+        let error = match view((*got).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        let held = prepare_draft.read().clone();
+        initial_prepare_replay_held(
+            held.as_ref(),
+            warehouse_now.trim(),
+            product_now.trim(),
+            date_now.trim(),
+            error.as_ref(),
+        )
+    };
+    let stock_warehouse_replay_held_now = {
+        let got = warehouse_created.read();
+        let error = match view((*got).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        let held = stock_warehouse_want.read().clone();
+        stock_warehouse_replay_held(held.as_ref(), stock_branch_now.trim(), error.as_ref())
+    };
+    let stock_product_replay_held_now = {
+        let got = product_created.read();
+        let error = match view((*got).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        let held = stock_product_want.read().clone();
+        stock_product_replay_held(held.as_ref(), &stock_sku_text.read().clone(), error.as_ref())
+    };
+    let retry_workspace = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+    });
+    let retry_created = Callback::new(move |_: ()| {
+        let mut r = created;
+        r.restart();
+    });
+    let retry_stock = Callback::new(move |_: ()| {
+        let mut w = warehouse_created;
+        w.restart();
+        let mut p = product_created;
+        p.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+        review.set(None);
+        prepare_draft.set(None);
+        prepare_key_error.set(None);
+        warehouse_pick.set(String::new());
+        product_pick.set(String::new());
+        date_text.set(String::new());
+        reason_text.set(String::new());
+        quantity_text.set(String::new());
+        unit_cost_text.set(String::new());
+        lot_code_text.set(String::new());
+        serial_text.set(String::new());
+        lot_quantity_text.set(String::new());
+        lot_cost_text.set(String::new());
+        manufactured_text.set(String::new());
+        expiry_text.set(String::new());
+        stock_branch_pick.set(String::new());
+        stock_wh_code_text.set(String::new());
+        stock_wh_name_text.set(String::new());
+        stock_sku_text.set(String::new());
+        stock_name_text.set(String::new());
+        stock_unit_text.set(String::new());
+        stock_tracking_text.set("none".to_owned());
+        stock_price_text.set(String::new());
+        stock_tax_text.set(String::new());
+        stock_warehouse_want.set(None);
+        stock_product_want.set(None);
+        stock_key_error.set(None);
+    });
+    let handlers = InitialCountHandlers {
+        warehouse: Callback::new(move |value: String| warehouse_pick.set(value)),
+        product: Callback::new(move |value: String| product_pick.set(value)),
+        date: Callback::new(move |value: String| date_text.set(value)),
+        review: {
+            let warehouse_now = warehouse_now.clone();
+            let product_now = product_now.clone();
+            let date_now = date_now.clone();
+            Callback::new(move |_: ()| {
+                if !warehouse_now.trim().is_empty()
+                    && !product_now.trim().is_empty()
+                    && !date_now.trim().is_empty()
+                {
+                    review.set(Some((
+                        warehouse_now.trim().to_owned(),
+                        product_now.trim().to_owned(),
+                        date_now.trim().to_owned(),
+                    )));
+                }
+            })
+        },
+        reason: Callback::new(move |value: String| reason_text.set(value)),
+        quantity: Callback::new(move |value: String| quantity_text.set(value)),
+        unit_cost: Callback::new(move |value: String| unit_cost_text.set(value)),
+        lot_code: Callback::new(move |value: String| lot_code_text.set(value)),
+        serial: Callback::new(move |value: String| serial_text.set(value)),
+        lot_quantity: Callback::new(move |value: String| lot_quantity_text.set(value)),
+        lot_cost: Callback::new(move |value: String| lot_cost_text.set(value)),
+        manufactured: Callback::new(move |value: String| manufactured_text.set(value)),
+        expiry: Callback::new(move |value: String| expiry_text.set(value)),
+        submit: {
+            let current_workspace = ready_workspace.clone();
+            let warehouse_now = warehouse_now.clone();
+            let product_now = product_now.clone();
+            let date_now = date_now.clone();
+            let replay_for_submit = initial_replay_held_now;
+            let created_for_submit = created;
+            Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    prepare_key_error.set(None);
+                    let mut r = created_for_submit;
+                    r.restart();
+                    return;
+                }
+                let Some(current) = current_workspace.clone() else {
+                    return;
+                };
+                let reason = reason_text.read().clone();
+                let quantity_raw = quantity_text.read().clone();
+                let unit_cost_raw = unit_cost_text.read().clone();
+                let tracking = current
+                    .products
+                    .iter()
+                    .find(|row| row.id == product_now.trim())
+                    .map(|row| row.tracking_mode.clone())
+                    .unwrap_or_default();
+                let allocations = if tracking == "lot" || tracking == "serial" {
+                    vec![InitialCountAllocation {
+                        lot_id: None,
+                        lot_code: if tracking == "lot" {
+                            Some(lot_code_text.read().trim().to_owned())
+                        } else {
+                            None
+                        },
+                        serial_number: if tracking == "serial" {
+                            Some(serial_text.read().trim().to_owned())
+                        } else {
+                            None
+                        },
+                        manufactured_date: {
+                            let value = manufactured_text.read().trim().to_owned();
+                            if value.is_empty() { None } else { Some(value) }
+                        },
+                        expiry_date: {
+                            let value = expiry_text.read().trim().to_owned();
+                            if value.is_empty() { None } else { Some(value) }
+                        },
+                        counted_quantity: lot_quantity_text.read().trim().to_owned(),
+                        unit_cost: {
+                            let value = lot_cost_text.read().trim().to_owned();
+                            if value.is_empty() { None } else { Some(value) }
+                        },
+                    }]
+                } else {
+                    Vec::new()
+                };
+                let counted = if tracking == "lot" || tracking == "serial" {
+                    initial_lot_total(&allocations).unwrap_or_default()
+                } else {
+                    quantity_raw.trim().to_owned()
+                };
+                if !initial_prepare_ok(
+                    &current, &warehouse_now, &product_now, &date_now, &reason, &counted,
+                    &unit_cost_raw, &allocations,
+                ) {
+                    return;
+                }
+                let Some(context_key) = current.context_key.clone() else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    prepare_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                prepare_key_error.set(None);
+                prepare_draft.set(Some(InitialPrepareDraft {
+                    expected_version: 0,
+                    context_key,
+                    warehouse_id: warehouse_now.trim().to_owned(),
+                    product_id: product_now.trim().to_owned(),
+                    count_date: date_now.trim().to_owned(),
+                    reason: reason.trim().to_owned(),
+                    counted_quantity: counted,
+                    unit_cost: if tracking == "none" {
+                        Some(unit_cost_raw.trim().to_owned())
+                    } else {
+                        None
+                    },
+                    allocations,
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_created,
+        retry_workspace,
+        dismiss: Callback::new(move |_: ()| {
+            prepare_draft.set(None);
+            prepare_key_error.set(None);
+        }),
+        stock_branch: Callback::new(move |value: String| stock_branch_pick.set(value)),
+        stock_warehouse_code: Callback::new(move |value: String| stock_wh_code_text.set(value)),
+        stock_warehouse_name: Callback::new(move |value: String| stock_wh_name_text.set(value)),
+        stock_submit_warehouse: {
+            let current_workspace = ready_workspace.clone();
+            let branch_now = stock_branch_now.clone();
+            let replay_for_submit = stock_warehouse_replay_held_now;
+            let created_for_submit = warehouse_created;
+            Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    stock_key_error.set(None);
+                    let mut r = created_for_submit;
+                    r.restart();
+                    return;
+                }
+                let Some(current) = current_workspace.clone() else {
+                    return;
+                };
+                let code = stock_wh_code_text.read().clone();
+                let name = stock_wh_name_text.read().clone();
+                if !stock_warehouse_draft_ok(&current, &branch_now, &code, &name) {
+                    return;
+                }
+                let Some(key) = intent_key() else {
+                    stock_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                stock_key_error.set(None);
+                stock_warehouse_want.set(Some(StockWarehouseDraft {
+                    code: code.trim().to_owned(),
+                    name: name.trim().to_owned(),
+                    branch_id: branch_now.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        stock_sku: Callback::new(move |value: String| stock_sku_text.set(value)),
+        stock_name: Callback::new(move |value: String| stock_name_text.set(value)),
+        stock_unit: Callback::new(move |value: String| stock_unit_text.set(value)),
+        stock_tracking: Callback::new(move |value: String| stock_tracking_text.set(value)),
+        stock_price: Callback::new(move |value: String| stock_price_text.set(value)),
+        stock_tax: Callback::new(move |value: String| stock_tax_text.set(value)),
+        stock_submit_product: {
+            let current_workspace = ready_workspace.clone();
+            let replay_for_submit = stock_product_replay_held_now;
+            let created_for_submit = product_created;
+            Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    stock_key_error.set(None);
+                    let mut r = created_for_submit;
+                    r.restart();
+                    return;
+                }
+                let Some(current) = current_workspace.clone() else {
+                    return;
+                };
+                let sku = stock_sku_text.read().clone();
+                let name = stock_name_text.read().clone();
+                let unit = stock_unit_text.read().clone();
+                let tracking_mode = stock_tracking_text.read().clone();
+                let price = stock_price_text.read().clone();
+                let tax_text = stock_tax_text.read().clone();
+                if !stock_product_open(&current)
+                    || !stock_product_draft_ok(
+                        &sku,
+                        &name,
+                        &unit,
+                        &tracking_mode,
+                        &price,
+                        &tax_text,
+                    )
+                {
+                    return;
+                }
+                let Some(tax_bps) = stock_tax_of(&tax_text) else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    stock_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                stock_key_error.set(None);
+                stock_product_want.set(Some(StockProductDraft {
+                    sku: sku.trim().to_owned(),
+                    name: name.trim().to_owned(),
+                    unit: unit.trim().to_owned(),
+                    tracking_mode: tracking_mode.trim().to_owned(),
+                    price: price.trim().to_owned(),
+                    tax_bps,
+                    key,
+                }));
+            })
+        },
+        stock_retry: retry_stock,
+        stock_dismiss: Callback::new(move |_: ()| {
+            stock_warehouse_want.set(None);
+            stock_product_want.set(None);
+            stock_key_error.set(None);
+        }),
+    };
+    let got_created = created.read();
+    let (saving, saved, create_error) = match (*got_created).as_ref() {
+        Some(Ok(Some(done))) => (false, Some(done.clone()), None),
+        Some(Ok(None)) => (prepare_draft.read().is_some(), None, None),
+        Some(Err(error)) => (false, None, Some(error.clone())),
+        None => (prepare_draft.read().is_some(), None, None),
+    };
+    let got_warehouse = warehouse_created.read();
+    let (warehouse_saving, warehouse_saved, warehouse_error) = match (*got_warehouse).as_ref() {
+        Some(Ok(Some(done))) => (false, Some(done.clone()), None),
+        Some(Ok(None)) => (stock_warehouse_want.read().is_some(), None, None),
+        Some(Err(error)) => (false, None, Some(error.clone())),
+        None => (stock_warehouse_want.read().is_some(), None, None),
+    };
+    let got_product = product_created.read();
+    let (product_saving, product_saved, product_error) = match (*got_product).as_ref() {
+        Some(Ok(Some(done))) => (false, Some(done.clone()), None),
+        Some(Ok(None)) => (stock_product_want.read().is_some(), None, None),
+        Some(Err(error)) => (false, None, Some(error.clone())),
+        None => (stock_product_want.read().is_some(), None, None),
+    };
+    let master_saving = warehouse_saving || product_saving;
+    let master_saved = warehouse_saved.or(product_saved);
+    let master_error = warehouse_error.or(product_error);
+    let _ = holding_slug;
+    rsx! {
+        {initial_count_view(
+            workspace_view,
+            &warehouse_now,
+            &product_now,
+            &date_now,
+            &reason_text.read().clone(),
+            &quantity_text.read().clone(),
+            &unit_cost_text.read().clone(),
+            &lot_code_text.read().clone(),
+            &serial_text.read().clone(),
+            &lot_quantity_text.read().clone(),
+            &lot_cost_text.read().clone(),
+            &manufactured_text.read().clone(),
+            &expiry_text.read().clone(),
+            saving,
+            initial_replay_held_now,
+            saved.as_ref(),
+            create_error.as_ref(),
+            prepare_key_error.read().as_deref(),
+            &master_fields,
+            master_saving,
+            stock_warehouse_replay_held_now,
+            stock_product_replay_held_now,
+            master_saved.as_ref(),
+            master_error.as_ref(),
+            stock_key_error.read().as_deref(),
+            handlers,
+        )}
+    }
+}
+
+fn initial_record_block(
+    record: &InitialCountRecord,
+    currency: Option<&str>,
+) -> Element {
+    let currency = currency.unwrap_or_default();
+    rsx! {
+        div {
+            h2 { class: "svc-h2", "{record.number} · {record.status}" }
+            dl { class: "svc-fields",
+                div { class: "svc-field",
+                    dt { "Warehouse and item" }
+                    dd { "{record.warehouse_name} · {record.sku} · {record.product_name}" }
+                }
+                div { class: "svc-field",
+                    dt { "Physical quantity / value" }
+                    dd { "{record.counted_quantity} {record.unit} · {currency} {record.counted_value}" }
+                }
+                div { class: "svc-field",
+                    dt { "Count date and evidence" }
+                    dd { "{record.count_date} · {record.reason}" }
+                }
+            }
+            p { class: "svc-muted", "Current-period variance only: debit Inventory and credit variance expense 5400. Review the verified physical costs before posting." }
+            for lot in record.lots.clone() {
+                p { key: "{lot.lot_code.as_deref().unwrap_or_default()}{lot.serial_number.as_deref().unwrap_or_default()}", class: "svc-muted", "{lot.lot_code.as_deref().unwrap_or(lot.serial_number.as_deref().unwrap_or(\"—\"))} · {lot.counted_quantity} · {lot.unit_cost.as_deref().unwrap_or_default()}" }
+            }
+            if let Some(journal) = &record.journal_id {
+                p { class: "svc-muted", "Posted journal evidence: {journal}" }
+            }
+            for decision in record.decisions.clone() {
+                p { key: "{decision.action}{decision.actor_name}{decision.created_at}", class: "svc-muted", "{decision.action} · {decision.actor_name} · {decision.reason.as_deref().unwrap_or_default()}" }
+            }
+        }
+    }
+}
+
+fn initial_flow_block(flow: &InitialCountFlow) -> Element {
+    rsx! {
+        div {
+            h3 { class: "svc-h3", "Original workflow responsibility" }
+            for step in flow.steps.clone() {
+                p { key: "{step.key}", class: "svc-muted", "{step.action} · {step.primary.as_ref().map(|p| p.name.as_str()).unwrap_or(\"Unassigned\")} · {step.blocker.as_deref().unwrap_or_default()}" }
+            }
+            for entry in flow.history.clone() {
+                p { key: "{entry.action}{entry.actor_name}{entry.at}", class: "svc-muted", "{entry.action} · {entry.actor_name} · {entry.reason}" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn InitialCountRecordScreen(
+    port: Arc<dyn ServicePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record_ws = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_initial_count_record(&want).await }
+    });
+    let second = port.clone();
+    let want_flow = id.clone();
+    let flow = use_resource(move || {
+        let p = second.clone();
+        let want = want_flow.clone();
+        async move { p.get_initial_count_flow(&want).await }
+    });
+    let mut action_pick = use_signal(|| InitialCountAction::Submit);
+    let mut decision_reason = use_signal(String::new);
+    let mut attachments_text = use_signal(String::new);
+    let mut decision_draft = use_signal(|| None::<InitialDecisionDraft>);
+    let mut decision_key_error = use_signal(|| None::<String>);
+    let third = port.clone();
+    let acted = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = decision_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .initial_count_action(
+                        &want.id,
+                        want.action,
+                        want.expected_version,
+                        want.reason.as_deref(),
+                        &want.attachment_set_ids,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut step_pick = use_signal(String::new);
+    let mut user_pick = use_signal(String::new);
+    let mut assign_reason = use_signal(String::new);
+    let mut assign_draft = use_signal(|| None::<InitialAssignDraft>);
+    let mut assign_key_error = use_signal(|| None::<String>);
+    let fourth = port.clone();
+    let assigned = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let current = assign_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .assign_initial_count(
+                        &want.id,
+                        &want.step_key,
+                        &want.user_id,
+                        want.expected_version,
+                        want.record_version,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_ws = record_ws.read();
+    let ws_view = view((*got_ws).as_ref());
+    let ready_record = match &ws_view {
+        View::Ready(current) => current.record.clone(),
+        _ => None,
+    };
+    let ready_currency = match &ws_view {
+        View::Ready(current) => current.currency.clone(),
+        _ => None,
+    };
+    let ready_available = match &ws_view {
+        View::Ready(current) => current.available,
+        _ => false,
+    };
+    let unavailable_reason = match &ws_view {
+        View::Ready(current) => current.unavailable_reason.clone(),
+        _ => None,
+    };
+    let got_flow = flow.read();
+    let flow_view = view((*got_flow).as_ref());
+    let ready_flow = match (&flow_view, &ready_record) {
+        (View::Ready(current), Some(record))
+            if current.record_id == record.id
+                && current.record_version == record.version =>
+        {
+            Some((*current).clone())
+        }
+        _ => None,
+    };
+    let allowed_actions = ready_record
+        .as_ref()
+        .map(|record| initial_actions(record))
+        .unwrap_or_default();
+    let action_now = {
+        let held = action_pick.read().clone();
+        if allowed_actions.contains(&held) {
+            held
+        } else {
+            allowed_actions.first().copied().unwrap_or(held)
+        }
+    };
+    let step_now = {
+        let held = step_pick.read().clone();
+        match &ready_flow {
+            Some(current)
+                if current.steps.iter().any(|step| {
+                    step.key == held && step.status != "recorded" && !step.candidates.is_empty()
+                }) =>
+            {
+                held
+            }
+            Some(current) => current
+                .steps
+                .iter()
+                .find(|step| step.status != "recorded" && !step.candidates.is_empty())
+                .map(|step| step.key.clone())
+                .unwrap_or_default(),
+            _ => held,
+        }
+    };
+    let user_now = {
+        let held = user_pick.read().clone();
+        match &ready_flow {
+            Some(current) => {
+                let step = current.steps.iter().find(|step| step.key == step_now);
+                match step {
+                    Some(step) if step.candidates.iter().any(|p| p.user_id == held) => held,
+                    Some(step) => step
+                        .candidates
+                        .first()
+                        .map(|p| p.user_id.clone())
+                        .unwrap_or_default(),
+                    None => held,
+                }
+            }
+            _ => held,
+        }
+    };
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record_ws;
+        r.restart();
+    });
+    let retry_flow = Callback::new(move |_: ()| {
+        let mut r = flow;
+        r.restart();
+    });
+    let retry_acted = Callback::new(move |_: ()| {
+        let mut r = acted;
+        r.restart();
+    });
+    let retry_assigned = Callback::new(move |_: ()| {
+        let mut r = assigned;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = record_ws;
+        r.restart();
+        let mut f = flow;
+        f.restart();
+        decision_draft.set(None);
+        decision_key_error.set(None);
+        decision_reason.set(String::new());
+        attachments_text.set(String::new());
+        assign_draft.set(None);
+        assign_key_error.set(None);
+        step_pick.set(String::new());
+        user_pick.set(String::new());
+        assign_reason.set(String::new());
+    });
+    let submit_decision = {
+        let current_record = ready_record.clone();
+        let action_now = action_now;
+        Callback::new(move |_: ()| {
+            let Some(record) = current_record.clone() else {
+                return;
+            };
+            let reason = decision_reason.read().clone();
+            let ids = initial_attachment_ids(&attachments_text.read().clone());
+            if !initial_action_ok(&record, action_now, &reason, &ids) {
+                return;
+            }
+            let Some(key) = intent_key() else {
+                decision_key_error.set(Some(
+                    "A secure submission key could not be created. Try again.".to_owned(),
+                ));
+                return;
+            };
+            decision_key_error.set(None);
+            decision_draft.set(Some(InitialDecisionDraft {
+                id: record.id.clone(),
+                action: action_now,
+                expected_version: record.version,
+                reason: if action_now == InitialCountAction::Submit {
+                    None
+                } else {
+                    Some(reason.trim().to_owned())
+                },
+                attachment_set_ids: ids,
+                key,
+            }));
+        })
+    };
+    let submit_assign = {
+        let current_flow = ready_flow.clone();
+        let current_record = ready_record.clone();
+        let step_now = step_now.clone();
+        let user_now = user_now.clone();
+        Callback::new(move |_: ()| {
+            let (Some(current_flow), Some(record)) = (current_flow.clone(), current_record.clone())
+            else {
+                return;
+            };
+            let reason = assign_reason.read().clone();
+            if !initial_assign_ok(&current_flow, &step_now, &user_now, &reason) {
+                return;
+            }
+            let Some(key) = intent_key() else {
+                assign_key_error.set(Some(
+                    "A secure submission key could not be created. Try again.".to_owned(),
+                ));
+                return;
+            };
+            assign_key_error.set(None);
+            assign_draft.set(Some(InitialAssignDraft {
+                id: record.id.clone(),
+                step_key: step_now.trim().to_owned(),
+                user_id: user_now.trim().to_owned(),
+                expected_version: current_flow.version,
+                record_version: current_flow.record_version,
+                reason: reason.trim().to_owned(),
+                key,
+            }));
+        })
+    };
+    let got_acted = acted.read();
+    let (decision_saving, decision_saved, decision_error) = match (*got_acted).as_ref() {
+        Some(Ok(Some(done))) => (false, Some(done.clone()), None),
+        Some(Ok(None)) => (decision_draft.read().is_some(), None, None),
+        Some(Err(error)) => (false, None, Some(error.clone())),
+        None => (decision_draft.read().is_some(), None, None),
+    };
+    let got_assigned = assigned.read();
+    let (assign_saving, assign_saved, assign_error) = match (*got_assigned).as_ref() {
+        Some(Ok(Some(done))) => (false, Some(done.clone()), None),
+        Some(Ok(None)) => (assign_draft.read().is_some(), None, None),
+        Some(Err(error)) => (false, None, Some(error.clone())),
+        None => (assign_draft.read().is_some(), None, None),
+    };
+    let record_block = match &ready_record {
+        Some(record) => initial_record_block(record, ready_currency.as_deref()),
+        None => rsx! {},
+    };
+    let flow_block = match (&flow_view, &ready_flow) {
+        (_, Some(current)) => initial_flow_block(current),
+        (View::Wait, _) => rsx! { p { class: "svc-muted", "Loading count flow…" } },
+        (View::Fail(error), _) => fail_block(error, retry_flow),
+        (View::Ready(_), _) => rsx! { p { class: "svc-muted", "Count flow does not belong to this record version." } },
+    };
+    let decision_ids = initial_attachment_ids(&attachments_text.read().clone());
+    let decision_reason_now = decision_reason.read().clone();
+    let assign_reason_now = assign_reason.read().clone();
+    rsx! {
+        div { class: "svc-root",
+            style { "{CSS}" }
+            {head("Service initial physical stock count", &holding_slug)}
+            section { class: "svc-card", aria_label: "Initial physical stock count record",
+                if let Some(done) = &decision_saved {
+                    div { class: "svc-notice", role: "status",
+                        p { class: "svc-notice-title", "Saved" }
+                        p { class: "svc-muted", "{done.status} · {done.id} · version {done.version}" }
+                        if let Some(journal) = &done.journal_id {
+                            p { class: "svc-muted", "Posted journal evidence: {journal}" }
+                        }
+                        div { class: "svc-actions",
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh initial count" }
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| { decision_draft.set(None); decision_key_error.set(None); }, "Dismiss" }
+                        }
+                    }
+                }
+                if let Some(done) = &assign_saved {
+                    div { class: "svc-notice", role: "status",
+                        p { class: "svc-notice-title", "Saved" }
+                        p { class: "svc-muted", "Assigned · {done.id} · version {done.version}" }
+                        div { class: "svc-actions",
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh initial count" }
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| { assign_draft.set(None); assign_key_error.set(None); }, "Dismiss" }
+                        }
+                    }
+                }
+                if let Some(key_error) = decision_key_error.read().as_deref() {
+                    p { class: "svc-error", role: "alert", "{key_error}" }
+                }
+                if let Some(key_error) = assign_key_error.read().as_deref() {
+                    p { class: "svc-error", role: "alert", "{key_error}" }
+                }
+                match ws_view {
+                    View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                    View::Fail(record_error) => fail_block(record_error, retry_record),
+                    View::Ready(_) => {
+                        if !ready_available {
+                            rsx! {
+                                div { class: "svc-notice",
+                                    p { class: "svc-notice-title", "View only" }
+                                    p { class: "svc-muted", "{initial_unavailable_text(unavailable_reason.as_deref())}" }
+                                }
+                            }
+                        } else if let Some(record) = &ready_record {
+                            rsx! {
+                                {record_block}
+                                if allowed_actions.is_empty() {
+                                    p { class: "svc-muted", "No further step is available for this count in your role." }
+                                } else if decision_saved.is_none() {
+                                    div { class: "svc-form",
+                                        div { class: "svc-filter",
+                                            label { class: "svc-label", r#for: "svc-count-action", "Original step" }
+                                            select {
+                                                id: "svc-count-action",
+                                                class: "svc-input",
+                                                value: "{action_now.wire()}",
+                                                disabled: decision_saving,
+                                                onchange: move |event| {
+                                                    let picked = event.value();
+                                                    for act in InitialCountAction::ALL {
+                                                        if act.wire() == picked {
+                                                            action_pick.set(act);
+                                                        }
+                                                    }
+                                                },
+                                                for act in allowed_actions.clone() {
+                                                    option { key: "{act.wire()}", value: "{act.wire()}", "{act.label()}" }
+                                                }
+                                            }
+                                        }
+                                        if action_now == InitialCountAction::Submit {
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-count-attachments", "Attached evidence set ids" }
+                                                input {
+                                                    id: "svc-count-attachments",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "Evidence set ids, comma separated (optional)",
+                                                    value: "{attachments_text.read().clone()}",
+                                                    disabled: decision_saving,
+                                                    oninput: move |event| attachments_text.set(event.value()),
+                                                }
+                                            }
+                                        } else {
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-count-decision-reason", "Reviewed reason" }
+                                                input {
+                                                    id: "svc-count-decision-reason",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "Reviewed reason",
+                                                    value: "{decision_reason_now}",
+                                                    disabled: decision_saving,
+                                                    oninput: move |event| decision_reason.set(event.value()),
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "svc-actions",
+                                        button {
+                                            class: "svc-btn",
+                                            disabled: decision_saving || !initial_action_ok(record, action_now, &decision_reason_now, &decision_ids),
+                                            onclick: move |_| submit_decision.call(()),
+                                            if decision_saving { "Saving…" } else { "{action_now.label()}" }
+                                        }
+                                        if decision_saving {
+                                            span { class: "svc-muted", role: "status", "Saving…" }
+                                        }
+                                    }
+                                    p { class: "svc-muted", "Debit Inventory and credit variance expense 5400 in the current period. Review the verified physical costs before posting." }
+                                }
+                                {flow_block}
+                                if let Some(current_flow) = &ready_flow {
+                                    if initial_assign_open(current_flow) && assign_saved.is_none() {
+                                        div { class: "svc-form",
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-count-step", "Step" }
+                                                select {
+                                                    id: "svc-count-step",
+                                                    class: "svc-input",
+                                                    value: "{step_now}",
+                                                    disabled: assign_saving,
+                                                    onchange: move |event| { step_pick.set(event.value()); user_pick.set(String::new()); },
+                                                    option { value: "", "Choose step" }
+                                                    for step in current_flow.steps.clone().into_iter().filter(|s| s.status != "recorded" && !s.candidates.is_empty()) {
+                                                        option { key: "{step.key}", value: "{step.key}", "{step.action}" }
+                                                    }
+                                                }
+                                            }
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-count-user", "Original eligible responsible person" }
+                                                select {
+                                                    id: "svc-count-user",
+                                                    class: "svc-input",
+                                                    value: "{user_now}",
+                                                    disabled: assign_saving,
+                                                    onchange: move |event| user_pick.set(event.value()),
+                                                    option { value: "", "Choose actual eligible person" }
+                                                    if let Some(step) = current_flow.steps.iter().find(|s| s.key == step_now) {
+                                                        for person in step.candidates.clone() {
+                                                            option { key: "{person.user_id}", value: "{person.user_id}", "{person.name} · {person.team_name}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            div { class: "svc-filter",
+                                                label { class: "svc-label", r#for: "svc-count-assign-reason", "Assignment reason" }
+                                                input {
+                                                    id: "svc-count-assign-reason",
+                                                    class: "svc-input",
+                                                    r#type: "text",
+                                                    placeholder: "Assignment reason",
+                                                    value: "{assign_reason_now}",
+                                                    disabled: assign_saving,
+                                                    oninput: move |event| assign_reason.set(event.value()),
+                                                }
+                                            }
+                                        }
+                                        div { class: "svc-actions",
+                                            button {
+                                                class: "svc-btn",
+                                                disabled: assign_saving || !initial_assign_ok(current_flow, &step_now, &user_now, &assign_reason_now),
+                                                onclick: move |_| submit_assign.call(()),
+                                                if assign_saving { "Saving…" } else { "Assign this count only" }
+                                            }
+                                            if assign_saving {
+                                                span { class: "svc-muted", role: "status", "Saving…" }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "svc-actions",
+                                    button { class: "svc-btn svc-btn-ghost", disabled: decision_saving || assign_saving, onclick: move |_| refresh.call(()), "Reload current count" }
+                                }
+                            }
+                        } else {
+                            not_found("Initial count not found")
+                        }
+                    }
+                }
+                if let Some(error) = &assign_error {
+                    if matches!(error, ServiceError::Conflict(..)) {
+                        div { class: "svc-load-error",
+                            p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh initial count" }
+                        }
+                    } else {
+                        {fail_block(error, retry_assigned)}
+                    }
+                }
+                if let Some(error) = &decision_error {
+                    if matches!(error, ServiceError::Conflict(..)) {
+                        div { class: "svc-load-error",
+                            p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh initial count" }
+                        }
+                    } else {
+                        {fail_block(error, retry_acted)}
+                    }
                 }
             }
         }
@@ -5185,6 +10443,14 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
         _ => None,
     };
     let saving_change = card_draft.read().is_some() && (*got_changed).is_none();
+    let link_replay_held_now = {
+        let held = link_draft.read().clone();
+        link_replay_held(held.as_ref(), link_error.as_ref())
+    };
+    let new_card_replay_held_now = {
+        let held = new_card_draft.read().clone();
+        new_card_replay_held(held.as_ref(), new_card_error.as_ref())
+    };
     let action_now = {
         let held = act_pick.read().clone();
         let allowed = shown_card
@@ -5254,8 +10520,17 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
         target_id: Callback::new(move |value: String| link_target_id.set(value)),
         relation: Callback::new(move |value: String| link_relation.set(value)),
         reason: Callback::new(move |value: String| link_reason.set(value)),
-        submit: Callback::new(move |_: ()| {
-            let source_type = link_source_type.read().clone();
+        submit: {
+            let replay_for_submit = link_replay_held_now;
+            let linked_for_submit = linked;
+            Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    link_key_error.set(None);
+                    let mut r = linked_for_submit;
+                    r.restart();
+                    return;
+                }
+                let source_type = link_source_type.read().clone();
             let source_id = link_source_id.read().clone();
             let target_type = link_target_type.read().clone();
             let target_id = link_target_id.read().clone();
@@ -5287,7 +10562,8 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
                 reason: text.trim().to_owned(),
                 key,
             }));
-        }),
+            })
+        },
         refresh,
         retry: retry_link,
         dismiss: Callback::new(move |_: ()| {
@@ -5335,8 +10611,17 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
         owner: Callback::new(move |value: String| new_owner.set(value)),
         due: Callback::new(move |value: String| new_due.set(value)),
         reason: Callback::new(move |value: String| new_reason.set(value)),
-        submit: Callback::new(move |_: ()| {
-            let source_id = new_source_id.read().clone();
+        submit: {
+            let replay_for_submit = new_card_replay_held_now;
+            let created_for_submit = created;
+            Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    new_card_key_error.set(None);
+                    let mut r = created_for_submit;
+                    r.restart();
+                    return;
+                }
+                let source_id = new_source_id.read().clone();
             let title = new_title.read().clone();
             let owner = new_owner.read().clone();
             let due = new_due.read().clone();
@@ -5362,7 +10647,8 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
                 reason: text.trim().to_owned(),
                 key,
             }));
-        }),
+            })
+        },
         refresh,
         retry: retry_created,
         dismiss: Callback::new(move |_: ()| {
@@ -5500,8 +10786,8 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
                 }
             }
             if page.is_some() {
-                {link_view(can_write, &link_source_type.read().clone(), &link_source_id.read().clone(), &link_target_type.read().clone(), &link_target_id.read().clone(), &link_relation.read().clone(), &link_reason.read().clone(), saving_link, saved_link.as_ref(), link_error.as_ref(), link_key_error_now.as_deref(), link_handlers)}
-                {new_card_view(can_write, &people_now, &new_source_id.read().clone(), &new_title.read().clone(), &new_owner.read().clone(), &new_due.read().clone(), &new_reason.read().clone(), saving_new_card, saved_card.as_ref(), new_card_error.as_ref(), new_card_key_error_now.as_deref(), new_card_handlers)}
+                {link_view(can_write, &link_source_type.read().clone(), &link_source_id.read().clone(), &link_target_type.read().clone(), &link_target_id.read().clone(), &link_relation.read().clone(), &link_reason.read().clone(), saving_link, link_replay_held_now, saved_link.as_ref(), link_error.as_ref(), link_key_error_now.as_deref(), link_handlers)}
+                {new_card_view(can_write, &people_now, &new_source_id.read().clone(), &new_title.read().clone(), &new_owner.read().clone(), &new_due.read().clone(), &new_reason.read().clone(), saving_new_card, new_card_replay_held_now, saved_card.as_ref(), new_card_error.as_ref(), new_card_key_error_now.as_deref(), new_card_handlers)}
             }
             if let Some(rel) = &shown_rel {
                 section { class: "svc-card", aria_label: "Linked records",
@@ -5516,6 +10802,196 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
                     {card_detail(card)}
                 }
                 {card_action_view(card, &people_now, can_write, can_review, action_now, &act_owner.read().clone(), &act_due.read().clone(), &act_evidence.read().clone(), &act_reason.read().clone(), saving_change, saved_change.as_ref(), change_error.as_ref(), card_key_error_now.as_deref(), card_handlers)}
+            }
+        }
+    }
+}
+
+pub fn InboxList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_inbox().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut picked_act = use_signal(|| None::<InboxAct>);
+    let mut draft = use_signal(|| None::<InboxDraft>);
+    let mut key_error = use_signal(|| None::<String>);
+    let second = port.clone();
+    let saved = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => {
+                    let (read, archived) = want.act.patch();
+                    p.set_inbox_state(&want.id, read, archived, &want.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let page = match view((*got).as_ref()) {
+        View::Ready(page) => Some(page.clone()),
+        _ => None,
+    };
+    let list_error = match view((*got).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let waiting = (*got).is_none();
+    let can_write = page.as_ref().is_some_and(|page| page.can_write);
+    let rows: Vec<Row> = page
+        .as_ref()
+        .map(|page| page.items.iter().map(inbox_row).collect())
+        .unwrap_or_default();
+    let shown = page.as_ref().and_then(|page| {
+        picked
+            .read()
+            .as_ref()
+            .and_then(|id| page.items.iter().find(|item| &item.id == id).cloned())
+    });
+    let got_saved = saved.read();
+    let saved_receipt = match view((*got_saved).as_ref()) {
+        View::Ready(Some(receipt))
+            if draft
+                .read()
+                .as_ref()
+                .is_some_and(|want| inbox_receipt_matches(want, receipt)) =>
+        {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let save_error = match view((*got_saved).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_saved).is_none();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_saved = Callback::new(move |_: ()| {
+        let mut r = saved;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+        draft.set(None);
+        key_error.set(None);
+        picked_act.set(None);
+    });
+    let dismiss = Callback::new(move |_: ()| {
+        draft.set(None);
+        key_error.set(None);
+        picked_act.set(None);
+    });
+    let submit = {
+        let shown_for_submit = shown.clone();
+        Callback::new(move |_: ()| {
+            let Some(item) = shown_for_submit.clone() else {
+                return;
+            };
+            let Some(act) = picked_act.read().clone() else {
+                return;
+            };
+            if !inbox_draft_ok(act, &item, can_write) {
+                return;
+            }
+            let Some(key) = intent_key() else {
+                key_error.set(Some(
+                    "A secure submission key could not be created. Try again.".to_owned(),
+                ));
+                return;
+            };
+            key_error.set(None);
+            draft.set(Some(InboxDraft {
+                id: item.id.clone(),
+                act,
+                key,
+            }));
+        })
+    };
+    let key_error_now = key_error.read().clone();
+    let want_id = picked.read().clone();
+    rsx! {
+        div { class: "svc-root",
+            style { "{CSS}" }
+            {head("Inbox", &holding_slug)}
+            section { class: "svc-card", aria_label: "Inbox",
+                h2 { class: "svc-h2", "Inbox" }
+                p { class: "svc-muted", "Notifications for your Field Service work. Mark an item read or archive it when you are done." }
+                if waiting {
+                    p { class: "svc-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if page.is_some() && rows.is_empty() {
+                    div { class: "svc-empty",
+                        p { class: "svc-empty-title", "No notifications" }
+                        p { class: "svc-muted", "New Field Service notifications will appear here." }
+                    }
+                }
+                if page.is_some() && !can_write {
+                    {collab_view_only("You do not have permission to change inbox notifications in this workspace, so read and archive actions are unavailable here.")}
+                }
+                div { class: "svc-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "inbox-{row.id}",
+                            class: if want_id.as_ref() == Some(&row.id) { "svc-row svc-row-active" } else { "svc-row" },
+                            aria_pressed: if want_id.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| {
+                                picked.set(Some(row.id.clone()));
+                                picked_act.set(None);
+                                draft.set(None);
+                                key_error.set(None);
+                            },
+                            span {
+                                span { class: "svc-row-title", "{row.title}" }
+                                span { class: "svc-row-sub", "{row.sub}" }
+                            }
+                            span { class: "svc-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+            }
+            if let Some(item) = &shown {
+                section { class: "svc-card", aria_label: "Notification",
+                    h2 { class: "svc-h2", "Notification" }
+                    {inbox_detail(item)}
+                    if let Some(done) = saved_receipt.clone() {
+                        {inbox_saved(&done, refresh.clone(), dismiss.clone())}
+                    }
+                    if let Some(key_error) = key_error_now.clone() {
+                        p { class: "svc-error", role: "alert", "{key_error}" }
+                    }
+                    if saving {
+                        p { class: "svc-muted", role: "status", "Saving…" }
+                    } else if can_write && saved_receipt.is_none() {
+                        div { class: "svc-actions",
+                            for act in inbox_actions(item, can_write) {
+                                button {
+                                    key: "inbox-act-{act.label()}",
+                                    class: "svc-btn",
+                                    disabled: saving,
+                                    onclick: move |_| {
+                                        picked_act.set(Some(act));
+                                        submit.call(());
+                                    },
+                                    "{act.label()}"
+                                }
+                            }
+                        }
+                    }
+                    {collab_error(save_error.as_ref(), retry_saved, refresh)}
+                }
             }
         }
     }
@@ -5935,6 +11411,281 @@ mod tests {
     }
 
     #[test]
+    fn create_replay_held_predicates_match_scope_and_retryable() {
+        let err = ServiceError::Unavailable("lost response".to_owned());
+        let order = OrderDraft {
+            ticket_id: "t1".to_owned(),
+            ticket_version: 2,
+            customer_id: "c1".to_owned(),
+            agreement_id: "a1".to_owned(),
+            agreement_version: 3,
+            asset_id: None,
+            issue: "Compressor fault".to_owned(),
+            site: "Plant 2".to_owned(),
+            technician_id: "tech1".to_owned(),
+            scheduled_at: None,
+            key: "k1".to_owned(),
+        };
+        assert!(order_replay_held(Some(&order), "t1", Some(&err)));
+        assert!(!order_replay_held(Some(&order), "t2", Some(&err)));
+        assert!(!order_replay_held(None, "t1", Some(&err)));
+        assert!(!order_replay_held(
+            Some(&order),
+            "t1",
+            Some(&ServiceError::Forbidden)
+        ));
+        assert!(!order_replay_held(Some(&order), "t1", None));
+        let request = RequestDraft {
+            agreement_id: "a1".to_owned(),
+            agreement_version: 3,
+            title: "Repair".to_owned(),
+            issue: "Compressor fault".to_owned(),
+            site: "Plant 2".to_owned(),
+            technician_id: "tech1".to_owned(),
+            scheduled_at: None,
+            key: "k2".to_owned(),
+        };
+        assert!(request_replay_held(Some(&request), "a1", Some(&err)));
+        assert!(!request_replay_held(Some(&request), "a2", Some(&err)));
+        let customer = CustomerDraft {
+            expected_version: 0,
+            context_key: "ctx1".to_owned(),
+            code: "CUST-1".to_owned(),
+            name: "New Co".to_owned(),
+            currency: "THB".to_owned(),
+            tax_registration: None,
+            payment_terms_days: 30,
+            credit_limit: "0".to_owned(),
+            key: "k3".to_owned(),
+        };
+        assert!(customer_replay_held(Some(&customer), "ctx1", Some(&err)));
+        assert!(!customer_replay_held(Some(&customer), "ctx2", Some(&err)));
+        let agreement = AgreementDraft {
+            branch_id: "br1".to_owned(),
+            department_id: None,
+            customer_id: "c1".to_owned(),
+            asset_id: None,
+            title: "Annual cover".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-12-31".to_owned(),
+            currency: "THB".to_owned(),
+            visit_rate_minor: 100,
+            warranty_discount_bps: 0,
+            key: "k4".to_owned(),
+        };
+        assert!(agreement_replay_held(Some(&agreement), "c1", Some(&err)));
+        assert!(!agreement_replay_held(Some(&agreement), "c2", Some(&err)));
+        let prepare = InitialPrepareDraft {
+            expected_version: 0,
+            context_key: "ctx1".to_owned(),
+            warehouse_id: "wh1".to_owned(),
+            product_id: "p1".to_owned(),
+            count_date: "2026-01-15".to_owned(),
+            reason: "First count".to_owned(),
+            counted_quantity: "12.500".to_owned(),
+            unit_cost: Some("10.00".to_owned()),
+            allocations: Vec::new(),
+            key: "k5".to_owned(),
+        };
+        assert!(initial_prepare_replay_held(
+            Some(&prepare),
+            "wh1",
+            "p1",
+            "2026-01-15",
+            Some(&err)
+        ));
+        assert!(!initial_prepare_replay_held(
+            Some(&prepare),
+            "wh1",
+            "p1",
+            "2026-01-16",
+            Some(&err)
+        ));
+        let warehouse = StockWarehouseDraft {
+            code: "MAIN".to_owned(),
+            name: "Main".to_owned(),
+            branch_id: "br1".to_owned(),
+            key: "k6".to_owned(),
+        };
+        assert!(stock_warehouse_replay_held(
+            Some(&warehouse),
+            "br1",
+            Some(&err)
+        ));
+        assert!(!stock_warehouse_replay_held(
+            Some(&warehouse),
+            "br2",
+            Some(&err)
+        ));
+        let product = StockProductDraft {
+            sku: "VLV-1".to_owned(),
+            name: "Valve".to_owned(),
+            unit: "pcs".to_owned(),
+            tracking_mode: "none".to_owned(),
+            price: "10.00".to_owned(),
+            tax_bps: 0,
+            key: "k7".to_owned(),
+        };
+        assert!(stock_product_replay_held(
+            Some(&product),
+            " VLV-1 ",
+            Some(&err)
+        ));
+        assert!(!stock_product_replay_held(
+            Some(&product),
+            "VLV-2",
+            Some(&err)
+        ));
+        let link = LinkDraft {
+            source_type: "field_service_order".to_owned(),
+            source_id: "job1".to_owned(),
+            target_type: "support_ticket".to_owned(),
+            target_id: "t1".to_owned(),
+            relation: "related".to_owned(),
+            reason: "Same fault".to_owned(),
+            key: "k8".to_owned(),
+        };
+        assert!(link_replay_held(Some(&link), Some(&err)));
+        assert!(!link_replay_held(None, Some(&err)));
+        let card = NewCardDraft {
+            source_id: "job1".to_owned(),
+            title: "Call site".to_owned(),
+            owner_id: "user1".to_owned(),
+            due_at: 1_700_003_600_000,
+            reason: "Follow up".to_owned(),
+            key: "k9".to_owned(),
+        };
+        assert!(new_card_replay_held(Some(&card), Some(&err)));
+        assert!(!new_card_replay_held(
+            Some(&card),
+            Some(&ServiceError::Forbidden)
+        ));
+    }
+
+    #[test]
+    fn initial_attachment_ids_dedupe_and_action_rejects_duplicates() {
+        assert_eq!(
+            initial_attachment_ids(" set-1, set-2, set-1 ,, set-2 "),
+            vec!["set-1".to_owned(), "set-2".to_owned()]
+        );
+        let record = crate::port::InitialCountRecord {
+            id: "count-1".to_owned(),
+            number: "CNT-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            count_date: "2026-01-15".to_owned(),
+            reason: "First count".to_owned(),
+            warehouse_id: "wh1".to_owned(),
+            warehouse_name: "Main".to_owned(),
+            product_id: "p1".to_owned(),
+            sku: "VLV-1".to_owned(),
+            product_name: "Valve".to_owned(),
+            unit: "pcs".to_owned(),
+            tracking_mode: "none".to_owned(),
+            counted_quantity: "12.500".to_owned(),
+            counted_value: "12500".to_owned(),
+            unit_cost: Some("10.00".to_owned()),
+            lots: Vec::new(),
+            journal_id: None,
+            can_submit: true,
+            can_approve: false,
+            can_post: false,
+            can_reject: false,
+            can_cancel: true,
+            decisions: Vec::new(),
+        };
+        assert!(initial_action_ok(
+            &record,
+            crate::port::InitialCountAction::Submit,
+            "",
+            &["set-1".to_owned(), "set-2".to_owned()]
+        ));
+        assert!(!initial_action_ok(
+            &record,
+            crate::port::InitialCountAction::Submit,
+            "",
+            &["set-1".to_owned(), " set-1 ".to_owned()]
+        ));
+    }
+
+    #[test]
+    fn customer_and_agreement_draft_ok_require_permission_flags() {
+        let prep = crate::port::CustomerPreparation {
+            company_id: "co1".to_owned(),
+            available: true,
+            context_key: Some("ctx1".to_owned()),
+            can_create: true,
+            currencies: vec![crate::port::CustomerCurrency {
+                code: "THB".to_owned(),
+                name: "Thai baht".to_owned(),
+            }],
+            customers: Vec::new(),
+            unavailable_reason: None,
+        };
+        assert!(customer_draft_ok(&prep, "CUST-9", "New Co", "THB", "", "30", "0"));
+        let mut denied = prep.clone();
+        denied.can_create = false;
+        assert!(!customer_draft_ok(
+            &denied, "CUST-9", "New Co", "THB", "", "30", "0"
+        ));
+        let mut unavailable = prep.clone();
+        unavailable.available = false;
+        unavailable.context_key = None;
+        assert!(!customer_draft_ok(
+            &unavailable, "CUST-9", "New Co", "THB", "", "30", "0"
+        ));
+        let workspace = crate::port::AgreementWorkspace {
+            workspace_key: "wk1".to_owned(),
+            can_create_agreement: true,
+            can_use_asset_references: false,
+            scope_branch_id: Some("br1".to_owned()),
+            scope_department_id: None,
+            agreements: Vec::new(),
+            customers: vec![crate::port::CustomerReference {
+                id: "party-1".to_owned(),
+                code: String::new(),
+                name: "Existing Co".to_owned(),
+                currency: "THB".to_owned(),
+            }],
+            nodes: vec![crate::port::AgreementNode {
+                id: "br1".to_owned(),
+                kind: "branch".to_owned(),
+                display_name: "Bangkok".to_owned(),
+                branch_id: "br1".to_owned(),
+            }],
+            assets: Vec::new(),
+        };
+        assert!(agreement_draft_ok(
+            &workspace,
+            "br1",
+            "",
+            "party-1",
+            "",
+            "Annual cover",
+            "2026-01-01",
+            "2026-12-31",
+            "1500.00",
+            "5"
+        ));
+        let mut denied_workspace = workspace.clone();
+        denied_workspace.can_create_agreement = false;
+        assert!(!agreement_draft_ok(
+            &denied_workspace,
+            "br1",
+            "",
+            "party-1",
+            "",
+            "Annual cover",
+            "2026-01-01",
+            "2026-12-31",
+            "1500.00",
+            "5"
+        ));
+        assert!(!retryable(&ServiceError::Forbidden));
+        assert!(retryable(&ServiceError::Unauthorized));
+    }
+
+    #[test]
     fn resume_open_only_in_exception() {
         assert!(resume_open(&job("j1", "exception")));
         assert!(!resume_open(&job("j1", "in_visit")));
@@ -6097,7 +11848,10 @@ mod tests {
 
     #[test]
     fn conflict_error_line_and_retry() {
-        let err = ServiceError::Conflict("Refresh the service order before continuing.".to_owned());
+        let err = ServiceError::Conflict(
+            "Refresh the service order before continuing.".to_owned(),
+            None,
+        );
         assert_eq!(
             error_line(&err),
             "Refresh the service order before continuing."
@@ -6204,7 +11958,7 @@ mod tests {
         assert!(!open_replay_held(
             Some(&draft),
             "job1",
-            Some(&ServiceError::Conflict("changed".to_owned()))
+            Some(&ServiceError::Conflict("changed".to_owned(), None))
         ));
         assert!(!open_replay_held(Some(&draft), "job1", None));
         let mut good = exc("open");
@@ -6397,5 +12151,513 @@ mod tests {
         unnamed.owner_name = None;
         assert_eq!(card_owner_label(&unnamed), "user1");
         assert_eq!(card_row(&unnamed).sub, "Compressor fault · user1 · open");
+    }
+
+    use crate::port::{InitialCountBranch, InitialCountReadiness, InitialCountSelection};
+
+    fn count_workspace() -> InitialCountWorkspace {
+        InitialCountWorkspace {
+            company_id: "co1".to_owned(),
+            available: true,
+            currency: None,
+            document_currency: Some("THB".to_owned()),
+            context_key: None,
+            unavailable_reason: Some("selection-required".to_owned()),
+            can_prepare: false,
+            can_create_warehouse: true,
+            can_create_product: true,
+            selection: InitialCountSelection {
+                warehouse_id: None,
+                product_id: None,
+                count_date: None,
+            },
+            readiness: InitialCountReadiness {
+                schema_available: true,
+                posting_configured: true,
+                variance_account_available: false,
+                posting_period_available: false,
+            },
+            branches: vec![InitialCountBranch {
+                id: "br1".to_owned(),
+                name: "Bangkok".to_owned(),
+            }],
+            warehouses: Vec::new(),
+            products: Vec::new(),
+            record: None,
+        }
+    }
+
+    #[test]
+    fn stock_master_open_follows_server_flags() {
+        let mut ws = count_workspace();
+        assert!(stock_warehouse_open(&ws));
+        assert!(stock_product_open(&ws));
+        ws.can_create_warehouse = false;
+        ws.can_create_product = false;
+        assert!(!stock_warehouse_open(&ws));
+        assert!(!stock_product_open(&ws));
+        ws.can_create_warehouse = true;
+        ws.branches.clear();
+        assert!(!stock_warehouse_open(&ws));
+        ws.available = false;
+        ws.can_create_product = true;
+        assert!(!stock_product_open(&ws));
+    }
+
+    #[test]
+    fn stock_warehouse_draft_gates_branch_code_name() {
+        let ws = count_workspace();
+        assert!(stock_warehouse_draft_ok(&ws, "br1", "WH1", "Main warehouse"));
+        assert!(stock_warehouse_draft_ok(
+            &ws,
+            " br1 ",
+            " WH1 ",
+            " Main warehouse "
+        ));
+        assert!(!stock_warehouse_draft_ok(&ws, "br2", "WH1", "Main warehouse"));
+        assert!(!stock_warehouse_draft_ok(&ws, "br1", "W", "Main warehouse"));
+        assert!(!stock_warehouse_draft_ok(&ws, "br1", "WH1", "x"));
+        assert!(!stock_warehouse_draft_ok(&ws, "", "WH1", "Main warehouse"));
+    }
+
+    #[test]
+    fn stock_product_draft_gates_fields() {
+        assert!(stock_product_draft_ok("SKU1", "Filter", "", "none", "12.50", ""));
+        assert!(stock_product_draft_ok(
+            "SKU1",
+            "Filter",
+            "each",
+            "lot",
+            "12.50",
+            "700"
+        ));
+        assert!(stock_product_draft_ok(
+            "SKU1",
+            "Filter",
+            "each",
+            "serial",
+            "12.50",
+            "700"
+        ));
+        assert!(!stock_product_draft_ok("S", "Filter", "each", "none", "12.50", "0"));
+        assert!(!stock_product_draft_ok(
+            "SKU1",
+            "x",
+            "each",
+            "none",
+            "12.50",
+            "0"
+        ));
+        assert!(!stock_product_draft_ok(
+            "SKU1",
+            "Filter",
+            "each",
+            "batch",
+            "12.50",
+            "0"
+        ));
+        assert!(!stock_product_draft_ok(
+            "SKU1",
+            "Filter",
+            "each",
+            "none",
+            "12.500",
+            "0"
+        ));
+        assert!(!stock_product_draft_ok(
+            "SKU1",
+            "Filter",
+            "each",
+            "none",
+            "12.50",
+            "10001"
+        ));
+        assert!(!stock_product_draft_ok("SKU1", "Filter", "each", "none", "12.50", "-1"));
+        assert_eq!(stock_tax_of(""), Some(0));
+        assert_eq!(stock_tax_of(" 700 "), Some(700));
+        assert_eq!(stock_tax_of("7.5"), None);
+    }
+
+    fn inbox_item(read_at: Option<i64>, archived_at: Option<i64>) -> InboxItem {
+        InboxItem {
+            id: "d1".to_owned(),
+            event_id: "evt-1".to_owned(),
+            delivered_at: 1_700_000_000_000,
+            read_at,
+            archived_at,
+            source_type: "field_service_order".to_owned(),
+            source_id: "job1".to_owned(),
+            source_version: 3,
+            category: "work".to_owned(),
+            preview: "Visit scheduled".to_owned(),
+            href: "/field-service/job1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn inbox_actions_follow_state_and_write_right() {
+        assert_eq!(
+            inbox_actions(&inbox_item(None, None), true),
+            vec![InboxAct::MarkRead, InboxAct::Archive]
+        );
+        assert_eq!(
+            inbox_actions(&inbox_item(Some(1_700_000_100_000), None), true),
+            vec![InboxAct::MarkUnread, InboxAct::Archive]
+        );
+        assert_eq!(
+            inbox_actions(&inbox_item(Some(1_700_000_100_000), Some(1_700_000_200_000)), true),
+            vec![InboxAct::MarkUnread, InboxAct::Restore]
+        );
+        assert!(inbox_actions(&inbox_item(None, None), false).is_empty());
+        let mut unnamed = inbox_item(None, None);
+        unnamed.id = "  ".to_owned();
+        assert!(inbox_actions(&unnamed, true).is_empty());
+        assert!(inbox_draft_ok(
+            InboxAct::Archive,
+            &inbox_item(None, None),
+            true
+        ));
+        assert!(!inbox_draft_ok(
+            InboxAct::Restore,
+            &inbox_item(None, None),
+            true
+        ));
+        assert!(!inbox_draft_ok(
+            InboxAct::MarkRead,
+            &inbox_item(None, None),
+            false
+        ));
+    }
+
+    #[test]
+    fn inbox_row_joins_preview_source_and_state() {
+        let row = inbox_row(&inbox_item(None, None));
+        assert_eq!(row.id, "d1");
+        assert_eq!(row.title, "Visit scheduled");
+        assert_eq!(row.tag, "unread");
+        assert!(row.sub.contains("field_service_order"));
+        assert!(row.sub.contains("job1"));
+        assert_eq!(
+            inbox_row(&inbox_item(Some(1_700_000_100_000), None)).tag,
+            "read"
+        );
+        assert_eq!(
+            inbox_row(&inbox_item(None, Some(1_700_000_200_000))).tag,
+            "archived"
+        );
+        let mut blank = inbox_item(None, None);
+        blank.preview = "  ".to_owned();
+        assert_eq!(inbox_row(&blank).title, "work · field_service_order");
+    }
+
+    #[test]
+    fn inbox_receipt_matches_draft_action() {
+        let draft = InboxDraft {
+            id: "d1".to_owned(),
+            act: InboxAct::MarkRead,
+            key: "key-1".to_owned(),
+        };
+        let read = InboxReceipt {
+            id: "d1".to_owned(),
+            read_at: Some(1_700_000_100_000),
+            archived_at: None,
+        };
+        assert!(inbox_receipt_matches(&draft, &read));
+        assert!(!inbox_receipt_matches(
+            &draft,
+            &InboxReceipt {
+                id: "d1".to_owned(),
+                read_at: None,
+                archived_at: None,
+            }
+        ));
+        assert!(!inbox_receipt_matches(
+            &draft,
+            &InboxReceipt {
+                id: "d2".to_owned(),
+                read_at: Some(1_700_000_100_000),
+                archived_at: None,
+            }
+        ));
+        let archive = InboxDraft {
+            act: InboxAct::Archive,
+            ..draft.clone()
+        };
+        assert!(inbox_receipt_matches(
+            &archive,
+            &InboxReceipt {
+                id: "d1".to_owned(),
+                read_at: None,
+                archived_at: Some(1_700_000_200_000),
+            }
+        ));
+        let restore = InboxDraft {
+            act: InboxAct::Restore,
+            ..draft
+        };
+        assert!(inbox_receipt_matches(
+            &restore,
+            &InboxReceipt {
+                id: "d1".to_owned(),
+                read_at: None,
+                archived_at: None,
+            }
+        ));
+        assert!(!inbox_receipt_matches(
+            &restore,
+            &InboxReceipt {
+                id: "d1".to_owned(),
+                read_at: None,
+                archived_at: Some(1_700_000_200_000),
+            }
+        ));
+    }
+
+    fn order_agreement(id: &str, customer: &str, branch: &str, dept: Option<&str>) -> Agreement {
+        Agreement {
+            id: id.to_owned(),
+            title: "Annual cover".to_owned(),
+            status: "active".to_owned(),
+            version: 2,
+            customer_id: customer.to_owned(),
+            customer_name: "Existing Co".to_owned(),
+            branch_id: branch.to_owned(),
+            department_id: dept.map(str::to_owned),
+            asset_id: None,
+            asset_code: None,
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-12-31".to_owned(),
+            currency: "THB".to_owned(),
+            visit_rate_minor: 150_000,
+            warranty_discount_bps: 500,
+            can_review: false,
+            can_activate: false,
+            can_reject: false,
+            can_retire: false,
+            can_request: true,
+        }
+    }
+
+    fn order_source_sample() -> OrderCreateSource {
+        OrderCreateSource {
+            can_create_order: true,
+            can_use_asset_references: true,
+            tickets: vec![TicketReference {
+                id: "ticket1".to_owned(),
+                title: "Compressor down".to_owned(),
+                version: 2,
+                customer_id: "party1".to_owned(),
+                branch_id: "br1".to_owned(),
+                department_id: Some("dept1".to_owned()),
+            }],
+            agreements: vec![
+                order_agreement("agr1", "party1", "br1", Some("dept1")),
+                order_agreement("agr-other-customer", "party2", "br1", Some("dept1")),
+                order_agreement("agr-other-branch", "party1", "br2", Some("dept1")),
+                order_agreement("agr-no-dept", "party1", "br1", None),
+            ],
+            assets: vec![AgreementAsset {
+                id: "asset1".to_owned(),
+                code: "CMP-1".to_owned(),
+                name: "Compressor".to_owned(),
+                version: 3,
+                branch_id: "br1".to_owned(),
+                department_id: Some("dept1".to_owned()),
+            }],
+        }
+    }
+
+    #[test]
+    fn order_draft_gates_on_role_ticket_and_agreement_match() {
+        let source = order_source_sample();
+        let people = vec![Person {
+            id: "tech1".to_owned(),
+            name: "Tech One".to_owned(),
+        }];
+        assert!(order_create_open(&source));
+        assert!(order_draft_ok(
+            &source, &people, "ticket1", "agr1", "", "tech1", "Compressor fault", "Plant 2", ""
+        ));
+        assert!(order_draft_ok(
+            &source,
+            &people,
+            "ticket1",
+            "agr1",
+            "asset1",
+            "tech1",
+            "Compressor fault",
+            "Plant 2",
+            "2024-03-01T09:00:00"
+        ));
+        assert!(!order_draft_ok(
+            &source,
+            &people,
+            "ticket1",
+            "agr-other-customer",
+            "",
+            "tech1",
+            "Compressor fault",
+            "Plant 2",
+            ""
+        ));
+        assert!(!order_draft_ok(
+            &source,
+            &people,
+            "ticket1",
+            "agr-other-branch",
+            "",
+            "tech1",
+            "Compressor fault",
+            "Plant 2",
+            ""
+        ));
+        assert!(!order_draft_ok(
+            &source,
+            &people,
+            "ticket1",
+            "agr-no-dept",
+            "",
+            "tech1",
+            "Compressor fault",
+            "Plant 2",
+            ""
+        ));
+        assert!(!order_draft_ok(
+            &source,
+            &people,
+            "ticket-missing",
+            "agr1",
+            "",
+            "tech1",
+            "Compressor fault",
+            "Plant 2",
+            ""
+        ));
+        assert!(!order_draft_ok(
+            &source,
+            &people,
+            "ticket1",
+            "agr1",
+            "",
+            "tech-other",
+            "Compressor fault",
+            "Plant 2",
+            ""
+        ));
+        assert!(!order_draft_ok(
+            &source,
+            &people,
+            "ticket1",
+            "agr1",
+            "asset-other-branch",
+            "tech1",
+            "Compressor fault",
+            "Plant 2",
+            ""
+        ));
+        assert!(!order_draft_ok(
+            &source, &people, "ticket1", "agr1", "", "tech1", "no", "Plant 2", ""
+        ));
+        assert!(!order_draft_ok(
+            &source, &people, "ticket1", "agr1", "", "tech1", "Compressor fault", "no", ""
+        ));
+        assert!(!order_draft_ok(
+            &source,
+            &people,
+            "ticket1",
+            "agr1",
+            "",
+            "tech1",
+            "Compressor fault",
+            "Plant 2",
+            "not-a-date"
+        ));
+
+        let mut denied = order_source_sample();
+        denied.can_create_order = false;
+        assert!(!order_create_open(&denied));
+        assert!(!order_draft_ok(
+            &denied, &people, "ticket1", "agr1", "", "tech1", "Compressor fault", "Plant 2", ""
+        ));
+
+        let mut no_assets = order_source_sample();
+        no_assets.can_use_asset_references = false;
+        assert!(!order_draft_ok(
+            &no_assets,
+            &people,
+            "ticket1",
+            "agr1",
+            "asset1",
+            "tech1",
+            "Compressor fault",
+            "Plant 2",
+            ""
+        ));
+        assert!(order_draft_ok(
+            &no_assets, &people, "ticket1", "agr1", "", "tech1", "Compressor fault", "Plant 2", ""
+        ));
+    }
+
+    #[test]
+    fn order_agreements_and_asset_resolution_match_ticket() {
+        let source = order_source_sample();
+        let ticket = &source.tickets[0];
+        let eligible = order_agreements_for(&source, ticket);
+        assert_eq!(eligible.len(), 1);
+        assert_eq!(eligible[0].id, "agr1");
+        let assets = order_assets_for(&source, ticket);
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].id, "asset1");
+
+        let mut covered = order_agreement("agr-covered", "party1", "br1", Some("dept1"));
+        covered.asset_id = Some("asset-covered".to_owned());
+        covered.asset_code = Some("CMP-9".to_owned());
+        assert_eq!(
+            order_asset_of(&source, &covered, ""),
+            Some("asset-covered".to_owned())
+        );
+        assert_eq!(
+            order_asset_of(&source, &covered, "asset1"),
+            Some("asset-covered".to_owned())
+        );
+
+        let plain = order_agreement("agr1", "party1", "br1", Some("dept1"));
+        assert_eq!(order_asset_of(&source, &plain, ""), None);
+        assert_eq!(
+            order_asset_of(&source, &plain, " asset1 "),
+            Some("asset1".to_owned())
+        );
+        let mut no_refs = order_source_sample();
+        no_refs.can_use_asset_references = false;
+        assert_eq!(order_asset_of(&no_refs, &plain, "asset1"), None);
+
+        let mut draft_source = order_source_sample();
+        draft_source.agreements[0].asset_id = Some("asset-covered".to_owned());
+        let people = vec![Person {
+            id: "tech1".to_owned(),
+            name: "Tech One".to_owned(),
+        }];
+        assert!(order_draft_ok(
+            &draft_source,
+            &people,
+            "ticket1",
+            "agr1",
+            "",
+            "tech1",
+            "Compressor fault",
+            "Plant 2",
+            ""
+        ));
+        assert!(!order_draft_ok(
+            &draft_source,
+            &people,
+            "ticket1",
+            "agr1",
+            "asset1",
+            "tech1",
+            "Compressor fault",
+            "Plant 2",
+            ""
+        ));
     }
 }
