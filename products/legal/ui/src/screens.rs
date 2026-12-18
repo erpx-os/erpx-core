@@ -4630,6 +4630,79 @@ fn activity_block(activity: &RecordActivity) -> Element {
     }
 }
 
+fn activity_for(
+    value: Option<&Result<Option<RecordActivity>, LegalError>>,
+    want: &str,
+) -> Option<RecordActivity> {
+    match value {
+        Some(Ok(Some(act))) if act.id == want => Some(act.clone()),
+        _ => None,
+    }
+}
+
+fn record_actions(
+    port: Arc<dyn LegalPort>,
+    detail: LegalDetail,
+    activity: Option<RecordActivity>,
+    on_saved: Callback<()>,
+) -> Element {
+    rsx! {
+        if let Some(act) = &activity {
+            {activity_block(act)}
+        }
+        TransitionForm {
+            port: FormPort(port.clone()),
+            detail: detail.clone(),
+            on_saved,
+        }
+        AssignForm {
+            port: FormPort(port.clone()),
+            detail: detail.clone(),
+            on_saved,
+        }
+        CommentForm {
+            port: FormPort(port.clone()),
+            detail: detail.clone(),
+            on_saved,
+        }
+        LinkForm {
+            port: FormPort(port.clone()),
+            detail: detail.clone(),
+            on_saved,
+        }
+        DocForm {
+            port: FormPort(port.clone()),
+            detail: detail.clone(),
+            on_saved,
+        }
+        HoldForm {
+            port: FormPort(port.clone()),
+            detail: detail.clone(),
+            on_saved,
+        }
+        HoldReleaseForm {
+            port: FormPort(port.clone()),
+            detail: detail.clone(),
+            on_saved,
+        }
+        MemberForm {
+            port: FormPort(port.clone()),
+            detail: detail.clone(),
+            on_saved,
+        }
+        ShareForm {
+            port: FormPort(port.clone()),
+            detail: detail.clone(),
+            on_saved,
+        }
+        HoldAckForm {
+            port: FormPort(port.clone()),
+            detail: detail.clone(),
+            on_saved,
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     let mut board = use_signal(String::new);
@@ -4818,10 +4891,7 @@ fn record_detail(
     });
     let got = record.read();
     let got_activity = activity.read();
-    let activity_now = match (*got_activity).as_ref() {
-        Some(Ok(Some(act))) if act.id == id => Some(act.clone()),
-        _ => None,
-    };
+    let activity_now = activity_for((*got_activity).as_ref(), &id);
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -4842,61 +4912,7 @@ fn record_detail(
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
                         {detail_block(detail)}
-                        if let Some(act) = &activity_now {
-                            {activity_block(act)}
-                        }
-                        TransitionForm {
-                            port: FormPort(port.clone()),
-                            detail: detail.clone(),
-                            on_saved: refresh_record,
-                        }
-                        AssignForm {
-                            port: FormPort(port.clone()),
-                            detail: detail.clone(),
-                            on_saved: refresh_record,
-                        }
-                        CommentForm {
-                            port: FormPort(port.clone()),
-                            detail: detail.clone(),
-                            on_saved: refresh_record,
-                        }
-                        LinkForm {
-                            port: FormPort(port.clone()),
-                            detail: detail.clone(),
-                            on_saved: refresh_record,
-                        }
-                        DocForm {
-                            port: FormPort(port.clone()),
-                            detail: detail.clone(),
-                            on_saved: refresh_record,
-                        }
-                        HoldForm {
-                            port: FormPort(port.clone()),
-                            detail: detail.clone(),
-                            on_saved: refresh_record,
-                        }
-                        if activity_now.is_some() {
-                            HoldReleaseForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_record,
-                            }
-                            MemberForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_record,
-                            }
-                            ShareForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_record,
-                            }
-                            HoldAckForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_record,
-                            }
-                        }
+                        {record_actions(port.clone(), detail.clone(), activity_now.clone(), refresh_record)}
                     },
                     View::Ready(None) => not_found(&missing),
                 }
@@ -4942,6 +4958,16 @@ fn record_list(
             }
         }
     });
+    let third = port.clone();
+    let activity = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match picked.read().clone() {
+                Some(id) => p.activity_kind(kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
     let mut show_create = use_signal(|| false);
     let mut due_only = use_signal(|| false);
     let mut soonest = use_signal(|| false);
@@ -4972,6 +4998,11 @@ fn record_list(
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let got_activity = activity.read();
+    let activity_now = match &want {
+        Some(id) => activity_for((*got_activity).as_ref(), id),
+        None => None,
+    };
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -4979,12 +5010,16 @@ fn record_list(
     let retry_record = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut a = activity;
+        a.restart();
     });
     let refresh_all = Callback::new(move |_: ()| {
         let mut l = list;
         l.restart();
         let mut r = record;
         r.restart();
+        let mut a = activity;
+        a.restart();
     });
     let show_create_now = show_create.read().clone();
     let created_record = Callback::new(move |id: String| {
@@ -4994,6 +5029,8 @@ fn record_list(
         l.restart();
         let mut r = record;
         r.restart();
+        let mut a = activity;
+        a.restart();
     });
     let ready = !waiting && list_error.is_none();
     rsx! {
@@ -5139,36 +5176,7 @@ fn record_list(
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
                             {detail_block(detail)}
-                            TransitionForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            AssignForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            CommentForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            LinkForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            DocForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            HoldForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
+                            {record_actions(port.clone(), detail.clone(), activity_now.clone(), refresh_all)}
                         },
                         View::Ready(None) => not_found(&missing),
                     }
@@ -5215,6 +5223,16 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
             let want = picked.read().clone();
             match want {
                 Some((kind, id)) => p.get_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let fifth = port.clone();
+    let activity = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            match picked.read().clone() {
+                Some((kind, id)) => p.activity_kind(&kind, &id).await,
                 None => Ok(None),
             }
         }
@@ -5301,6 +5319,11 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     };
     let want = picked.read().clone();
     let got_record = record.read();
+    let got_activity = activity.read();
+    let activity_now = match &want {
+        Some((_, id)) => activity_for((*got_activity).as_ref(), id),
+        None => None,
+    };
     let retry_board = Callback::new(move |_: ()| {
         let mut m = matters;
         m.restart();
@@ -5312,6 +5335,8 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     let retry_record = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut a = activity;
+        a.restart();
     });
     let refresh_all = Callback::new(move |_: ()| {
         let mut m = matters;
@@ -5322,6 +5347,8 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
         r.restart();
         let mut d = record;
         d.restart();
+        let mut a = activity;
+        a.restart();
     });
     let board_ready = !waiting && board_error.is_none();
     let matter_more = matter_shown
@@ -5431,36 +5458,7 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
                             {detail_block(detail)}
-                            TransitionForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            AssignForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            CommentForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            LinkForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            DocForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            HoldForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
+                            {record_actions(port.clone(), detail.clone(), activity_now.clone(), refresh_all)}
                         },
                         View::Ready(None) => not_found(&detail_missing),
                     }
@@ -5499,6 +5497,16 @@ pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let third = port.clone();
+    let activity = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match picked.read().clone() {
+                Some((kind, id)) => p.activity_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
     let board_now = board.read().clone();
     let got = list.read();
     let (rows, list_error, total, shown, more) = match view((*got).as_ref()) {
@@ -5515,6 +5523,11 @@ pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let got_activity = activity.read();
+    let activity_now = match &want {
+        Some((_, id)) => activity_for((*got_activity).as_ref(), id),
+        None => None,
+    };
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -5522,12 +5535,16 @@ pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     let retry_record = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut a = activity;
+        a.restart();
     });
     let refresh_all = Callback::new(move |_: ()| {
         let mut l = list;
         l.restart();
         let mut r = record;
         r.restart();
+        let mut a = activity;
+        a.restart();
     });
     let ready = !waiting && list_error.is_none();
     let (detail_name, detail_id, detail_missing) = match &want {
@@ -5621,36 +5638,7 @@ pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
                             {detail_block(detail)}
-                            TransitionForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            AssignForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            CommentForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            LinkForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            DocForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
-                            HoldForm {
-                                port: FormPort(port.clone()),
-                                detail: detail.clone(),
-                                on_saved: refresh_all,
-                            }
+                            {record_actions(port.clone(), detail.clone(), activity_now.clone(), refresh_all)}
                         },
                         View::Ready(None) => not_found(&detail_missing),
                     }
@@ -7485,5 +7473,255 @@ pub fn KindCreate(port: Arc<dyn LegalPort>, holding_slug: String, kind: &'static
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::port::{
+        Fut, RecordComment, RecordDocument, RecordEvent, RecordHold, RecordLink, RecordMember,
+        RecordShare,
+    };
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+
+    fn sample_record() -> LegalRecord {
+        LegalRecord {
+            id: "r1".to_owned(),
+            kind: "request".to_owned(),
+            title: "Review NDA".to_owned(),
+            description: "Review NDA description".to_owned(),
+            classification: "confidential".to_owned(),
+            jurisdiction: "Thailand".to_owned(),
+            priority: "high".to_owned(),
+            due_date: "2026-01-31".to_owned(),
+            owner_id: "u1".to_owned(),
+            state: "active".to_owned(),
+        }
+    }
+
+    fn sample_activity() -> RecordActivity {
+        RecordActivity {
+            id: "r1".to_owned(),
+            version: 4,
+            state: "active".to_owned(),
+            can_edit: true,
+            can_hold: true,
+            can_release_hold: true,
+            can_share: true,
+            documents: vec![RecordDocument {
+                id: "d1".to_owned(),
+                name: "nda.txt".to_owned(),
+                version: 1,
+                checksum: "abc123".to_owned(),
+                locked: false,
+                created_by: "u1".to_owned(),
+                created_at: 1,
+            }],
+            comments: vec![RecordComment {
+                id: "c1".to_owned(),
+                body: "Review note".to_owned(),
+                visibility: "internal".to_owned(),
+                created_by: "u1".to_owned(),
+                created_at: 1,
+            }],
+            links: vec![RecordLink {
+                target_id: "m1".to_owned(),
+                relation: "related".to_owned(),
+                title: "Linked matter".to_owned(),
+            }],
+            holds: vec![RecordHold {
+                id: "h1".to_owned(),
+                reason: "Preserve filing".to_owned(),
+                state: "active".to_owned(),
+                direct: true,
+                acknowledged_at: None,
+            }],
+            members: vec![RecordMember {
+                user_id: "u2".to_owned(),
+                access: "read".to_owned(),
+            }],
+            shares: vec![RecordShare {
+                id: "s1".to_owned(),
+                email: "outside@example.test".to_owned(),
+                document_id: "d1".to_owned(),
+                user_id: None,
+                expires_at: 9_999_999_999,
+                revoked_at: None,
+            }],
+            events: vec![RecordEvent {
+                id: "e1".to_owned(),
+                action: "created".to_owned(),
+                actor_id: "u1".to_owned(),
+                note: "opened".to_owned(),
+                version: 1,
+                created_at: 1,
+            }],
+        }
+    }
+
+    #[derive(Clone)]
+    struct Fake {
+        activity: Result<Option<RecordActivity>, LegalError>,
+    }
+
+    impl LegalPort for Fake {
+        fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            let items = if kind == "request" {
+                vec![sample_record()]
+            } else {
+                Vec::new()
+            };
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: items.len() as i64,
+                    items,
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let found = if kind == "request" && id == "r1" {
+                Some(LegalDetail {
+                    record: sample_record(),
+                    doc_count: 1,
+                    event_count: 1,
+                    comment_count: 1,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            let activity = self.activity.clone();
+            Box::pin(async move { activity })
+        }
+    }
+
+    #[derive(Clone)]
+    struct Port(Arc<dyn LegalPort>);
+
+    impl PartialEq for Port {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct Props {
+        port: Port,
+    }
+
+    fn root(props: Props) -> Element {
+        KindRecord(props.port.0, "acme".to_owned(), "request", "r1".to_owned())
+    }
+
+    fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    out.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => out.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn render(fake: Fake) -> Vec<String> {
+        let props = Props {
+            port: Port(Arc::new(fake)),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    fn assert_has(texts: &[String], needle: &str) {
+        assert!(
+            texts.iter().any(|text| text.contains(needle)),
+            "missing {needle:?} in {texts:?}"
+        );
+    }
+
+    fn assert_lacks(texts: &[String], needle: &str) {
+        assert!(
+            !texts.iter().any(|text| text.contains(needle)),
+            "unexpected {needle:?} in {texts:?}"
+        );
+    }
+
+    #[test]
+    fn activity_for_matches_only_picked_id() {
+        let ready = Ok(Some(sample_activity()));
+        assert_eq!(activity_for(Some(&ready), "r1"), Some(sample_activity()));
+        assert_eq!(activity_for(Some(&ready), "r2"), None);
+        assert_eq!(activity_for(None, "r1"), None);
+        let missing = Ok(None);
+        assert_eq!(activity_for(Some(&missing), "r1"), None);
+        let failed = Err(LegalError::Forbidden);
+        assert_eq!(activity_for(Some(&failed), "r1"), None);
+    }
+
+    #[test]
+    fn record_detail_renders_activity_and_all_action_forms() {
+        let texts = render(Fake {
+            activity: Ok(Some(sample_activity())),
+        });
+        assert_has(&texts, "Review NDA");
+        assert_has(&texts, "Record activity");
+        assert_has(&texts, "nda.txt");
+        assert_has(&texts, "Review note");
+        assert_has(&texts, "Linked matter");
+        assert_has(&texts, "Preserve filing");
+        assert_has(&texts, "u2");
+        assert_has(&texts, "outside@example.test");
+        assert_has(&texts, "created");
+        assert_has(&texts, "Change state");
+        assert_has(&texts, "Owner");
+        assert_has(&texts, "Comments");
+        assert_has(&texts, "Links");
+        assert_has(&texts, "Documents");
+        assert_has(&texts, "Preservation hold");
+        assert_has(&texts, "Hold release");
+        assert_has(&texts, "Record access");
+        assert_has(&texts, "External sharing");
+        assert_has(&texts, "Hold acknowledgement");
+    }
+
+    #[test]
+    fn record_detail_without_activity_still_renders_action_forms() {
+        let texts = render(Fake {
+            activity: Err(LegalError::Unavailable("activity unavailable".to_owned())),
+        });
+        assert_has(&texts, "Review NDA");
+        assert_lacks(&texts, "Record activity");
+        assert_has(&texts, "Change state");
+        assert_has(&texts, "Preservation hold");
+        assert_has(&texts, "Hold release");
+        assert_has(&texts, "Record access");
+        assert_has(&texts, "External sharing");
+        assert_has(&texts, "Hold acknowledgement");
     }
 }
