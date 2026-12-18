@@ -432,6 +432,87 @@ pub struct PartsReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrereqPeriod {
+    pub id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub state: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrereqRate {
+    pub id: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub confirmed_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartsPrerequisites {
+    pub company_id: String,
+    pub available: bool,
+    pub configured: Option<bool>,
+    pub context_key: Option<String>,
+    pub can_create_chart: bool,
+    pub can_create_account: bool,
+    pub can_create_period: bool,
+    pub can_confirm_rate: bool,
+    pub charts: Vec<PartsChart>,
+    pub accounts: Vec<PartsAccount>,
+    pub periods: Vec<PrereqPeriod>,
+    pub rates: Vec<PrereqRate>,
+    pub unavailable_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrereqChartReceipt {
+    pub id: String,
+    pub name: String,
+    pub base_currency: String,
+    pub accounting_basis: String,
+    pub company_id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrereqAccountReceipt {
+    pub id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub parent_id: Option<String>,
+    pub currency: String,
+    pub is_control: bool,
+    pub control_kind: String,
+    pub company_id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrereqPeriodReceipt {
+    pub id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub state: String,
+    pub company_id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrereqRateReceipt {
+    pub id: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub confirmed_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agreement {
     pub id: String,
     pub title: String,
@@ -1532,6 +1613,82 @@ pub trait ServicePort: Send + Sync {
         })
     }
 
+    fn get_parts_prerequisites<'a>(&'a self) -> Fut<'a, PartsPrerequisites> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Parts prerequisites are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_parts_chart<'a>(
+        &'a self,
+        _context_key: &'a str,
+        _name: &'a str,
+        _base_currency: &'a str,
+        _accounting_basis: Option<&'a str>,
+        _key: &'a str,
+    ) -> Fut<'a, PrereqChartReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Parts prerequisites are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_parts_account<'a>(
+        &'a self,
+        _context_key: &'a str,
+        _chart_id: &'a str,
+        _code: &'a str,
+        _name: &'a str,
+        _category: &'a str,
+        _parent_id: Option<&'a str>,
+        _currency: Option<&'a str>,
+        _is_control: bool,
+        _control_kind: Option<&'a str>,
+        _key: &'a str,
+    ) -> Fut<'a, PrereqAccountReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Parts prerequisites are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn create_parts_period<'a>(
+        &'a self,
+        _context_key: &'a str,
+        _name: &'a str,
+        _start_date: &'a str,
+        _end_date: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, PrereqPeriodReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Parts prerequisites are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn confirm_parts_rate<'a>(
+        &'a self,
+        _context_key: &'a str,
+        _currency: &'a str,
+        _effective_date: &'a str,
+        _currency_per_usd: &'a str,
+        _note: Option<&'a str>,
+        _key: &'a str,
+    ) -> Fut<'a, PrereqRateReceipt> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Parts prerequisites are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
     fn get_initial_count<'a>(
         &'a self,
         _warehouse_id: Option<&'a str>,
@@ -2138,6 +2295,15 @@ impl<T: Transport> HttpServicePort<T> {
         let reply = self.get("/parts-setup")?;
         let data = data_of(&reply.body)?;
         parts_setup_of(
+            &data,
+            self.context.as_ref().map(|context| context.company()),
+        )
+    }
+
+    fn parts_prerequisites_now(&self) -> Result<PartsPrerequisites, ServiceError> {
+        let reply = self.get("/parts-setup/prerequisites")?;
+        let data = data_of(&reply.body)?;
+        parts_prerequisites_of(
             &data,
             self.context.as_ref().map(|context| context.company()),
         )
@@ -4179,6 +4345,585 @@ fn parts_receipt_of(data: &Value, want_status: &str) -> Result<PartsReceipt, Ser
         id,
         status: want_status.to_owned(),
         version: 1,
+    })
+}
+
+fn prereq_receipt_err() -> ServiceError {
+    ServiceError::Unavailable(
+        "Saved, but the parts prerequisite receipt could not be verified. Refresh parts setup."
+            .into(),
+    )
+}
+
+fn prereq_currency_upper(value: &str, message: &str) -> Result<String, ServiceError> {
+    if value.encode_utf16().count() != 3 {
+        return Err(ServiceError::Invalid(message.to_owned()));
+    }
+    let upper = value.to_uppercase();
+    if upper.len() != 3 || !upper.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(ServiceError::Invalid(message.to_owned()));
+    }
+    Ok(upper)
+}
+
+fn prereq_rate_ok(value: &str) -> bool {
+    if value.is_empty() || value.len() > 39 {
+        return false;
+    }
+    let mut parts = value.split('.');
+    let whole = parts.next().unwrap_or_default();
+    let fraction = parts.next();
+    if parts.next().is_some()
+        || whole.is_empty()
+        || whole.len() > 20
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    if fraction.is_some_and(|frac| {
+        frac.is_empty() || frac.len() > 18 || !frac.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        return false;
+    }
+    value.bytes().any(|byte| (b'1'..=b'9').contains(&byte))
+}
+
+fn prereq_rate_equal(left: &str, right: &str) -> bool {
+    let trim = |value: &str| -> String {
+        if value.contains('.') {
+            value
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned()
+        } else {
+            value.to_owned()
+        }
+    };
+    trim(left) == trim(right)
+}
+
+fn prereq_chart_body(
+    context_key: &str,
+    name: &str,
+    base_currency: &str,
+    accounting_basis: Option<&str>,
+) -> Result<(String, String, String, String), ServiceError> {
+    let context_key = parts_context_key(context_key)?;
+    let name = count_text(name, 1, 160, "Enter a chart name of 1 to 160 characters.")?;
+    let base_currency = prereq_currency_upper(
+        base_currency,
+        "Enter a chart currency of 3 letters.",
+    )?;
+    let basis = match accounting_basis {
+        Some(value) if !value.trim().is_empty() => {
+            count_text(value, 1, 40, "Enter an accounting basis of 1 to 40 characters.")?
+        }
+        _ => "IFRS".to_owned(),
+    };
+    let mut input = serde_json::json!({
+        "name": name,
+        "baseCurrency": base_currency,
+    });
+    if accounting_basis.is_some_and(|value| !value.trim().is_empty()) {
+        input["accountingBasis"] = Value::String(basis.clone());
+    }
+    let body = serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": context_key,
+        "input": input,
+    })
+    .to_string();
+    Ok((body, name, base_currency, basis))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prereq_account_body(
+    context_key: &str,
+    chart_id: &str,
+    code: &str,
+    name: &str,
+    category: &str,
+    parent_id: Option<&str>,
+    currency: Option<&str>,
+    is_control: bool,
+    control_kind: Option<&str>,
+) -> Result<
+    (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        bool,
+        String,
+    ),
+    ServiceError,
+> {
+    let context_key = parts_context_key(context_key)?;
+    let chart_id = count_text(
+        chart_id,
+        1,
+        2 * 1024 * 1024,
+        "Choose a chart for the account.",
+    )?;
+    let code = count_text(code, 1, 40, "Enter an account code of 1 to 40 characters.")?;
+    let name = count_text(name, 1, 160, "Enter an account name of 1 to 160 characters.")?;
+    let category = category.trim();
+    if !matches!(
+        category,
+        "asset" | "liability" | "equity" | "revenue" | "expense" | "other_income" | "other_expense"
+    ) {
+        return Err(ServiceError::Invalid(
+            "Choose a valid account category.".into(),
+        ));
+    }
+    let parent_id = match parent_id {
+        Some(value) if !value.trim().is_empty() => {
+            Some(count_text(
+                value,
+                1,
+                128,
+                "Enter a parent account of 1 to 128 characters.",
+            )?)
+        }
+        _ => None,
+    };
+    let currency = match currency {
+        Some(value) if !value.trim().is_empty() => Some(prereq_currency_upper(
+            value,
+            "Enter an account currency of 3 letters.",
+        )?),
+        _ => None,
+    };
+    let control_kind = match control_kind {
+        Some(value) if !value.trim().is_empty() => {
+            let picked = value.trim();
+            if !matches!(picked, "none" | "receivable" | "payable" | "bank") {
+                return Err(ServiceError::Invalid(
+                    "Choose a valid control kind.".into(),
+                ));
+            }
+            picked.to_owned()
+        }
+        _ => "none".to_owned(),
+    };
+    let mut input = serde_json::json!({
+        "chartId": chart_id,
+        "code": code,
+        "name": name,
+        "category": category,
+        "isControl": is_control,
+        "controlKind": control_kind,
+    });
+    if let Some(parent) = &parent_id {
+        input["parentId"] = Value::String(parent.clone());
+    }
+    if let Some(money) = &currency {
+        input["currency"] = Value::String(money.clone());
+    }
+    let body = serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": context_key,
+        "input": input,
+    })
+    .to_string();
+    Ok((
+        body,
+        chart_id,
+        code,
+        name,
+        category.to_owned(),
+        parent_id,
+        currency,
+        is_control,
+        control_kind,
+    ))
+}
+
+fn prereq_period_body(
+    context_key: &str,
+    name: &str,
+    start_date: &str,
+    end_date: &str,
+) -> Result<(String, String, String, String), ServiceError> {
+    let context_key = parts_context_key(context_key)?;
+    let name = count_text(name, 1, 100, "Enter a period name of 1 to 100 characters.")?;
+    if !count_date_ok(start_date) || !count_date_ok(end_date) {
+        return Err(ServiceError::Invalid(
+            "Enter valid period dates.".into(),
+        ));
+    }
+    if end_date < start_date {
+        return Err(ServiceError::Invalid(
+            "Period end must be on or after its start.".into(),
+        ));
+    }
+    let body = serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": context_key,
+        "input": {
+            "name": name,
+            "startDate": start_date,
+            "endDate": end_date,
+        },
+    })
+    .to_string();
+    Ok((
+        body,
+        name,
+        start_date.to_owned(),
+        end_date.to_owned(),
+    ))
+}
+
+fn prereq_rate_body(
+    context_key: &str,
+    currency: &str,
+    effective_date: &str,
+    currency_per_usd: &str,
+    note: Option<&str>,
+) -> Result<(String, String, String, String), ServiceError> {
+    let context_key = parts_context_key(context_key)?;
+    if currency.len() != 3
+        || currency == "USD"
+        || !currency.bytes().all(|byte| byte.is_ascii_uppercase())
+    {
+        return Err(ServiceError::Invalid(
+            "Enter a currency of 3 uppercase letters other than USD.".into(),
+        ));
+    }
+    if !count_date_ok(effective_date) {
+        return Err(ServiceError::Invalid(
+            "Enter a valid effective date.".into(),
+        ));
+    }
+    if !prereq_rate_ok(currency_per_usd) {
+        return Err(ServiceError::Invalid(
+            "Enter a positive exchange rate.".into(),
+        ));
+    }
+    let mut input = serde_json::json!({
+        "currency": currency,
+        "effectiveDate": effective_date,
+        "currencyPerUsd": currency_per_usd,
+    });
+    if let Some(value) = note {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            if trimmed.chars().count() > 500 {
+                return Err(ServiceError::Invalid(
+                    "Enter a note of at most 500 characters.".into(),
+                ));
+            }
+            input["note"] = Value::String(trimmed.to_owned());
+        }
+    }
+    let body = serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": context_key,
+        "input": input,
+    })
+    .to_string();
+    Ok((
+        body,
+        currency.to_owned(),
+        effective_date.to_owned(),
+        currency_per_usd.to_owned(),
+    ))
+}
+
+fn prereq_keys_ok(data: &Value, required: &[&str], optional: &[&str]) -> bool {
+    let Some(object) = data.as_object() else {
+        return false;
+    };
+    required.iter().all(|key| object.contains_key(*key))
+        && object
+            .keys()
+            .all(|key| required.contains(&key.as_str()) || optional.contains(&key.as_str()))
+}
+
+fn prereq_chart_receipt(
+    data: &Value,
+    company: Option<&str>,
+) -> Result<PrereqChartReceipt, ServiceError> {
+    let err = prereq_receipt_err;
+    if !prereq_keys_ok(
+        data,
+        &["id", "name", "baseCurrency", "accountingBasis", "companyId", "version"],
+        &[],
+    ) {
+        return Err(err());
+    }
+    let text = |key: &str| -> Result<String, ServiceError> {
+        req_text(data, key).filter(|v| !v.is_empty()).ok_or_else(err)
+    };
+    let id = text("id")?;
+    let company_id = text("companyId")?;
+    if !id.starts_with("chart-") || req_int(data, "version") != Some(1) {
+        return Err(err());
+    }
+    if company.is_some_and(|known| known != company_id) {
+        return Err(err());
+    }
+    Ok(PrereqChartReceipt {
+        id,
+        name: text("name")?,
+        base_currency: text("baseCurrency")?,
+        accounting_basis: text("accountingBasis")?,
+        company_id,
+        version: 1,
+    })
+}
+
+fn prereq_account_receipt(
+    data: &Value,
+    company: Option<&str>,
+) -> Result<PrereqAccountReceipt, ServiceError> {
+    let err = prereq_receipt_err;
+    if !prereq_keys_ok(
+        data,
+        &[
+            "id", "chartId", "code", "name", "category", "currency", "isControl", "controlKind",
+            "companyId", "version",
+        ],
+        &["parentId"],
+    ) {
+        return Err(err());
+    }
+    let text = |key: &str| -> Result<String, ServiceError> {
+        req_text(data, key).filter(|v| !v.is_empty()).ok_or_else(err)
+    };
+    let id = text("id")?;
+    let company_id = text("companyId")?;
+    let parent_id = match data.get("parentId") {
+        None => None,
+        Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return Err(err()),
+    };
+    let is_control = data
+        .get("isControl")
+        .and_then(Value::as_bool)
+        .ok_or_else(err)?;
+    if !id.starts_with("acct-") || req_int(data, "version") != Some(1) {
+        return Err(err());
+    }
+    if company.is_some_and(|known| known != company_id) {
+        return Err(err());
+    }
+    Ok(PrereqAccountReceipt {
+        id,
+        chart_id: text("chartId")?,
+        code: text("code")?,
+        name: text("name")?,
+        category: text("category")?,
+        parent_id,
+        currency: text("currency")?,
+        is_control,
+        control_kind: text("controlKind")?,
+        company_id,
+        version: 1,
+    })
+}
+
+fn prereq_period_receipt(
+    data: &Value,
+    company: Option<&str>,
+) -> Result<PrereqPeriodReceipt, ServiceError> {
+    let err = prereq_receipt_err;
+    if !prereq_keys_ok(
+        data,
+        &["id", "name", "startDate", "endDate", "state", "companyId", "version"],
+        &[],
+    ) {
+        return Err(err());
+    }
+    let text = |key: &str| -> Result<String, ServiceError> {
+        req_text(data, key).filter(|v| !v.is_empty()).ok_or_else(err)
+    };
+    let id = text("id")?;
+    let company_id = text("companyId")?;
+    if !id.starts_with("period-")
+        || text("state")? != "open"
+        || req_int(data, "version") != Some(0)
+    {
+        return Err(err());
+    }
+    if company.is_some_and(|known| known != company_id) {
+        return Err(err());
+    }
+    Ok(PrereqPeriodReceipt {
+        id,
+        name: text("name")?,
+        start_date: text("startDate")?,
+        end_date: text("endDate")?,
+        state: "open".to_owned(),
+        company_id,
+        version: 0,
+    })
+}
+
+fn prereq_rate_receipt(data: &Value) -> Result<PrereqRateReceipt, ServiceError> {
+    let err = prereq_receipt_err;
+    if !prereq_keys_ok(
+        data,
+        &["id", "currency", "effectiveDate", "currencyPerUsd", "confirmedAt"],
+        &[],
+    ) {
+        return Err(err());
+    }
+    let text = |key: &str| -> Result<String, ServiceError> {
+        req_text(data, key).filter(|v| !v.is_empty()).ok_or_else(err)
+    };
+    let id = text("id")?;
+    let confirmed_at = req_int(data, "confirmedAt").filter(|v| *v >= 0).ok_or_else(err)?;
+    if !id.starts_with("fx-") {
+        return Err(err());
+    }
+    Ok(PrereqRateReceipt {
+        id,
+        currency: text("currency")?,
+        effective_date: text("effectiveDate")?,
+        currency_per_usd: text("currencyPerUsd")?,
+        confirmed_at,
+    })
+}
+
+fn parts_prerequisites_of(
+    data: &Value,
+    company: Option<&str>,
+) -> Result<PartsPrerequisites, ServiceError> {
+    let err = || ServiceError::Unavailable("malformed parts prerequisites".into());
+    let text = |row: &Value, key: &str| -> Result<String, ServiceError> {
+        req_text(row, key).filter(|v| !v.is_empty()).ok_or_else(err)
+    };
+    let flag = |key: &str| -> Result<bool, ServiceError> {
+        data.get(key).and_then(Value::as_bool).ok_or_else(err)
+    };
+    let company_id = text(data, "companyId")?;
+    if company.is_some_and(|known| known != company_id) {
+        return Err(err());
+    }
+    let available = flag("available")?;
+    let can_create_chart = flag("canCreateChart")?;
+    let can_create_account = flag("canCreateAccount")?;
+    let can_create_period = flag("canCreatePeriod")?;
+    let can_confirm_rate = flag("canConfirmRate")?;
+    let configured = match data.get("configured") {
+        Some(Value::Null) => None,
+        Some(Value::Bool(value)) => Some(*value),
+        _ => return Err(err()),
+    };
+    let context_key = match data.get("contextKey") {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) => None,
+        _ => return Err(err()),
+    };
+    let unavailable_reason = match data.get("unavailableReason") {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) => None,
+        _ => return Err(err()),
+    };
+    if !matches!(
+        unavailable_reason.as_deref(),
+        None | Some("authority-required" | "purchase-required" | "history-requires-review")
+    ) {
+        return Err(err());
+    }
+    let context_real = context_key.as_deref().is_some_and(|value| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    });
+    let mut charts = Vec::new();
+    for row in data
+        .get("charts")
+        .and_then(Value::as_array)
+        .ok_or_else(err)?
+    {
+        charts.push(PartsChart {
+            id: text(row, "id")?,
+            name: text(row, "name")?,
+            base_currency: text(row, "baseCurrency")?,
+        });
+    }
+    let mut accounts = Vec::new();
+    for row in data
+        .get("accounts")
+        .and_then(Value::as_array)
+        .ok_or_else(err)?
+    {
+        accounts.push(PartsAccount {
+            id: text(row, "id")?,
+            chart_id: text(row, "chartId")?,
+            code: text(row, "code")?,
+            name: text(row, "name")?,
+            category: text(row, "category")?,
+            currency: text(row, "currency")?,
+            control_kind: text(row, "controlKind")?,
+        });
+    }
+    let mut periods = Vec::new();
+    for row in data
+        .get("periods")
+        .and_then(Value::as_array)
+        .ok_or_else(err)?
+    {
+        periods.push(PrereqPeriod {
+            id: text(row, "id")?,
+            name: text(row, "name")?,
+            start_date: text(row, "startDate")?,
+            end_date: text(row, "endDate")?,
+            state: text(row, "state")?,
+            version: req_int(row, "version").filter(|v| *v >= 0).ok_or_else(err)?,
+        });
+    }
+    let mut rates = Vec::new();
+    for row in data.get("rates").and_then(Value::as_array).ok_or_else(err)? {
+        rates.push(PrereqRate {
+            id: text(row, "id")?,
+            currency: text(row, "currency")?,
+            effective_date: text(row, "effectiveDate")?,
+            currency_per_usd: text(row, "currencyPerUsd")?,
+            confirmed_at: req_int(row, "confirmedAt")
+                .filter(|v| *v >= 0)
+                .ok_or_else(err)?,
+        });
+    }
+    let shaped = if !available {
+        configured.is_none()
+            && context_key.is_none()
+            && !can_create_chart
+            && !can_create_account
+            && !can_create_period
+            && !can_confirm_rate
+            && charts.is_empty()
+            && accounts.is_empty()
+            && periods.is_empty()
+            && rates.is_empty()
+    } else {
+        configured.is_some() && context_real
+    };
+    if !shaped {
+        return Err(err());
+    }
+    Ok(PartsPrerequisites {
+        company_id,
+        available,
+        configured,
+        context_key,
+        can_create_chart,
+        can_create_account,
+        can_create_period,
+        can_confirm_rate,
+        charts,
+        accounts,
+        periods,
+        rates,
+        unavailable_reason,
     })
 }
 
@@ -7135,6 +7880,212 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 return Err(parts_receipt_err());
             }
             Ok(receipt)
+        })
+    }
+
+    fn get_parts_prerequisites<'a>(&'a self) -> Fut<'a, PartsPrerequisites> {
+        Box::pin(async move { self.parts_prerequisites_now() })
+    }
+
+    fn create_parts_chart<'a>(
+        &'a self,
+        context_key: &'a str,
+        name: &'a str,
+        base_currency: &'a str,
+        accounting_basis: Option<&'a str>,
+        key: &'a str,
+    ) -> Fut<'a, PrereqChartReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let (body, want_name, want_currency, want_basis) =
+                prereq_chart_body(context_key, name, base_currency, accounting_basis)?;
+            let reply = self.post("/parts-setup/charts", &body, key.trim())?;
+            let data = data_of(&reply.body)?;
+            let receipt = prereq_chart_receipt(
+                &data,
+                self.context.as_ref().map(|context| context.company()),
+            )?;
+            if receipt.name != want_name
+                || receipt.base_currency != want_currency
+                || receipt.accounting_basis != want_basis
+            {
+                return Err(prereq_receipt_err());
+            }
+            let saved = self.parts_prerequisites_now()?;
+            if saved.charts.iter().any(|row| {
+                row.id == receipt.id
+                    && row.name == receipt.name
+                    && row.base_currency == receipt.base_currency
+            }) {
+                Ok(receipt)
+            } else {
+                Err(prereq_receipt_err())
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_parts_account<'a>(
+        &'a self,
+        context_key: &'a str,
+        chart_id: &'a str,
+        code: &'a str,
+        name: &'a str,
+        category: &'a str,
+        parent_id: Option<&'a str>,
+        currency: Option<&'a str>,
+        is_control: bool,
+        control_kind: Option<&'a str>,
+        key: &'a str,
+    ) -> Fut<'a, PrereqAccountReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let (
+                body,
+                want_chart,
+                want_code,
+                want_name,
+                want_category,
+                want_parent,
+                want_currency,
+                want_control_flag,
+                want_kind,
+            ) = prereq_account_body(
+                context_key,
+                chart_id,
+                code,
+                name,
+                category,
+                parent_id,
+                currency,
+                is_control,
+                control_kind,
+            )?;
+            let reply = self.post("/parts-setup/accounts", &body, key.trim())?;
+            let data = data_of(&reply.body)?;
+            let receipt = prereq_account_receipt(
+                &data,
+                self.context.as_ref().map(|context| context.company()),
+            )?;
+            if receipt.chart_id != want_chart
+                || receipt.code != want_code
+                || receipt.name != want_name
+                || receipt.category != want_category
+                || receipt.parent_id != want_parent
+                || receipt.is_control != want_control_flag
+                || receipt.control_kind != want_kind
+            {
+                return Err(prereq_receipt_err());
+            }
+            let saved = self.parts_prerequisites_now()?;
+            let resolved_currency = match &want_currency {
+                Some(value) => value.clone(),
+                None => saved
+                    .charts
+                    .iter()
+                    .find(|row| row.id == want_chart)
+                    .map(|row| row.base_currency.clone())
+                    .ok_or_else(prereq_receipt_err)?,
+            };
+            if receipt.currency != resolved_currency {
+                return Err(prereq_receipt_err());
+            }
+            if saved.accounts.iter().any(|row| {
+                row.id == receipt.id
+                    && row.chart_id == receipt.chart_id
+                    && row.code == receipt.code
+                    && row.name == receipt.name
+                    && row.category == receipt.category
+                    && row.currency == receipt.currency
+                    && row.control_kind == receipt.control_kind
+            }) {
+                Ok(receipt)
+            } else {
+                Err(prereq_receipt_err())
+            }
+        })
+    }
+
+    fn create_parts_period<'a>(
+        &'a self,
+        context_key: &'a str,
+        name: &'a str,
+        start_date: &'a str,
+        end_date: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PrereqPeriodReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let (body, want_name, want_start, want_end) =
+                prereq_period_body(context_key, name, start_date, end_date)?;
+            let reply = self.post("/parts-setup/periods", &body, key.trim())?;
+            let data = data_of(&reply.body)?;
+            let receipt = prereq_period_receipt(
+                &data,
+                self.context.as_ref().map(|context| context.company()),
+            )?;
+            if receipt.name != want_name
+                || receipt.start_date != want_start
+                || receipt.end_date != want_end
+            {
+                return Err(prereq_receipt_err());
+            }
+            let saved = self.parts_prerequisites_now()?;
+            if saved.periods.iter().any(|row| {
+                row.id == receipt.id
+                    && row.name == receipt.name
+                    && row.start_date == receipt.start_date
+                    && row.end_date == receipt.end_date
+                    && row.state == receipt.state
+            }) {
+                Ok(receipt)
+            } else {
+                Err(prereq_receipt_err())
+            }
+        })
+    }
+
+    fn confirm_parts_rate<'a>(
+        &'a self,
+        context_key: &'a str,
+        currency: &'a str,
+        effective_date: &'a str,
+        currency_per_usd: &'a str,
+        note: Option<&'a str>,
+        key: &'a str,
+    ) -> Fut<'a, PrereqRateReceipt> {
+        Box::pin(async move {
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let (body, want_currency, want_date, want_rate) =
+                prereq_rate_body(context_key, currency, effective_date, currency_per_usd, note)?;
+            let reply = self.post("/parts-setup/rates", &body, key.trim())?;
+            let data = data_of(&reply.body)?;
+            let receipt = prereq_rate_receipt(&data)?;
+            if receipt.currency != want_currency
+                || receipt.effective_date != want_date
+                || !prereq_rate_equal(&receipt.currency_per_usd, &want_rate)
+            {
+                return Err(prereq_receipt_err());
+            }
+            let saved = self.parts_prerequisites_now()?;
+            if saved.rates.iter().any(|row| {
+                row.id == receipt.id
+                    && row.currency == receipt.currency
+                    && row.effective_date == receipt.effective_date
+                    && prereq_rate_equal(&row.currency_per_usd, &receipt.currency_per_usd)
+            }) {
+                Ok(receipt)
+            } else {
+                Err(prereq_receipt_err())
+            }
         })
     }
 
@@ -10997,5 +11948,377 @@ mod tests {
         let err = run(port(stub.clone()).executive_report(&bad)).expect_err("local gap");
         assert!(matches!(err, ServiceError::Invalid(_)));
         assert!(stub.calls().is_empty());
+    }
+
+    const PREREQ_KEY: &str =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn prereq_text(charts: &str, accounts: &str, periods: &str, rates: &str) -> String {
+        format!(
+            r#"{{"data":{{"companyId":"co1","available":true,"configured":false,"contextKey":"{PREREQ_KEY}","canCreateChart":true,"canCreateAccount":true,"canCreatePeriod":true,"canConfirmRate":true,"charts":{charts},"accounts":{accounts},"periods":{periods},"rates":{rates},"unavailableReason":null}},"context":{{}}}}"#
+        )
+    }
+
+    fn prereq_chart_row() -> &'static str {
+        r#"{"id":"chart-1","name":"Main Chart","baseCurrency":"THB"}"#
+    }
+
+    #[test]
+    fn http_get_parts_prerequisites_parse_and_unavailable_shape() {
+        let body = prereq_text(
+            &format!("[{}]", prereq_chart_row()),
+            r#"[{"id":"acct-1","chartId":"chart-1","code":"1100","name":"Receivables","category":"asset","currency":"THB","controlKind":"receivable"}]"#,
+            r#"[{"id":"period-1","name":"2026-01","startDate":"2026-01-01","endDate":"2026-01-31","state":"open","version":0}]"#,
+            r#"[{"id":"fx-1","currency":"THB","effectiveDate":"2026-01-01","currencyPerUsd":"35.5","confirmedAt":1700000000000}]"#,
+        );
+        let stub = Stub::new(200, &body);
+        let prereqs = run(port(stub.clone()).get_parts_prerequisites()).expect("prerequisites");
+        assert_eq!(prereqs.company_id, "co1");
+        assert!(prereqs.available);
+        assert_eq!(prereqs.configured, Some(false));
+        assert!(prereqs.can_create_chart && prereqs.can_confirm_rate);
+        assert_eq!(prereqs.charts[0].base_currency, "THB");
+        assert_eq!(prereqs.accounts[0].control_kind, "receivable");
+        assert_eq!(prereqs.periods[0].state, "open");
+        assert_eq!(prereqs.rates[0].currency_per_usd, "35.5");
+        assert!(stub
+            .calls()[0]
+            .1
+            .ends_with("/field-service/parts-setup/prerequisites"));
+        let unavailable = r#"{"data":{"companyId":"co1","available":false,"configured":null,"contextKey":null,"canCreateChart":false,"canCreateAccount":false,"canCreatePeriod":false,"canConfirmRate":false,"charts":[],"accounts":[],"periods":[],"rates":[],"unavailableReason":"authority-required"},"context":{}}"#;
+        let prereqs =
+            run(port(Stub::new(200, unavailable)).get_parts_prerequisites()).expect("unavailable");
+        assert!(!prereqs.available);
+        assert_eq!(prereqs.unavailable_reason.as_deref(), Some("authority-required"));
+        assert!(prereqs.charts.is_empty());
+    }
+
+    #[test]
+    fn http_parts_prerequisites_malformed_fails_closed() {
+        let missing_context = prereq_text("[]", "[]", "[]", "[]").replace(
+            &format!(r#""contextKey":"{PREREQ_KEY}""#),
+            r#""contextKey":null"#,
+        );
+        let err = run(port(Stub::new(200, &missing_context)).get_parts_prerequisites())
+            .expect_err("missing context");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        let bad_reason = prereq_text("[]", "[]", "[]", "[]").replace(
+            r#""unavailableReason":null"#,
+            r#""unavailableReason":"mystery""#,
+        );
+        let err =
+            run(port(Stub::new(200, &bad_reason)).get_parts_prerequisites()).expect_err("reason");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        let bad_period = prereq_text(
+            "[]",
+            "[]",
+            r#"[{"id":"period-1","name":"2026-01","startDate":"2026-01-01","endDate":"2026-01-31","state":"open"}]"#,
+            "[]",
+        );
+        let err = run(port(Stub::new(200, &bad_period)).get_parts_prerequisites())
+            .expect_err("period version");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn prereq_body_field_shapes() {
+        let (body, name, currency, basis) =
+            prereq_chart_body(PREREQ_KEY, " Main Chart ", "thb", None).expect("chart body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["expectedVersion"], 0);
+        assert_eq!(value["contextKey"], PREREQ_KEY);
+        assert_eq!(value["input"]["name"], "Main Chart");
+        assert_eq!(value["input"]["baseCurrency"], "THB");
+        assert!(value["input"].get("accountingBasis").is_none());
+        assert_eq!((name.as_str(), currency.as_str(), basis.as_str()), ("Main Chart", "THB", "IFRS"));
+        let (body, ..) =
+            prereq_chart_body(PREREQ_KEY, "Main Chart", "THB", Some(" GAAP ")).expect("basis");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["input"]["accountingBasis"], "GAAP");
+        assert!(matches!(
+            prereq_chart_body(PREREQ_KEY, "Main Chart", "TH", None),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            prereq_chart_body("short", "Main Chart", "THB", None),
+            Err(ServiceError::Invalid(_))
+        ));
+        let (body, chart, code, _name, category, parent, currency, control, kind) =
+            prereq_account_body(PREREQ_KEY, "chart-1", " 1100 ", "Receivables", "asset", None, None, false, None)
+                .expect("account body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["input"]["chartId"], "chart-1");
+        assert_eq!(value["input"]["code"], "1100");
+        assert_eq!(value["input"]["isControl"], false);
+        assert_eq!(value["input"]["controlKind"], "none");
+        assert!(value["input"].get("currency").is_none());
+        assert!(value["input"].get("parentId").is_none());
+        assert_eq!(
+            (chart.as_str(), code.as_str(), category.as_str(), kind.as_str()),
+            ("chart-1", "1100", "asset", "none")
+        );
+        assert!(parent.is_none() && currency.is_none() && !control);
+        assert!(matches!(
+            prereq_account_body(PREREQ_KEY, "chart-1", "1100", "R", "bogus", None, None, false, None),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            prereq_account_body(PREREQ_KEY, "chart-1", "1100", "R", "asset", None, None, false, Some("bogus")),
+            Err(ServiceError::Invalid(_))
+        ));
+        let (body, name, start, end) =
+            prereq_period_body(PREREQ_KEY, "2026-01", "2026-01-01", "2026-01-31").expect("period");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["input"]["startDate"], "2026-01-01");
+        assert_eq!((name.as_str(), start.as_str(), end.as_str()), ("2026-01", "2026-01-01", "2026-01-31"));
+        assert!(matches!(
+            prereq_period_body(PREREQ_KEY, "2026-01", "2026-02-01", "2026-01-01"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            prereq_period_body(PREREQ_KEY, "2026-01", "2026-02-29", "2026-03-01"),
+            Err(ServiceError::Invalid(_))
+        ));
+        let (body, currency, date, rate) =
+            prereq_rate_body(PREREQ_KEY, "THB", "2026-01-01", "35.50", Some(" Jan ")).expect("rate");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["input"]["currencyPerUsd"], "35.50");
+        assert_eq!(value["input"]["note"], "Jan");
+        assert_eq!(
+            (currency.as_str(), date.as_str(), rate.as_str()),
+            ("THB", "2026-01-01", "35.50")
+        );
+        assert!(matches!(
+            prereq_rate_body(PREREQ_KEY, "USD", "2026-01-01", "1", None),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            prereq_rate_body(PREREQ_KEY, "thb", "2026-01-01", "35", None),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            prereq_rate_body(PREREQ_KEY, "THB", "2026-01-01", "0.00", None),
+            Err(ServiceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn http_create_parts_chart_posts_verifies_and_reads_back() {
+        let saved = prereq_text(&format!("[{}]", prereq_chart_row()), "[]", "[]", "[]");
+        let stub = StubSeq::new(&[
+            (
+                201,
+                r#"{"data":{"id":"chart-1","name":"Main Chart","baseCurrency":"THB","accountingBasis":"IFRS","companyId":"co1","version":1},"context":{}}"#,
+            ),
+            (200, saved.as_str()),
+        ]);
+        let receipt = run(
+            seq_port(stub.clone()).create_parts_chart(PREREQ_KEY, "Main Chart", "thb", None, "k1"),
+        )
+        .expect("chart created");
+        assert_eq!(receipt.id, "chart-1");
+        assert_eq!(receipt.accounting_basis, "IFRS");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].1.ends_with("/field-service/parts-setup/charts"));
+        assert!(calls[0].3.contains(r#""expectedVersion":0"#));
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn http_create_parts_chart_validation_forbidden_and_replay() {
+        let quiet = Stub::new(200, "{}");
+        let err = run(
+            port(quiet.clone()).create_parts_chart(PREREQ_KEY, "Main Chart", "THB", None, "  "),
+        )
+        .expect_err("key required");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        let err = run(
+            port(quiet.clone()).create_parts_chart("bad-key", "Main Chart", "THB", None, "k1"),
+        )
+        .expect_err("context");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(quiet.calls().is_empty());
+        let denied = StubSeq::new(&[(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"Denied."}}"#,
+        )]);
+        let err = run(
+            seq_port(denied.clone())
+                .create_parts_chart(PREREQ_KEY, "Main Chart", "THB", None, "k1"),
+        )
+        .expect_err("forbidden");
+        assert!(matches!(err, ServiceError::Forbidden));
+        assert_eq!(denied.calls().len(), 1);
+        let saved = prereq_text(&format!("[{}]", prereq_chart_row()), "[]", "[]", "[]");
+        let receipt = r#"{"data":{"id":"chart-1","name":"Main Chart","baseCurrency":"THB","accountingBasis":"IFRS","companyId":"co1","version":1},"context":{}}"#;
+        let stub = StubSeq::new(&[
+            (201, receipt),
+            (200, saved.as_str()),
+            (201, receipt),
+            (200, saved.as_str()),
+        ]);
+        let first = run(seq_port(stub.clone()).create_parts_chart(
+            PREREQ_KEY, "Main Chart", "THB", None, "k1",
+        ))
+        .expect("first");
+        let second = run(seq_port(stub.clone()).create_parts_chart(
+            PREREQ_KEY, "Main Chart", "THB", None, "k1",
+        ))
+        .expect("replay");
+        assert_eq!(first, second);
+        assert_eq!(stub.calls().len(), 4);
+    }
+
+    #[test]
+    fn http_create_parts_chart_result_unknown_on_mismatch() {
+        let wrong_basis = StubSeq::new(&[(
+            201,
+            r#"{"data":{"id":"chart-1","name":"Main Chart","baseCurrency":"THB","accountingBasis":"GAAP","companyId":"co1","version":1},"context":{}}"#,
+        )]);
+        let err = run(
+            seq_port(wrong_basis.clone()).create_parts_chart(PREREQ_KEY, "Main Chart", "THB", None, "k1"),
+        )
+        .expect_err("basis mismatch");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(wrong_basis.calls().len(), 1);
+        let receipt = r#"{"data":{"id":"chart-1","name":"Main Chart","baseCurrency":"THB","accountingBasis":"IFRS","companyId":"co1","version":1},"context":{}}"#;
+        let missing = StubSeq::new(&[(201, receipt), (200, prereq_text("[]", "[]", "[]", "[]").as_str())]);
+        let err = run(seq_port(missing).create_parts_chart(PREREQ_KEY, "Main Chart", "THB", None, "k1"))
+            .expect_err("readback missing");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_create_parts_account_posts_verifies_and_reads_back() {
+        let saved = prereq_text(
+            &format!("[{}]", prereq_chart_row()),
+            r#"[{"id":"acct-1","chartId":"chart-1","code":"1100","name":"Receivables","category":"asset","currency":"THB","controlKind":"receivable"}]"#,
+            "[]",
+            "[]",
+        );
+        let stub = StubSeq::new(&[
+            (
+                201,
+                r#"{"data":{"id":"acct-1","chartId":"chart-1","code":"1100","name":"Receivables","category":"asset","isControl":true,"controlKind":"receivable","companyId":"co1","currency":"THB","version":1},"context":{}}"#,
+            ),
+            (200, saved.as_str()),
+        ]);
+        let receipt = run(seq_port(stub.clone()).create_parts_account(
+            PREREQ_KEY,
+            "chart-1",
+            "1100",
+            "Receivables",
+            "asset",
+            None,
+            None,
+            true,
+            Some("receivable"),
+            "k1",
+        ))
+        .expect("account created");
+        assert_eq!(receipt.currency, "THB");
+        assert!(receipt.is_control);
+        assert!(receipt.parent_id.is_none());
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].1.ends_with("/field-service/parts-setup/accounts"));
+        let wrong_currency = StubSeq::new(&[
+            (
+                201,
+                r#"{"data":{"id":"acct-1","chartId":"chart-1","code":"1100","name":"Receivables","category":"asset","isControl":true,"controlKind":"receivable","companyId":"co1","currency":"USD","version":1},"context":{}}"#,
+            ),
+            (200, saved.as_str()),
+        ]);
+        let err = run(seq_port(wrong_currency).create_parts_account(
+            PREREQ_KEY,
+            "chart-1",
+            "1100",
+            "Receivables",
+            "asset",
+            None,
+            None,
+            true,
+            Some("receivable"),
+            "k1",
+        ))
+        .expect_err("currency mismatch");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_create_parts_period_and_rate_post_and_read_back() {
+        let saved_period = prereq_text(
+            "[]",
+            "[]",
+            r#"[{"id":"period-1","name":"2026-01","startDate":"2026-01-01","endDate":"2026-01-31","state":"open","version":0}]"#,
+            "[]",
+        );
+        let stub = StubSeq::new(&[
+            (
+                201,
+                r#"{"data":{"id":"period-1","name":"2026-01","startDate":"2026-01-01","endDate":"2026-01-31","state":"open","companyId":"co1","version":0},"context":{}}"#,
+            ),
+            (200, saved_period.as_str()),
+        ]);
+        let receipt = run(seq_port(stub.clone()).create_parts_period(
+            PREREQ_KEY,
+            "2026-01",
+            "2026-01-01",
+            "2026-01-31",
+            "k1",
+        ))
+        .expect("period created");
+        assert_eq!(receipt.version, 0);
+        assert!(stub.calls()[0]
+            .1
+            .ends_with("/field-service/parts-setup/periods"));
+        let quiet = Stub::new(200, "{}");
+        let err = run(port(quiet.clone()).create_parts_period(
+            PREREQ_KEY,
+            "2026-01",
+            "2026-02-01",
+            "2026-01-01",
+            "k1",
+        ))
+        .expect_err("end before start");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(quiet.calls().is_empty());
+        let saved_rate = prereq_text(
+            "[]",
+            "[]",
+            "[]",
+            r#"[{"id":"fx-1","currency":"THB","effectiveDate":"2026-01-01","currencyPerUsd":"35.5","confirmedAt":1700000000000}]"#,
+        );
+        let stub = StubSeq::new(&[
+            (
+                201,
+                r#"{"data":{"id":"fx-1","currency":"THB","effectiveDate":"2026-01-01","currencyPerUsd":"35.50","confirmedAt":1700000000000},"context":{}}"#,
+            ),
+            (200, saved_rate.as_str()),
+        ]);
+        let receipt = run(seq_port(stub.clone()).confirm_parts_rate(
+            PREREQ_KEY,
+            "THB",
+            "2026-01-01",
+            "35.50",
+            None,
+            "k1",
+        ))
+        .expect("rate confirmed");
+        assert_eq!(receipt.confirmed_at, 1_700_000_000_000);
+        assert!(stub.calls()[0]
+            .1
+            .ends_with("/field-service/parts-setup/rates"));
+        let err = run(port(Stub::new(200, "{}")).confirm_parts_rate(
+            PREREQ_KEY,
+            "USD",
+            "2026-01-01",
+            "1",
+            None,
+            "k1",
+        ))
+        .expect_err("usd rate");
+        assert!(matches!(err, ServiceError::Invalid(_)));
     }
 }

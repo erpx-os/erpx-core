@@ -14,9 +14,10 @@ use crate::port::{
     InitialCountFlow, InitialCountRecord, InitialCountReceipt, InitialCountWorkspace, IssueAllocation,
     Job,
     JobDetail, JobPage, OpenContext, OrderCreateReceipt, OrderCreateSource, PartsAccount,
-    PartsMapping, PartsReceipt, PartsSetup, Person, Relation, RequestReceipt, Reservation,
-    SalesIdentity, ServiceError, ServicePort, StockMasterReceipt, Support, SupportDetail,
-    TicketReference,
+    PartsMapping, PartsPrerequisites, PartsReceipt, PartsSetup, Person, PrereqAccountReceipt,
+    PrereqChartReceipt, PrereqPeriod, PrereqPeriodReceipt, PrereqRate, PrereqRateReceipt,
+    Relation, RequestReceipt, Reservation, SalesIdentity, ServiceError, ServicePort,
+    StockMasterReceipt, Support, SupportDetail, TicketReference,
 };
 
 const CSS: &str = include_str!("service.css");
@@ -807,6 +808,238 @@ pub fn parts_unavailable_text(reason: Option<&str>) -> &'static str {
             "Service parts preparation needs an active Service and Finance purchase for this company."
         }
         _ => "Ask a current Company Finance administrator to prepare Service parts.",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrereqChartDraft {
+    pub context_key: String,
+    pub name: String,
+    pub base_currency: String,
+    pub accounting_basis: Option<String>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrereqAccountDraft {
+    pub context_key: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub parent_id: Option<String>,
+    pub currency: Option<String>,
+    pub is_control: bool,
+    pub control_kind: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrereqPeriodDraft {
+    pub context_key: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrereqRateDraft {
+    pub context_key: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub note: Option<String>,
+    pub key: String,
+}
+
+pub fn prereq_chart_open(prereqs: &PartsPrerequisites) -> bool {
+    prereqs.available
+        && prereqs.can_create_chart
+        && prereqs
+            .context_key
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+}
+
+pub fn prereq_account_open(prereqs: &PartsPrerequisites) -> bool {
+    prereqs.available
+        && prereqs.can_create_account
+        && prereqs
+            .context_key
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+}
+
+pub fn prereq_period_open(prereqs: &PartsPrerequisites) -> bool {
+    prereqs.available
+        && prereqs.can_create_period
+        && prereqs
+            .context_key
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+}
+
+pub fn prereq_rate_open(prereqs: &PartsPrerequisites) -> bool {
+    prereqs.available
+        && prereqs.can_confirm_rate
+        && prereqs
+            .context_key
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+}
+
+fn prereq_currency_ok(value: &str) -> bool {
+    let upper = value.to_uppercase();
+    upper.len() == 3 && upper.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+pub fn prereq_chart_ok(name: &str, base_currency: &str, accounting_basis: &str) -> bool {
+    (1..=160).contains(&name.trim().chars().count())
+        && base_currency.encode_utf16().count() == 3
+        && prereq_currency_ok(base_currency)
+        && accounting_basis.trim().chars().count() <= 40
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prereq_account_ok(
+    prereqs: &PartsPrerequisites,
+    chart_id: &str,
+    code: &str,
+    name: &str,
+    category: &str,
+    parent_id: &str,
+    currency: &str,
+    control_kind: &str,
+) -> bool {
+    prereqs.charts.iter().any(|chart| chart.id == chart_id)
+        && (1..=40).contains(&code.trim().chars().count())
+        && (1..=160).contains(&name.trim().chars().count())
+        && matches!(
+            category,
+            "asset" | "liability" | "equity" | "revenue" | "expense" | "other_income"
+                | "other_expense"
+        )
+        && parent_id.trim().chars().count() <= 128
+        && (currency.trim().is_empty()
+            || (currency.encode_utf16().count() == 3 && prereq_currency_ok(currency)))
+        && matches!(control_kind, "none" | "receivable" | "payable" | "bank")
+}
+
+pub fn prereq_period_ok(name: &str, start_date: &str, end_date: &str) -> bool {
+    (1..=100).contains(&name.trim().chars().count())
+        && crate::port::count_date_ok(start_date)
+        && crate::port::count_date_ok(end_date)
+        && end_date >= start_date
+}
+
+fn prereq_rate_value_ok(value: &str) -> bool {
+    if value.is_empty() || value.len() > 39 {
+        return false;
+    }
+    let mut parts = value.split('.');
+    let whole = parts.next().unwrap_or_default();
+    let fraction = parts.next();
+    if parts.next().is_some()
+        || whole.is_empty()
+        || whole.len() > 20
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    if fraction.is_some_and(|frac| {
+        frac.is_empty() || frac.len() > 18 || !frac.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        return false;
+    }
+    value.bytes().any(|byte| (b'1'..=b'9').contains(&byte))
+}
+
+pub fn prereq_rate_ok(
+    currency: &str,
+    effective_date: &str,
+    currency_per_usd: &str,
+    note: &str,
+) -> bool {
+    currency.len() == 3
+        && currency != "USD"
+        && currency.bytes().all(|byte| byte.is_ascii_uppercase())
+        && crate::port::count_date_ok(effective_date)
+        && prereq_rate_value_ok(currency_per_usd)
+        && note.trim().chars().count() <= 500
+}
+
+pub fn prereq_chart_replay_held(
+    held: Option<&PrereqChartDraft>,
+    context_key: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.context_key == context_key) && error.is_some_and(retryable)
+}
+
+pub fn prereq_account_replay_held(
+    held: Option<&PrereqAccountDraft>,
+    context_key: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.context_key == context_key) && error.is_some_and(retryable)
+}
+
+pub fn prereq_period_replay_held(
+    held: Option<&PrereqPeriodDraft>,
+    context_key: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.context_key == context_key) && error.is_some_and(retryable)
+}
+
+pub fn prereq_rate_replay_held(
+    held: Option<&PrereqRateDraft>,
+    context_key: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.context_key == context_key) && error.is_some_and(retryable)
+}
+
+pub fn prereq_chart_row(chart: &crate::port::PartsChart) -> Row {
+    Row {
+        id: chart.id.clone(),
+        title: chart.name.clone(),
+        sub: chart.base_currency.clone(),
+        tag: String::new(),
+    }
+}
+
+pub fn prereq_account_row(account: &PartsAccount) -> Row {
+    Row {
+        id: account.id.clone(),
+        title: account.name.clone(),
+        sub: format!(
+            "{} · {} · {} · {}",
+            account.code, account.category, account.currency, account.control_kind
+        ),
+        tag: account.chart_id.clone(),
+    }
+}
+
+pub fn prereq_period_row(period: &PrereqPeriod) -> Row {
+    Row {
+        id: period.id.clone(),
+        title: period.name.clone(),
+        sub: format!("{} to {}", period.start_date, period.end_date),
+        tag: format!("{} · v{}", period.state, period.version),
+    }
+}
+
+pub fn prereq_rate_row(rate: &PrereqRate) -> Row {
+    Row {
+        id: rate.id.clone(),
+        title: rate.currency.clone(),
+        sub: format!(
+            "{} per USD · {}",
+            rate.currency_per_usd, rate.effective_date
+        ),
+        tag: rate.confirmed_at.to_string(),
     }
 }
 
@@ -9241,6 +9474,825 @@ pub fn PartsSetupScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Ele
     }
 }
 
+pub struct PrereqHandlers {
+    pub chart_name: Callback<String>,
+    pub chart_currency: Callback<String>,
+    pub chart_basis: Callback<String>,
+    pub submit_chart: Callback<()>,
+    pub acct_chart: Callback<String>,
+    pub acct_code: Callback<String>,
+    pub acct_name: Callback<String>,
+    pub acct_category: Callback<String>,
+    pub acct_parent: Callback<String>,
+    pub acct_currency: Callback<String>,
+    pub acct_control_flag: Callback<bool>,
+    pub acct_control_kind: Callback<String>,
+    pub submit_account: Callback<()>,
+    pub period_name: Callback<String>,
+    pub period_start: Callback<String>,
+    pub period_end: Callback<String>,
+    pub submit_period: Callback<()>,
+    pub rate_currency: Callback<String>,
+    pub rate_date: Callback<String>,
+    pub rate_value: Callback<String>,
+    pub rate_note: Callback<String>,
+    pub submit_rate: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_setup: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PrereqForm {
+    chart_name: String,
+    chart_currency: String,
+    chart_basis: String,
+    acct_chart: String,
+    acct_code: String,
+    acct_name: String,
+    acct_category: String,
+    acct_parent: String,
+    acct_currency: String,
+    acct_control_flag: bool,
+    acct_control_kind: String,
+    period_name: String,
+    period_start: String,
+    period_end: String,
+    rate_currency: String,
+    rate_date: String,
+    rate_value: String,
+    rate_note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PrereqWant {
+    Chart(PrereqChartDraft),
+    Account(PrereqAccountDraft),
+    Period(PrereqPeriodDraft),
+    Rate(PrereqRateDraft),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PrereqSaved {
+    Chart(PrereqChartReceipt),
+    Account(PrereqAccountReceipt),
+    Period(PrereqPeriodReceipt),
+    Rate(PrereqRateReceipt),
+}
+
+impl PrereqSaved {
+    fn line(&self) -> String {
+        match self {
+            PrereqSaved::Chart(done) => format!(
+                "Chart saved · {} · {} · {}",
+                done.name, done.base_currency, done.accounting_basis
+            ),
+            PrereqSaved::Account(done) => format!(
+                "Account saved · {} {} · {}",
+                done.code, done.name, done.currency
+            ),
+            PrereqSaved::Period(done) => format!(
+                "Period saved · {} · {} to {}",
+                done.name, done.start_date, done.end_date
+            ),
+            PrereqSaved::Rate(done) => format!(
+                "Rate confirmed · {} · {} per USD · {}",
+                done.currency, done.currency_per_usd, done.effective_date
+            ),
+        }
+    }
+}
+
+fn prereq_lists(prereqs: &PartsPrerequisites) -> Element {
+    rsx! {
+        div { class: "svc-notice",
+            p { class: "svc-notice-title", "Charts, accounts, periods and rates" }
+            if prereqs.charts.is_empty() {
+                p { class: "svc-muted", "No chart yet." }
+            }
+            for chart in prereqs.charts.clone() {
+                p { key: "chart-{chart.id}", class: "svc-muted", "{chart.name} · {chart.base_currency}" }
+            }
+            if prereqs.accounts.is_empty() {
+                p { class: "svc-muted", "No account yet." }
+            }
+            for account in prereqs.accounts.clone() {
+                p { key: "account-{account.id}", class: "svc-muted", "{account.code} · {account.name} · {account.category} · {account.currency} · {account.control_kind}" }
+            }
+            if prereqs.periods.is_empty() {
+                p { class: "svc-muted", "No period yet." }
+            }
+            for period in prereqs.periods.clone() {
+                p { key: "period-{period.id}", class: "svc-muted", "{period.name} · {period.start_date} to {period.end_date} · {period.state}" }
+            }
+            if prereqs.rates.is_empty() {
+                p { class: "svc-muted", "No confirmed rate yet." }
+            }
+            for rate in prereqs.rates.clone() {
+                p { key: "rate-{rate.id}", class: "svc-muted", "{rate.currency} · {rate.currency_per_usd} per USD · {rate.effective_date}" }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prereq_view(
+    setup_view: View<PartsPrerequisites>,
+    form: &PrereqForm,
+    saving: bool,
+    saved: Option<&PrereqSaved>,
+    error: Option<&ServiceError>,
+    key_error: Option<&str>,
+    h: PrereqHandlers,
+) -> Element {
+    rsx! {
+        section { class: "svc-card", aria_label: "Service parts prerequisites",
+            h2 { class: "svc-h2", "Service parts prerequisites" }
+            p { class: "svc-muted", "Create the chart, accounts, posting period and exchange rate that Service parts setup needs. This uses the original Company Finance permissions." }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.line()}" }
+                    p { class: "svc-muted", "Refresh to reload the saved prerequisites." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh prerequisites" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            match setup_view {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                View::Fail(setup_error) => fail_block(setup_error, h.retry_setup),
+                View::Ready(prereqs) => {
+                    rsx! {
+                        {prereq_lists(prereqs)}
+                        if !prereqs.available {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "{parts_unavailable_text(prereqs.unavailable_reason.as_deref())}" }
+                            }
+                        } else if saved.is_some() {
+                            p { class: "svc-muted", "This prerequisite has been saved. Refresh to reload prerequisites." }
+                        } else {
+                            if prereq_chart_open(prereqs) {
+                                div { class: "svc-form",
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-chart-name", "Chart name" }
+                                        input {
+                                            id: "svc-prereq-chart-name",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            placeholder: "Main Chart",
+                                            value: "{form.chart_name}",
+                                            disabled: saving,
+                                            oninput: move |event| h.chart_name.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-chart-currency", "Base currency" }
+                                        input {
+                                            id: "svc-prereq-chart-currency",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            maxlength: "3",
+                                            placeholder: "THB",
+                                            value: "{form.chart_currency}",
+                                            disabled: saving,
+                                            oninput: move |event| h.chart_currency.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-chart-basis", "Accounting basis (optional)" }
+                                        input {
+                                            id: "svc-prereq-chart-basis",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            placeholder: "IFRS",
+                                            value: "{form.chart_basis}",
+                                            disabled: saving,
+                                            oninput: move |event| h.chart_basis.call(event.value()),
+                                        }
+                                    }
+                                }
+                                div { class: "svc-actions",
+                                    button {
+                                        class: "svc-btn",
+                                        disabled: saving || !prereq_chart_ok(&form.chart_name, &form.chart_currency, &form.chart_basis),
+                                        onclick: move |_| h.submit_chart.call(()),
+                                        if saving { "Saving…" } else { "Create chart" }
+                                    }
+                                }
+                            }
+                            if prereq_account_open(prereqs) {
+                                div { class: "svc-form",
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-account-chart", "Chart" }
+                                        select {
+                                            id: "svc-prereq-account-chart",
+                                            class: "svc-input",
+                                            value: "{form.acct_chart}",
+                                            disabled: saving,
+                                            onchange: move |event| h.acct_chart.call(event.value()),
+                                            option { value: "", "Choose a chart" }
+                                            for chart in prereqs.charts.clone() {
+                                                option { key: "{chart.id}", value: "{chart.id}", "{chart.name} · {chart.base_currency}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-account-code", "Account code" }
+                                        input {
+                                            id: "svc-prereq-account-code",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            placeholder: "1100",
+                                            value: "{form.acct_code}",
+                                            disabled: saving,
+                                            oninput: move |event| h.acct_code.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-account-name", "Account name" }
+                                        input {
+                                            id: "svc-prereq-account-name",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            placeholder: "Receivables",
+                                            value: "{form.acct_name}",
+                                            disabled: saving,
+                                            oninput: move |event| h.acct_name.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-account-category", "Category" }
+                                        select {
+                                            id: "svc-prereq-account-category",
+                                            class: "svc-input",
+                                            value: "{form.acct_category}",
+                                            disabled: saving,
+                                            onchange: move |event| h.acct_category.call(event.value()),
+                                            for category in ["asset", "liability", "equity", "revenue", "expense", "other_income", "other_expense"] {
+                                                option { key: "{category}", value: "{category}", "{category}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-account-parent", "Parent account id (optional)" }
+                                        input {
+                                            id: "svc-prereq-account-parent",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            value: "{form.acct_parent}",
+                                            disabled: saving,
+                                            oninput: move |event| h.acct_parent.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-account-currency", "Currency (optional)" }
+                                        input {
+                                            id: "svc-prereq-account-currency",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            maxlength: "3",
+                                            placeholder: "Chart currency",
+                                            value: "{form.acct_currency}",
+                                            disabled: saving,
+                                            oninput: move |event| h.acct_currency.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-account-kind", "Control kind" }
+                                        select {
+                                            id: "svc-prereq-account-kind",
+                                            class: "svc-input",
+                                            value: "{form.acct_control_kind}",
+                                            disabled: saving,
+                                            onchange: move |event| h.acct_control_kind.call(event.value()),
+                                            for kind in ["none", "receivable", "payable", "bank"] {
+                                                option { key: "{kind}", value: "{kind}", "{kind}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-account-control", "Control account" }
+                                        input {
+                                            id: "svc-prereq-account-control",
+                                            class: "svc-input",
+                                            r#type: "checkbox",
+                                            checked: form.acct_control_flag,
+                                            disabled: saving,
+                                            onchange: move |event| h.acct_control_flag.call(event.checked()),
+                                        }
+                                    }
+                                }
+                                div { class: "svc-actions",
+                                    button {
+                                        class: "svc-btn",
+                                        disabled: saving || !prereq_account_ok(prereqs, &form.acct_chart, &form.acct_code, &form.acct_name, &form.acct_category, &form.acct_parent, &form.acct_currency, &form.acct_control_kind),
+                                        onclick: move |_| h.submit_account.call(()),
+                                        if saving { "Saving…" } else { "Create account" }
+                                    }
+                                }
+                            }
+                            if prereq_period_open(prereqs) {
+                                div { class: "svc-form",
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-period-name", "Period name" }
+                                        input {
+                                            id: "svc-prereq-period-name",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            placeholder: "2026-01",
+                                            value: "{form.period_name}",
+                                            disabled: saving,
+                                            oninput: move |event| h.period_name.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-period-start", "Start date" }
+                                        input {
+                                            id: "svc-prereq-period-start",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            maxlength: "10",
+                                            placeholder: "2026-01-01",
+                                            value: "{form.period_start}",
+                                            disabled: saving,
+                                            oninput: move |event| h.period_start.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-period-end", "End date" }
+                                        input {
+                                            id: "svc-prereq-period-end",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            maxlength: "10",
+                                            placeholder: "2026-01-31",
+                                            value: "{form.period_end}",
+                                            disabled: saving,
+                                            oninput: move |event| h.period_end.call(event.value()),
+                                        }
+                                    }
+                                }
+                                div { class: "svc-actions",
+                                    button {
+                                        class: "svc-btn",
+                                        disabled: saving || !prereq_period_ok(&form.period_name, &form.period_start, &form.period_end),
+                                        onclick: move |_| h.submit_period.call(()),
+                                        if saving { "Saving…" } else { "Create period" }
+                                    }
+                                }
+                            }
+                            if prereq_rate_open(prereqs) {
+                                div { class: "svc-form",
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-rate-currency", "Currency" }
+                                        input {
+                                            id: "svc-prereq-rate-currency",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            maxlength: "3",
+                                            placeholder: "THB",
+                                            value: "{form.rate_currency}",
+                                            disabled: saving,
+                                            oninput: move |event| h.rate_currency.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-rate-date", "Effective date" }
+                                        input {
+                                            id: "svc-prereq-rate-date",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            maxlength: "10",
+                                            placeholder: "2026-01-01",
+                                            value: "{form.rate_date}",
+                                            disabled: saving,
+                                            oninput: move |event| h.rate_date.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-rate-value", "Currency per USD" }
+                                        input {
+                                            id: "svc-prereq-rate-value",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            placeholder: "35.5",
+                                            value: "{form.rate_value}",
+                                            disabled: saving,
+                                            oninput: move |event| h.rate_value.call(event.value()),
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-prereq-rate-note", "Note (optional)" }
+                                        input {
+                                            id: "svc-prereq-rate-note",
+                                            class: "svc-input",
+                                            r#type: "text",
+                                            value: "{form.rate_note}",
+                                            disabled: saving,
+                                            oninput: move |event| h.rate_note.call(event.value()),
+                                        }
+                                    }
+                                }
+                                div { class: "svc-actions",
+                                    button {
+                                        class: "svc-btn",
+                                        disabled: saving || !prereq_rate_ok(&form.rate_currency, &form.rate_date, &form.rate_value, &form.rate_note),
+                                        onclick: move |_| h.submit_rate.call(()),
+                                        if saving { "Saving…" } else { "Confirm rate" }
+                                    }
+                                }
+                            }
+                            if !prereq_chart_open(prereqs)
+                                && !prereq_account_open(prereqs)
+                                && !prereq_period_open(prereqs)
+                                && !prereq_rate_open(prereqs)
+                            {
+                                div { class: "svc-notice",
+                                    p { class: "svc-notice-title", "View only" }
+                                    p { class: "svc-muted", "{parts_unavailable_text(prereqs.unavailable_reason.as_deref())}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(..)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh prerequisites" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PartsPrerequisitesScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let prereqs = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_parts_prerequisites().await }
+    });
+    let mut chart_name = use_signal(String::new);
+    let mut chart_currency = use_signal(String::new);
+    let mut chart_basis = use_signal(String::new);
+    let mut acct_chart_pick = use_signal(String::new);
+    let mut acct_code = use_signal(String::new);
+    let mut acct_name = use_signal(String::new);
+    let mut acct_category = use_signal(|| "asset".to_owned());
+    let mut acct_parent = use_signal(String::new);
+    let mut acct_currency = use_signal(String::new);
+    let mut acct_control_flag = use_signal(|| false);
+    let mut acct_control_kind = use_signal(|| "none".to_owned());
+    let mut period_name = use_signal(String::new);
+    let mut period_start = use_signal(String::new);
+    let mut period_end = use_signal(String::new);
+    let mut rate_currency = use_signal(String::new);
+    let mut rate_date = use_signal(String::new);
+    let mut rate_value = use_signal(String::new);
+    let mut rate_note = use_signal(String::new);
+    let mut want_draft = use_signal(|| None::<PrereqWant>);
+    let mut key_error = use_signal(|| None::<String>);
+    let second = port.clone();
+    let saved = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match want_draft.read().clone() {
+                Some(PrereqWant::Chart(want)) => p
+                    .create_parts_chart(
+                        &want.context_key,
+                        &want.name,
+                        &want.base_currency,
+                        want.accounting_basis.as_deref(),
+                        &want.key,
+                    )
+                    .await
+                    .map(|done| Some(PrereqSaved::Chart(done))),
+                Some(PrereqWant::Account(want)) => p
+                    .create_parts_account(
+                        &want.context_key,
+                        &want.chart_id,
+                        &want.code,
+                        &want.name,
+                        &want.category,
+                        want.parent_id.as_deref(),
+                        want.currency.as_deref(),
+                        want.is_control,
+                        Some(&want.control_kind),
+                        &want.key,
+                    )
+                    .await
+                    .map(|done| Some(PrereqSaved::Account(done))),
+                Some(PrereqWant::Period(want)) => p
+                    .create_parts_period(
+                        &want.context_key,
+                        &want.name,
+                        &want.start_date,
+                        &want.end_date,
+                        &want.key,
+                    )
+                    .await
+                    .map(|done| Some(PrereqSaved::Period(done))),
+                Some(PrereqWant::Rate(want)) => p
+                    .confirm_parts_rate(
+                        &want.context_key,
+                        &want.currency,
+                        &want.effective_date,
+                        &want.currency_per_usd,
+                        want.note.as_deref(),
+                        &want.key,
+                    )
+                    .await
+                    .map(|done| Some(PrereqSaved::Rate(done))),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_prereqs = prereqs.read();
+    let setup_view = view((*got_prereqs).as_ref());
+    let ready = match &setup_view {
+        View::Ready(current) => Some((*current).clone()),
+        _ => None,
+    };
+    let acct_chart_now = {
+        let held = acct_chart_pick.read().clone();
+        match &setup_view {
+            View::Ready(current) if current.charts.iter().any(|row| row.id == held) => held,
+            View::Ready(current) => current
+                .charts
+                .first()
+                .map(|row| row.id.clone())
+                .unwrap_or_default(),
+            _ => held,
+        }
+    };
+    let retry_setup = Callback::new(move |_: ()| {
+        let mut r = prereqs;
+        r.restart();
+    });
+    let retry_saved = Callback::new(move |_: ()| {
+        let mut r = saved;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = prereqs;
+        r.restart();
+        want_draft.set(None);
+        key_error.set(None);
+        chart_name.set(String::new());
+        chart_currency.set(String::new());
+        chart_basis.set(String::new());
+        acct_chart_pick.set(String::new());
+        acct_code.set(String::new());
+        acct_name.set(String::new());
+        acct_category.set("asset".to_owned());
+        acct_parent.set(String::new());
+        acct_currency.set(String::new());
+        acct_control_flag.set(false);
+        acct_control_kind.set("none".to_owned());
+        period_name.set(String::new());
+        period_start.set(String::new());
+        period_end.set(String::new());
+        rate_currency.set(String::new());
+        rate_date.set(String::new());
+        rate_value.set(String::new());
+        rate_note.set(String::new());
+    });
+    let key_fail = Callback::new(move |_: ()| {
+        key_error.set(Some(
+            "A secure submission key could not be created. Try again.".to_owned(),
+        ));
+    });
+    let handlers = PrereqHandlers {
+        chart_name: Callback::new(move |value: String| chart_name.set(value)),
+        chart_currency: Callback::new(move |value: String| {
+            chart_currency.set(value.to_uppercase())
+        }),
+        chart_basis: Callback::new(move |value: String| chart_basis.set(value)),
+        submit_chart: {
+            let current = ready.clone();
+            Callback::new(move |_: ()| {
+                let Some(current) = current.clone().filter(|row| prereq_chart_open(row)) else {
+                    return;
+                };
+                let name = chart_name.read().clone();
+                let currency = chart_currency.read().clone();
+                let basis = chart_basis.read().clone();
+                if !prereq_chart_ok(&name, &currency, &basis) {
+                    return;
+                }
+                let Some(context_key) = current.context_key.clone() else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    key_fail.call(());
+                    return;
+                };
+                key_error.set(None);
+                want_draft.set(Some(PrereqWant::Chart(PrereqChartDraft {
+                    context_key,
+                    name: name.trim().to_owned(),
+                    base_currency: currency.trim().to_uppercase(),
+                    accounting_basis: if basis.trim().is_empty() {
+                        None
+                    } else {
+                        Some(basis.trim().to_owned())
+                    },
+                    key,
+                })));
+            })
+        },
+        acct_chart: Callback::new(move |value: String| acct_chart_pick.set(value)),
+        acct_code: Callback::new(move |value: String| acct_code.set(value)),
+        acct_name: Callback::new(move |value: String| acct_name.set(value)),
+        acct_category: Callback::new(move |value: String| acct_category.set(value)),
+        acct_parent: Callback::new(move |value: String| acct_parent.set(value)),
+        acct_currency: Callback::new(move |value: String| {
+            acct_currency.set(value.to_uppercase())
+        }),
+        acct_control_flag: Callback::new(move |value: bool| acct_control_flag.set(value)),
+        acct_control_kind: Callback::new(move |value: String| acct_control_kind.set(value)),
+        submit_account: {
+            let current = ready.clone();
+            let chart_now = acct_chart_now.clone();
+            Callback::new(move |_: ()| {
+                let Some(current) = current.clone().filter(|row| prereq_account_open(row)) else {
+                    return;
+                };
+                let code = acct_code.read().clone();
+                let name = acct_name.read().clone();
+                let category = acct_category.read().clone();
+                let parent = acct_parent.read().clone();
+                let currency = acct_currency.read().clone();
+                let kind = acct_control_kind.read().clone();
+                if !prereq_account_ok(
+                    &current, &chart_now, &code, &name, &category, &parent, &currency, &kind,
+                ) {
+                    return;
+                }
+                let Some(context_key) = current.context_key.clone() else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    key_fail.call(());
+                    return;
+                };
+                key_error.set(None);
+                want_draft.set(Some(PrereqWant::Account(PrereqAccountDraft {
+                    context_key,
+                    chart_id: chart_now.clone(),
+                    code: code.trim().to_owned(),
+                    name: name.trim().to_owned(),
+                    category,
+                    parent_id: if parent.trim().is_empty() {
+                        None
+                    } else {
+                        Some(parent.trim().to_owned())
+                    },
+                    currency: if currency.trim().is_empty() {
+                        None
+                    } else {
+                        Some(currency.trim().to_uppercase())
+                    },
+                    is_control: *acct_control_flag.read(),
+                    control_kind: kind,
+                    key,
+                })));
+            })
+        },
+        period_name: Callback::new(move |value: String| period_name.set(value)),
+        period_start: Callback::new(move |value: String| period_start.set(value)),
+        period_end: Callback::new(move |value: String| period_end.set(value)),
+        submit_period: {
+            let current = ready.clone();
+            Callback::new(move |_: ()| {
+                let Some(current) = current.clone().filter(|row| prereq_period_open(row)) else {
+                    return;
+                };
+                let name = period_name.read().clone();
+                let start = period_start.read().clone();
+                let end = period_end.read().clone();
+                if !prereq_period_ok(&name, &start, &end) {
+                    return;
+                }
+                let Some(context_key) = current.context_key.clone() else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    key_fail.call(());
+                    return;
+                };
+                key_error.set(None);
+                want_draft.set(Some(PrereqWant::Period(PrereqPeriodDraft {
+                    context_key,
+                    name: name.trim().to_owned(),
+                    start_date: start,
+                    end_date: end,
+                    key,
+                })));
+            })
+        },
+        rate_currency: Callback::new(move |value: String| {
+            rate_currency.set(value.to_uppercase())
+        }),
+        rate_date: Callback::new(move |value: String| rate_date.set(value)),
+        rate_value: Callback::new(move |value: String| rate_value.set(value)),
+        rate_note: Callback::new(move |value: String| rate_note.set(value)),
+        submit_rate: {
+            let current = ready.clone();
+            Callback::new(move |_: ()| {
+                let Some(current) = current.clone().filter(|row| prereq_rate_open(row)) else {
+                    return;
+                };
+                let currency = rate_currency.read().clone();
+                let date = rate_date.read().clone();
+                let value = rate_value.read().clone();
+                let note = rate_note.read().clone();
+                if !prereq_rate_ok(&currency, &date, &value, &note) {
+                    return;
+                }
+                let Some(context_key) = current.context_key.clone() else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    key_fail.call(());
+                    return;
+                };
+                key_error.set(None);
+                want_draft.set(Some(PrereqWant::Rate(PrereqRateDraft {
+                    context_key,
+                    currency,
+                    effective_date: date,
+                    currency_per_usd: value,
+                    note: if note.trim().is_empty() {
+                        None
+                    } else {
+                        Some(note.trim().to_owned())
+                    },
+                    key,
+                })));
+            })
+        },
+        refresh,
+        retry: retry_saved,
+        retry_setup,
+        dismiss: Callback::new(move |_: ()| {
+            want_draft.set(None);
+            key_error.set(None);
+        }),
+    };
+    let got_saved = saved.read();
+    let (saving, done, save_error) = match (*got_saved).as_ref() {
+        Some(Ok(Some(receipt))) => (false, Some(receipt.clone()), None),
+        Some(Ok(None)) => (want_draft.read().is_some(), None, None),
+        Some(Err(error)) => (false, None, Some(error.clone())),
+        None => (want_draft.read().is_some(), None, None),
+    };
+    let _ = holding_slug;
+    let form = PrereqForm {
+        chart_name: chart_name.read().clone(),
+        chart_currency: chart_currency.read().clone(),
+        chart_basis: chart_basis.read().clone(),
+        acct_chart: acct_chart_now,
+        acct_code: acct_code.read().clone(),
+        acct_name: acct_name.read().clone(),
+        acct_category: acct_category.read().clone(),
+        acct_parent: acct_parent.read().clone(),
+        acct_currency: acct_currency.read().clone(),
+        acct_control_flag: *acct_control_flag.read(),
+        acct_control_kind: acct_control_kind.read().clone(),
+        period_name: period_name.read().clone(),
+        period_start: period_start.read().clone(),
+        period_end: period_end.read().clone(),
+        rate_currency: rate_currency.read().clone(),
+        rate_date: rate_date.read().clone(),
+        rate_value: rate_value.read().clone(),
+        rate_note: rate_note.read().clone(),
+    };
+    rsx! {
+        {prereq_view(
+            setup_view,
+            &form,
+            saving,
+            done.as_ref(),
+            save_error.as_ref(),
+            key_error.read().as_deref(),
+            handlers,
+        )}
+    }
+}
+
 pub struct InitialCountHandlers {
     pub warehouse: Callback<String>,
     pub product: Callback<String>,
@@ -14018,5 +15070,191 @@ mod tests {
         );
         let unscheduled = vec![row("job1", Some(300)), row("job2", None), row("job3", Some(100))];
         assert_eq!(executive_next_cursor(&unscheduled, 2), None);
+    }
+
+    fn prereq_sample() -> PartsPrerequisites {
+        PartsPrerequisites {
+            company_id: "co1".to_owned(),
+            available: true,
+            configured: Some(false),
+            context_key: Some(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+            ),
+            can_create_chart: true,
+            can_create_account: true,
+            can_create_period: true,
+            can_confirm_rate: true,
+            charts: vec![crate::port::PartsChart {
+                id: "chart-1".to_owned(),
+                name: "Main Chart".to_owned(),
+                base_currency: "THB".to_owned(),
+            }],
+            accounts: vec![PartsAccount {
+                id: "acct-1".to_owned(),
+                chart_id: "chart-1".to_owned(),
+                code: "1100".to_owned(),
+                name: "Receivables".to_owned(),
+                category: "asset".to_owned(),
+                currency: "THB".to_owned(),
+                control_kind: "receivable".to_owned(),
+            }],
+            periods: vec![PrereqPeriod {
+                id: "period-1".to_owned(),
+                name: "2026-01".to_owned(),
+                start_date: "2026-01-01".to_owned(),
+                end_date: "2026-01-31".to_owned(),
+                state: "open".to_owned(),
+                version: 0,
+            }],
+            rates: vec![PrereqRate {
+                id: "fx-1".to_owned(),
+                currency: "THB".to_owned(),
+                effective_date: "2026-01-01".to_owned(),
+                currency_per_usd: "35.5".to_owned(),
+                confirmed_at: 1_700_000_000_000,
+            }],
+            unavailable_reason: None,
+        }
+    }
+
+    #[test]
+    fn prereq_open_gates_follow_server_flags() {
+        let prereqs = prereq_sample();
+        assert!(prereq_chart_open(&prereqs));
+        assert!(prereq_account_open(&prereqs));
+        assert!(prereq_period_open(&prereqs));
+        assert!(prereq_rate_open(&prereqs));
+        let mut denied = prereq_sample();
+        denied.available = false;
+        denied.context_key = None;
+        denied.can_create_chart = false;
+        denied.can_create_account = false;
+        denied.can_create_period = false;
+        denied.can_confirm_rate = false;
+        denied.unavailable_reason = Some("authority-required".to_owned());
+        assert!(!prereq_chart_open(&denied));
+        assert!(!prereq_account_open(&denied));
+        assert!(!prereq_period_open(&denied));
+        assert!(!prereq_rate_open(&denied));
+        let mut rated_only = prereq_sample();
+        rated_only.can_create_chart = false;
+        rated_only.can_create_account = false;
+        rated_only.can_create_period = false;
+        assert!(!prereq_chart_open(&rated_only));
+        assert!(prereq_rate_open(&rated_only));
+    }
+
+    #[test]
+    fn prereq_draft_rules_mirror_server_validation() {
+        let prereqs = prereq_sample();
+        assert!(prereq_chart_ok("Main Chart", "thb", ""));
+        assert!(prereq_chart_ok("Main Chart", "THB", "GAAP"));
+        assert!(!prereq_chart_ok("", "THB", ""));
+        assert!(!prereq_chart_ok("Main Chart", "TH", ""));
+        assert!(!prereq_chart_ok("Main Chart", "T1B", ""));
+        assert!(!prereq_chart_ok("Main Chart", "THB", &"x".repeat(41)));
+        assert!(prereq_account_ok(
+            &prereqs, "chart-1", "1100", "Receivables", "asset", "", "", "receivable"
+        ));
+        assert!(prereq_account_ok(
+            &prereqs, "chart-1", "1100", "Receivables", "asset", "acct-0", "usd", "none"
+        ));
+        assert!(!prereq_account_ok(
+            &prereqs, "chart-x", "1100", "Receivables", "asset", "", "", "none"
+        ));
+        assert!(!prereq_account_ok(
+            &prereqs, "chart-1", "", "Receivables", "asset", "", "", "none"
+        ));
+        assert!(!prereq_account_ok(
+            &prereqs, "chart-1", "1100", "Receivables", "bogus", "", "", "none"
+        ));
+        assert!(!prereq_account_ok(
+            &prereqs, "chart-1", "1100", "Receivables", "asset", "", "", "bogus"
+        ));
+        assert!(prereq_period_ok("2026-01", "2026-01-01", "2026-01-31"));
+        assert!(!prereq_period_ok("2026-01", "2026-02-01", "2026-01-01"));
+        assert!(!prereq_period_ok("2026-02", "2023-02-29", "2023-03-01"));
+        assert!(prereq_rate_ok("THB", "2026-01-01", "35.5", ""));
+        assert!(prereq_rate_ok("THB", "2026-01-01", "0.0000001", "note"));
+        assert!(!prereq_rate_ok("USD", "2026-01-01", "1", ""));
+        assert!(!prereq_rate_ok("thb", "2026-01-01", "35", ""));
+        assert!(!prereq_rate_ok("THB", "2026-01-01", "0", ""));
+        assert!(!prereq_rate_ok("THB", "2026-13-01", "35", ""));
+    }
+
+    #[test]
+    fn prereq_rows_and_replay_held_follow_context() {
+        let prereqs = prereq_sample();
+        let chart = prereq_chart_row(&prereqs.charts[0]);
+        assert_eq!(chart.title, "Main Chart");
+        assert_eq!(chart.sub, "THB");
+        let account = prereq_account_row(&prereqs.accounts[0]);
+        assert!(account.sub.contains("1100"));
+        assert!(account.sub.contains("receivable"));
+        assert_eq!(account.tag, "chart-1");
+        let period = prereq_period_row(&prereqs.periods[0]);
+        assert!(period.sub.contains("2026-01-01"));
+        assert_eq!(period.tag, "open · v0");
+        let rate = prereq_rate_row(&prereqs.rates[0]);
+        assert_eq!(rate.title, "THB");
+        assert!(rate.sub.contains("35.5 per USD"));
+        let err = ServiceError::Unavailable("down".to_owned());
+        let chart_draft = PrereqChartDraft {
+            context_key: "ctx-1".to_owned(),
+            name: "Main Chart".to_owned(),
+            base_currency: "THB".to_owned(),
+            accounting_basis: None,
+            key: "k1".to_owned(),
+        };
+        assert!(prereq_chart_replay_held(Some(&chart_draft), "ctx-1", Some(&err)));
+        assert!(!prereq_chart_replay_held(Some(&chart_draft), "ctx-2", Some(&err)));
+        assert!(!prereq_chart_replay_held(
+            Some(&chart_draft),
+            "ctx-1",
+            Some(&ServiceError::Forbidden)
+        ));
+        let account_draft = PrereqAccountDraft {
+            context_key: "ctx-1".to_owned(),
+            chart_id: "chart-1".to_owned(),
+            code: "1100".to_owned(),
+            name: "Receivables".to_owned(),
+            category: "asset".to_owned(),
+            parent_id: None,
+            currency: None,
+            is_control: false,
+            control_kind: "none".to_owned(),
+            key: "k2".to_owned(),
+        };
+        assert!(prereq_account_replay_held(
+            Some(&account_draft),
+            "ctx-1",
+            Some(&err)
+        ));
+        let period_draft = PrereqPeriodDraft {
+            context_key: "ctx-1".to_owned(),
+            name: "2026-01".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-01-31".to_owned(),
+            key: "k3".to_owned(),
+        };
+        assert!(prereq_period_replay_held(
+            Some(&period_draft),
+            "ctx-1",
+            Some(&err)
+        ));
+        let rate_draft = PrereqRateDraft {
+            context_key: "ctx-1".to_owned(),
+            currency: "THB".to_owned(),
+            effective_date: "2026-01-01".to_owned(),
+            currency_per_usd: "35.5".to_owned(),
+            note: None,
+            key: "k4".to_owned(),
+        };
+        assert!(!prereq_rate_replay_held(None, "ctx-1", Some(&err)));
+        assert!(prereq_rate_replay_held(
+            Some(&rate_draft),
+            "ctx-1",
+            Some(&err)
+        ));
     }
 }
