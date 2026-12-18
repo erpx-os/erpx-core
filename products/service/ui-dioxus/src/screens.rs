@@ -287,6 +287,30 @@ pub fn billing_release_open(job: &Job) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CancelDraft {
+    pub id: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+pub fn cancel_draft_ok(reason: &str) -> bool {
+    (3..=3000).contains(&reason.trim().chars().count())
+}
+
+pub fn cancel_open(job: &Job) -> bool {
+    matches!(job.status.as_str(), "open" | "scheduled" | "dispatched" | "exception")
+}
+
+pub fn cancel_replay_held(
+    held: Option<&CancelDraft>,
+    job_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == job_id) && error.is_some_and(retryable)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomerDraft {
     pub expected_version: i64,
     pub context_key: String,
@@ -3081,6 +3105,111 @@ fn billing_release_view(
     }
 }
 
+pub struct CancelHandlers {
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_roster: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cancel_view(
+    job: &Job,
+    roster: View<DispatchRoster>,
+    reason: &str,
+    saving: bool,
+    locked: bool,
+    saved: Option<&Job>,
+    error: Option<&ServiceError>,
+    key_error: Option<&str>,
+    h: CancelHandlers,
+) -> Element {
+    let ready_ok = cancel_draft_ok(reason);
+    rsx! {
+        section { class: "svc-card", aria_label: "Cancel service order",
+            h2 { class: "svc-h2", "Cancel service order" }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.status} · version {done.version}. Refresh to reload parts, history and billing." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            match roster {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading technicians…" } },
+                View::Fail(roster_error) => fail_block(roster_error, h.retry_roster),
+                View::Ready(roster) => {
+                    if !roster.can_write {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "You do not have write access in this workspace, so this service order cannot be cancelled here. You can still view the job." }
+                            }
+                        }
+                    } else if saved.is_none() && !job.can_work {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "Your selected role cannot work on this job, so this service order cannot be cancelled here. You can still view the job." }
+                            }
+                        }
+                    } else if saved.is_some() {
+                        rsx! { p { class: "svc-muted", "This service order has been cancelled. Refresh to reload parts, history and billing." } }
+                    } else if !cancel_open(job) {
+                        rsx! { p { class: "svc-muted", "Cancelling is available while this job is open, scheduled, dispatched or in exception." } }
+                    } else {
+                        rsx! {
+                            div { class: "svc-form",
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-cancel-reason", "Reason" }
+                                    input {
+                                        id: "svc-cancel-reason",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "Why is this service order being cancelled?",
+                                        value: "{reason}",
+                                        disabled: saving || locked,
+                                        oninput: move |event| h.reason.call(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "svc-actions",
+                                button {
+                                    class: "svc-btn",
+                                    disabled: saving || locked || !ready_ok,
+                                    onclick: move |_| h.submit.call(()),
+                                    if saving { "Saving…" } else if locked { "Try again" } else { "Cancel service order" }
+                                }
+                                if saving {
+                                    span { class: "svc-muted", role: "status", "Saving…" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(..)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
 pub struct ReserveHandlers {
     pub spare: Callback<String>,
     pub quantity: Callback<String>,
@@ -4681,6 +4810,9 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let mut billing_reason = use_signal(String::new);
     let mut billing_draft = use_signal(|| None::<BillingReleaseDraft>);
     let mut billing_key_error = use_signal(|| None::<String>);
+    let mut cancel_reason = use_signal(String::new);
+    let mut cancel_draft = use_signal(|| None::<CancelDraft>);
+    let mut cancel_key_error = use_signal(|| None::<String>);
     let mut spare_pick = use_signal(String::new);
     let mut quantity_text = use_signal(String::new);
     let mut expires_text = use_signal(String::new);
@@ -4750,6 +4882,20 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             match current {
                 Some(want) => p
                     .release_billing(&want.id, want.expected_version, &want.reason, &want.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let twelfth = port.clone();
+    let cancel = use_resource(move || {
+        let p = twelfth.clone();
+        async move {
+            let current = cancel_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .cancel_visit(&want.id, want.expected_version, &want.reason, &want.key)
                     .await
                     .map(Some),
                 None => Ok(None),
@@ -4864,6 +5010,15 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
+    let got_cancel = cancel.read();
+    let saved_cancel = match view((*got_cancel).as_ref()) {
+        View::Ready(Some(job)) => Some(job.clone()),
+        _ => None,
+    };
+    let cancel_error = match view((*got_cancel).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
     let got_reserve = reserve.read();
     let saved_reserve = match view((*got_reserve).as_ref()) {
         View::Ready(Some(reservation)) => Some(reservation.clone()),
@@ -4889,8 +5044,9 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             View::Fail(error) => (false, Some(error.clone()), false),
             View::Ready(roster) => (false, None, roster.can_write),
         };
-    let shown_job = saved_billing
+    let shown_job = saved_cancel
         .clone()
+        .or_else(|| saved_billing.clone())
         .or_else(|| saved_resume.clone())
         .or_else(|| saved_visit_exception.clone())
         .or_else(|| saved_complete.clone())
@@ -4902,6 +5058,7 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let saving_visit_exception =
         visit_exception_draft.read().is_some() && (*got_visit_exception).is_none();
     let saving_billing = billing_draft.read().is_some() && (*got_billing).is_none();
+    let saving_cancel = cancel_draft.read().is_some() && (*got_cancel).is_none();
     let saving_reserve = reserve_draft.read().is_some() && (*got_reserve).is_none();
     let show_completion =
         shown_job.as_ref().is_some_and(completion_open) || saved_complete.is_some();
@@ -4910,6 +5067,7 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         shown_job.as_ref().is_some_and(visit_exception_open) || saved_visit_exception.is_some();
     let show_billing_release =
         shown_job.as_ref().is_some_and(billing_release_open) || saved_billing.is_some();
+    let show_cancel = shown_job.as_ref().is_some_and(cancel_open) || saved_cancel.is_some();
     let show_reserve = shown_job
         .as_ref()
         .is_some_and(|job| reserve_open(job, can_use_parts_now))
@@ -4919,6 +5077,7 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let resume_key_error_now = resume_key_error.read().clone();
     let visit_exception_key_error_now = visit_exception_key_error.read().clone();
     let billing_key_error_now = billing_key_error.read().clone();
+    let cancel_key_error_now = cancel_key_error.read().clone();
     let reserve_key_error_now = reserve_key_error.read().clone();
     let spare_now = spare_pick_of(&spare_choices_now, &spare_pick.read().clone());
     let quantity_now = quantity_text.read().clone();
@@ -4931,6 +5090,15 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let resume_reason_now = resume_reason.read().clone();
     let visit_exception_reason_now = visit_exception_reason.read().clone();
     let billing_reason_now = billing_reason.read().clone();
+    let cancel_reason_now = cancel_reason.read().clone();
+    let cancel_replay_held_now = {
+        let held = cancel_draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        cancel_replay_held(held.as_ref(), &job_id, cancel_error.as_ref())
+    };
     let show_issue = shown_job
         .as_ref()
         .is_some_and(|job| issue_open(job, can_use_parts_now));
@@ -5018,6 +5186,9 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         billing_reason.set(String::new());
         billing_draft.set(None);
         billing_key_error.set(None);
+        cancel_reason.set(String::new());
+        cancel_draft.set(None);
+        cancel_key_error.set(None);
         spare_pick.set(String::new());
         quantity_text.set(String::new());
         expires_text.set(String::new());
@@ -5270,6 +5441,49 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             billing_key_error.set(None);
         }),
     };
+    let retry_cancel = Callback::new(move |_: ()| {
+        let mut r = cancel;
+        r.restart();
+    });
+    let cancel_handlers = CancelHandlers {
+        reason: Callback::new(move |value: String| cancel_reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            let replay_for_submit = cancel_replay_held_now;
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                if !cancel_open(&job) || !job.can_work || replay_for_submit {
+                    return;
+                }
+                let text = cancel_reason.read().clone();
+                if !cancel_draft_ok(&text) {
+                    return;
+                }
+                let Some(key) = intent_key() else {
+                    cancel_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                cancel_key_error.set(None);
+                cancel_draft.set(Some(CancelDraft {
+                    id: job.id.clone(),
+                    expected_version: job.version,
+                    reason: text.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_cancel,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| {
+            cancel_draft.set(None);
+            cancel_key_error.set(None);
+        }),
+    };
     let retry_reserve = Callback::new(move |_: ()| {
         let mut r = reserve;
         r.restart();
@@ -5478,6 +5692,11 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                                         {billing_release_view(shown, view((*got_roster).as_ref()), &billing_reason_now, saving_billing, saved_billing.as_ref(), billing_error.as_ref(), billing_key_error_now.as_deref(), billing_handlers)}
                                     }
                                 }
+                                if show_cancel {
+                                    if let Some(shown) = &shown_job {
+                                        {cancel_view(shown, view((*got_roster).as_ref()), &cancel_reason_now, saving_cancel, cancel_replay_held_now, saved_cancel.as_ref(), cancel_error.as_ref(), cancel_key_error_now.as_deref(), cancel_handlers)}
+                                    }
+                                }
                                 if show_reserve {
                                     if let Some(shown) = &shown_job {
                                         {reserve_view(shown, can_use_parts_now, &spare_choices_now, &spare_now, &quantity_now, &expires_now, &reserve_reason_now, view((*got_roster).as_ref()), saving_reserve, saved_reserve.as_ref(), reserve_error.as_ref(), reserve_key_error_now.as_deref(), reserve_handlers)}
@@ -5533,6 +5752,9 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let mut billing_reason = use_signal(String::new);
     let mut billing_draft = use_signal(|| None::<BillingReleaseDraft>);
     let mut billing_key_error = use_signal(|| None::<String>);
+    let mut cancel_reason = use_signal(String::new);
+    let mut cancel_draft = use_signal(|| None::<CancelDraft>);
+    let mut cancel_key_error = use_signal(|| None::<String>);
     let mut spare_pick = use_signal(String::new);
     let mut quantity_text = use_signal(String::new);
     let mut expires_text = use_signal(String::new);
@@ -5631,6 +5853,20 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             match current {
                 Some(want) => p
                     .release_billing(&want.id, want.expected_version, &want.reason, &want.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let twelfth = port.clone();
+    let cancel = use_resource(move || {
+        let p = twelfth.clone();
+        async move {
+            let current = cancel_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .cancel_visit(&want.id, want.expected_version, &want.reason, &want.key)
                     .await
                     .map(Some),
                 None => Ok(None),
@@ -5740,8 +5976,18 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let shown_job = saved_billing
+    let got_cancel = cancel.read();
+    let saved_cancel = match view((*got_cancel).as_ref()) {
+        View::Ready(Some(job)) => Some(job.clone()),
+        _ => None,
+    };
+    let cancel_error = match view((*got_cancel).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let shown_job = saved_cancel
         .clone()
+        .or_else(|| saved_billing.clone())
         .or_else(|| saved_resume.clone())
         .or_else(|| saved_visit_exception.clone())
         .or_else(|| saved_complete.clone())
@@ -5753,6 +5999,7 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let saving_visit_exception =
         visit_exception_draft.read().is_some() && (*got_visit_exception).is_none();
     let saving_billing = billing_draft.read().is_some() && (*got_billing).is_none();
+    let saving_cancel = cancel_draft.read().is_some() && (*got_cancel).is_none();
     let got_reserve = reserve.read();
     let saved_reserve = match view((*got_reserve).as_ref()) {
         View::Ready(Some(reservation)) => Some(reservation.clone()),
@@ -5822,6 +6069,7 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         shown_job.as_ref().is_some_and(visit_exception_open) || saved_visit_exception.is_some();
     let show_billing_release =
         shown_job.as_ref().is_some_and(billing_release_open) || saved_billing.is_some();
+    let show_cancel = shown_job.as_ref().is_some_and(cancel_open) || saved_cancel.is_some();
     let show_reserve = shown_job
         .as_ref()
         .is_some_and(|job| reserve_open(job, can_use_parts_now))
@@ -5831,6 +6079,7 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let resume_key_error_now = resume_key_error.read().clone();
     let visit_exception_key_error_now = visit_exception_key_error.read().clone();
     let billing_key_error_now = billing_key_error.read().clone();
+    let cancel_key_error_now = cancel_key_error.read().clone();
     let reserve_key_error_now = reserve_key_error.read().clone();
     let spare_now = spare_pick_of(&spare_choices_now, &spare_pick.read().clone());
     let quantity_now = quantity_text.read().clone();
@@ -5843,6 +6092,15 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let resume_reason_now = resume_reason.read().clone();
     let visit_exception_reason_now = visit_exception_reason.read().clone();
     let billing_reason_now = billing_reason.read().clone();
+    let cancel_reason_now = cancel_reason.read().clone();
+    let cancel_replay_held_now = {
+        let held = cancel_draft.read().clone();
+        let job_id = shown_job
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_default();
+        cancel_replay_held(held.as_ref(), &job_id, cancel_error.as_ref())
+    };
     let show_issue = shown_job
         .as_ref()
         .is_some_and(|job| issue_open(job, can_use_parts_now));
@@ -5924,6 +6182,9 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         billing_reason.set(String::new());
         billing_draft.set(None);
         billing_key_error.set(None);
+        cancel_reason.set(String::new());
+        cancel_draft.set(None);
+        cancel_key_error.set(None);
         spare_pick.set(String::new());
         quantity_text.set(String::new());
         expires_text.set(String::new());
@@ -6178,6 +6439,49 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             billing_key_error.set(None);
         }),
     };
+    let retry_cancel = Callback::new(move |_: ()| {
+        let mut r = cancel;
+        r.restart();
+    });
+    let cancel_handlers = CancelHandlers {
+        reason: Callback::new(move |value: String| cancel_reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            let replay_for_submit = cancel_replay_held_now;
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                if !cancel_open(&job) || !job.can_work || replay_for_submit {
+                    return;
+                }
+                let text = cancel_reason.read().clone();
+                if !cancel_draft_ok(&text) {
+                    return;
+                }
+                let Some(key) = intent_key() else {
+                    cancel_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                cancel_key_error.set(None);
+                cancel_draft.set(Some(CancelDraft {
+                    id: job.id.clone(),
+                    expected_version: job.version,
+                    reason: text.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_cancel,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| {
+            cancel_draft.set(None);
+            cancel_key_error.set(None);
+        }),
+    };
     let retry_reserve = Callback::new(move |_: ()| {
         let mut r = reserve;
         r.restart();
@@ -6346,6 +6650,11 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                             if show_billing_release {
                                 if let Some(shown) = &shown_job {
                                     {billing_release_view(shown, view((*got_roster).as_ref()), &billing_reason_now, saving_billing, saved_billing.as_ref(), billing_error.as_ref(), billing_key_error_now.as_deref(), billing_handlers)}
+                                }
+                            }
+                            if show_cancel {
+                                if let Some(shown) = &shown_job {
+                                    {cancel_view(shown, view((*got_roster).as_ref()), &cancel_reason_now, saving_cancel, cancel_replay_held_now, saved_cancel.as_ref(), cancel_error.as_ref(), cancel_key_error_now.as_deref(), cancel_handlers)}
                                 }
                             }
                             if show_reserve {
@@ -13766,6 +14075,49 @@ mod tests {
         assert!(!billing_release_draft_ok("  no  "));
         assert!(billing_release_draft_ok(&"x".repeat(3000)));
         assert!(!billing_release_draft_ok(&"x".repeat(3001)));
+    }
+
+    #[test]
+    fn cancel_open_only_open_scheduled_dispatched_exception() {
+        assert!(cancel_open(&job("j1", "open")));
+        assert!(cancel_open(&job("j1", "scheduled")));
+        assert!(cancel_open(&job("j1", "dispatched")));
+        assert!(cancel_open(&job("j1", "exception")));
+        assert!(!cancel_open(&job("j1", "in_visit")));
+        assert!(!cancel_open(&job("j1", "completed")));
+        assert!(!cancel_open(&job("j1", "billed")));
+        assert!(!cancel_open(&job("j1", "cancelled")));
+    }
+
+    #[test]
+    fn cancel_draft_ok_mirrors_wire_rules() {
+        assert!(cancel_draft_ok("Customer no longer needs the visit"));
+        assert!(cancel_draft_ok("  Customer no longer needs the visit  "));
+        assert!(!cancel_draft_ok(""));
+        assert!(!cancel_draft_ok("no"));
+        assert!(!cancel_draft_ok("  no  "));
+        assert!(cancel_draft_ok(&"x".repeat(3000)));
+        assert!(!cancel_draft_ok(&"x".repeat(3001)));
+    }
+
+    #[test]
+    fn cancel_replay_held_locks_only_retryable_same_job() {
+        let draft = CancelDraft {
+            id: "j1".to_owned(),
+            expected_version: 3,
+            reason: "Customer no longer needs the visit".to_owned(),
+            key: "k1".to_owned(),
+        };
+        let lost =
+            ServiceError::Unavailable("Saved, but the updated job could not be re-read.".into());
+        assert!(cancel_replay_held(Some(&draft), "j1", Some(&lost)));
+        assert!(!cancel_replay_held(Some(&draft), "j2", Some(&lost)));
+        assert!(!cancel_replay_held(
+            Some(&draft),
+            "j1",
+            Some(&ServiceError::Conflict("Refresh".into(), None))
+        ));
+        assert!(!cancel_replay_held(None, "j1", Some(&lost)));
     }
 
     #[test]

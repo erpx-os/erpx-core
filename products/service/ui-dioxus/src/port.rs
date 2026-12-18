@@ -1408,6 +1408,20 @@ pub trait ServicePort: Send + Sync {
         })
     }
 
+    fn cancel_visit<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, Job> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Cancelling a service order is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
     fn get_exception_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ExceptionDetail>>;
 
     fn get_support<'a>(&'a self, id: &'a str) -> Fut<'a, Option<SupportDetail>>;
@@ -6216,6 +6230,29 @@ fn billing_release_body(
     .to_string())
 }
 
+fn cancel_body(id: &str, expected_version: i64, reason: &str) -> Result<String, ServiceError> {
+    if id.is_empty() {
+        return Err(ServiceError::Invalid("job id is required".into()));
+    }
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the job before continuing.".into(),
+        ));
+    }
+    let Some(reason) = reason_ok(reason) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    Ok(serde_json::json!({
+        "id": id,
+        "action": "cancel",
+        "expectedVersion": expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn reserve_body(
     id: &str,
@@ -7262,6 +7299,39 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                     if detail.job.id == id
                         && detail.job.version == expected_version + 1
                         && detail.job.status == "billed" =>
+                {
+                    Ok(detail.job)
+                }
+                _ => Err(saved_err()),
+            }
+        })
+    }
+
+    fn cancel_visit<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, Job> {
+        Box::pin(async move {
+            self.check_record(id, "job id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = cancel_body(id, expected_version, reason)?;
+            self.post("", &body, key.trim())?;
+            let saved_err = || {
+                ServiceError::Unavailable(
+                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                        .into(),
+                )
+            };
+            match self.job_detail_now(id)? {
+                Some(detail)
+                    if detail.job.id == id
+                        && detail.job.version == expected_version + 1
+                        && detail.job.status == "cancelled" =>
                 {
                     Ok(detail.job)
                 }
@@ -9313,6 +9383,118 @@ mod tests {
             .expect_err("invalid");
         assert!(matches!(err, ServiceError::Invalid(_)));
         assert!(stub.calls().is_empty());
+    }
+
+    #[test]
+    fn cancel_body_field_shapes() {
+        let body = cancel_body("job1", 4, "  Customer withdrew the visit  ").expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["id"], "job1");
+        assert_eq!(value["action"], "cancel");
+        assert_eq!(value["expectedVersion"], 4);
+        assert_eq!(value["reason"], "Customer withdrew the visit");
+        assert!(value.get("technicianId").is_none());
+        assert!(value.get("scheduledAt").is_none());
+        assert!(value.get("laborMinutes").is_none());
+    }
+
+    #[test]
+    fn cancel_body_rejects_local_gaps() {
+        assert!(matches!(
+            cancel_body("", 1, "Customer withdrew the visit"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            cancel_body("job1", 0, "Customer withdrew the visit"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            cancel_body("job1", 9_007_199_254_740_992, "Customer withdrew the visit"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            cancel_body("job1", 1, "no"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            cancel_body("job1", 1, &"x".repeat(3001)),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(cancel_body("job1", 1, &"x".repeat(3000)).is_ok());
+    }
+
+    #[test]
+    fn cancel_visit_posts_then_rereads_job() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":5,"status":"cancelled","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+        );
+        let job = run(port(stub.clone()).cancel_visit(
+            "job1",
+            4,
+            "Customer withdrew the visit",
+            "key-cancel-1",
+        ))
+        .expect("job");
+        assert_eq!(job.status, "cancelled");
+        assert_eq!(job.version, 5);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "key-cancel-1"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "cancel");
+        assert_eq!(sent["expectedVersion"], 4);
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn cancel_visit_conflict_maps() {
+        let stub = Stub::new(
+            409,
+            r#"{"error":{"code":"FIELD_SERVICE_STATE_CHANGED","message":"Refresh the service order before continuing."}}"#,
+        );
+        let err = run(port(stub).cancel_visit(
+            "job1",
+            4,
+            "Customer withdrew the visit",
+            "key-cancel-2",
+        ))
+        .expect_err("conflict");
+        assert!(matches!(err, ServiceError::Conflict(..)));
+    }
+
+    #[test]
+    fn cancel_visit_local_validation_skips_network() {
+        let stub = Stub::new(200, "{}");
+        let err = run(port(stub.clone()).cancel_visit("job1", 4, "no", "key-cancel-3"))
+            .expect_err("invalid");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+    }
+
+    #[test]
+    fn cancel_visit_result_unknown_when_reread_stale() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":4,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+        );
+        let err = run(port(stub.clone()).cancel_visit(
+            "job1",
+            4,
+            "Customer withdrew the visit",
+            "key-cancel-4",
+        ))
+        .expect_err("unknown");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(stub.calls().len(), 2);
     }
 
     #[test]
