@@ -52,10 +52,13 @@ impl SessionRepository for MemorySessions {
             validate_row(row)?;
             let mut rows = self.lock()?;
             if let Some(existing) = rows.iter().find(|value| value.id == row.id) {
-                if existing.user_id == row.user_id {
+                if existing.user_id != row.user_id {
+                    return Err(source_invalid());
+                }
+                if existing == row {
                     return Ok(existing.clone());
                 }
-                return Err(source_invalid());
+                return Err(session_changed());
             }
             rows.push(row.clone());
             Ok(row.clone())
@@ -66,13 +69,19 @@ impl SessionRepository for MemorySessions {
         &'a self,
         user_id: &'a str,
         limit: usize,
+        now: i64,
     ) -> SessionFuture<'a, Vec<SessionRow>> {
         Box::pin(async move {
             let actor = validate_actor(user_id)?;
             let rows = self.lock()?;
             let mut mine: Vec<SessionRow> = rows
                 .iter()
-                .filter(|row| row.user_id == actor)
+                .filter(|row| {
+                    row.user_id == actor
+                        && row.revoked_at.is_none()
+                        && row.expires_at > now
+                        && row.absolute_expires_at > now
+                })
                 .cloned()
                 .collect();
             mine.sort_by(|left, right| {

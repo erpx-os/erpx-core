@@ -1,7 +1,8 @@
 use crate::domain::session::{
     MAX_ROWS, RenewPlan, RevokePlan, SessionRow, SessionView, digest_token, generate_token,
     plan_create, plan_renewal, plan_revoke, plan_revoke_others, project, revoke_applied,
-    session_not_found, validate_actor, view,
+    session_invalid, session_not_found, valid_id, valid_token, validate_actor, validate_row,
+    view,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::future::Future;
@@ -11,7 +12,12 @@ pub type SessionFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessEr
 
 pub trait SessionRepository: Send + Sync {
     fn save_new<'a>(&'a self, row: &'a SessionRow) -> SessionFuture<'a, SessionRow>;
-    fn list_by_user<'a>(&'a self, user_id: &'a str, limit: usize) -> SessionFuture<'a, Vec<SessionRow>>;
+    fn list_by_user<'a>(
+        &'a self,
+        user_id: &'a str,
+        limit: usize,
+        now: i64,
+    ) -> SessionFuture<'a, Vec<SessionRow>>;
     fn load_for_user<'a>(
         &'a self,
         user_id: &'a str,
@@ -30,6 +36,9 @@ async fn load_presented(
     actor: &str,
     presented: &str,
 ) -> Result<Option<SessionRow>, BusinessError> {
+    if !valid_token(presented) && !valid_id(presented) {
+        return Ok(None);
+    }
     if let Some(row) = repo.load_for_user(actor, presented).await? {
         return Ok(Some(row));
     }
@@ -62,7 +71,7 @@ pub async fn list_sessions(
     now: i64,
 ) -> Result<Vec<SessionView>, BusinessError> {
     let actor = validate_actor(user_id)?;
-    let rows = repo.list_by_user(&actor, MAX_ROWS).await?;
+    let rows = repo.list_by_user(&actor, MAX_ROWS, now).await?;
     project(&rows, current_id, now)
 }
 
@@ -79,6 +88,10 @@ pub async fn revoke_session(
         .ok_or_else(session_not_found)?;
     if row.user_id != actor {
         return Err(session_not_found());
+    }
+    validate_row(&row)?;
+    if now < 1 {
+        return Err(session_invalid());
     }
     if revoke_applied(&row, expected_version) {
         return Ok(view(&row, Some(session_id), now));
@@ -108,7 +121,7 @@ pub async fn revoke_other_sessions(
     now: i64,
 ) -> Result<Vec<String>, BusinessError> {
     let actor = validate_actor(user_id)?;
-    let rows = repo.list_by_user(&actor, MAX_ROWS).await?;
+    let rows = repo.list_by_user(&actor, MAX_ROWS, now).await?;
     let plans = plan_revoke_others(&actor, &rows, current_id, now)?;
     repo.save_revoke_others(&plans).await?;
     Ok(plans.into_iter().map(|plan| plan.id).collect())
@@ -121,6 +134,9 @@ pub async fn renew_session_if_due(
     now: i64,
 ) -> Result<Option<SessionView>, BusinessError> {
     let actor = validate_actor(user_id)?;
+    if !valid_token(token) && !valid_id(token) {
+        return Err(session_not_found());
+    }
     let digest = digest_token(token);
     let Some(row) = repo.load_for_user(&actor, &digest).await? else {
         return Err(session_not_found());

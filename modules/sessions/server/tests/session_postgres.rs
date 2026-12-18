@@ -28,7 +28,7 @@ fn row() -> SessionRow {
 #[tokio::test]
 async fn list_invalid_actor_never_reaches_store() {
     let store = store();
-    let error = store.list_by_user("", MAX_ROWS).await.unwrap_err();
+    let error = store.list_by_user("", MAX_ROWS, NOW).await.unwrap_err();
     assert_eq!(error.code, "SESSION_ACTOR_INVALID");
 }
 

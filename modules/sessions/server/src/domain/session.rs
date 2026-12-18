@@ -1,6 +1,8 @@
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::fmt;
 
 pub const LIFETIME_MS: i64 = 12 * 60 * 60 * 1000;
 pub const ABSOLUTE_LIFETIME_MS: i64 = 24 * 60 * 60 * 1000;
@@ -73,7 +75,7 @@ pub struct SessionRow {
     pub user_agent: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
     pub id: String,
@@ -86,6 +88,24 @@ pub struct SessionView {
     pub current: bool,
     pub fresh: bool,
     pub renewal_due: bool,
+}
+
+impl fmt::Debug for SessionView {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SessionView")
+            .field("id", &self.id)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("version", &self.version)
+            .field("created_at", &self.created_at)
+            .field("expires_at", &self.expires_at)
+            .field("user_agent", &self.user_agent)
+            .field("status", &self.status)
+            .field("current", &self.current)
+            .field("fresh", &self.fresh)
+            .field("renewal_due", &self.renewal_due)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -148,19 +168,15 @@ pub fn valid_token(value: &str) -> bool {
 }
 
 pub fn digest_token(token: &str) -> String {
-    let mut input = Vec::with_capacity(token.len() + 24);
-    input.extend_from_slice(b"erpx-sessions-v1\0session\0");
-    input.extend_from_slice(token.as_bytes());
-    hex_encode(&sha256(&input))
+    let mut hasher = Sha256::new();
+    hasher.update(b"erpx-sessions-v1\0session\0");
+    hasher.update(token.as_bytes());
+    hex_encode(&hasher.finalize())
 }
 
 pub fn generate_token() -> Result<String, BusinessError> {
-    use std::io::Read;
     let mut bytes = [0u8; TOKEN_BYTES];
-    std::fs::File::open("/dev/urandom")
-        .map_err(|_| source_invalid())?
-        .read_exact(&mut bytes)
-        .map_err(|_| source_invalid())?;
+    getrandom::fill(&mut bytes).map_err(|_| source_invalid())?;
     Ok(hex_encode(&bytes))
 }
 
@@ -170,85 +186,6 @@ fn hex_encode(bytes: &[u8]) -> String {
     for byte in bytes {
         out.push(HEX[(byte >> 4) as usize] as char);
         out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
-}
-
-const SHA256_K: [u32; 64] = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-];
-
-fn sha256(input: &[u8]) -> [u8; 32] {
-    let mut state: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-    let bit_len = (input.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(input.len() + 72);
-    padded.extend_from_slice(input);
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in padded.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for index in 0..16 {
-            w[index] = u32::from_be_bytes([
-                chunk[index * 4],
-                chunk[index * 4 + 1],
-                chunk[index * 4 + 2],
-                chunk[index * 4 + 3],
-            ]);
-        }
-        for index in 16..64 {
-            let s0 = w[index - 15].rotate_right(7) ^ w[index - 15].rotate_right(18) ^ (w[index - 15] >> 3);
-            let s1 = w[index - 2].rotate_right(17) ^ w[index - 2].rotate_right(19) ^ (w[index - 2] >> 10);
-            w[index] = w[index - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[index - 7])
-                .wrapping_add(s1);
-        }
-        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h) =
-            (state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7]);
-        for index in 0..64 {
-            let sum1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let choose = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(sum1)
-                .wrapping_add(choose)
-                .wrapping_add(SHA256_K[index])
-                .wrapping_add(w[index]);
-            let sum0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let majority = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = sum0.wrapping_add(majority);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        state[0] = state[0].wrapping_add(a);
-        state[1] = state[1].wrapping_add(b);
-        state[2] = state[2].wrapping_add(c);
-        state[3] = state[3].wrapping_add(d);
-        state[4] = state[4].wrapping_add(e);
-        state[5] = state[5].wrapping_add(f);
-        state[6] = state[6].wrapping_add(g);
-        state[7] = state[7].wrapping_add(h);
-    }
-    let mut out = [0u8; 32];
-    for (index, word) in state.iter().enumerate() {
-        out[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
     }
     out
 }
@@ -455,21 +392,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sha256_matches_nist_vectors() {
+    fn digest_token_matches_known_answer() {
         assert_eq!(
-            hex_encode(&sha256(b"")),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            digest_token(&"a".repeat(64)),
+            "04bcb3749c05b97f34565873e43c552ff248672c480476d6cde6bca24866ce26"
         );
-        assert_eq!(
-            hex_encode(&sha256(b"abc")),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        assert_eq!(
-            hex_encode(&sha256(
-                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
-            )),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-        );
+    }
+
+    #[test]
+    fn view_debug_redacts_token() {
+        let view = SessionView {
+            id: "a".repeat(64),
+            token: Some("b".repeat(64)),
+            version: 1,
+            created_at: 1,
+            expires_at: 2,
+            user_agent: None,
+            status: "active",
+            current: true,
+            fresh: true,
+            renewal_due: false,
+        };
+        let rendered = format!("{view:?}");
+        assert!(!rendered.contains(&"b".repeat(64)));
+        assert!(rendered.contains("<redacted>"));
     }
 
     #[test]

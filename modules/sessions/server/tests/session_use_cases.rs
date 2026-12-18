@@ -183,7 +183,7 @@ async fn list_by_user_limit_truncates_in_repository_order() {
     let mut oldest = row("s-oldest");
     oldest.created_at = NOW - 9_000;
     let store = repo(vec![oldest, older, row("s-new")]);
-    let rows = store.list_by_user(USER, 2).await.unwrap();
+    let rows = store.list_by_user(USER, 2, NOW).await.unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].id, dig("s-new"));
     assert_eq!(rows[1].id, dig("s-old"));
@@ -326,7 +326,9 @@ async fn revoke_others_skips_current_expired_and_revoked() {
     let ids = revoke_other_sessions(&store, USER, &tok("s-current"), NOW)
         .await
         .unwrap();
-    assert_eq!(ids, vec![dig("s-a"), dig("s-b")]);
+    let mut expected = vec![dig("s-a"), dig("s-b")];
+    expected.sort();
+    assert_eq!(ids, expected);
     let views = list_sessions(&store, USER, Some(&tok("s-current")), NOW)
         .await
         .unwrap();
@@ -653,6 +655,100 @@ async fn renew_at_max_version_plan_overflow_never_mutates() {
 #[tokio::test]
 async fn list_by_user_invalid_actor_rejected() {
     let store = repo(vec![row("s-1")]);
-    let error = store.list_by_user("", MAX_ROWS).await.unwrap_err();
+    let error = store.list_by_user("", MAX_ROWS, NOW).await.unwrap_err();
     assert_eq!(error.code, "SESSION_ACTOR_INVALID");
+}
+
+#[tokio::test]
+async fn renew_by_stored_digest_is_not_found() {
+    let mut value = row("s-1");
+    value.updated_at = NOW - UPDATE_AGE_MS;
+    let store = repo(vec![value]);
+    let listed = list_sessions(&store, USER, None, NOW).await.unwrap();
+    let error = renew_session_if_due(&store, USER, &listed[0].id.clone(), NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "SESSION_NOT_FOUND");
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views[0].version, 1);
+    assert!(views[0].renewal_due);
+    let renewed = renew_session_if_due(&store, USER, &tok("s-1"), NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(renewed.version, 2);
+}
+
+#[tokio::test]
+async fn save_new_differing_payload_conflicts_and_preserves_original() {
+    let store = repo(vec![]);
+    let saved = store.save_new(&row("s-1")).await.unwrap();
+    let mut differs = row("s-1");
+    differs.expires_at += 1;
+    let error = store.save_new(&differs).await.unwrap_err();
+    assert_eq!(error.code, "SESSION_CHANGED");
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].id, saved.id);
+    assert_eq!(views[0].expires_at, NOW + 3_600_000);
+    let mut differs = row("s-1");
+    differs.revoked_at = Some(NOW);
+    let error = store.save_new(&differs).await.unwrap_err();
+    assert_eq!(error.code, "SESSION_CHANGED");
+}
+
+#[tokio::test]
+async fn list_by_user_filters_inactive_before_limit() {
+    let mut oldest = row("s-old");
+    oldest.created_at = NOW - 9_000;
+    let mut expired = row("s-expired");
+    expired.created_at = NOW - 500;
+    expired.expires_at = NOW - 1;
+    expired.absolute_expires_at = NOW - 1;
+    let mut revoked = row("s-revoked");
+    revoked.created_at = NOW - 100;
+    revoked.revoked_at = Some(NOW - 10);
+    let store = repo(vec![expired, revoked, oldest]);
+    let rows = store.list_by_user(USER, 1, NOW).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, dig("s-old"));
+}
+
+#[tokio::test]
+async fn revoke_and_renew_reject_malformed_presented_values() {
+    let store = repo(vec![row("s-1")]);
+    for presented in ["s-1".to_owned(), "x".repeat(10_000), "A".repeat(64)] {
+        let error = revoke_session(&store, USER, &presented, 1, NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "SESSION_NOT_FOUND");
+        let error = renew_session_if_due(&store, USER, &presented, NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "SESSION_NOT_FOUND");
+    }
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].version, 1);
+}
+
+#[tokio::test]
+async fn revoke_retry_validates_row_and_now_before_idempotent_return() {
+    let mut value = row("s-1");
+    value.revoked_at = Some(NOW - 10);
+    value.version = 2;
+    let store = repo(vec![value]);
+    let error = revoke_session(&store, USER, &tok("s-1"), 1, 0)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "SESSION_INVALID");
+    let mut corrupt = row("s-2");
+    corrupt.revoked_at = Some(NOW - 10);
+    corrupt.version = 2;
+    corrupt.user_agent = Some("x".repeat(1025));
+    let store = repo(vec![corrupt]);
+    let error = revoke_session(&store, USER, &tok("s-2"), 2, NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "SESSION_INVALID");
 }
