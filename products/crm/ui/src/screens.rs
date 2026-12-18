@@ -280,6 +280,19 @@ pub fn work_rows(entries: &[WorkEntry]) -> Vec<Row> {
     entries.iter().map(work_row).collect()
 }
 
+pub fn activity_work_counts(entries: &[WorkEntry]) -> (usize, usize, usize) {
+    let todo = entries.iter().filter(|entry| entry.queue == "todo").count();
+    let waiting = entries
+        .iter()
+        .filter(|entry| entry.queue == "waiting")
+        .count();
+    let completed = entries
+        .iter()
+        .filter(|entry| entry.queue == "completed")
+        .count();
+    (todo, waiting, completed)
+}
+
 pub fn calendar_mode_label(mode: &str) -> String {
     match mode {
         "mine" => "Mine".to_owned(),
@@ -6245,6 +6258,90 @@ pub fn WorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
 }
 
 #[allow(non_snake_case)]
+pub fn ActivityWorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let work = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_activity_work().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let retry = Callback::new(move |_: ()| {
+        let mut r = work;
+        r.restart();
+    });
+    let got = work.read();
+    let (entries, error) = match view((*got).as_ref()) {
+        View::Ready(found) => (found.clone(), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let (todo, waiting_count, completed) = activity_work_counts(&entries);
+    let rows: Vec<(WorkEntry, Row)> = entries
+        .iter()
+        .map(|entry| (entry.clone(), work_row(entry)))
+        .collect();
+    let picked_now = picked.read().clone();
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("CRM activity work", &holding_slug)}
+            section { class: "crm-card", aria_label: "CRM activity work",
+                h2 { class: "crm-h2", "CRM activity work" }
+                p { class: "crm-muted", "Your assigned, requested and team activities, in server order." }
+                if waiting {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                if let Some(error) = &error {
+                    {fail_block(error, retry)}
+                }
+                if !waiting && error.is_none() && entries.is_empty() {
+                    div { class: "crm-empty",
+                        p { class: "crm-empty-title", "No activity work" }
+                        p { class: "crm-muted", "Activities needing attention will appear here." }
+                    }
+                }
+                if !entries.is_empty() {
+                    p { class: "crm-muted", "{todo} to do · {waiting_count} waiting · {completed} completed" }
+                }
+                div { class: "crm-rows",
+                    for (entry, row) in rows.clone() {
+                        div {
+                            key: "act-work-{entry.id}",
+                            class: "crm-row",
+                            span {
+                                a {
+                                    href: "{entry.href}",
+                                    span { class: "crm-row-title", "{row.title}" }
+                                }
+                                span { class: "crm-row-sub", "{row.sub}" }
+                            }
+                            span { class: "crm-row-amount", "{row.amount}" }
+                            if entry.status == "open" {
+                                button {
+                                    class: "crm-btn crm-btn-ghost",
+                                    r#type: "button",
+                                    onclick: move |_| picked.set(Some(row.id.clone())),
+                                    "Review activity"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(activity_id) = picked_now.clone() {
+                LeadActivityChange {
+                    key: "act-work-change-{activity_id}",
+                    port: ActPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    activity_id: activity_id.clone(),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn CalendarPanel(
     port: Arc<dyn CrmPort>,
     holding_slug: String,
@@ -7432,7 +7529,8 @@ mod tests {
         qualify_block, reassign_block, reopen_block, report_access_text, report_block,
         report_break_row, report_count_text,
         case_event_date, case_event_label, case_event_row, case_event_rows, report_outcome_row,
-        work_kind_label, work_queue_label, work_row, work_rows, build_calendar_query,
+        work_kind_label, work_queue_label, work_row, work_rows, activity_work_counts,
+        build_calendar_query,
         calendar_mode_label, calendar_row, calendar_rows, CALENDAR_LIMIT,
         attachment_account_block, attachment_account_row, attachment_opportunity_block,
         attachment_opportunity_row, build_attachment_account_query,
@@ -8549,6 +8647,25 @@ mod tests {
         assert!(rows[2].sub.contains("Activity"));
         let single = work_row(&work_entry());
         assert_eq!(single.amount, case_event_date(1_700_000_000_000));
+    }
+
+    #[test]
+    fn activity_work_counts_split_queues() {
+        let mut second = work_entry();
+        second.id = "act-2".to_owned();
+        second.kind = "crm_activity".to_owned();
+        let mut waiting = work_entry();
+        waiting.id = "act-3".to_owned();
+        waiting.queue = "waiting".to_owned();
+        let mut completed = work_entry();
+        completed.id = "act-4".to_owned();
+        completed.queue = "completed".to_owned();
+        completed.status = "completed".to_owned();
+        assert_eq!(
+            activity_work_counts(&[work_entry(), second, waiting, completed]),
+            (2, 1, 1)
+        );
+        assert_eq!(activity_work_counts(&[]), (0, 0, 0));
     }
 
     fn calendar_fact() -> CalendarLeadFact {

@@ -860,6 +860,13 @@ pub trait CrmPort: Send + Sync {
             ))
         })
     }
+    fn list_activity_work<'a>(&'a self) -> Fut<'a, Vec<WorkEntry>> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "CRM activity work is unavailable in this port".into(),
+            ))
+        })
+    }
     fn list_calendar_leads<'a>(
         &'a self,
         _query: &'a CalendarLeadFactsQuery,
@@ -3351,6 +3358,163 @@ fn work_entries_of(body: &str) -> Result<Vec<WorkEntry>, CrmError> {
     Ok(out)
 }
 
+fn activity_work_entry_of(row: &Value) -> Option<WorkEntry> {
+    const REQUIRED: [&str; 13] = [
+        "id",
+        "type",
+        "title",
+        "detail",
+        "href",
+        "status",
+        "updatedAt",
+        "queue",
+        "responsibleQueue",
+        "nextAction",
+        "dueAt",
+        "blocker",
+        "relationships",
+    ];
+    const ALLOWED: [&str; 15] = [
+        "id",
+        "type",
+        "title",
+        "detail",
+        "href",
+        "status",
+        "updatedAt",
+        "queue",
+        "canAct",
+        "actionKind",
+        "responsibleQueue",
+        "nextAction",
+        "dueAt",
+        "blocker",
+        "relationships",
+    ];
+    let object = row.as_object()?;
+    if object.len() < REQUIRED.len()
+        || object.len() > ALLOWED.len()
+        || !REQUIRED.iter().all(|key| object.contains_key(*key))
+        || !object.keys().all(|key| ALLOWED.contains(&key.as_str()))
+    {
+        return None;
+    }
+    let id = row.get("id")?.as_str()?;
+    if !valid_guest_contact_id(id) {
+        return None;
+    }
+    if row.get("type")?.as_str()? != "crm_activity" {
+        return None;
+    }
+    let title = row.get("title")?.as_str()?;
+    let detail = row.get("detail")?.as_str()?;
+    if title.is_empty() || !valid_history_text(title) || !valid_history_text(detail) {
+        return None;
+    }
+    let href = row.get("href")?.as_str()?;
+    let lead_id = href
+        .strip_prefix("/crm/")
+        .and_then(|rest| rest.strip_suffix("#crm-activities"))?;
+    if !valid_guest_contact_id(lead_id)
+        || lead_id.contains('/')
+        || lead_id.contains('#')
+        || lead_id.contains('?')
+        || href.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let status = row.get("status")?.as_str()?;
+    if status.is_empty() || status.chars().count() > 120 || !valid_history_text(status) {
+        return None;
+    }
+    let updated_at = row.get("updatedAt")?.as_i64()?;
+    let due_at = row.get("dueAt")?.as_i64()?;
+    if updated_at < 0 || due_at < -9_007_199_254_740_991 {
+        return None;
+    }
+    let queue = row.get("queue")?.as_str()?;
+    if !matches!(queue, "todo" | "waiting" | "completed") {
+        return None;
+    }
+    let can_act = match row.get("canAct") {
+        None => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => return None,
+    };
+    let action_kind = match row.get("actionKind") {
+        None => None,
+        Some(Value::String(value)) if value == "work" => Some(value.clone()),
+        Some(_) => return None,
+    };
+    let responsible_queue = row.get("responsibleQueue")?.as_str()?;
+    let next_action = row.get("nextAction")?.as_str()?;
+    if responsible_queue.is_empty()
+        || next_action.is_empty()
+        || !valid_history_text(responsible_queue)
+        || !valid_history_text(next_action)
+    {
+        return None;
+    }
+    let blocker = match row.get("blocker")? {
+        Value::Null => None,
+        Value::String(value) if !value.is_empty() && valid_history_text(value) => {
+            Some(value.clone())
+        }
+        _ => return None,
+    };
+    let items = row.get("relationships")?.as_array()?;
+    if items.len() > 8 {
+        return None;
+    }
+    let mut relationships = Vec::with_capacity(items.len());
+    let mut seen = BTreeSet::new();
+    for item in items {
+        let value = item.as_str()?;
+        if !matches!(value, "assigned" | "requested" | "team") || !seen.insert(value.to_owned())
+        {
+            return None;
+        }
+        relationships.push(value.to_owned());
+    }
+    Some(WorkEntry {
+        id: id.to_owned(),
+        kind: "crm_activity".to_owned(),
+        title: title.to_owned(),
+        detail: detail.to_owned(),
+        href: href.to_owned(),
+        status: status.to_owned(),
+        updated_at,
+        queue: queue.to_owned(),
+        can_act,
+        action_kind,
+        responsible_queue: responsible_queue.to_owned(),
+        next_action: next_action.to_owned(),
+        due_at,
+        blocker,
+        relationships,
+    })
+}
+
+fn activity_work_entries_of(data: &Value) -> Result<Vec<WorkEntry>, CrmError> {
+    let bad = || {
+        CrmError::Unavailable("malformed CRM activity work queue in CRM response".into())
+    };
+    let rows = data.as_array().ok_or_else(bad)?;
+    if rows.len() > 5000 {
+        return Err(bad());
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let entry = activity_work_entry_of(row).ok_or_else(bad)?;
+        if !seen.insert(entry.id.clone()) {
+            return Err(bad());
+        }
+        out.push(entry);
+    }
+    Ok(out)
+}
+
 fn calendar_opt_id(row: &Value, key: &str) -> Option<Option<String>> {
     match row.get(key)? {
         Value::Null => Some(None),
@@ -4634,6 +4798,14 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
         Box::pin(async move {
             let reply = self.get("/work")?;
             work_entries_of(&reply.body)
+        })
+    }
+
+    fn list_activity_work<'a>(&'a self) -> Fut<'a, Vec<WorkEntry>> {
+        Box::pin(async move {
+            let reply = self.get("/activities/work")?;
+            let data = data_of(&reply.body)?;
+            activity_work_entries_of(&data)
         })
     }
 
@@ -6227,6 +6399,162 @@ mod tests {
     fn default_port_work_is_unavailable() {
         assert!(matches!(
             run(BarePort.list_work()),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    fn activity_work_body(rows: Vec<Value>) -> String {
+        serde_json::json!({ "data": rows, "context": {} }).to_string()
+    }
+
+    #[test]
+    fn http_activity_work_request_shape_and_parse() {
+        let (port, log) = hist_http(Ok((200, activity_work_body(vec![work_activity_json()]))));
+        let entries = run(port.list_activity_work()).expect("activity work");
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["https://host.test/api/v1/holdings/acme/crm/activities/work"]
+        );
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.id, "act-1");
+        assert_eq!(entry.kind, "crm_activity");
+        assert_eq!(entry.title, "CRM activity · Call");
+        assert_eq!(entry.href, "/crm/lead-1#crm-activities");
+        assert_eq!(entry.queue, "todo");
+        assert_eq!(entry.status, "open");
+        assert_eq!(entry.can_act, None);
+        assert_eq!(entry.action_kind, None);
+        assert_eq!(entry.updated_at, 2);
+        assert_eq!(entry.due_at, 7);
+        assert_eq!(entry.blocker, None);
+        assert_eq!(entry.relationships, ["assigned"]);
+    }
+
+    #[test]
+    fn http_activity_work_empty_and_rewritten_flags_parse() {
+        let (port, _) = hist_http(Ok((200, activity_work_body(vec![]))));
+        assert_eq!(run(port.list_activity_work()).expect("empty").len(), 0);
+        let mut rewritten = work_activity_json();
+        rewritten["canAct"] = serde_json::json!(false);
+        rewritten["actionKind"] = serde_json::json!("work");
+        rewritten["queue"] = serde_json::json!("waiting");
+        rewritten["dueAt"] = serde_json::json!(-5);
+        rewritten["relationships"] = serde_json::json!(["requested", "team"]);
+        let (port, _) = hist_http(Ok((200, activity_work_body(vec![rewritten]))));
+        let entries = run(port.list_activity_work()).expect("rewritten");
+        assert_eq!(entries[0].can_act, Some(false));
+        assert_eq!(entries[0].action_kind.as_deref(), Some("work"));
+        assert_eq!(entries[0].queue, "waiting");
+        assert_eq!(entries[0].due_at, -5);
+        assert_eq!(entries[0].relationships, ["requested", "team"]);
+    }
+
+    #[test]
+    fn http_activity_work_malformed_replies_are_unavailable() {
+        let bad = |body: String| {
+            let (port, _) = hist_http(Ok((200, body)));
+            matches!(
+                run(port.list_activity_work()),
+                Err(CrmError::Unavailable(_))
+            )
+        };
+        let wrap = |rows: Vec<Value>| activity_work_body(rows);
+        assert!(bad(serde_json::json!([work_activity_json()]).to_string()));
+        assert!(bad("{\"context\":{}}".to_owned()));
+        assert!(bad("{\"data\":{}}".to_owned()));
+        assert!(bad("not json".to_owned()));
+        let mut missing = work_activity_json();
+        missing
+            .as_object_mut()
+            .expect("object")
+            .remove("queue");
+        assert!(bad(wrap(vec![missing])));
+        let mut extra = work_activity_json();
+        extra["unexpected"] = serde_json::json!("x");
+        assert!(bad(wrap(vec![extra])));
+        let mut kind = work_activity_json();
+        kind["type"] = serde_json::json!("crm_lead");
+        assert!(bad(wrap(vec![kind])));
+        let mut queue = work_activity_json();
+        queue["queue"] = serde_json::json!("doing");
+        assert!(bad(wrap(vec![queue])));
+        let mut href = work_activity_json();
+        href["href"] = serde_json::json!("/crm/lead-1");
+        assert!(bad(wrap(vec![href])));
+        let mut frag = work_activity_json();
+        frag["href"] = serde_json::json!("/crm/lead-1#other");
+        assert!(bad(wrap(vec![frag])));
+        let mut status = work_activity_json();
+        status["status"] = serde_json::json!("x".repeat(121));
+        assert!(bad(wrap(vec![status])));
+        let mut updated = work_activity_json();
+        updated["updatedAt"] = serde_json::json!(-1);
+        assert!(bad(wrap(vec![updated])));
+        let mut due = work_activity_json();
+        due["dueAt"] = serde_json::json!(-9_007_199_254_740_992_i64);
+        assert!(bad(wrap(vec![due])));
+        let mut act_kind = work_activity_json();
+        act_kind["actionKind"] = serde_json::json!("act");
+        assert!(bad(wrap(vec![act_kind])));
+        let mut can_act = work_activity_json();
+        can_act["canAct"] = serde_json::json!("yes");
+        assert!(bad(wrap(vec![can_act])));
+        let mut blocker = work_activity_json();
+        blocker["blocker"] = serde_json::json!("");
+        assert!(bad(wrap(vec![blocker])));
+        let mut rel_unknown = work_activity_json();
+        rel_unknown["relationships"] = serde_json::json!(["owner"]);
+        assert!(bad(wrap(vec![rel_unknown])));
+        let mut rel_approval = work_activity_json();
+        rel_approval["relationships"] = serde_json::json!(["approval"]);
+        assert!(bad(wrap(vec![rel_approval])));
+        let mut rel_dup = work_activity_json();
+        rel_dup["relationships"] = serde_json::json!(["team", "team"]);
+        assert!(bad(wrap(vec![rel_dup])));
+        assert!(bad(wrap(vec![work_activity_json(), work_activity_json()])));
+    }
+
+    #[test]
+    fn http_activity_work_over_cap_is_unavailable() {
+        let rows: Vec<Value> = (0..5001)
+            .map(|index| {
+                let mut row = work_activity_json();
+                row["id"] = serde_json::json!(format!("act-{index}"));
+                row
+            })
+            .collect();
+        let (port, _) = hist_http(Ok((200, activity_work_body(rows))));
+        assert!(matches!(
+            run(port.list_activity_work()),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn http_activity_work_denied_unauthorized_and_transport_map() {
+        let error_body = r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#;
+        let (port, _) = hist_http(Ok((403, error_body.to_owned())));
+        assert!(matches!(
+            run(port.list_activity_work()),
+            Err(CrmError::Denied(_))
+        ));
+        let (port, _) = hist_http(Ok((401, error_body.to_owned())));
+        assert!(matches!(
+            run(port.list_activity_work()),
+            Err(CrmError::Unauthorized)
+        ));
+        let (port, _) = hist_http(Err("down".to_owned()));
+        assert!(matches!(
+            run(port.list_activity_work()),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn default_port_activity_work_is_unavailable() {
+        assert!(matches!(
+            run(BarePort.list_activity_work()),
             Err(CrmError::Unavailable(_))
         ));
     }

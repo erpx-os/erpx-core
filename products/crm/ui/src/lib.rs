@@ -26,7 +26,8 @@ pub use port::{
     valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
 };
 pub use screens::{
-    ACTIVITY_TYPES, ActivityChangePanel, ActivityList, ActivityRecord, AttachmentPolicyPanel,
+    ACTIVITY_TYPES, ActivityChangePanel, ActivityList, ActivityRecord, ActivityWorkPanel,
+    AttachmentPolicyPanel,
     CalendarPanel,
     CaseHistoryPanel, CrmHome, MarketingReportsPanel,
     IdentitiesPanel, LeadCapture, LeadList, LeadRecord, OpportunityPanel, ReportsPanel,
@@ -42,7 +43,8 @@ pub use screens::{
     report_row, report_rows, report_value_text, reopen_block, stage_filter_label, capture_block,
     contact_row, guest_link_label, identity_account_name, identity_create_block,
     identity_guest_block, identity_review_block, qualify_block, reassign_block,
-    reviewed_customers, sale_label, unlinked_accounts, valid_close_reference, work_kind_label,
+    activity_work_counts, reviewed_customers, sale_label, unlinked_accounts,
+    valid_close_reference, work_kind_label,
     work_queue_label, work_row, work_rows, calendar_mode_label, calendar_row, calendar_rows,
     CALENDAR_LIMIT, build_open_opportunities_query, build_opportunity_counts_query,
     attachment_account_block, attachment_account_row, attachment_opportunity_block,
