@@ -5,8 +5,8 @@ use erpx_client::Transport;
 use erpx_client::wire::{escape, valid_command_key};
 
 use crate::port::{
-    Config, Field, FormError, FormPort, HttpFormPort, Presentation, Receipt, Submission, valid_id,
-    valid_slug,
+    Config, Field, FormError, FormPort, HttpFormPort, Presentation, Receipt, Submission,
+    usable_campaign, usable_source, valid_id, valid_slug,
 };
 
 const CSS: &str = ".frm-root{font-family:var(--ui-font-sans,system-ui,sans-serif);color:var(--ui-ink-strong,#17202b);background:var(--ui-card,#fff)}\
@@ -212,20 +212,23 @@ pub fn mint_key() -> Option<String> {
 
 #[allow(non_snake_case)]
 pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
+    let mut live_config = use_signal(|| config.clone());
     let load_port = port.clone();
-    let load_config = config.clone();
     let loaded = use_resource(move || {
         let p = load_port.clone();
-        let c = load_config.clone();
-        async move { p.load(&c) }
+        async move {
+            let c = live_config.read().clone();
+            p.load(&c)
+        }
     });
     let mut attempt = use_signal(|| None::<Attempt>);
     let mut local_error = use_signal(|| None::<(Option<Field>, FormError)>);
-    let contact_name = use_signal(String::new);
-    let contact_detail = use_signal(String::new);
-    let brief = use_signal(String::new);
-    let consent = use_signal(|| false);
-    let edits = use_signal(|| 0u64);
+    let mut contact_name = use_signal(String::new);
+    let mut contact_detail = use_signal(String::new);
+    let mut brief = use_signal(String::new);
+    let mut consent = use_signal(|| false);
+    let mut edits = use_signal(|| 0u64);
+    let mut pending = use_signal(|| false);
     let submit_port = port.clone();
     let submit = use_resource(move || {
         let p = submit_port.clone();
@@ -238,9 +241,32 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             }
         }
     });
+    use_effect(move || {
+        let settled = matches!((*submit.read()).as_ref(), Some(Ok(Some(_))) | Some(Err(_)));
+        if settled && *pending.read() {
+            pending.set(false);
+        }
+    });
+    let config_changed = *live_config.read() != config;
+    if config_changed {
+        live_config.set(config.clone());
+        attempt.set(None);
+        local_error.set(None);
+        contact_name.set(String::new());
+        contact_detail.set(String::new());
+        brief.set(String::new());
+        consent.set(false);
+        edits.set(0);
+        pending.set(false);
+        let mut r = loaded;
+        r.restart();
+        let mut s = submit;
+        s.restart();
+    }
     let reload = Callback::new(move |_: ()| {
         attempt.set(None);
         local_error.set(None);
+        pending.set(false);
         let mut r = loaded;
         r.restart();
     });
@@ -256,7 +282,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
         },
         Some(Err(error)) => {
             let text = error.message().to_owned();
-            let can_retry = error.retryable();
+            let can_retry = error.load_retryable();
             rsx! {
                 div { class: "frm-root",
                     style { "{CSS}" }
@@ -283,18 +309,29 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             let edits_now = *edits.read();
             let view_now = view_for(attempt_now.as_ref(), (*got_submit).as_ref(), edits_now);
             let retry_attempt = Callback::new(move |_: ()| {
+                if *pending.read() {
+                    return;
+                }
                 if attempt.read().is_some() {
+                    pending.set(true);
                     let mut s = submit;
                     s.restart();
                 }
             });
             let form_config = config.clone();
             let version_now = presentation.version;
-            let view_for_submit = view_now.clone();
             let on_submit = Callback::new(move |_: ()| {
-                if matches!(view_for_submit, View::Sending) {
+                if *pending.read() {
                     return;
                 }
+                let live_view = {
+                    let got = submit.read();
+                    view_for(attempt.read().as_ref(), (*got).as_ref(), *edits.read())
+                };
+                if matches!(live_view, View::Sending) {
+                    return;
+                }
+                pending.set(true);
                 let draft = Submission {
                     contact_name: contact_name.read().clone(),
                     contact_detail: contact_detail.read().clone(),
@@ -302,16 +339,18 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                     consent: *consent.read(),
                     source: form_config
                         .source
-                        .clone()
+                        .as_deref()
+                        .and_then(usable_source)
                         .unwrap_or_else(|| "Direct web form".to_owned()),
                     campaign_id: form_config
                         .campaign_id
-                        .clone()
-                        .filter(|value| !value.is_empty()),
+                        .as_deref()
+                        .and_then(usable_campaign),
                 };
                 let normalized = match draft.normalized() {
                     Ok(value) => value,
                     Err(error) => {
+                        pending.set(false);
                         local_error.set(Some((draft.invalid_field(), error)));
                         return;
                     }
@@ -322,7 +361,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                         && current.config.form_id == form_config.form_id
                         && current.form_version == version_now
                 });
-                match attempt_plan(&view_for_submit, same) {
+                match attempt_plan(&live_view, same) {
                     AttemptPlan::Replay => {
                         local_error.set(None);
                         let mut s = submit;
@@ -330,6 +369,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                         return;
                     }
                     AttemptPlan::Blocked => {
+                        pending.set(false);
                         local_error.set(Some((
                             None,
                             FormError::Invalid(
@@ -354,7 +394,10 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                         let mut s = submit;
                         s.restart();
                     }
-                    None => local_error.set(Some((None, unavailable_key()))),
+                    None => {
+                        pending.set(false);
+                        local_error.set(Some((None, unavailable_key())));
+                    }
                 }
             });
             form_element(
@@ -374,6 +417,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 brief,
                 consent,
                 edits,
+                local_error,
             )
         }
     }
@@ -407,6 +451,16 @@ pub fn PublicFormRoute<T: Transport + Send + Sync + 'static>(
     }
 }
 
+fn clear_stale(mut local: Signal<Option<(Option<Field>, FormError)>>) {
+    let stale = local
+        .read()
+        .as_ref()
+        .is_some_and(|(field, _)| field.is_some());
+    if stale {
+        local.set(None);
+    }
+}
+
 fn unavailable_key() -> FormError {
     FormError::Unavailable(
         "Secure request key is unavailable. Reload the page, then try again.".into(),
@@ -431,6 +485,7 @@ fn form_element(
     mut brief_sig: Signal<String>,
     mut consent_sig: Signal<bool>,
     mut edits_sig: Signal<u64>,
+    mut local_sig: Signal<Option<(Option<Field>, FormError)>>,
 ) -> Element {
     if let View::Recorded(receipt, true) = view {
         return rsx! {
@@ -509,6 +564,7 @@ fn form_element(
                         aria_describedby: "{name_by}",
                         value: "{name_now}",
                         oninput: move |event| {
+                            clear_stale(local_sig);
                             name_sig.set(event.value());
                             let n = *edits_sig.read();
                             edits_sig.set(n + 1);
@@ -525,6 +581,7 @@ fn form_element(
                         aria_describedby: "{detail_by}",
                         value: "{detail_now}",
                         oninput: move |event| {
+                            clear_stale(local_sig);
                             detail_sig.set(event.value());
                             let n = *edits_sig.read();
                             edits_sig.set(n + 1);
@@ -541,6 +598,7 @@ fn form_element(
                         aria_describedby: "{brief_by}",
                         value: "{brief_now}",
                         oninput: move |event| {
+                            clear_stale(local_sig);
                             brief_sig.set(event.value());
                             let n = *edits_sig.read();
                             edits_sig.set(n + 1);
@@ -554,6 +612,7 @@ fn form_element(
                             aria_invalid: bad.consent,
                             aria_describedby: "{consent_by}",
                             onclick: move |_| {
+                                clear_stale(local_sig);
                                 let now = *consent_sig.read();
                                 consent_sig.set(!now);
                                 let n = *edits_sig.read();

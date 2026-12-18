@@ -22,6 +22,13 @@ impl FormError {
         matches!(self, FormError::Unavailable(_))
     }
 
+    pub fn load_retryable(&self) -> bool {
+        matches!(
+            self,
+            FormError::Unavailable(_) | FormError::Conflict(_) | FormError::RateLimited(_)
+        )
+    }
+
     pub fn message(&self) -> &str {
         match self {
             FormError::Invalid(message)
@@ -84,10 +91,8 @@ impl Config {
     }
 
     pub fn with_tracking(mut self, utm_source: Option<&str>, campaign_id: Option<&str>) -> Self {
-        self.source = utm_source
-            .filter(|value| !value.is_empty())
-            .map(|value| value.chars().take(120).collect());
-        self.campaign_id = campaign_id.filter(|value| !value.is_empty()).map(|value| value.to_owned());
+        self.source = utm_source.and_then(usable_source);
+        self.campaign_id = campaign_id.and_then(usable_campaign);
         self
     }
 
@@ -144,7 +149,8 @@ pub fn valid_slug(slug: &str) -> bool {
 }
 
 pub fn valid_id(value: &str) -> bool {
-    !value.is_empty()
+    value != "." && value != ".."
+        && !value.is_empty()
         && scalars(value) <= 200
         && value
             .bytes()
@@ -179,6 +185,16 @@ fn valid_origin(origin: &str) -> bool {
     authority.bytes().all(|byte| {
         byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b':' | b'[' | b']')
     })
+}
+
+pub fn usable_source(value: &str) -> Option<String> {
+    let cut: String = value.chars().take(120).collect();
+    bounded_text(&cut, 2, 120)
+}
+
+pub fn usable_campaign(value: &str) -> Option<String> {
+    (!value.is_empty() && scalars(value) <= 200 && !value.chars().any(char::is_control))
+        .then(|| value.to_owned())
 }
 
 fn bounded_text(value: &str, min: usize, max: usize) -> Option<String> {

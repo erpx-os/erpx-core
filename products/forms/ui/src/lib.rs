@@ -3,7 +3,7 @@ pub mod screens;
 
 pub use port::{
     Config, Field, FormError, FormPort, HttpFormPort, Media, Presentation, Receipt, Submission,
-    valid_id, valid_slug,
+    usable_campaign, usable_source, valid_id, valid_slug,
 };
 pub use screens::{
     Attempt, AttemptPlan, EntryView, FormsEntry, Invalid, PublicForm, PublicFormRoute, View,
