@@ -1309,6 +1309,61 @@ pub fn build_create_source(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceTicketLink {
+    pub kind: String,
+    pub id: String,
+    pub version: i64,
+}
+
+pub fn build_source_ticket_link(
+    kind: &str,
+    id: &str,
+    version: &str,
+) -> Result<SourceTicketLink, String> {
+    if !matches!(kind.trim(), "pos_sale" | "pms_record" | "asset") {
+        return Err("Choose a supported source record.".to_owned());
+    }
+    if !bounded_text(id, 1, 200) {
+        return Err("Choose a supported source record.".to_owned());
+    }
+    let parsed = version
+        .trim()
+        .parse::<i64>()
+        .map_err(|_| "Choose the current record version.".to_owned())?;
+    if !(1..=9_007_199_254_740_991).contains(&parsed) {
+        return Err("Choose the current record version.".to_owned());
+    }
+    Ok(SourceTicketLink {
+        kind: kind.trim().to_owned(),
+        id: id.trim().to_owned(),
+        version: parsed,
+    })
+}
+
+pub fn source_kind_label(kind: &str) -> &'static str {
+    match kind.trim() {
+        "pos_sale" => "POS sale",
+        "pms_record" => "Hotel record",
+        "asset" => "Asset",
+        _ => "Linked record",
+    }
+}
+
+pub fn build_create_from_source(
+    link: &SourceTicketLink,
+    title: &str,
+    issue: &str,
+) -> Result<CreateTicket, String> {
+    build_create_source(
+        &link.kind,
+        &link.id,
+        &link.version.to_string(),
+        title,
+        issue,
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IncidentAction {
     pub action: String,
     pub label: String,
@@ -7233,6 +7288,227 @@ fn ticket_create_panel(
 }
 
 #[allow(non_snake_case)]
+pub fn TicketNewFromSource(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    kind: String,
+    id: String,
+    version: String,
+) -> Element {
+    let link = build_source_ticket_link(&kind, &id, &version);
+    let mut title = use_signal(String::new);
+    let mut issue = use_signal(String::new);
+    let mut intent = use_signal(|| None::<CreateTicket>);
+    let mut validation = use_signal(|| None::<String>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let first = port.clone();
+    let submit = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match intent.read().clone() {
+                Some(input) => {
+                    let held = key.read().clone();
+                    p.create_ticket_with_key(&input, &held).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let second = port.clone();
+    let link_for_ws = link.clone();
+    let workspace = use_resource(move || {
+        let p = second.clone();
+        let link_for_ws = link_for_ws.clone();
+        async move {
+            match link_for_ws {
+                Ok(_) => p.ticket_workspace().await,
+                Err(message) => Err(SupportError::Invalid(message)),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let got_ws = workspace.read();
+    let (ws_error, ws_can_create, ws_waiting) = match (*got_ws).as_ref() {
+        None => (None, false, true),
+        Some(Ok(page)) => (None, page.can_create, false),
+        Some(Err(error)) => (Some(error.clone()), false, false),
+    };
+    let link_error = link.as_ref().err().cloned();
+    let linked_line = link.as_ref().map_or_else(
+        |_| String::new(),
+        |item| {
+            format!(
+                "{} {} · version {}",
+                source_kind_label(&item.kind),
+                item.id,
+                item.version
+            )
+        },
+    );
+    let title_now = title.read().clone();
+    let issue_now = issue.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+    });
+    let retry_ws = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+    });
+    let link_for_submit = link.clone();
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Report an issue with this record", &holding_slug)}
+            if let Some(message) = &link_error {
+                section { class: "sup-card", aria_label: "Report an issue with this record",
+                    div { class: "sup-empty",
+                        p { class: "sup-empty-title", "This linked record cannot be used" }
+                        p { class: "sup-error", role: "alert", "{message}" }
+                        p { class: "sup-muted", "Return to the linked record and choose Report an issue again." }
+                    }
+                }
+            }
+            if link_error.is_none() && ws_waiting {
+                section { class: "sup-card", aria_label: "Report an issue with this record",
+                    p { class: "sup-muted", "Loading…" }
+                }
+            }
+            if link_error.is_none() {
+                if let Some(error) = &ws_error {
+                    section { class: "sup-card", aria_label: "Report an issue with this record",
+                        {fail_block(error, retry_ws)}
+                    }
+                }
+            }
+            if link_error.is_none() && !ws_waiting && ws_error.is_none() && !ws_can_create {
+                section { class: "sup-card", aria_label: "Report an issue with this record",
+                    p { class: "sup-muted", role: "status", "Choose a role that can create Support tickets." }
+                }
+            }
+            if link_error.is_none() && !ws_waiting && ws_error.is_none() && ws_can_create {
+                section { class: "sup-card", aria_label: "Report an issue with this record",
+                    h2 { class: "sup-h2", "Report an issue with this record" }
+                    p { class: "sup-muted", "Linked record: {linked_line}. Support triage will choose the owner and follow-up date once the current linked record is rechecked." }
+                    label { class: "sup-form-label", for: "sup-source-new-title",
+                        "Issue title"
+                        input {
+                            id: "sup-source-new-title",
+                            class: "sup-input",
+                            value: "{title_now}",
+                            oninput: move |event| title.set(event.value()),
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-source-new-issue",
+                        "What happened?"
+                        input {
+                            id: "sup-source-new-issue",
+                            class: "sup-input",
+                            value: "{issue_now}",
+                            oninput: move |event| issue.set(event.value()),
+                        }
+                    }
+                    if let Some(message) = &validation_now {
+                        p { class: "sup-error", role: "alert", "{message}" }
+                    }
+                    if held_uncertain {
+                        {outcome_unknown_block()}
+                    }
+                    if let Some(error) = &submit_error {
+                        {fail_block(error, retry_submit)}
+                    }
+                    if let Some(done) = receipt_done.clone() {
+                        div { class: "sup-done", role: "status",
+                            p { class: "sup-empty-title", "Ticket created" }
+                            p { class: "sup-muted", "New ticket {done.id} is {done.status} (version {done.version})." }
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    intent.set(None);
+                                    key.set(String::new());
+                                    title.set(String::new());
+                                    issue.set(String::new());
+                                    validation.set(None);
+                                    let mut s = submit;
+                                    s.restart();
+                                },
+                                "Report another issue"
+                            }
+                        }
+                    } else {
+                        button {
+                            class: "sup-btn",
+                            type: "button",
+                            disabled: submitting,
+                            onclick: move |_| {
+                                let Ok(source) = link_for_submit.clone() else {
+                                    return;
+                                };
+                                match build_create_from_source(
+                                    &source,
+                                    &title.read(),
+                                    &issue.read(),
+                                ) {
+                                    Ok(input) => {
+                                        validation.set(None);
+                                        if key.read().is_empty()
+                                            || intent.read().as_ref() != Some(&input)
+                                        {
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && intent
+                                                    .read()
+                                                    .as_ref()
+                                                    .is_some_and(|prev| prev != &input)
+                                            {
+                                                validation.set(Some(
+                                                    EDIT_AFTER_UNCERTAIN.to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let next = seq.read().saturating_add(1);
+                                            match mint("source", next) {
+                                                Some(fresh) => {
+                                                    seq.set(next);
+                                                    key.set(fresh);
+                                                }
+                                                None => {
+                                                    validation.set(Some(
+                                                        ENTROPY_ERROR.to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        intent.set(Some(input));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => validation.set(Some(message)),
+                                }
+                            },
+                            "Send linked report to Support triage"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let tickets = use_resource(move || {
@@ -10125,6 +10401,73 @@ mod tests {
         assert!(build_create_source("asset", "rec-9", "9007199254740992", "Printer down", "Branch printer is down").is_err());
         assert!(build_create_source("asset", "rec-9", "3", "No", "Branch printer is down").is_err());
         assert!(build_create_source("asset", "rec-9", "3", "Printer down", "No").is_err());
+    }
+
+    #[test]
+    fn build_source_ticket_link_accepts_each_supported_kind() {
+        for kind in ["pos_sale", "pms_record", "asset"] {
+            let built = build_source_ticket_link(kind, " rec-9 ", " 3 ")
+                .unwrap_or_else(|message| panic!("{kind} rejected: {message}"));
+            assert_eq!(
+                built,
+                SourceTicketLink {
+                    kind: kind.to_owned(),
+                    id: "rec-9".to_owned(),
+                    version: 3,
+                }
+            );
+            assert_ne!(source_kind_label(kind), "Linked record");
+        }
+        assert_eq!(source_kind_label("pos_sale"), "POS sale");
+        assert_eq!(source_kind_label("pms_record"), "Hotel record");
+        assert_eq!(source_kind_label("asset"), "Asset");
+        assert_eq!(source_kind_label("field_service"), "Linked record");
+    }
+
+    #[test]
+    fn build_source_ticket_link_rejects_unsupported_and_stale_inputs() {
+        for kind in ["field_service", "sales_order", "general", "", "POS_SALE"] {
+            assert!(
+                build_source_ticket_link(kind, "rec-9", "3").is_err(),
+                "{kind} accepted"
+            );
+        }
+        assert!(build_source_ticket_link("asset", "  ", "3").is_err());
+        assert!(build_source_ticket_link("asset", &"x".repeat(201), "3").is_err());
+        assert!(build_source_ticket_link("asset", "rec-9", "three").is_err());
+        assert!(build_source_ticket_link("asset", "rec-9", "0").is_err());
+        assert!(build_source_ticket_link("asset", "rec-9", "-2").is_err());
+        assert!(build_source_ticket_link("asset", "rec-9", "9007199254740992").is_err());
+    }
+
+    #[test]
+    fn build_create_from_source_keeps_exact_link_and_bounds_text() {
+        let link = SourceTicketLink {
+            kind: "pms_record".to_owned(),
+            id: "room-4".to_owned(),
+            version: 7,
+        };
+        let built = build_create_from_source(&link, "Printer down", "Branch printer is down")
+            .unwrap_or_else(|message| panic!("source report rejected: {message}"));
+        assert_eq!(
+            built,
+            CreateTicket::Source {
+                kind: "pms_record".to_owned(),
+                id: "room-4".to_owned(),
+                version: 7,
+                title: "Printer down".to_owned(),
+                issue: "Branch printer is down".to_owned(),
+            }
+        );
+        assert!(build_create_from_source(&link, "No", "Branch printer is down").is_err());
+        assert!(build_create_from_source(&link, "Printer down", "No").is_err());
+        let stale = SourceTicketLink {
+            version: 0,
+            ..link.clone()
+        };
+        assert!(
+            build_create_from_source(&stale, "Printer down", "Branch printer is down").is_err()
+        );
     }
 
     #[test]

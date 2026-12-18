@@ -6,10 +6,10 @@ use erpx_support_product_ui::port::{
     ContactNote, EvidenceItem, EvidenceWorkspace, Fut, Incident, IncidentCandidate, IncidentDetail,
     IncidentEvent, IncidentLink, IncidentPage, IncidentTicketSource, IncidentWorkspace,
     PortalBinding, PortalTicket, PortalWorkspace, Recipient, ServiceTeam, ServiceTeamCategoryChoice,
-    ServiceTeamInput, ServiceTeamMemberChoice, ServiceTeamNodeChoice, ServiceTeamOptions,
+    ServiceTeamMemberChoice, ServiceTeamNodeChoice, ServiceTeamOptions,
     SessionCapability, SessionDetail, SessionHistoryEvent, SessionTicketSource, SessionWorkspace,
     SlaAlert, SlaCalendar, SlaClockItem, SlaPolicyChoice, SlaPolicyRecord, SlaPolicySpec,
-    SlaWorkspace, SupportError, SupportPort, SupportSession, TeamCoverageRow, TeamHandler, Ticket,
+    SlaWorkspace, SupportError, SupportPort, SupportSession, TeamHandler, Ticket,
     TicketDetail, TicketEvent, TicketPage, TicketWorkspace,
 };
 use erpx_support_product_ui::{
@@ -277,7 +277,7 @@ impl Fake {
         Arc::new(self)
     }
 
-    fn ready<T>(&self, value: T) -> Fut<'_, T> {
+    fn ready<'a, T: Send + 'a>(&'a self, value: T) -> Fut<'a, T> {
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
