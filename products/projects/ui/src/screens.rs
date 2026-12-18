@@ -8,7 +8,8 @@ use crate::port::{
     CostSourcePage, CreateAttachmentSet, CreateCost, CreateMilestone, CreateProjectTask,
     DecideCost, DecideHandoff, DecideWorkLog, DelegateProjectTask, GraphActual, GraphPackage,
     GraphTask, HandoffPage, HandoffView, LinkActual, MemberPage, Milestone, MilestonePage,
-    MilestonePlacement, PlacementPreview, PrepareHandoff, PrepareWorker, Project, ProjectGraph,
+    MilestonePlacement, PlacementPreview, PrepareHandoff, PrepareWorker, Project, ProjectAccess,
+    ProjectGraph,
     ProjectMember, ProjectPage, ProjectTask, ProjectTaskDetail, ProjectTaskPage, ProjectsError,
     ProjectsPort, ReserveAttachmentFile, ReserveReceipt, ReviseMilestone, ReviseProjectTask,
     RevokeProjectTaskDelegation, SaveProject, SaveWorkLog, TransitionMilestone,
@@ -22,6 +23,8 @@ const CSS: &str = include_str!("projects.css");
 const SIGN_IN_TEXT: &str =
     "Sign-in required — your session has expired. Sign in again, then try again.";
 const FORBIDDEN_TEXT: &str = "This area is not open to your access.";
+const EDIT_LOCKED_TEXT: &str = "Only the project owner can edit this project.";
+const MILESTONE_LOCKED_TEXT: &str = "Only the project owner can change milestones.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -77,6 +80,17 @@ pub fn error_line(error: &ProjectsError) -> String {
         ProjectsError::Unavailable(message) => message.clone(),
         ProjectsError::Invalid(message) => message.clone(),
     }
+}
+
+pub fn access_write(value: Option<&Result<ProjectAccess, ProjectsError>>) -> Option<bool> {
+    match value {
+        Some(Ok(access)) => Some(access.can_write),
+        _ => None,
+    }
+}
+
+pub fn write_denied(can_write: Option<bool>) -> bool {
+    can_write == Some(false)
 }
 
 pub fn retryable(error: &ProjectsError) -> bool {
@@ -2386,12 +2400,13 @@ pub fn tab_label(tab: &str) -> &'static str {
         "actuals" => "Actuals",
         "handoff" => "Handoff",
         "documents" => "Documents",
+        "workers" => "Workers",
         _ => "Members",
     }
 }
 
-pub fn step_tab(current: &str, forward: bool) -> Option<&'static str> {
-    let tabs = [
+pub fn project_tabs() -> [&'static str; 9] {
+    [
         "details",
         "milestones",
         "members",
@@ -2400,7 +2415,12 @@ pub fn step_tab(current: &str, forward: bool) -> Option<&'static str> {
         "actuals",
         "handoff",
         "documents",
-    ];
+        "workers",
+    ]
+}
+
+pub fn step_tab(current: &str, forward: bool) -> Option<&'static str> {
+    let tabs = project_tabs();
     let at = tabs.iter().position(|tab| *tab == current).unwrap_or(0);
     let next = if forward {
         (at + 1) % tabs.len()
@@ -9083,6 +9103,22 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
             }
         }
     });
+    let fifth = port.clone();
+    let access = use_resource(move || {
+        let p = fifth.clone();
+        let projects = projects;
+        async move {
+            let got = projects.read();
+            match (*got).as_ref() {
+                Some(Ok(page)) => match first_project_id(page) {
+                    Some(project_id) => p.project_access(&project_id).await.map(Some),
+                    None => Ok(None),
+                },
+                Some(Err(error)) => Err(error.clone()),
+                None => Ok(None),
+            }
+        }
+    });
     let mut picked_milestone = use_signal(|| None::<String>);
     let mut picked_member = use_signal(|| None::<String>);
     let got_projects = projects.read();
@@ -9142,6 +9178,12 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         _ => (Vec::new(), false),
     };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
+    let got_access = access.read();
+    let can_write = match (*got_access).as_ref() {
+        Some(Ok(Some(found))) => Some(found.can_write),
+        _ => None,
+    };
+    let edit_denied = write_denied(can_write);
     let reload_home = Callback::new(move |_: ()| {
         let mut p = projects;
         p.restart();
@@ -9151,6 +9193,8 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         mb.restart();
         let mut r = record;
         r.restart();
+        let mut a = access;
+        a.restart();
     });
     let reload_home_milestones = Callback::new(move |_: ()| {
         let mut p = projects;
@@ -9198,13 +9242,18 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(project)) => rsx! {
                             {project_detail(project)}
-                            ProjectEditorPanel {
-                                key: "edit-{project.id}-v{project.version}-{roster_key}",
-                                port: EditorPort(port.clone()),
-                                project: project.clone(),
-                                members: roster_ids.clone(),
-                                members_ready: roster_ready,
-                                on_saved: reload_home,
+                            if edit_denied {
+                                p { class: "proj-muted", role: "status", "{EDIT_LOCKED_TEXT}" }
+                            }
+                            if !edit_denied {
+                                ProjectEditorPanel {
+                                    key: "edit-{project.id}-v{project.version}-{roster_key}",
+                                    port: EditorPort(port.clone()),
+                                    project: project.clone(),
+                                    members: roster_ids.clone(),
+                                    members_ready: roster_ready,
+                                    on_saved: reload_home,
+                                }
                             }
                         },
                         View::Ready(None) => not_found("Project not found"),
@@ -9246,23 +9295,30 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                                     Some(milestone) => rsx! {
                                         div { key: "mile-{milestone.id}-v{milestone.version}-{milestone.state}",
                                             {milestone_detail(milestone)}
-                                            MilestoneTransitionPanel {
-                                                port: EditorPort(port.clone()),
-                                                project_id: milestone.project_id.clone(),
-                                                project_state: project_state.clone(),
-                                                milestone: milestone.clone(),
-                                                on_saved: reload_home_milestones,
+                                            if edit_denied {
+                                                p { class: "proj-muted", role: "status", "{MILESTONE_LOCKED_TEXT}" }
                                             }
-                                            MilestoneRevisePanel {
-                                                port: EditorPort(port.clone()),
-                                                project_id: milestone.project_id.clone(),
-                                                project_state: project_state.clone(),
-                                                owner_id: owner_id.clone(),
-                                                members: roster_ids.clone(),
-                                                members_ready: roster_ready,
-                                                milestone: milestone.clone(),
-                                                milestones: page.items.clone(),
-                                                on_saved: reload_home_milestones,
+                                            if !edit_denied {
+                                                MilestoneTransitionPanel {
+                                                    port: EditorPort(port.clone()),
+                                                    project_id: milestone.project_id.clone(),
+                                                    project_state: project_state.clone(),
+                                                    milestone: milestone.clone(),
+                                                    on_saved: reload_home_milestones,
+                                                }
+                                            }
+                                            if !edit_denied {
+                                                MilestoneRevisePanel {
+                                                    port: EditorPort(port.clone()),
+                                                    project_id: milestone.project_id.clone(),
+                                                    project_state: project_state.clone(),
+                                                    owner_id: owner_id.clone(),
+                                                    members: roster_ids.clone(),
+                                                    members_ready: roster_ready,
+                                                    milestone: milestone.clone(),
+                                                    milestones: page.items.clone(),
+                                                    on_saved: reload_home_milestones,
+                                                }
                                             }
                                         }
                                     },
@@ -9276,16 +9332,21 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
             if let Some(project_id) = &first_project_id_value {
                 section { class: "proj-card", aria_label: "Add milestone",
                     h2 { class: "proj-h2", "Add milestone" }
-                    MilestoneCreatePanel {
-                        key: "mile-new-{project_id}-{roster_key}",
-                        port: EditorPort(port.clone()),
-                        project_id: project_id.clone(),
-                        project_state: project_state.clone(),
-                        owner_id: owner_id.clone(),
-                        members: roster_ids.clone(),
-                        members_ready: roster_ready,
-                        milestones: (*got_milestones).as_ref().and_then(|found| found.as_ref().ok()).map(|found| found.items.clone()).unwrap_or_default(),
-                        on_saved: reload_home_milestones,
+                    if edit_denied {
+                        p { class: "proj-muted", role: "status", "{MILESTONE_LOCKED_TEXT}" }
+                    }
+                    if !edit_denied {
+                        MilestoneCreatePanel {
+                            key: "mile-new-{project_id}-{roster_key}",
+                            port: EditorPort(port.clone()),
+                            project_id: project_id.clone(),
+                            project_state: project_state.clone(),
+                            owner_id: owner_id.clone(),
+                            members: roster_ids.clone(),
+                            members_ready: roster_ready,
+                            milestones: (*got_milestones).as_ref().and_then(|found| found.as_ref().ok()).map(|found| found.items.clone()).unwrap_or_default(),
+                            on_saved: reload_home_milestones,
+                        }
                     }
                 }
             }
@@ -9388,6 +9449,14 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
             }
         }
     });
+    let fifth = port.clone();
+    let access = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            let want = picked.read().clone().unwrap_or_default();
+            p.project_access(&want).await
+        }
+    });
     let mut tab = use_signal(|| "details".to_owned());
     let mut picked_milestone = use_signal(|| None::<String>);
     let mut picked_member = use_signal(|| None::<String>);
@@ -9472,6 +9541,8 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
         _ => (Vec::new(), false),
     };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
+    let got_access = access.read();
+    let edit_denied = write_denied(access_write((*got_access).as_ref()));
     let reload_project = Callback::new(move |_: ()| {
         let mut l = list;
         l.restart();
@@ -9479,6 +9550,8 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
         r.restart();
         let mut m = members;
         m.restart();
+        let mut a = access;
+        a.restart();
     });
     let reload_milestones = Callback::new(move |_: ()| {
         let mut l = list;
@@ -9576,16 +9649,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                 section { class: "proj-card", aria_label: "Project record",
                     h2 { class: "proj-h2", "Project {id}" }
                     div { class: "proj-tabs", role: "tablist", aria_label: "Project sections",
-                        for name in [
-                            "details",
-                            "milestones",
-                            "members",
-                            "tasks",
-                            "structure",
-                            "actuals",
-                            "handoff",
-                            "documents",
-                        ] {
+                        for name in project_tabs() {
                             button {
                                 key: "{name}",
                                 id: "{tab_id(name)}",
@@ -9600,7 +9664,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                         Key::Named(NamedKey::ArrowRight) => step_tab(name, true),
                                         Key::Named(NamedKey::ArrowLeft) => step_tab(name, false),
                                         Key::Named(NamedKey::Home) => Some("details"),
-                                        Key::Named(NamedKey::End) => Some("documents"),
+                                        Key::Named(NamedKey::End) => Some("workers"),
                                         _ => None,
                                     };
                                     if let Some(next) = next {
@@ -9620,13 +9684,18 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                             View::Fail(error) => fail_block(error, retry_record),
                             View::Ready(Some(project)) => rsx! {
                                 {project_detail(project)}
-                                ProjectEditorPanel {
-                                    key: "edit-{project.id}-v{project.version}-{roster_key}",
-                                    port: EditorPort(port.clone()),
-                                    project: project.clone(),
-                                    members: roster_ids.clone(),
-                                    members_ready: roster_ready,
-                                    on_saved: reload_project,
+                                if edit_denied {
+                                    p { class: "proj-muted", role: "status", "{EDIT_LOCKED_TEXT}" }
+                                }
+                                if !edit_denied {
+                                    ProjectEditorPanel {
+                                        key: "edit-{project.id}-v{project.version}-{roster_key}",
+                                        port: EditorPort(port.clone()),
+                                        project: project.clone(),
+                                        members: roster_ids.clone(),
+                                        members_ready: roster_ready,
+                                        on_saved: reload_project,
+                                    }
                                 }
                             },
                             View::Ready(None) => not_found("Project not found"),
@@ -9644,6 +9713,9 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                         p { class: "proj-empty-title", "No milestones yet" }
                                         p { class: "proj-muted", "New milestones will appear here as soon as they arrive." }
                                     }
+                                }
+                                if edit_denied {
+                                    p { class: "proj-muted", role: "status", "{MILESTONE_LOCKED_TEXT}" }
                                 }
                                 div { class: "proj-rows",
                                     for row in milestone_rows(page) {
@@ -9664,39 +9736,45 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                         Some(milestone) => rsx! {
                                             div { key: "mile-{milestone.id}-v{milestone.version}-{milestone.state}",
                                                 {milestone_detail(milestone)}
-                                                MilestoneTransitionPanel {
-                                                    port: EditorPort(port.clone()),
-                                                    project_id: milestone.project_id.clone(),
-                                                    project_state: project_state.clone(),
-                                                    milestone: milestone.clone(),
-                                                    on_saved: reload_milestones,
+                                                if !edit_denied {
+                                                    MilestoneTransitionPanel {
+                                                        port: EditorPort(port.clone()),
+                                                        project_id: milestone.project_id.clone(),
+                                                        project_state: project_state.clone(),
+                                                        milestone: milestone.clone(),
+                                                        on_saved: reload_milestones,
+                                                    }
                                                 }
-                                                MilestoneRevisePanel {
-                                                    port: EditorPort(port.clone()),
-                                                    project_id: milestone.project_id.clone(),
-                                                    project_state: project_state.clone(),
-                                                    owner_id: owner_id.clone(),
-                                                    members: roster_ids.clone(),
-                                                    members_ready: roster_ready,
-                                                    milestone: milestone.clone(),
-                                                    milestones: page.items.clone(),
-                                                    on_saved: reload_milestones,
+                                                if !edit_denied {
+                                                    MilestoneRevisePanel {
+                                                        port: EditorPort(port.clone()),
+                                                        project_id: milestone.project_id.clone(),
+                                                        project_state: project_state.clone(),
+                                                        owner_id: owner_id.clone(),
+                                                        members: roster_ids.clone(),
+                                                        members_ready: roster_ready,
+                                                        milestone: milestone.clone(),
+                                                        milestones: page.items.clone(),
+                                                        on_saved: reload_milestones,
+                                                    }
                                                 }
                                             }
                                         },
                                         None => not_found("Milestone not found"),
                                     }
                                 }
-                                MilestoneCreatePanel {
-                                    key: "mile-new-{id}-{roster_key}",
-                                    port: EditorPort(port.clone()),
-                                    project_id: id.clone(),
-                                    project_state: project_state.clone(),
-                                    owner_id: owner_id.clone(),
-                                    members: roster_ids.clone(),
-                                    members_ready: roster_ready,
-                                    milestones: page.items.clone(),
-                                    on_saved: reload_milestones,
+                                if !edit_denied {
+                                    MilestoneCreatePanel {
+                                        key: "mile-new-{id}-{roster_key}",
+                                        port: EditorPort(port.clone()),
+                                        project_id: id.clone(),
+                                        project_state: project_state.clone(),
+                                        owner_id: owner_id.clone(),
+                                        members: roster_ids.clone(),
+                                        members_ready: roster_ready,
+                                        milestones: page.items.clone(),
+                                        on_saved: reload_milestones,
+                                    }
                                 }
                             },
                         }
@@ -9786,6 +9864,15 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                             }
                         }
                     }
+                    if current_tab == "workers" {
+                        div { role: "tabpanel", id: "proj-panel-workers", aria_labelledby: "{tab_id(&current_tab)}",
+                            WorkersPanel {
+                                key: "workers-{id}",
+                                port: EditorPort(port.clone()),
+                                person_id: String::new(),
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -9838,6 +9925,21 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
         _ => (Vec::new(), false),
     };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
+    let third = port.clone();
+    let want_access = id.clone();
+    let access = use_resource(move || {
+        let p = third.clone();
+        let want_access = want_access.clone();
+        async move {
+            if want_access.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.project_access(&want_access).await
+            }
+        }
+    });
+    let got_access = access.read();
+    let edit_denied = write_denied(access_write((*got_access).as_ref()));
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -9847,6 +9949,8 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
         r.restart();
         let mut m = members;
         m.restart();
+        let mut a = access;
+        a.restart();
     });
     rsx! {
         div { class: "proj-root",
@@ -9858,13 +9962,18 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(project)) => rsx! {
                         {project_detail(project)}
-                        ProjectEditorPanel {
-                            key: "edit-{project.id}-v{project.version}-{roster_key}",
-                            port: EditorPort(port.clone()),
-                            project: project.clone(),
-                            members: roster_ids.clone(),
-                            members_ready: roster_ready,
-                            on_saved: reload_project,
+                        if edit_denied {
+                            p { class: "proj-muted", role: "status", "{EDIT_LOCKED_TEXT}" }
+                        }
+                        if !edit_denied {
+                            ProjectEditorPanel {
+                                key: "edit-{project.id}-v{project.version}-{roster_key}",
+                                port: EditorPort(port.clone()),
+                                project: project.clone(),
+                                members: roster_ids.clone(),
+                                members_ready: roster_ready,
+                                on_saved: reload_project,
+                            }
                         }
                     },
                     View::Ready(None) => not_found("Project not found"),
@@ -9919,6 +10028,19 @@ pub fn MilestoneList(
             }
         }
     });
+    let fourth = port.clone();
+    let want_access = project_id.clone();
+    let access = use_resource(move || {
+        let p = fourth.clone();
+        let want_access = want_access.clone();
+        async move {
+            if want_access.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.project_access(&want_access).await
+            }
+        }
+    });
     let mut picked = use_signal(|| None::<String>);
     let got = list.read();
     let (page, rows, list_error) = match view((*got).as_ref()) {
@@ -9936,6 +10058,8 @@ pub fn MilestoneList(
         .as_ref()
         .zip(want.as_ref())
         .and_then(|(page, id)| find_milestone(page, id).cloned());
+    let got_access = access.read();
+    let edit_denied = write_denied(access_write((*got_access).as_ref()));
     let reload_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -9943,6 +10067,8 @@ pub fn MilestoneList(
         m.restart();
         let mut p = record;
         p.restart();
+        let mut a = access;
+        a.restart();
     });
     let got_members = members.read();
     let got_record = record.read();
@@ -10022,16 +10148,21 @@ pub fn MilestoneList(
                 if let Some(error) = &record_error {
                     {fail_block(error, retry_record)}
                 }
-                MilestoneCreatePanel {
-                    key: "mile-new-{project_id}-{roster_key}",
-                    port: EditorPort(port.clone()),
-                    project_id: project_id.clone(),
-                    project_state: project_state.clone(),
-                    owner_id: owner_id.clone(),
-                    members: roster_ids.clone(),
-                    members_ready: roster_ready,
-                    milestones: page.as_ref().map(|found| found.items.clone()).unwrap_or_default(),
-                    on_saved: reload_list,
+                if edit_denied {
+                    p { class: "proj-muted", role: "status", "{MILESTONE_LOCKED_TEXT}" }
+                }
+                if !edit_denied {
+                    MilestoneCreatePanel {
+                        key: "mile-new-{project_id}-{roster_key}",
+                        port: EditorPort(port.clone()),
+                        project_id: project_id.clone(),
+                        project_state: project_state.clone(),
+                        owner_id: owner_id.clone(),
+                        members: roster_ids.clone(),
+                        members_ready: roster_ready,
+                        milestones: page.as_ref().map(|found| found.items.clone()).unwrap_or_default(),
+                        on_saved: reload_list,
+                    }
                 }
             }
             if let Some(id) = &want {
@@ -10041,23 +10172,30 @@ pub fn MilestoneList(
                         Some(milestone) => rsx! {
                             div { key: "mile-{milestone.id}-v{milestone.version}-{milestone.state}",
                                 {milestone_detail(milestone)}
-                                MilestoneTransitionPanel {
-                                    port: EditorPort(port.clone()),
-                                    project_id: project_id.clone(),
-                                    project_state: project_state.clone(),
-                                    milestone: milestone.clone(),
-                                    on_saved: reload_list,
+                                if edit_denied {
+                                    p { class: "proj-muted", role: "status", "{MILESTONE_LOCKED_TEXT}" }
                                 }
-                                MilestoneRevisePanel {
-                                    port: EditorPort(port.clone()),
-                                    project_id: project_id.clone(),
-                                    project_state: project_state.clone(),
-                                    owner_id: owner_id.clone(),
-                                    members: roster_ids.clone(),
-                                    members_ready: roster_ready,
-                                    milestone: milestone.clone(),
-                                    milestones: page.as_ref().map(|found| found.items.clone()).unwrap_or_default(),
-                                    on_saved: reload_list,
+                                if !edit_denied {
+                                    MilestoneTransitionPanel {
+                                        port: EditorPort(port.clone()),
+                                        project_id: project_id.clone(),
+                                        project_state: project_state.clone(),
+                                        milestone: milestone.clone(),
+                                        on_saved: reload_list,
+                                    }
+                                }
+                                if !edit_denied {
+                                    MilestoneRevisePanel {
+                                        port: EditorPort(port.clone()),
+                                        project_id: project_id.clone(),
+                                        project_state: project_state.clone(),
+                                        owner_id: owner_id.clone(),
+                                        members: roster_ids.clone(),
+                                        members_ready: roster_ready,
+                                        milestone: milestone.clone(),
+                                        milestones: page.as_ref().map(|found| found.items.clone()).unwrap_or_default(),
+                                        on_saved: reload_list,
+                                    }
                                 }
                             }
                         },
@@ -11128,6 +11266,26 @@ pub fn ProjectWorkers(
     holding_slug: String,
     person_id: String,
 ) -> Element {
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Project workers", &holding_slug)}
+            WorkersPanel {
+                key: "workers-{person_id}",
+                port: EditorPort(port.clone()),
+                person_id: person_id.clone(),
+            }
+        }
+    }
+}
+
+#[component]
+fn WorkersPanel(port: EditorPort, person_id: String) -> Element {
+    Workers(port.0, person_id)
+}
+
+#[allow(non_snake_case)]
+fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
     let mut account_pick = use_signal(|| None::<String>);
     let mut person_pick = use_signal(|| {
         if person_id.is_empty() {
@@ -11200,9 +11358,7 @@ pub fn ProjectWorkers(
     let account_query_now = account_query.read().clone();
     let people_query_now = people_query.read().clone();
     rsx! {
-        div { class: "proj-root",
-            style { "{CSS}" }
-            {head("Project workers", &holding_slug)}
+        div {
             section { class: "proj-card", aria_label: "Worker preparation",
                 h2 { class: "proj-h2", "Prepare a Project worker" }
                 p { class: "proj-muted", "Use an existing Company account and a real employee profile. Placement is HR-only; it grants no system access, compensation, pay group or leave entitlement. Ordinary Project roles cannot edit personnel records; the server refuses without HR authority." }
@@ -11505,6 +11661,7 @@ mod tests {
         assert_eq!(tab_id("actuals"), "proj-tab-actuals");
         assert_eq!(tab_id("handoff"), "proj-tab-handoff");
         assert_eq!(tab_id("documents"), "proj-tab-documents");
+        assert_eq!(tab_id("workers"), "proj-tab-workers");
         assert_eq!(tab_label("details"), "Details");
         assert_eq!(tab_label("milestones"), "Milestones");
         assert_eq!(tab_label("members"), "Members");
@@ -11513,6 +11670,21 @@ mod tests {
         assert_eq!(tab_label("actuals"), "Actuals");
         assert_eq!(tab_label("handoff"), "Handoff");
         assert_eq!(tab_label("documents"), "Documents");
+        assert_eq!(tab_label("workers"), "Workers");
+        assert_eq!(
+            project_tabs(),
+            [
+                "details",
+                "milestones",
+                "members",
+                "tasks",
+                "structure",
+                "actuals",
+                "handoff",
+                "documents",
+                "workers",
+            ]
+        );
         assert_eq!(step_tab("details", true), Some("milestones"));
         assert_eq!(step_tab("milestones", true), Some("members"));
         assert_eq!(step_tab("members", true), Some("tasks"));
@@ -11520,7 +11692,9 @@ mod tests {
         assert_eq!(step_tab("structure", true), Some("actuals"));
         assert_eq!(step_tab("actuals", true), Some("handoff"));
         assert_eq!(step_tab("handoff", true), Some("documents"));
-        assert_eq!(step_tab("documents", true), Some("details"));
+        assert_eq!(step_tab("documents", true), Some("workers"));
+        assert_eq!(step_tab("workers", true), Some("details"));
+        assert_eq!(step_tab("workers", false), Some("documents"));
         assert_eq!(step_tab("documents", false), Some("handoff"));
         assert_eq!(step_tab("handoff", false), Some("actuals"));
         assert_eq!(step_tab("actuals", false), Some("structure"));
@@ -11528,9 +11702,9 @@ mod tests {
         assert_eq!(step_tab("tasks", false), Some("members"));
         assert_eq!(step_tab("members", false), Some("milestones"));
         assert_eq!(step_tab("milestones", false), Some("details"));
-        assert_eq!(step_tab("details", false), Some("documents"));
+        assert_eq!(step_tab("details", false), Some("workers"));
         assert_eq!(step_tab("unknown", true), Some("milestones"));
-        assert_eq!(step_tab("unknown", false), Some("documents"));
+        assert_eq!(step_tab("unknown", false), Some("workers"));
     }
 
     #[test]
@@ -11544,6 +11718,30 @@ mod tests {
         assert_eq!(member_role(&owner, Some("user-1")), Some("Project owner"));
         assert_eq!(member_role(&other, Some("user-1")), Some("Member"));
         assert_eq!(member_role(&owner, None), None);
+    }
+
+    #[test]
+    fn write_denied_only_on_explicit_false_proof() {
+        assert!(write_denied(Some(false)));
+        assert!(!write_denied(Some(true)));
+        assert!(!write_denied(None));
+        let allowed = Ok(ProjectAccess {
+            is_owner: true,
+            can_write: true,
+        });
+        let denied = Ok(ProjectAccess {
+            is_owner: false,
+            can_write: false,
+        });
+        let failed: Result<ProjectAccess, ProjectsError> =
+            Err(ProjectsError::Forbidden("denied".to_owned()));
+        assert_eq!(access_write(Some(&allowed)), Some(true));
+        assert_eq!(access_write(Some(&denied)), Some(false));
+        assert_eq!(access_write(Some(&failed)), None);
+        assert_eq!(access_write(None), None);
+        assert!(write_denied(access_write(Some(&denied))));
+        assert!(!write_denied(access_write(Some(&allowed))));
+        assert!(!write_denied(access_write(Some(&failed))));
     }
 
     fn mile(state: &str, version: i64) -> Milestone {

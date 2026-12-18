@@ -19,6 +19,12 @@ pub struct Project {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectAccess {
+    pub is_owner: bool,
+    pub can_write: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Milestone {
     pub id: String,
     pub project_id: String,
@@ -989,6 +995,13 @@ pub trait ProjectsPort: Send + Sync {
         })
     }
     fn get_project<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Project>>;
+    fn project_access<'a>(&'a self, _project_id: &'a str) -> Fut<'a, ProjectAccess> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "project access is unavailable".to_owned(),
+            ))
+        })
+    }
     fn list_milestones<'a>(&'a self, project_id: &'a str) -> Fut<'a, MilestonePage>;
     fn get_wbs<'a>(&'a self, project_id: &'a str) -> Fut<'a, Option<Wbs>>;
     fn get_project_graph<'a>(&'a self, _project_id: &'a str) -> Fut<'a, Option<ProjectGraph>> {
@@ -2182,6 +2195,36 @@ fn project_of(row: &Value) -> Result<Project, ProjectsError> {
         version,
         updated_at,
     })
+}
+
+fn access_pair(row: &Value) -> Option<ProjectAccess> {
+    Some(ProjectAccess {
+        is_owner: row.get("is_owner")?.as_bool()?,
+        can_write: row.get("can_write")?.as_bool()?,
+    })
+}
+
+fn project_access_of(body: &str, project_id: &str) -> Result<ProjectAccess, ProjectsError> {
+    let root: Value = serde_json::from_str(body)
+        .map_err(|error| ProjectsError::Unavailable(error.to_string()))?;
+    let data = root
+        .get("data")
+        .ok_or_else(|| malformed("project access"))?;
+    if req_nonempty(data, "id", "project access")? != project_id {
+        return Err(malformed("project access"));
+    }
+    let envelope = access_pair(&root);
+    let row = access_pair(data);
+    let found = match (envelope, row) {
+        (Some(proof), Some(check)) if proof == check => proof,
+        (Some(proof), None) => proof,
+        (None, Some(proof)) => proof,
+        _ => return Err(malformed("project access")),
+    };
+    if found.can_write && !found.is_owner {
+        return Err(malformed("project access"));
+    }
+    Ok(found)
 }
 
 fn milestone_of(row: &Value) -> Result<Milestone, ProjectsError> {
@@ -5282,6 +5325,19 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 return Err(malformed("project"));
             }
             Ok(Some(project))
+        })
+    }
+
+    fn project_access<'a>(&'a self, project_id: &'a str) -> Fut<'a, ProjectAccess> {
+        Box::pin(async move {
+            if project_id.is_empty() {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            }
+            let suffix = format!("/{}", escape(project_id));
+            let Some(reply) = self.get_opt(&suffix)? else {
+                return Err(ProjectsError::NotFound);
+            };
+            project_access_of(&reply.body, project_id)
         })
     }
 
@@ -9538,5 +9594,102 @@ mod tests {
         .revise_project_task(&input))
         .expect_err("ready receipt for reviewed revise must fail");
         assert!(matches!(wrong, ProjectsError::Unavailable(_)));
+    }
+
+    fn access_rec(status: u16, body: &str) -> Rec {
+        Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status,
+            body: body.to_owned(),
+        }
+    }
+
+    #[test]
+    fn access_envelope_proof_allows_owner_write() {
+        let rec = access_rec(
+            200,
+            r#"{"data":{"id":"project-1"},"is_owner":true,"can_write":true}"#,
+        );
+        let log = rec.log.clone();
+        let got = run(http(rec).project_access("project-1")).expect("access proof");
+        assert_eq!(
+            got,
+            ProjectAccess {
+                is_owner: true,
+                can_write: true
+            }
+        );
+        let calls = log.lock().expect("log lock").clone();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("/project-1"), "{}", calls[0]);
+    }
+
+    #[test]
+    fn access_row_proof_denies_member_write() {
+        let rec = access_rec(
+            200,
+            r#"{"data":{"id":"project-1","is_owner":false,"can_write":false}}"#,
+        );
+        let got = run(http(rec).project_access("project-1")).expect("access proof");
+        assert_eq!(
+            got,
+            ProjectAccess {
+                is_owner: false,
+                can_write: false
+            }
+        );
+    }
+
+    #[test]
+    fn access_rejects_disagreeing_missing_and_wrong_id_proof() {
+        let disagree = run(http(access_rec(
+            200,
+            r#"{"data":{"id":"project-1","is_owner":false,"can_write":false},"is_owner":true,"can_write":true}"#,
+        ))
+        .project_access("project-1"))
+        .expect_err("disagreeing proof must fail");
+        assert!(matches!(disagree, ProjectsError::Unavailable(_)));
+        let missing = run(http(access_rec(200, r#"{"data":{"id":"project-1"}}"#))
+            .project_access("project-1"))
+            .expect_err("missing proof must fail");
+        assert!(matches!(missing, ProjectsError::Unavailable(_)));
+        let wrong_id = run(http(access_rec(
+            200,
+            r#"{"data":{"id":"project-2"},"is_owner":true,"can_write":true}"#,
+        ))
+        .project_access("project-1"))
+        .expect_err("wrong project proof must fail");
+        assert!(matches!(wrong_id, ProjectsError::Unavailable(_)));
+        let impossible = run(http(access_rec(
+            200,
+            r#"{"data":{"id":"project-1","is_owner":false,"can_write":true}}"#,
+        ))
+        .project_access("project-1"))
+        .expect_err("write without owner must fail");
+        assert!(matches!(impossible, ProjectsError::Unavailable(_)));
+    }
+
+    #[test]
+    fn access_validates_id_before_request_and_never_allows_on_error_status() {
+        let rec = access_rec(200, "{}");
+        let log = rec.log.clone();
+        let invalid = run(http(rec).project_access(""))
+            .expect_err("empty project id must fail locally");
+        assert!(matches!(invalid, ProjectsError::Invalid(_)));
+        assert!(log.lock().expect("log lock").is_empty());
+        let missing = run(http(access_rec(
+            404,
+            r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"gone"}}"#,
+        ))
+        .project_access("project-1"))
+        .expect_err("missing project must fail");
+        assert!(matches!(missing, ProjectsError::NotFound));
+        let denied = run(http(access_rec(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+        ))
+        .project_access("project-1"))
+        .expect_err("forbidden access must fail");
+        assert!(matches!(denied, ProjectsError::Forbidden(_)));
     }
 }
