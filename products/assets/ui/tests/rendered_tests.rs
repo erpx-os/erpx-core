@@ -207,6 +207,7 @@ fn sample_people() -> Vec<PersonOption> {
 
 fn sample_asset_detail() -> AssetDetailView {
     AssetDetailView {
+        register_settle_existing: None,
         asset: sample_assets()[0].clone(),
         version: 3,
         custodian_id: "u1".to_owned(),
@@ -302,6 +303,7 @@ fn sample_work_assets() -> Vec<WorkAssetOption> {
 
 fn sample_work_detail() -> WorkDetailView {
     WorkDetailView {
+        maintenance_settle_existing: None,
         work: WorkDetail {
             id: "w1".to_owned(),
             title: "Fix pump".to_owned(),

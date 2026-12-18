@@ -122,6 +122,7 @@ pub struct AssetDetailView {
     pub version: i64,
     pub custodian_id: String,
     pub can_create: bool,
+    pub register_settle_existing: Option<bool>,
     pub can_review: bool,
     pub can_link_finance: bool,
     pub finance_asset_id: String,
@@ -297,9 +298,22 @@ pub struct Consumption {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsumptionJournal {
+    pub consumption_id: String,
+    pub journal_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkJournalView {
+    pub can_read_finance: bool,
+    pub journals: Vec<ConsumptionJournal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkDetailView {
     pub work: WorkDetail,
     pub can_create: bool,
+    pub maintenance_settle_existing: Option<bool>,
     pub people: Vec<PersonOption>,
     pub assets: Vec<WorkAssetOption>,
     pub actor_id: String,
@@ -894,6 +908,146 @@ pub struct FinancialRateOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocPurpose {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub desc: &'static str,
+}
+
+pub const ASSET_DOCS: &[DocPurpose] = &[
+    DocPurpose { key: "nameplate_photo", label: "Asset / nameplate photo", desc: "Attach a clear asset, serial, or nameplate photo." },
+    DocPurpose { key: "acquisition_document", label: "Acquisition document", desc: "Attach purchasing and capitalization support for this asset." },
+    DocPurpose { key: "acceptance", label: "Acceptance", desc: "Attach the signed acceptance or commissioning record." },
+    DocPurpose { key: "handover", label: "Handover", desc: "Attach the custodian handover or return record." },
+    DocPurpose { key: "warranty", label: "Warranty", desc: "Attach current warranty coverage and supplier terms." },
+    DocPurpose { key: "manual", label: "Manual", desc: "Attach the manufacturer or operating manual." },
+    DocPurpose { key: "condition_photo", label: "Condition photo", desc: "Attach the current condition, handover, or damage photos." },
+    DocPurpose { key: "disposal_document", label: "Disposal document", desc: "Attach the approved disposal or destruction record." },
+    DocPurpose { key: "data_wipe", label: "Data-wipe evidence", desc: "Attach restricted proof that the asset data was securely erased." },
+];
+
+pub const WORK_DOCS: &[DocPurpose] = &[
+    DocPurpose { key: "fault_photo", label: "Fault / before photo", desc: "Attach the observed fault, safety issue, or before-work condition." },
+    DocPurpose { key: "vendor_quote", label: "Vendor quote", desc: "Attach an external repair estimate or parts quotation." },
+    DocPurpose { key: "service_report", label: "Service report", desc: "Attach the technician report or completed service record." },
+    DocPurpose { key: "checklist", label: "Checklist", desc: "Attach the inspection, safety, or preventive-maintenance checklist." },
+    DocPurpose { key: "agreement", label: "Service agreement", desc: "Attach the applicable vendor or maintenance agreement." },
+    DocPurpose { key: "sla", label: "Service-level agreement", desc: "Attach the controlled SLA or response commitment." },
+    DocPurpose { key: "warranty", label: "Warranty", desc: "Attach the asset or repair warranty terms." },
+    DocPurpose { key: "completion_photo", label: "After-work photo", desc: "Attach the repaired condition or completed-work photos." },
+];
+
+pub const DOC_MAX: i64 = 10 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocLink {
+    pub id: String,
+    pub source_id: Option<String>,
+    pub filename: String,
+    pub media: String,
+    pub bytes: Option<i64>,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub caption: Option<String>,
+    pub preview: bool,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub bound_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocSet {
+    pub id: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub component_ref: Option<String>,
+    pub purpose: String,
+    pub version: i64,
+    pub required: i64,
+    pub max_files: i64,
+    pub state: String,
+    pub links: Vec<DocLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocQuery {
+    pub target_type: String,
+    pub target_id: String,
+    pub purpose: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocCreate {
+    pub target_type: String,
+    pub target_id: String,
+    pub purpose: String,
+    pub version: i64,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocReserve {
+    pub set_id: String,
+    pub filename: String,
+    pub media: String,
+    pub bytes: i64,
+    pub caption: Option<String>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocUpload {
+    pub set_id: String,
+    pub intent_id: String,
+    pub link_id: String,
+    pub url: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocBind {
+    pub set_id: String,
+    pub version: i64,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocBindOutcome {
+    pub set_id: String,
+    pub version: i64,
+    pub links: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocStatus {
+    pub link_id: String,
+    pub set_id: String,
+    pub source_id: Option<String>,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub scan_error: Option<String>,
+    pub preview: bool,
+    pub bound_at: Option<i64>,
+    pub withdrawn_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocWithdraw {
+    pub link_id: String,
+    pub reason: String,
+    pub key: String,
+}
+
+pub trait BytesTransport: Send + Sync {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AssetsError {
     Unauthorized,
     Forbidden,
@@ -951,6 +1105,10 @@ pub trait AssetsPort: Send + Sync {
                 "Asset detail read is unavailable in this view.".to_owned(),
             ))
         })
+    }
+
+    fn support_issue_path<'a>(&'a self, _id: &'a str, _version: i64) -> Fut<'a, Option<String>> {
+        Box::pin(async move { Ok(None) })
     }
 
     fn place_asset<'a>(
@@ -1034,6 +1192,15 @@ pub trait AssetsPort: Send + Sync {
             Err(AssetsError::Unavailable(
                 "Work detail read is unavailable in this view.".to_owned(),
             ))
+        })
+    }
+
+    fn get_work_journals<'a>(&'a self, _id: &'a str) -> Fut<'a, WorkJournalView> {
+        Box::pin(async move {
+            Ok(WorkJournalView {
+                can_read_finance: false,
+                journals: Vec::new(),
+            })
         })
     }
 
@@ -1369,6 +1536,75 @@ pub trait AssetsPort: Send + Sync {
             ))
         })
     }
+
+    fn docs_upload_ok(&self) -> bool {
+        false
+    }
+
+    fn doc_content_url(&self, _link_id: &str) -> Option<String> {
+        None
+    }
+
+    fn list_docs<'a>(&'a self, _query: &'a DocQuery) -> Fut<'a, Option<Vec<DocSet>>> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Record documents are unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn create_doc_set<'a>(&'a self, _request: &'a DocCreate) -> Fut<'a, DocSet> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Creating a document set is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn reserve_doc<'a>(&'a self, _request: &'a DocReserve) -> Fut<'a, DocUpload> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Reserving an upload is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn upload_doc<'a>(
+        &'a self,
+        _request: &'a DocUpload,
+        _media: &'a str,
+        _bytes: &'a [u8],
+    ) -> Fut<'a, String> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "File uploads are unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn bind_docs<'a>(&'a self, _request: &'a DocBind) -> Fut<'a, DocBindOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Binding documents is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn doc_status<'a>(&'a self, _link_id: &'a str) -> Fut<'a, DocStatus> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Document status is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn withdraw_doc<'a>(&'a self, _request: &'a DocWithdraw) -> Fut<'a, DocStatus> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Withdrawing a document is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 9] = [
@@ -1389,6 +1625,7 @@ pub struct HttpAssetsPort<T: Transport> {
     headers: Vec<(String, String)>,
     context: Option<Context>,
     transport: T,
+    upload_transport: Option<std::sync::Arc<dyn BytesTransport>>,
 }
 
 impl<T: Transport> HttpAssetsPort<T> {
@@ -1404,7 +1641,16 @@ impl<T: Transport> HttpAssetsPort<T> {
             headers,
             context: None,
             transport,
+            upload_transport: None,
         }
+    }
+
+    pub fn with_upload_transport(
+        mut self,
+        transport: std::sync::Arc<dyn BytesTransport>,
+    ) -> Self {
+        self.upload_transport = Some(transport);
+        self
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
@@ -1532,6 +1778,60 @@ impl<T: Transport> HttpAssetsPort<T> {
         let reply = self
             .transport
             .post(&self.url(suffix), &headers, body)
+            .map_err(|message| AssetsError::Unavailable(message))?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(command_error(reply.status, &reply.body))
+    }
+
+    fn doc_post(
+        &self,
+        suffix: &str,
+        idempotency_key: &str,
+        body: &str,
+    ) -> Result<TransportResponse, AssetsError> {
+        self.financial_post(suffix, idempotency_key, body)
+    }
+
+    fn doc_upload_url(&self, set_id: &str, upload: &DocUpload) -> Result<String, AssetsError> {
+        let expected = format!(
+            "/api/v1/holdings/{}/attachment-sets/{}/uploads/{}/content",
+            escape(&self.slug),
+            escape(set_id),
+            escape(&upload.intent_id)
+        );
+        if upload.url == expected {
+            return Ok(format!("{}{expected}", self.base));
+        }
+        if upload
+            .url
+            .strip_prefix(self.base.as_str())
+            .is_some_and(|path| path == expected)
+        {
+            return Ok(upload.url.clone());
+        }
+        Err(AssetsError::Unavailable(
+            "malformed document upload row".into(),
+        ))
+    }
+
+    fn doc_put(
+        &self,
+        url: &str,
+        media: &str,
+        body: &[u8],
+    ) -> Result<TransportResponse, AssetsError> {
+        let transport = self.upload_transport.as_ref().ok_or_else(|| {
+            AssetsError::Unavailable(
+                "Document uploads are not available in this workspace.".into(),
+            )
+        })?;
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+        headers.push(("content-type".to_owned(), media.to_owned()));
+        let reply = transport
+            .put_bytes(url, &headers, body)
             .map_err(|message| AssetsError::Unavailable(message))?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -3298,6 +3598,83 @@ fn spare_lot_of(row: &Value) -> Result<SpareLotOption, AssetsError> {
     })
 }
 
+fn consumption_journal_of(row: &Value) -> Result<ConsumptionJournal, AssetsError> {
+    let consumption_id = req_text(row, "id", "consumption")?;
+    let journal_id = req_text(row, "journal_id", "consumption")?;
+    if consumption_id.trim().is_empty() || journal_id.trim().is_empty() {
+        return Err(malformed("consumption"));
+    }
+    Ok(ConsumptionJournal {
+        consumption_id,
+        journal_id,
+    })
+}
+
+fn modules_of(body: &str) -> Result<Vec<String>, AssetsError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|error| AssetsError::Unavailable(error.to_string()))?;
+    match root
+        .get("context")
+        .and_then(|context| context.get("modules"))
+    {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                match item {
+                    Value::String(value) => out.push(value.clone()),
+                    _ => return Err(malformed("asset")),
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(malformed("asset")),
+    }
+}
+
+fn permissions_of(body: &str) -> Result<Vec<String>, AssetsError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|error| AssetsError::Unavailable(error.to_string()))?;
+    match root
+        .get("context")
+        .and_then(|context| context.get("permissions"))
+    {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                match item {
+                    Value::String(value) => out.push(value.clone()),
+                    _ => return Err(malformed("work")),
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(malformed("work")),
+    }
+}
+
+fn work_journal_view_of(body: &str, id: &str) -> Result<WorkJournalView, AssetsError> {
+    let data = data_of(body)?;
+    let work = row_of(&data, "work", "work")?;
+    if work.get("id").and_then(Value::as_str) != Some(id) {
+        return Err(AssetsError::Unavailable("work id mismatch".into()));
+    }
+    let rows = data
+        .get("consumptions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AssetsError::Unavailable("missing consumption list".into()))?;
+    let journals = rows
+        .iter()
+        .map(consumption_journal_of)
+        .collect::<Result<Vec<ConsumptionJournal>, AssetsError>>()?;
+    let permissions = permissions_of(body)?;
+    Ok(WorkJournalView {
+        can_read_finance: permissions.iter().any(|permission| permission == "finance.read"),
+        journals,
+    })
+}
+
 fn consumption_of(row: &Value) -> Result<Consumption, AssetsError> {
     let id = req_text(row, "id", "consumption")?;
     if id.is_empty() {
@@ -3310,6 +3687,199 @@ fn consumption_of(row: &Value) -> Result<Consumption, AssetsError> {
         value_minor: req_minor(row, "value_minor", "consumption")?,
         currency: req_text(row, "currency", "consumption")?,
         journal_status: req_text(row, "journal_status", "consumption")?,
+    })
+}
+
+pub(crate) fn doc_media(name: &str, ty: Option<&str>) -> Option<&'static str> {
+    let given = ty.map(|value| value.trim().to_lowercase());
+    if let Some(value) = &given {
+        match value.as_str() {
+            "image/jpeg" | "image/png" | "image/webp" | "image/heic" | "image/heif"
+            | "application/pdf" => {
+                return Some(match value.as_str() {
+                    "image/jpeg" => "image/jpeg",
+                    "image/png" => "image/png",
+                    "image/webp" => "image/webp",
+                    "image/heic" => "image/heic",
+                    "image/heif" => "image/heif",
+                    _ => "application/pdf",
+                });
+            }
+            _ => {}
+        }
+    }
+    let lower = name.to_lowercase();
+    let ext = lower.rfind('.').map(|index| &lower[index..])?;
+    Some(match ext {
+        ".jpeg" | ".jpg" => "image/jpeg",
+        ".png" => "image/png",
+        ".webp" => "image/webp",
+        ".heic" => "image/heic",
+        ".heif" => "image/heif",
+        ".pdf" => "application/pdf",
+        _ => return None,
+    })
+}
+
+pub(crate) fn doc_file_error(name: &str, ty: Option<&str>, size: i64) -> Option<&'static str> {
+    if name.trim().is_empty() || name.chars().count() > 200 {
+        return Some("Choose a file with a name up to 200 characters.");
+    }
+    if size < 1 {
+        return Some("The selected file is empty.");
+    }
+    if size > DOC_MAX {
+        return Some("Each file must be 10 MB or smaller.");
+    }
+    if doc_media(name, ty).is_none() {
+        return Some("Attach a JPEG, PNG, WebP, HEIC, HEIF, or PDF file.");
+    }
+    None
+}
+
+fn doc_num(row: &Value, key: &str) -> Result<i64, AssetsError> {
+    req_minor(row, key, "document set")
+}
+
+fn doc_opt_num(row: &Value, key: &str) -> Result<Option<i64>, AssetsError> {
+    opt_minor(row, key, "document set")
+}
+
+fn doc_bool(row: &Value, key: &str, kind: &str) -> Result<bool, AssetsError> {
+    row.get(key)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| malformed(kind))
+}
+
+fn doc_link_of(row: &Value) -> Result<DocLink, AssetsError> {
+    let id = req_text(row, "id", "document link")?;
+    let link_state = req_text(row, "linkState", "document link")?;
+    let source_state = opt_reason(row, "sourceState", "document link")?;
+    let media = req_text(row, "mediaType", "document link")?;
+    let created_at = doc_num(row, "createdAt")?;
+    let expires_at = doc_num(row, "expiresAt")?;
+    let block = || malformed("document link");
+    if id.is_empty()
+        || !matches!(link_state.as_str(), "draft" | "bound" | "withdrawn" | "expired")
+        || source_state.as_deref().is_some_and(|value| {
+            !matches!(
+                value,
+                "legacy_unscanned"
+                    | "quarantined"
+                    | "scanning"
+                    | "available"
+                    | "scan_error"
+                    | "malware_rejected"
+                    | "destroyed"
+            )
+        })
+        || media.is_empty()
+        || created_at < 0
+        || expires_at < 0
+    {
+        return Err(block());
+    }
+    Ok(DocLink {
+        id,
+        source_id: opt_reason(row, "sourceId", "document link")?,
+        filename: req_text(row, "filename", "document link")?,
+        media,
+        bytes: doc_opt_num(row, "bytes")?,
+        source_state,
+        link_state,
+        caption: opt_reason(row, "caption", "document link")?,
+        preview: doc_bool(row, "previewAvailable", "document link")?,
+        created_at,
+        expires_at,
+        bound_at: doc_opt_num(row, "boundAt")?,
+    })
+}
+
+fn doc_set_of(row: &Value) -> Result<DocSet, AssetsError> {
+    let id = req_text(row, "id", "document set")?;
+    let state = req_text(row, "state", "document set")?;
+    let version = doc_num(row, "expectedTargetVersion")?;
+    let required = doc_num(row, "requiredCount")?;
+    let max_files = doc_num(row, "maxFiles")?;
+    let policy = doc_num(row, "policyVersion")?;
+    if id.is_empty()
+        || !matches!(state.as_str(), "draft" | "bound")
+        || version < 1
+        || required < 0
+        || max_files < 1
+        || max_files > 100
+        || policy < 1
+    {
+        return Err(malformed("document set"));
+    }
+    let links = row
+        .get("links")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed("document set"))?
+        .iter()
+        .map(doc_link_of)
+        .collect::<Result<Vec<DocLink>, AssetsError>>()?;
+    let mut seen: Vec<&str> = Vec::new();
+    if links
+        .iter()
+        .any(|link| seen.contains(&link.id.as_str()) || {
+            seen.push(link.id.as_str());
+            false
+        })
+    {
+        return Err(malformed("document link"));
+    }
+    Ok(DocSet {
+        id,
+        target_type: req_text(row, "targetType", "document set")?,
+        target_id: req_text(row, "targetId", "document set")?,
+        component_ref: opt_reason(row, "componentRef", "document set")?,
+        purpose: req_text(row, "purposeKey", "document set")?,
+        version,
+        required,
+        max_files,
+        state,
+        links,
+    })
+}
+
+fn doc_status_of(row: &Value, link_id: &str) -> Result<DocStatus, AssetsError> {
+    let found = req_text(row, "linkId", "document status")?;
+    let link_state = req_text(row, "linkState", "document status")?;
+    let source_state = opt_reason(row, "sourceState", "document status")?;
+    if found != link_id
+        || !matches!(link_state.as_str(), "draft" | "bound" | "withdrawn" | "expired")
+        || source_state.as_deref().is_some_and(|value| {
+            !matches!(
+                value,
+                "legacy_unscanned"
+                    | "quarantined"
+                    | "scanning"
+                    | "available"
+                    | "scan_error"
+                    | "malware_rejected"
+                    | "destroyed"
+            )
+        })
+    {
+        return Err(malformed("document status"));
+    }
+    let scan_error = row
+        .get("scan")
+        .and_then(|scan| scan.get("lastError"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty());
+    Ok(DocStatus {
+        link_id: found,
+        set_id: req_text(row, "setId", "document status")?,
+        source_id: opt_reason(row, "sourceId", "document status")?,
+        source_state,
+        link_state,
+        scan_error,
+        preview: doc_bool(row, "previewAvailable", "document status")?,
+        bound_at: doc_opt_num(row, "boundAt")?,
+        withdrawn_at: doc_opt_num(row, "withdrawnAt")?,
     })
 }
 
@@ -3418,6 +3988,45 @@ fn bool_of(row: &Value, key: &str, kind: &str) -> Result<bool, AssetsError> {
     row.get(key)
         .and_then(Value::as_bool)
         .ok_or_else(|| malformed(kind))
+}
+
+fn purchase_settle_existing(
+    data: &Value,
+    capability: &str,
+    kind: &str,
+) -> Result<Option<bool>, AssetsError> {
+    let Some(purchases) = data.get("purchases") else {
+        return Ok(None);
+    };
+    let Some(rows) = purchases.as_object() else {
+        return Err(malformed(kind));
+    };
+    for row in rows.values() {
+        let Some(row) = row.as_object() else {
+            return Err(malformed(kind));
+        };
+        if row.len() != 4 {
+            return Err(malformed(kind));
+        }
+        for key in ["newWork", "settleExisting", "history"] {
+            if !row.get(key).is_some_and(Value::is_boolean) {
+                return Err(malformed(kind));
+            }
+        }
+        if !row
+            .get("revision")
+            .and_then(Value::as_str)
+            .is_some_and(|revision| !revision.is_empty())
+        {
+            return Err(malformed(kind));
+        }
+    }
+    Ok(Some(
+        rows.get(capability)
+            .and_then(|row| row.get("settleExisting"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    ))
 }
 
 fn opt_reason(row: &Value, key: &str, kind: &str) -> Result<Option<String>, AssetsError> {
@@ -3908,6 +4517,8 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 .get("canCreate")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| malformed("asset"))?;
+            let register_settle_existing =
+                purchase_settle_existing(&data, "assets.register", "asset")?;
             let can_review = asset_row
                 .get("can_review")
                 .and_then(Value::as_bool)
@@ -3983,6 +4594,7 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 custodian_id: opt_text(asset_row, "custodian_id", "asset")?,
                 people,
                 can_create,
+                register_settle_existing,
                 can_review,
                 can_link_finance,
                 finance_asset_id,
@@ -3996,6 +4608,35 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 linked_finance,
                 asset,
             }))
+        })
+    }
+
+    fn support_issue_path<'a>(&'a self, id: &'a str, version: i64) -> Fut<'a, Option<String>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(AssetsError::Invalid("asset id is required".into()));
+            }
+            if version < 1 {
+                return Err(AssetsError::Invalid("asset version is required".into()));
+            }
+            let suffix = format!("/assets?id={}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["ASSET_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let asset_row = row_of(&data, "asset", "asset")?;
+            if req_text(asset_row, "id", "asset")? != id {
+                return Err(AssetsError::Unavailable("asset id mismatch".into()));
+            }
+            let modules = modules_of(&reply.body)?;
+            if !modules.iter().any(|module| module == "support") {
+                return Ok(None);
+            }
+            Ok(Some(format!(
+                "/support?sourceKind=asset&sourceId={}&sourceVersion={}",
+                escape(id),
+                version
+            )))
         })
     }
 
@@ -4301,6 +4942,8 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 .get("canCreate")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| malformed("work"))?;
+            let maintenance_settle_existing =
+                purchase_settle_existing(&data, "assets.maintenance", "work")?;
             let people = data
                 .get("people")
                 .and_then(Value::as_array)
@@ -4352,6 +4995,7 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
             Ok(Some(WorkDetailView {
                 work,
                 can_create,
+                maintenance_settle_existing,
                 people,
                 assets,
                 actor_id: actor_of(&reply.body)?,
@@ -4360,6 +5004,22 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 lots,
                 consumptions,
             }))
+        })
+    }
+
+    fn get_work_journals<'a>(&'a self, id: &'a str) -> Fut<'a, WorkJournalView> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(AssetsError::Invalid("work id is required".into()));
+            }
+            let suffix = format!("/maintenance?id={}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["MAINTENANCE_WORK_NOT_FOUND"])? else {
+                return Ok(WorkJournalView {
+                    can_read_finance: false,
+                    journals: Vec::new(),
+                });
+            };
+            work_journal_view_of(&reply.body, id)
         })
     }
 
@@ -5051,6 +5711,265 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
     ) -> Fut<'a, FinancialRateOutcome> {
         Box::pin(async move { self.confirm_financial_rate_post(request) })
     }
+
+    fn docs_upload_ok(&self) -> bool {
+        self.upload_transport.is_some()
+    }
+
+    fn doc_content_url(&self, link_id: &str) -> Option<String> {
+        if self.slug.is_empty() || link_id.trim().is_empty() {
+            return None;
+        }
+        Some(format!(
+            "/api/v1/holdings/{}/attachment-links/{}/content?variant=original",
+            escape(&self.slug),
+            escape(link_id)
+        ))
+    }
+
+    fn list_docs<'a>(&'a self, query: &'a DocQuery) -> Fut<'a, Option<Vec<DocSet>>> {
+        Box::pin(async move {
+            if query.target_type.trim().is_empty()
+                || query.target_id.trim().is_empty()
+                || query.purpose.trim().is_empty()
+            {
+                return Err(AssetsError::Invalid("document target is required".into()));
+            }
+            let suffix = format!(
+                "/attachment-sets?targetType={}&targetId={}&purposeKey={}&componentKind=record",
+                escape(&query.target_type),
+                escape(&query.target_id),
+                escape(&query.purpose)
+            );
+            let Some(reply) = self.get_opt(&suffix, &["ATTACHMENTS_DISABLED"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .as_array()
+                .ok_or_else(|| AssetsError::Unavailable("missing document sets".into()))?;
+            let mut sets = rows
+                .iter()
+                .map(doc_set_of)
+                .collect::<Result<Vec<DocSet>, AssetsError>>()?;
+            for set in &sets {
+                if set.target_type != query.target_type
+                    || set.target_id != query.target_id
+                    || set.purpose != query.purpose
+                {
+                    return Err(AssetsError::Unavailable("document set mismatch".into()));
+                }
+            }
+            sets.sort_by(|a, b| b.version.cmp(&a.version));
+            Ok(Some(sets))
+        })
+    }
+
+    fn create_doc_set<'a>(&'a self, request: &'a DocCreate) -> Fut<'a, DocSet> {
+        Box::pin(async move {
+            if request.target_id.trim().is_empty()
+                || request.purpose.trim().is_empty()
+                || request.version < 1
+            {
+                return Err(AssetsError::Invalid(
+                    "Refresh to load the current record version.".into(),
+                ));
+            }
+            if !valid_command_key(&request.key) {
+                return Err(AssetsError::Invalid(
+                    "Retry the submitted document set first, or refresh the record to start again."
+                        .into(),
+                ));
+            }
+            let body = format!(
+                "{{\"targetType\":{},\"targetId\":{},\"componentKind\":\"record\",\"purposeKey\":{},\"expectedTargetVersion\":{}}}",
+                quoted(&request.target_type),
+                quoted(&request.target_id),
+                quoted(&request.purpose),
+                request.version
+            );
+            let reply = self.doc_post("/attachment-sets", &request.key, &body)?;
+            let data = data_of(&reply.body)?;
+            let set = doc_set_of(&data)?;
+            if set.target_type != request.target_type
+                || set.target_id != request.target_id
+                || set.purpose != request.purpose
+                || set.version != request.version
+            {
+                return Err(AssetsError::Unavailable("document set mismatch".into()));
+            }
+            Ok(set)
+        })
+    }
+
+    fn reserve_doc<'a>(&'a self, request: &'a DocReserve) -> Fut<'a, DocUpload> {
+        Box::pin(async move {
+            if request.set_id.trim().is_empty() {
+                return Err(AssetsError::Invalid("document set is required".into()));
+            }
+            if let Some(message) =
+                doc_file_error(&request.filename, Some(&request.media), request.bytes)
+            {
+                return Err(AssetsError::Invalid(message.to_owned()));
+            }
+            if doc_media(&request.filename, Some(&request.media))
+                != Some(request.media.trim())
+            {
+                return Err(AssetsError::Invalid(
+                    "Attach a JPEG, PNG, WebP, HEIC, HEIF, or PDF file.".into(),
+                ));
+            }
+            if request
+                .caption
+                .as_deref()
+                .is_some_and(|value| value.chars().count() > 500)
+            {
+                return Err(AssetsError::Invalid(
+                    "Caption must be 500 characters or fewer.".into(),
+                ));
+            }
+            if !valid_command_key(&request.key) {
+                return Err(AssetsError::Invalid(
+                    "Retry the submitted upload first, or refresh the record to start again."
+                        .into(),
+                ));
+            }
+            let caption = match &request.caption {
+                Some(value) if !value.trim().is_empty() => {
+                    format!(",\"caption\":{}", quoted(value.trim()))
+                }
+                _ => String::new(),
+            };
+            let body = format!(
+                "{{\"filename\":{},\"mediaType\":{},\"bytes\":{}{}}}",
+                quoted(&request.filename),
+                quoted(request.media.trim()),
+                request.bytes,
+                caption
+            );
+            let suffix = format!("/attachment-sets/{}/files", escape(&request.set_id));
+            let reply = self.doc_post(&suffix, &request.key, &body)?;
+            let data = data_of(&reply.body)?;
+            let intent_id = req_text(&data, "uploadIntentId", "document upload")?;
+            let link_id = req_text(&data, "attachmentLinkId", "document upload")?;
+            let url = req_text(&data, "uploadUrl", "document upload")?;
+            if intent_id.is_empty() || link_id.is_empty() || url.is_empty() {
+                return Err(malformed("document upload"));
+            }
+            Ok(DocUpload {
+                set_id: request.set_id.clone(),
+                intent_id,
+                link_id,
+                url,
+                expires_at: doc_opt_num(&data, "expiresAt")?.unwrap_or(0),
+            })
+        })
+    }
+
+    fn upload_doc<'a>(
+        &'a self,
+        request: &'a DocUpload,
+        media: &'a str,
+        bytes: &'a [u8],
+    ) -> Fut<'a, String> {
+        Box::pin(async move {
+            let url = self.doc_upload_url(&request.set_id, request).map_err(|_| {
+                AssetsError::Invalid(
+                    "Retry the submitted upload first, or refresh the record to start again."
+                        .into(),
+                )
+            })?;
+            let reply = self.doc_put(&url, media.trim(), bytes)?;
+            let data = data_of(&reply.body)?;
+            let link_id = req_text(&data, "attachmentLinkId", "document upload")?;
+            let status = req_text(&data, "status", "document upload")?;
+            if link_id != request.link_id || status != "scan_pending" {
+                return Err(malformed("document upload"));
+            }
+            Ok(link_id)
+        })
+    }
+
+    fn bind_docs<'a>(&'a self, request: &'a DocBind) -> Fut<'a, DocBindOutcome> {
+        Box::pin(async move {
+            if request.set_id.trim().is_empty() || request.version < 1 {
+                return Err(AssetsError::Invalid(
+                    "Refresh to load the current record version.".into(),
+                ));
+            }
+            if !valid_command_key(&request.key) {
+                return Err(AssetsError::Invalid(
+                    "Retry the submitted binding first, or refresh the record to start again."
+                        .into(),
+                ));
+            }
+            let body = format!("{{\"expectedTargetVersion\":{}}}", request.version);
+            let suffix = format!("/attachment-sets/{}/bind", escape(&request.set_id));
+            let reply = self.doc_post(&suffix, &request.key, &body)?;
+            let data = data_of(&reply.body)?;
+            let set_id = req_text(&data, "setId", "document bind")?;
+            let version = req_minor(&data, "version", "document bind")?;
+            let manifest = data
+                .get("manifest")
+                .and_then(Value::as_array)
+                .ok_or_else(|| malformed("document bind"))?;
+            if set_id != request.set_id || version < 1 || manifest.is_empty() {
+                return Err(malformed("document bind"));
+            }
+            let mut links = Vec::new();
+            for row in manifest {
+                let link_id = req_text(row, "linkId", "document bind")?;
+                if link_id.is_empty() {
+                    return Err(malformed("document bind"));
+                }
+                links.push(link_id);
+            }
+            Ok(DocBindOutcome {
+                set_id,
+                version,
+                links,
+            })
+        })
+    }
+
+    fn doc_status<'a>(&'a self, link_id: &'a str) -> Fut<'a, DocStatus> {
+        Box::pin(async move {
+            if link_id.trim().is_empty() {
+                return Err(AssetsError::Invalid("document link is required".into()));
+            }
+            let suffix = format!("/attachment-links/{}/status", escape(link_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            doc_status_of(&data, link_id)
+        })
+    }
+
+    fn withdraw_doc<'a>(&'a self, request: &'a DocWithdraw) -> Fut<'a, DocStatus> {
+        Box::pin(async move {
+            if request.link_id.trim().is_empty() {
+                return Err(AssetsError::Invalid("document link is required".into()));
+            }
+            let reason = request.reason.trim();
+            if !(3..=2000).contains(&reason.chars().count()) {
+                return Err(AssetsError::Invalid(
+                    "Enter a reason between 3 and 2000 characters.".into(),
+                ));
+            }
+            if !valid_command_key(&request.key) {
+                return Err(AssetsError::Invalid(
+                    "Retry the submitted withdrawal first, or choose the file again.".into(),
+                ));
+            }
+            let body = format!("{{\"reason\":{}}}", quoted(reason));
+            let suffix = format!(
+                "/attachment-links/{}/withdraw",
+                escape(&request.link_id)
+            );
+            let reply = self.doc_post(&suffix, &request.key, &body)?;
+            let data = data_of(&reply.body)?;
+            doc_status_of(&data, &request.link_id)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -5233,5 +6152,672 @@ mod downtime_tests {
         let fake = Fake::new(200, body);
         let err = run(port(fake).list_downtime(&query())).expect_err("malformed downtime");
         assert!(matches!(err, AssetsError::Unavailable(_)));
+    }
+
+    #[test]
+    fn work_detail_parses_blocked_history_for_reason_display() {
+        let body = r#"{"data":{"work":{"id":"w1","title":"Fix pump","asset_id":"ast1","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"blocked","owner_id":"u2","scheduled_at":null,"blocked_reason":"Waiting on seal","version":3,"owner_name":"Sam","owner_eligible":1,"can_review":0},"canCreate":true,"people":[],"assets":[],"history":[{"action":"start","actor_id":"u2","reason":"Started","status":"in_progress","version":2},{"action":"block","actor_id":"u2","reason":"Waiting on seal","status":"blocked","version":3}],"spares":{"stock":[],"lots":[]},"consumptions":[]},"context":{"userId":"u2"}}"#;
+        let fake = Fake::new(200, body);
+        let calls = fake.calls.clone();
+        let detail = run(port(fake).get_work_detail("w1"))
+            .expect("work detail")
+            .expect("work present");
+        assert_eq!(detail.work.id, "w1");
+        assert_eq!(detail.work.state, "blocked");
+        assert_eq!(detail.history.len(), 2);
+        assert_eq!(detail.history[1].action, "block");
+        assert_eq!(detail.history[1].reason, "Waiting on seal");
+        assert_eq!(detail.actor_id, "u2");
+        assert!(detail.work.owner_eligible);
+        assert!(!detail.work.can_review);
+        let urls = calls.lock().expect("calls lock").clone();
+        assert_eq!(
+            urls,
+            vec![
+                "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance?id=w1".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn work_detail_completed_flags_parse() {
+        let body = r#"{"data":{"work":{"id":"w1","title":"Fix pump","asset_id":"ast1","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"completed","owner_id":"u2","scheduled_at":1700000000000,"version":4,"owner_name":null,"owner_eligible":0,"can_review":1},"canCreate":false,"people":[],"assets":[],"history":[],"spares":{"stock":[],"lots":[]},"consumptions":[]},"context":{"userId":"u9"}}"#;
+        let detail = run(port(Fake::new(200, body)).get_work_detail("w1"))
+            .expect("work detail")
+            .expect("work present");
+        assert_eq!(detail.work.state, "completed");
+        assert_eq!(detail.work.scheduled_at, Some(1700000000000));
+        assert_eq!(detail.work.owner, "");
+        assert!(!detail.work.owner_eligible);
+        assert!(detail.work.can_review);
+        assert!(!detail.can_create);
+    }
+}
+
+#[cfg(test)]
+mod doc_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Rec {
+        calls: Arc<Mutex<Vec<(String, String, String)>>>,
+        puts: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+        status: u16,
+        body: String,
+        put_status: u16,
+        put_body: String,
+    }
+
+    impl Rec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                status,
+                body: body.to_owned(),
+                put_status: 200,
+                put_body: r#"{"data":{"uploadIntentId":"up1","attachmentLinkId":"link1","sourceId":"src1","state":"quarantined","status":"scan_pending"},"context":{}}"#.to_owned(),
+                ..Default::default()
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, String)> {
+            self.calls.lock().expect("calls lock").clone()
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .push(("GET".to_owned(), url.to_owned(), String::new()));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .push(("POST".to_owned(), url.to_owned(), body.to_owned()));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by document calls".to_owned())
+        }
+    }
+
+    impl BytesTransport for Rec {
+        fn put_bytes(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+            body: &[u8],
+        ) -> Result<TransportResponse, String> {
+            self.puts
+                .lock()
+                .expect("puts lock")
+                .push((url.to_owned(), body.to_vec()));
+            Ok(TransportResponse {
+                status: self.put_status,
+                body: self.put_body.clone(),
+            })
+        }
+    }
+
+    fn port(rec: Rec) -> HttpAssetsPort<Rec> {
+        let context =
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context");
+        HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            rec,
+        )
+        .with_context(context)
+    }
+
+    fn port_up(rec: Rec) -> HttpAssetsPort<Rec> {
+        port(rec.clone()).with_upload_transport(Arc::new(rec))
+    }
+
+    fn query() -> DocQuery {
+        DocQuery {
+            target_type: "asset".to_owned(),
+            target_id: "ast1".to_owned(),
+            purpose: "manual".to_owned(),
+        }
+    }
+
+    fn link_row(id: &str, state: &str, source: &str) -> String {
+        format!(
+            "{{\"id\":\"{id}\",\"sourceId\":\"src-{id}\",\"filename\":\"manual.pdf\",\"mediaType\":\"application/pdf\",\"bytes\":1200,\"sourceState\":\"{source}\",\"linkState\":\"{state}\",\"caption\":null,\"previewAvailable\":true,\"createdAt\":10,\"expiresAt\":20,\"boundAt\":null}}"
+        )
+    }
+
+    fn set_row(id: &str, version: i64, state: &str, links: &str) -> String {
+        format!(
+            "{{\"companyId\":\"co1\",\"id\":\"{id}\",\"targetType\":\"asset\",\"targetId\":\"ast1\",\"componentKind\":\"record\",\"componentRef\":null,\"purposeKey\":\"manual\",\"expectedTargetVersion\":{version},\"policyVersion\":1,\"classification\":\"internal\",\"requiredCount\":0,\"maxFiles\":10,\"state\":\"{state}\",\"createdAt\":1,\"updatedAt\":2,\"sanitizationAttested\":null,\"links\":[{links}]}}"
+        )
+    }
+
+    #[test]
+    fn doc_media_and_file_errors() {
+        assert_eq!(doc_media("a.JPG", None), Some("image/jpeg"));
+        assert_eq!(doc_media("a.pdf", Some("application/pdf")), Some("application/pdf"));
+        assert_eq!(doc_media("a.txt", Some("text/plain")), None);
+        assert_eq!(doc_media("noext", Some("image/png")), Some("image/png"));
+        assert!(doc_file_error("a.pdf", Some("application/pdf"), 0).is_some());
+        assert!(doc_file_error("a.pdf", Some("application/pdf"), DOC_MAX + 1).is_some());
+        assert!(doc_file_error("a.exe", None, 10).is_some());
+        assert!(doc_file_error("a.pdf", Some("application/pdf"), 10).is_none());
+    }
+
+    #[test]
+    fn list_docs_parses_and_sorts_newest_first() {
+        let body = format!(
+            "{{\"data\":[{},{}],\"context\":{{}}}}",
+            set_row("set-old", 2, "bound", &link_row("l0", "bound", "available")),
+            set_row("set-new", 3, "draft", &link_row("l1", "draft", "available"))
+        );
+        let rec = Rec::new(200, &body);
+        let calls = rec.clone();
+        let sets = run(port(rec).list_docs(&query()))
+            .expect("list docs")
+            .expect("docs enabled");
+        assert_eq!(sets.len(), 2);
+        assert_eq!(sets[0].id, "set-new");
+        assert_eq!(sets[0].links[0].id, "l1");
+        assert!(sets[0].links[0].preview);
+        assert_eq!(
+            calls.calls()[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-sets?targetType=asset&targetId=ast1&purposeKey=manual&componentKind=record"
+        );
+    }
+
+    #[test]
+    fn list_docs_disabled_is_none_and_mismatch_fails_closed() {
+        let disabled = r#"{"error":{"code":"ATTACHMENTS_DISABLED","message":"off"}}"#;
+        assert_eq!(
+            run(port(Rec::new(404, disabled)).list_docs(&query())).expect("list docs"),
+            None
+        );
+        let body = format!(
+            "{{\"data\":[{}],\"context\":{{}}}}",
+            set_row("set-x", 3, "draft", "")
+        )
+        .replace("\"purposeKey\":\"manual\"", "\"purposeKey\":\"warranty\"");
+        let err = run(port(Rec::new(200, &body)).list_docs(&query())).expect_err("mismatch");
+        assert!(matches!(err, AssetsError::Unavailable(_)));
+    }
+
+    #[test]
+    fn reserve_rejects_before_send() {
+        let rec = Rec::new(200, "{}");
+        let bad = DocReserve {
+            set_id: "set1".to_owned(),
+            filename: "evil.exe".to_owned(),
+            media: "application/octet-stream".to_owned(),
+            bytes: 10,
+            caption: None,
+            key: "assets-doc-test-0001".to_owned(),
+        };
+        let err = run(port(rec.clone()).reserve_doc(&bad)).expect_err("bad media");
+        assert!(matches!(err, AssetsError::Invalid(_)));
+        let long_caption = DocReserve {
+            caption: Some("x".repeat(501)),
+            ..bad.clone()
+        };
+        let err = run(port(rec.clone()).reserve_doc(&long_caption)).expect_err("caption");
+        assert!(matches!(err, AssetsError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn reserve_and_upload_round_trip() {
+        let body = r#"{"data":{"uploadIntentId":"up1","attachmentLinkId":"link1","uploadUrl":"http://127.0.0.1:4100/api/v1/holdings/acme/attachment-sets/set1/uploads/up1/content","expiresAt":99},"context":{}}"#;
+        let rec = Rec::new(201, body);
+        let up = port_up(rec.clone());
+        assert!(up.docs_upload_ok());
+        let upload = run(up.reserve_doc(&DocReserve {
+            set_id: "set1".to_owned(),
+            filename: "manual.pdf".to_owned(),
+            media: "application/pdf".to_owned(),
+            bytes: 3,
+            caption: Some("Manual".to_owned()),
+            key: "assets-doc-test-0002".to_owned(),
+        }))
+        .expect("reserve");
+        assert_eq!(upload.intent_id, "up1");
+        assert_eq!(upload.set_id, "set1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].2.contains("\"caption\":\"Manual\""));
+        let done = run(up.upload_doc(&upload, "application/pdf", b"abc")).expect("upload");
+        assert_eq!(done, "link1");
+        let puts = rec.puts.lock().expect("puts lock").clone();
+        assert_eq!(puts.len(), 1);
+        assert_eq!(
+            puts[0].0,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-sets/set1/uploads/up1/content"
+        );
+        assert_eq!(puts[0].1, b"abc");
+    }
+
+    #[test]
+    fn upload_rejects_foreign_url_before_put() {
+        let rec = Rec::new(200, "{}");
+        let up = port_up(rec.clone());
+        let upload = DocUpload {
+            set_id: "set1".to_owned(),
+            intent_id: "up1".to_owned(),
+            link_id: "link1".to_owned(),
+            url: "https://evil.example.test/steal".to_owned(),
+            expires_at: 0,
+        };
+        let err = run(up.upload_doc(&upload, "application/pdf", b"abc")).expect_err("foreign url");
+        assert!(matches!(err, AssetsError::Invalid(_)));
+        assert!(rec.puts.lock().expect("puts lock").is_empty());
+    }
+
+    #[test]
+    fn bind_and_withdraw_parse_and_validate() {
+        let bind_body = r#"{"data":{"setId":"set1","version":4,"manifest":[{"linkId":"link1","sourceId":"s1","purposeKey":"manual","checksumSha256":"x","mediaType":"application/pdf","bytes":3}]},"context":{}}"#;
+        let rec = Rec::new(201, bind_body);
+        let done = run(port(rec.clone()).bind_docs(&DocBind {
+            set_id: "set1".to_owned(),
+            version: 3,
+            key: "assets-doc-test-0003".to_owned(),
+        }))
+        .expect("bind");
+        assert_eq!(done.version, 4);
+        assert_eq!(done.links, vec!["link1".to_owned()]);
+        let status_body = r#"{"data":{"companyId":"co1","linkId":"link1","setId":"set1","creatorId":"u1","targetType":"asset","targetId":"ast1","componentKind":"record","purposeKey":"manual","expectedTargetVersion":3,"sourceId":"src1","sourceState":"available","linkState":"withdrawn","previewAvailable":false,"expiresAt":20,"boundAt":null,"withdrawnAt":30,"scan":{"attempts":1,"lastResult":"passed","lastError":null,"signature":null,"definitionUpdatedAt":null,"scannedAt":5}},"context":{}}"#;
+        let rec2 = Rec::new(200, status_body);
+        let quiet = Rec::new(200, status_body);
+        let err = run(port(quiet).withdraw_doc(&DocWithdraw {
+            link_id: "link1".to_owned(),
+            reason: "ab".to_owned(),
+            key: "assets-doc-test-0004".to_owned(),
+        }))
+        .expect_err("short reason");
+        assert!(matches!(err, AssetsError::Invalid(_)));
+        let status = run(port(rec2).withdraw_doc(&DocWithdraw {
+            link_id: "link1".to_owned(),
+            reason: "Wrong manual version".to_owned(),
+            key: "assets-doc-test-0004".to_owned(),
+        }))
+        .expect("withdraw");
+        assert_eq!(status.link_state, "withdrawn");
+        assert_eq!(status.withdrawn_at, Some(30));
+        assert!(rec.calls().len() == 1);
+    }
+}
+
+#[cfg(test)]
+mod work_journal_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Rec {
+        calls: Arc<Mutex<Vec<String>>>,
+        status: u16,
+        body: String,
+    }
+
+    impl Rec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                status,
+                body: body.to_owned(),
+                ..Default::default()
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls lock").clone()
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push(url.to_owned());
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("post is not used by journal reads".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by journal reads".to_owned())
+        }
+    }
+
+    fn port(rec: Rec) -> HttpAssetsPort<Rec> {
+        HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            rec,
+        )
+    }
+
+    fn body(permissions: &str, consumptions: &str) -> String {
+        format!(
+            "{{\"data\":{{\"work\":{{\"id\":\"w1\"}},\"consumptions\":[{consumptions}]}},\"context\":{{\"userId\":\"u2\",\"permissions\":{permissions}}}}}"
+        )
+    }
+
+    #[test]
+    fn work_journals_allow_finance_read_and_deny_other_permissions() {
+        let rows =
+            "{\"id\":\"c1\",\"journal_id\":\"j1\"},{\"id\":\"c2\",\"journal_id\":\"j2\"}";
+        let rec = Rec::new(200, &body("[\"assets.read\",\"finance.read\"]", rows));
+        let view = run(port(rec.clone()).get_work_journals("w1")).expect("read");
+        assert!(view.can_read_finance);
+        assert_eq!(view.journals.len(), 2);
+        assert_eq!(view.journals[0].consumption_id, "c1");
+        assert_eq!(view.journals[0].journal_id, "j1");
+        assert_eq!(view.journals[1].journal_id, "j2");
+        assert_eq!(rec.calls(), vec!["http://127.0.0.1:4100/api/v1/holdings/acme/maintenance?id=w1".to_owned()]);
+        let denied = run(port(Rec::new(200, &body("[\"assets.read\"]", rows)))
+            .get_work_journals("w1"))
+        .expect("read");
+        assert!(!denied.can_read_finance);
+        assert_eq!(denied.journals.len(), 2);
+        let quiet = run(
+            port(Rec::new(
+                200,
+                "{\"data\":{\"work\":{\"id\":\"w1\"},\"consumptions\":[]},\"context\":{\"userId\":\"u2\"}}",
+            ))
+            .get_work_journals("w1"),
+        )
+        .expect("read");
+        assert!(!quiet.can_read_finance);
+        assert!(quiet.journals.is_empty());
+    }
+
+    #[test]
+    fn work_journals_fail_closed_on_malformed_rows_and_permissions() {
+        let missing = run(
+            port(Rec::new(200, &body("[]", "{\"id\":\"c1\"}"))).get_work_journals("w1"),
+        )
+        .expect_err("missing journal id");
+        assert!(matches!(missing, AssetsError::Unavailable(_)));
+        let blank = run(
+            port(Rec::new(200, &body("[]", "{\"id\":\"c1\",\"journal_id\":\"  \"}")))
+                .get_work_journals("w1"),
+        )
+        .expect_err("blank journal id");
+        assert!(matches!(blank, AssetsError::Unavailable(_)));
+        let typed = run(
+            port(Rec::new(200, &body("\"finance.read\"", "[]"))).get_work_journals("w1"),
+        )
+        .expect_err("permissions must be a list");
+        assert!(matches!(typed, AssetsError::Unavailable(_)));
+        let entry = run(port(Rec::new(200, &body("[1]", "[]"))).get_work_journals("w1"))
+            .expect_err("permission entries must be text");
+        assert!(matches!(entry, AssetsError::Unavailable(_)));
+        let wrong = run(
+            port(Rec::new(
+                200,
+                "{\"data\":{\"work\":{\"id\":\"w9\"},\"consumptions\":[]},\"context\":{}}",
+            ))
+            .get_work_journals("w1"),
+        )
+        .expect_err("work id mismatch");
+        assert_eq!(
+            wrong,
+            AssetsError::Unavailable("work id mismatch".to_owned())
+        );
+        let rec = Rec::new(200, &body("[]", "[]"));
+        let empty = run(port(rec.clone()).get_work_journals("")).expect_err("empty id");
+        assert!(matches!(empty, AssetsError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn work_journals_not_found_is_empty_and_generic_404_fails_closed() {
+        let missing = run(port(Rec::new(
+            404,
+            r#"{"error":{"code":"MAINTENANCE_WORK_NOT_FOUND","message":"Maintenance work order not found in this scope."}}"#,
+        ))
+        .get_work_journals("w9"))
+        .expect("missing work reads empty");
+        assert!(!missing.can_read_finance);
+        assert!(missing.journals.is_empty());
+        let generic = run(
+            port(Rec::new(404, r#"{"error":{"code":"GENERIC_404","message":"Not here."}}"#))
+                .get_work_journals("w9"),
+        )
+        .expect_err("generic 404 must fail closed");
+        assert!(matches!(generic, AssetsError::Unavailable(_)));
+    }
+}
+
+#[cfg(test)]
+mod support_issue_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Rec {
+        calls: Arc<Mutex<Vec<String>>>,
+        status: u16,
+        body: String,
+    }
+
+    impl Rec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                status,
+                body: body.to_owned(),
+                ..Default::default()
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls lock").clone()
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push(url.to_owned());
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("post is not used by support reads".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by support reads".to_owned())
+        }
+    }
+
+    fn port(rec: Rec) -> HttpAssetsPort<Rec> {
+        HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            rec,
+        )
+    }
+
+    fn body(id: &str, modules: &str) -> String {
+        format!(
+            "{{\"data\":{{\"asset\":{{\"id\":\"{id}\",\"version\":3}}}},\"context\":{{\"modules\":{modules}}}}}"
+        )
+    }
+
+    #[test]
+    fn support_issue_allows_support_module_and_encodes_id() {
+        let rec = Rec::new(200, &body("ast 1&x", "[\"assets\",\"support\"]"));
+        let path = run(port(rec.clone()).support_issue_path("ast 1&x", 3))
+            .expect("support path")
+            .expect("support module allows");
+        assert_eq!(
+            path,
+            "/support?sourceKind=asset&sourceId=ast%201%26x&sourceVersion=3"
+        );
+        assert_eq!(
+            rec.calls(),
+            vec![
+                "http://127.0.0.1:4100/api/v1/holdings/acme/assets?id=ast%201%26x".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn support_issue_denies_without_support_module() {
+        let denied = run(
+            port(Rec::new(200, &body("ast1", "[\"assets\",\"maintenance\"]")))
+                .support_issue_path("ast1", 3),
+        )
+        .expect("denied read");
+        assert_eq!(denied, None);
+        let quiet = run(
+            port(Rec::new(
+                200,
+                "{\"data\":{\"asset\":{\"id\":\"ast1\",\"version\":3}},\"context\":{}}",
+            ))
+            .support_issue_path("ast1", 3),
+        )
+        .expect("quiet read");
+        assert_eq!(quiet, None);
+    }
+
+    #[test]
+    fn support_issue_fails_closed_on_malformed_context_and_mismatch() {
+        let typed = run(
+            port(Rec::new(200, &body("ast1", "\"support\""))).support_issue_path("ast1", 3),
+        )
+        .expect_err("modules must be a list");
+        assert!(matches!(typed, AssetsError::Unavailable(_)));
+        let entry = run(port(Rec::new(200, &body("ast1", "[1]"))).support_issue_path("ast1", 3))
+            .expect_err("module entries must be text");
+        assert!(matches!(entry, AssetsError::Unavailable(_)));
+        let wrong = run(
+            port(Rec::new(200, &body("ast9", "[\"support\"]"))).support_issue_path("ast1", 3),
+        )
+        .expect_err("asset id mismatch");
+        assert_eq!(
+            wrong,
+            AssetsError::Unavailable("asset id mismatch".to_owned())
+        );
+        let rec = Rec::new(200, &body("ast1", "[\"support\"]"));
+        let empty = run(port(rec.clone()).support_issue_path("", 3)).expect_err("empty id");
+        assert!(matches!(empty, AssetsError::Invalid(_)));
+        let stale = run(port(rec.clone()).support_issue_path("ast1", 0))
+            .expect_err("version required");
+        assert!(matches!(stale, AssetsError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn support_issue_not_found_is_none() {
+        let missing = run(port(Rec::new(
+            404,
+            r#"{"error":{"code":"ASSET_NOT_FOUND","message":"Asset not found in this scope."}}"#,
+        ))
+        .support_issue_path("ast9", 1))
+        .expect("missing asset reads none");
+        assert_eq!(missing, None);
     }
 }

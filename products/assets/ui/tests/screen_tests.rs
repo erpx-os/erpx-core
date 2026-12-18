@@ -1655,6 +1655,7 @@ fn http_command_errors_map_by_status() {
 
 fn sample_detail() -> AssetDetailView {
     AssetDetailView {
+        register_settle_existing: None,
         asset: Asset {
             id: "ast1".to_owned(),
             code: "AST-1".to_owned(),
@@ -2692,6 +2693,7 @@ fn work_view(
     can_create: bool,
 ) -> WorkDetailView {
     WorkDetailView {
+        maintenance_settle_existing: None,
         work: WorkDetail {
             id: "w1".to_owned(),
             title: "Fix pump".to_owned(),

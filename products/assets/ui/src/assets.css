@@ -9,6 +9,7 @@
 .ast-tile-value{display:block;font-size:28px;font-weight:650;margin:6px 0 2px}
 .ast-tile-caption{display:block;font-size:13px;color:var(--ui-muted,#62748a)}
 .ast-card{background:var(--ui-card,#fff);border:1px solid var(--ui-line,#d8e0ea);border-radius:var(--ui-radius-lg,12px);padding:16px;margin:16px 0}
+.ast-record-drawer{border-color:var(--ui-line-strong,#b9cbdf);padding:20px}
 .ast-h2{font-size:18px;margin:0 0 12px}
 .ast-rows{display:flex;flex-direction:column}
 .ast-row{display:flex;justify-content:space-between;gap:16px;align-items:center;background:none;border:0;border-top:1px solid var(--ui-line,#e6ecf2);padding:12px 8px;cursor:pointer;text-align:left;width:100%;min-height:var(--ui-control-height,44px);font:inherit;color:inherit}

@@ -4,20 +4,24 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AccountOption, Asset, AssetDetailView, AssetEvent, AssetPage, AssetWorkspaceView, AssetsError,
-    AssetsPort, ChartOption, CompleteRequest, ConditionRequest, Consumption, CreatePlanRequest,
-    CreateRequest, CreateWorkRequest, DowntimeEvidence, DowntimePage, DowntimeQuery, FinanceOption,
+    ASSET_DOCS, AccountOption, Asset, AssetDetailView, AssetEvent, AssetPage, AssetWorkspaceView,
+    AssetsError, AssetsPort, ChartOption, CompleteRequest, ConditionRequest, Consumption,
+    CreatePlanRequest, CreateRequest, CreateWorkRequest, DocBind, DocCreate, DocLink,
+    DocQuery, DocReserve, DocSet, DocStatus, DocWithdraw, DowntimeEvidence, DowntimePage,
+    DowntimeQuery,
+    FinanceOption,
     FinancialAccountRequest, FinancialAsset, FinancialAssetOutcome, FinancialCancelOutcome,
     FinancialChartRequest, FinancialCreateRequest, FinancialDecideRequest,
     FinancialDecisionRequest, FinancialDepreciation, FinancialDetailView, FinancialDisposal,
     FinancialDisposalRequest, FinancialEditRequest, FinancialEvent, FinancialLink, FinancialPage,
     FinancialPeriodRequest, FinancialPrepareOutcome, FinancialPrerequisites, FinancialRateRequest,
     FinancialRecognizeOutcome, FinancialRecognizeRequest, IssuePartRequest, LIST_PAGE_SIZE,
-    LinkFinanceRequest, LotAllocation, MaintenanceReference, NodeOption, PeriodOption,
+    LinkFinanceRequest, LotAllocation, MaintenanceReference, NodeOption, Occurrence, PeriodOption,
     PlaceRequest, Plan, PlanChangeRequest, PlanDetailView, PlanPage, RateOption, RetireRequest,
     RevisePlanRequest, ScheduleRequest, SpareLotOption, SpareStockOption, Work, WorkAssetOption,
-    WorkChangeRequest, WorkDetailView, WorkPage, WorkWorkspaceView, decimal_cost_ok,
-    decimal_minor_exact, valid_date, valid_money, valid_rate_quote,
+    WORK_DOCS, WorkChangeRequest, WorkDetailView, WorkJournalView, WorkPage, WorkWorkspaceView,
+    decimal_cost_ok,
+    decimal_minor_exact, doc_file_error, doc_media, valid_date, valid_money, valid_rate_quote,
 };
 
 const CSS: &str = include_str!("assets.css");
@@ -171,10 +175,168 @@ pub fn work_page_rows(page: &WorkPage, shown: usize) -> Vec<Row> {
     all.into_iter().take(count).collect()
 }
 
+pub fn work_matches(work: &Work, term: &str, state: &str, priority: &str) -> bool {
+    let want = term.trim().to_lowercase();
+    let found = want.is_empty()
+        || [
+            work.title.as_str(),
+            work.asset_code.as_str(),
+            work.asset_name.as_str(),
+            work.priority.as_str(),
+            work.state.as_str(),
+            work.owner.as_str(),
+        ]
+        .iter()
+        .any(|text| text.to_lowercase().contains(&want));
+    found
+        && (state.trim().is_empty() || work.state.trim() == state.trim())
+        && (priority.trim().is_empty() || work.priority.trim() == priority.trim())
+}
+
+pub fn matching_work<'a>(
+    page: &'a WorkPage,
+    term: &str,
+    state: &str,
+    priority: &str,
+) -> Vec<&'a Work> {
+    page.items
+        .iter()
+        .filter(|work| work_matches(work, term, state, priority))
+        .collect()
+}
+
+pub fn work_states(page: &WorkPage) -> Vec<String> {
+    distinct_texts(
+        &page
+            .items
+            .iter()
+            .map(|work| work.state.clone())
+            .collect::<Vec<String>>(),
+    )
+}
+
+pub fn work_priorities(page: &WorkPage) -> Vec<String> {
+    distinct_texts(
+        &page
+            .items
+            .iter()
+            .map(|work| work.priority.clone())
+            .collect::<Vec<String>>(),
+    )
+}
+
+pub fn work_page_rows_filtered(
+    page: &WorkPage,
+    term: &str,
+    state: &str,
+    priority: &str,
+    shown: usize,
+) -> Vec<Row> {
+    let all: Vec<Row> = matching_work(page, term, state, priority)
+        .iter()
+        .map(|work| work_row(*work))
+        .collect();
+    let count = shown_count(all.len(), shown);
+    all.into_iter().take(count).collect()
+}
+
 pub fn plan_page_rows(page: &PlanPage, shown: usize) -> Vec<Row> {
     let all = plan_rows(page);
     let count = shown_count(all.len(), shown);
     all.into_iter().take(count).collect()
+}
+
+pub fn plan_matches(plan: &Plan, term: &str, state: &str, priority: &str) -> bool {
+    let want = term.trim().to_lowercase();
+    let found = want.is_empty()
+        || [
+            plan.title.as_str(),
+            plan.asset_code.as_str(),
+            plan.asset_name.as_str(),
+            plan.priority.as_str(),
+            plan.state.as_str(),
+            plan.owner.as_str(),
+            plan.time_zone.as_str(),
+        ]
+        .iter()
+        .any(|text| text.to_lowercase().contains(&want));
+    found
+        && (state.trim().is_empty() || plan.state.trim() == state.trim())
+        && (priority.trim().is_empty() || plan.priority.trim() == priority.trim())
+}
+
+pub fn matching_plans<'a>(
+    page: &'a PlanPage,
+    term: &str,
+    state: &str,
+    priority: &str,
+) -> Vec<&'a Plan> {
+    page.items
+        .iter()
+        .filter(|plan| plan_matches(plan, term, state, priority))
+        .collect()
+}
+
+pub fn plan_states(page: &PlanPage) -> Vec<String> {
+    distinct_texts(
+        &page
+            .items
+            .iter()
+            .map(|plan| plan.state.clone())
+            .collect::<Vec<String>>(),
+    )
+}
+
+pub fn plan_priorities(page: &PlanPage) -> Vec<String> {
+    distinct_texts(
+        &page
+            .items
+            .iter()
+            .map(|plan| plan.priority.clone())
+            .collect::<Vec<String>>(),
+    )
+}
+
+pub fn plan_page_rows_filtered(
+    page: &PlanPage,
+    term: &str,
+    state: &str,
+    priority: &str,
+    shown: usize,
+) -> Vec<Row> {
+    let all: Vec<Row> = matching_plans(page, term, state, priority)
+        .iter()
+        .map(|plan| plan_row(*plan))
+        .collect();
+    let count = shown_count(all.len(), shown);
+    all.into_iter().take(count).collect()
+}
+
+pub fn generated_occurrences<'a>(view: &'a PlanDetailView) -> Vec<&'a Occurrence> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out: Vec<&Occurrence> = Vec::new();
+    for occurrence in &view.occurrences {
+        let work_id = occurrence.work_order_id.trim();
+        if work_id.is_empty() || seen.contains(&work_id) {
+            continue;
+        }
+        seen.push(work_id);
+        out.push(occurrence);
+    }
+    out
+}
+
+pub fn occurrence_row(occurrence: &Occurrence) -> Row {
+    let work_id = occurrence.work_order_id.trim();
+    Row {
+        id: work_id.to_owned(),
+        title: join_bits(&[&occurrence.due_local, &occurrence.status]),
+        sub: join_bits(&[
+            &scheduled_text(Some(occurrence.due_at)),
+            &format!("Work {work_id}"),
+        ]),
+        amount: work_id.to_owned(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -671,6 +833,19 @@ pub fn work_reason_error(reason: &str) -> Option<&'static str> {
     }
 }
 
+pub fn blocked_reason_text(view: &WorkDetailView) -> Option<String> {
+    if view.work.state != "blocked" {
+        return None;
+    }
+    view.history
+        .iter()
+        .rev()
+        .find(|event| event.action == "block")
+        .map(|event| event.reason.trim())
+        .filter(|reason| !reason.is_empty())
+        .map(str::to_owned)
+}
+
 pub fn work_is_owner(view: &WorkDetailView) -> bool {
     !view.actor_id.trim().is_empty() && view.work.owner_id == view.actor_id
 }
@@ -880,6 +1055,17 @@ pub fn downtime_row(evidence: &DowntimeEvidence) -> Row {
     }
 }
 
+pub fn downtime_work_id(evidence: &DowntimeEvidence) -> String {
+    evidence.id.trim().to_owned()
+}
+
+pub fn openable_downtime<'a>(items: &'a [DowntimeEvidence]) -> Vec<&'a DowntimeEvidence> {
+    items
+        .iter()
+        .filter(|evidence| !downtime_work_id(evidence).is_empty())
+        .collect()
+}
+
 pub fn downtime_next_cursor(items: &[DowntimeEvidence]) -> Option<(i64, String)> {
     items.last().map(|last| (last.ended_at, last.id.clone()))
 }
@@ -985,6 +1171,66 @@ pub fn consumption_row(consumption: &Consumption) -> Row {
         sub: consumption.journal_status.clone(),
         amount: money(consumption.value_minor, &consumption.currency),
     }
+}
+
+pub fn journal_href(holding_slug: &str, journal_id: &str) -> Option<String> {
+    let slug = holding_slug.trim();
+    if slug.is_empty()
+        || slug.len() > 180
+        || !slug
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return None;
+    }
+    let id = journal_id.trim();
+    if id.is_empty()
+        || id.len() > 180
+        || !id.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+        })
+    {
+        return None;
+    }
+    Some(format!("/holdings/{slug}/finance/journals/{id}"))
+}
+
+pub fn spare_journal_links(holding_slug: &str, view: &WorkJournalView) -> Vec<Row> {
+    if !view.can_read_finance {
+        return Vec::new();
+    }
+    view.journals
+        .iter()
+        .filter_map(|journal| {
+            let href = journal_href(holding_slug, &journal.journal_id)?;
+            Some(Row {
+                id: journal.consumption_id.clone(),
+                title: "Review accounting".to_owned(),
+                sub: journal.journal_id.clone(),
+                amount: href,
+            })
+        })
+        .collect()
+}
+
+pub fn support_issue_href(holding_slug: &str, path: &str) -> Option<String> {
+    let slug = holding_slug.trim();
+    if slug.is_empty()
+        || slug.len() > 180
+        || !slug
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return None;
+    }
+    if !path.starts_with("/support?")
+        || path
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '#' | '"' | '<'))
+    {
+        return None;
+    }
+    Some(format!("/holdings/{slug}{path}"))
 }
 
 pub fn issue_blocker(view: &WorkDetailView) -> Option<String> {
@@ -1508,8 +1754,197 @@ pub fn maintenance_reference_row(reference: &MaintenanceReference) -> Row {
     }
 }
 
+pub fn maintenance_work_id(reference: &MaintenanceReference) -> String {
+    reference.id.trim().to_owned()
+}
+
+pub fn openable_maintenance<'a>(view: &'a AssetDetailView) -> Vec<&'a MaintenanceReference> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out: Vec<&MaintenanceReference> = Vec::new();
+    for reference in &view.maintenance {
+        let work_id = reference.id.trim();
+        if work_id.is_empty() || seen.contains(&work_id) {
+            continue;
+        }
+        seen.push(work_id);
+        out.push(reference);
+    }
+    out
+}
+
 pub fn finance_card_visible(view: &AssetDetailView) -> bool {
     view.linked_finance.is_some()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocFile {
+    pub name: String,
+    pub media: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+pub fn doc_hash(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+pub fn doc_current<'a>(sets: &'a [DocSet], version: i64) -> Option<&'a DocSet> {
+    sets.iter()
+        .find(|set| set.version == version && set.state == "draft")
+        .or_else(|| sets.iter().find(|set| set.version == version))
+}
+
+pub fn doc_history<'a>(sets: &'a [DocSet], current: Option<&DocSet>) -> Vec<&'a DocSet> {
+    let current_id = current.map(|set| set.id.as_str());
+    sets.iter()
+        .filter(|set| set.state == "bound" && Some(set.id.as_str()) != current_id)
+        .collect()
+}
+
+pub fn doc_active(link: &DocLink) -> bool {
+    !matches!(link.link_state.as_str(), "withdrawn" | "expired")
+}
+
+pub fn doc_ready(link: &DocLink) -> bool {
+    doc_active(link) && link.source_state.as_deref() == Some("available")
+}
+
+pub fn doc_ready_count(set: &DocSet) -> usize {
+    set.links.iter().filter(|link| doc_ready(link)).count()
+}
+
+pub fn doc_max_files(set: &DocSet) -> usize {
+    (set.max_files.clamp(1, 100)) as usize
+}
+
+pub fn doc_bindable(set: &DocSet) -> bool {
+    if set.state != "draft" {
+        return false;
+    }
+    let ready = doc_ready_count(set);
+    ready >= 1
+        && ready as i64 >= set.required.max(0)
+        && set.links.iter().filter(|link| doc_active(link)).all(doc_ready)
+}
+
+pub fn doc_link_state(link: &DocLink) -> String {
+    match link.source_state.as_deref() {
+        Some("available") => format!("Ready · {}", link.link_state),
+        Some("scanning") | Some("quarantined") => "Scanning".to_owned(),
+        Some("scan_error") => "Scan error".to_owned(),
+        Some("malware_rejected") => "Rejected by scan".to_owned(),
+        Some("destroyed") => "Destroyed".to_owned(),
+        Some(other) => other.to_owned(),
+        None => link.link_state.clone(),
+    }
+}
+
+pub fn doc_link_row(link: &DocLink) -> Row {
+    let size = link
+        .bytes
+        .map(|value| format!("{} B", value.max(0)))
+        .unwrap_or_else(|| "size unknown".to_owned());
+    Row {
+        id: link.id.clone(),
+        title: link.filename.clone(),
+        sub: join_bits(&[&link.media, &size, &doc_link_state(link)]),
+        amount: String::new(),
+    }
+}
+
+pub fn doc_key(kind: &str) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(format!("assets-doc-{kind}-{nonce}"))
+    } else {
+        None
+    }
+}
+
+pub fn doc_upload_blocker(
+    editable: bool,
+    version: i64,
+    upload_ok: bool,
+    set: Option<&DocSet>,
+) -> Option<String> {
+    if !editable {
+        return Some(
+            "Your role can review attached files in this workspace but cannot add new ones."
+                .to_owned(),
+        );
+    }
+    if version < 1 {
+        return Some(
+            "This record has no current version to attach files against. Refresh and try again."
+                .to_owned(),
+        );
+    }
+    if let Some(set) = set {
+        if set.state == "bound" {
+            return Some("These files are locked to the record. Refresh to review them.".to_owned());
+        }
+        let active_count = set.links.iter().filter(|link| doc_active(link)).count();
+        if active_count >= doc_max_files(set) {
+            return Some(format!(
+                "This set already holds the maximum of {} files.",
+                doc_max_files(set)
+            ));
+        }
+    }
+    if !upload_ok {
+        return Some(
+            "File uploads are not available in this workspace. You can still review attached files."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocUp {
+    pub purpose: String,
+    pub set_id: Option<String>,
+    pub name: String,
+    pub media: String,
+    pub size: i64,
+    pub hash: String,
+    pub caption: String,
+    pub create_key: String,
+    pub reserve_key: String,
+}
+
+pub fn same_doc_up(held: &DocUp, purpose: &str, file: &DocFile, caption: &str) -> bool {
+    held.purpose == purpose
+        && held.name == file.name
+        && held.media == file.media
+        && held.size == file.bytes.len() as i64
+        && held.hash == doc_hash(&file.bytes)
+        && held.caption == caption.trim()
+}
+
+pub fn doc_up_error(
+    held: &DocUp,
+    purpose: &str,
+    file: &DocFile,
+    caption: &str,
+) -> Option<&'static str> {
+    if same_doc_up(held, purpose, file, caption) {
+        None
+    } else {
+        Some("Retry the submitted upload first, or refresh the record to start again.")
+    }
+}
+
+pub fn same_doc_bind(held: &DocBind, set_id: &str, version: i64) -> bool {
+    held.set_id == set_id && held.version == version
+}
+
+pub fn same_doc_withdraw(held: &DocWithdraw, link_id: &str, reason: &str) -> bool {
+    held.link_id == link_id && held.reason == reason.trim()
 }
 
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
@@ -1573,38 +2008,6 @@ fn fail_block(error: &AssetsError, retry: Callback<()>) -> Element {
                         "Try again"
                     }
                 }
-            }
-        }
-    }
-}
-
-fn custody_detail(asset: &Asset) -> Element {
-    let status = if named(asset) {
-        "Custodian named"
-    } else {
-        "No custodian named"
-    };
-    let who = if named(asset) {
-        asset.custodian.trim()
-    } else {
-        "Not named on this record"
-    };
-    let placed = if asset.placement.trim().is_empty() {
-        "Not placed"
-    } else {
-        asset.placement.trim()
-    };
-    rsx! {
-        div { class: "ast-custody", aria_label: "Custody and assignment",
-            h3 { class: "ast-h3", "Custody and assignment" }
-            span {
-                class: if named(asset) { "ast-badge" } else { "ast-badge ast-badge-open" },
-                "{status}"
-            }
-            dl { class: "ast-fields",
-                div { class: "ast-field", dt { "Custodian" } dd { "{who}" } }
-                div { class: "ast-field", dt { "Placement" } dd { "{placed}" } }
-                div { class: "ast-field", dt { "State" } dd { "{asset.state}" } }
             }
         }
     }
@@ -2983,6 +3386,9 @@ fn work_detail_view(view: &WorkDetailView) -> Element {
                 div { class: "ast-field", dt { "Scheduled" } dd { "{scheduled}" } }
                 div { class: "ast-field", dt { "Version" } dd { "{work.version}" } }
             }
+            if let Some(reason) = blocked_reason_text(view) {
+                p { class: "ast-muted", "Blocked: {reason}" }
+            }
             h3 { class: "ast-h3", "History" }
             if view.history.is_empty() {
                 p { class: "ast-muted", "No history yet." }
@@ -3031,6 +3437,57 @@ fn spare_ids(key: &str) -> (String, String) {
 #[component]
 fn WorkActionPanel(port: AssignPort, view: WorkDetailView, on_saved: Callback<()>) -> Element {
     WorkActions(port.0, view, on_saved)
+}
+
+#[component]
+fn SpareJournalPanel(port: AssignPort, holding_slug: String, work_id: String) -> Element {
+    SpareJournals(port.0, holding_slug, work_id)
+}
+
+#[allow(non_snake_case)]
+fn SpareJournals(port: Arc<dyn AssetsPort>, holding_slug: String, work_id: String) -> Element {
+    let load_port = port.clone();
+    let want = work_id.clone();
+    let journals = use_resource(move || {
+        let p = load_port.clone();
+        let want = want.clone();
+        async move { p.get_work_journals(&want).await }
+    });
+    let got = journals.read();
+    let waiting = (*got).is_none();
+    let (links, failure) = match view((*got).as_ref()) {
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Ready(journal_view) => (spare_journal_links(&holding_slug, journal_view), None),
+        View::Wait => (Vec::new(), None),
+    };
+    let retry = Callback::new(move |_: ()| {
+        let mut resource = journals;
+        resource.restart();
+    });
+    rsx! {
+        div {
+            if let Some(error) = &failure {
+                {fail_block(error, retry)}
+            }
+            if !waiting && failure.is_none() && !links.is_empty() {
+                div { class: "ast-assign", aria_label: "Spare part accounting",
+                    h3 { class: "ast-h3", "Spare part accounting" }
+                    p { class: "ast-muted", "Journal entries for issued spare parts. Your Finance read permission is checked again when this evidence loads." }
+                    div { class: "ast-rows",
+                        for row in links.clone() {
+                            div { key: "spare-journal-{row.id}", class: "ast-row",
+                                span {
+                                    span { class: "ast-row-title", "{row.title}" }
+                                    span { class: "ast-row-sub", "{row.sub}" }
+                                }
+                                a { class: "ast-row-amount", href: "{row.amount}", "Open journal" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[allow(non_snake_case)]
@@ -4752,6 +5209,940 @@ fn PlanActions(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callba
     }
 }
 
+#[component]
+fn GeneratedWorkPanel(
+    port: AssignPort,
+    holding_slug: String,
+    view: PlanDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    GeneratedWork(port.0, holding_slug, view, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn GeneratedWork(
+    port: Arc<dyn AssetsPort>,
+    holding_slug: String,
+    plan: PlanDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    let occurrences = generated_occurrences(&plan);
+    let mut picked = use_signal(|| None::<String>);
+    let work_port = port.clone();
+    let work = use_resource(move || {
+        let p = work_port.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_work_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let retry_work = Callback::new(move |_: ()| {
+        let mut r = work;
+        r.restart();
+    });
+    let refresh_work = Callback::new(move |_: ()| {
+        let mut r = work;
+        r.restart();
+        on_saved.call(());
+    });
+    if occurrences.is_empty() {
+        return rsx! {};
+    }
+    let rows: Vec<Row> = occurrences
+        .iter()
+        .map(|occurrence| occurrence_row(occurrence))
+        .collect();
+    let want_work = picked.read().clone();
+    let got_work = work.read();
+    rsx! {
+        div { class: "ast-assign", aria_label: "Generated work record",
+            h3 { class: "ast-h3", "Open generated work" }
+            p { class: "ast-muted", "Open a work order generated by this plan to schedule, start, issue spare parts, or complete it." }
+            div { class: "ast-rows",
+                for row in rows.clone() {
+                    button {
+                        key: "generated-{row.id}",
+                        class: if want_work.as_ref() == Some(&row.id) { "ast-row ast-row-active" } else { "ast-row" },
+                        aria_pressed: if want_work.as_ref() == Some(&row.id) { "true" } else { "false" },
+                        onclick: move |_| picked.set(Some(row.id.clone())),
+                        span {
+                            span { class: "ast-row-title", "{row.title}" }
+                            span { class: "ast-row-sub", "{row.sub}" }
+                        }
+                        span { class: "ast-row-amount", "{row.amount}" }
+                    }
+                }
+            }
+            if let Some(work_id) = &want_work {
+                div { class: "ast-detail-head",
+                    h3 { class: "ast-h3", "Work {work_id}" }
+                    button {
+                        class: "ast-btn ast-btn-ghost ast-clear",
+                        onclick: move |_| picked.set(None),
+                        "Clear"
+                    }
+                }
+                match view((*got_work).as_ref()) {
+                    View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_work),
+                    View::Ready(Some(detail)) => rsx! {
+                        {work_detail_view(detail)}
+                        WorkActionPanel {
+                            key: "generated-work-actions-{detail.work.id}-v{detail.work.version}",
+                            port: AssignPort(port.clone()),
+                            view: detail.clone(),
+                            on_saved: refresh_work,
+                        }
+                        SpareJournalPanel {
+                            key: "spare-journals-{detail.work.id}-v{detail.work.version}",
+                            port: AssignPort(port.clone()),
+                            holding_slug: holding_slug.clone(),
+                            work_id: detail.work.id.clone(),
+                        }
+                        DocPanel {
+                            key: "work-docs-{detail.work.id}-v{detail.work.version}",
+                            port: AssignPort(port.clone()),
+                            target_type: "maintenance_work".to_owned(),
+                            target_id: detail.work.id.clone(),
+                            version: detail.work.version,
+                            editable: detail.can_create && detail.maintenance_settle_existing != Some(false),
+                            title: "Maintenance files".to_owned(),
+                            work: true,
+                        }
+                    },
+                    View::Ready(None) => not_found("Generated work not found"),
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn MaintenanceWorkPanel(port: AssignPort, view: AssetDetailView, on_saved: Callback<()>) -> Element {
+    MaintenanceWork(port.0, view, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn MaintenanceWork(
+    port: Arc<dyn AssetsPort>,
+    asset: AssetDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    let references = openable_maintenance(&asset);
+    let mut picked = use_signal(|| None::<String>);
+    let work_port = port.clone();
+    let work = use_resource(move || {
+        let p = work_port.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_work_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let retry_work = Callback::new(move |_: ()| {
+        let mut r = work;
+        r.restart();
+    });
+    let refresh_work = Callback::new(move |_: ()| {
+        let mut r = work;
+        r.restart();
+        on_saved.call(());
+    });
+    if references.is_empty() {
+        return rsx! {};
+    }
+    let rows: Vec<Row> = references
+        .iter()
+        .map(|reference| {
+            let mut row = maintenance_reference_row(reference);
+            row.id = maintenance_work_id(reference);
+            row
+        })
+        .collect();
+    let want_work = picked.read().clone();
+    let got_work = work.read();
+    rsx! {
+        div { class: "ast-assign", aria_label: "Maintenance work record",
+            h3 { class: "ast-h3", "Open maintenance work" }
+            p { class: "ast-muted", "Open a work order recorded for this asset to schedule, start, issue spare parts, or complete it." }
+            div { class: "ast-rows",
+                for row in rows.clone() {
+                    button {
+                        key: "maintenance-{row.id}",
+                        class: if want_work.as_ref() == Some(&row.id) { "ast-row ast-row-active" } else { "ast-row" },
+                        aria_pressed: if want_work.as_ref() == Some(&row.id) { "true" } else { "false" },
+                        onclick: move |_| picked.set(Some(row.id.clone())),
+                        span {
+                            span { class: "ast-row-title", "{row.title}" }
+                            span { class: "ast-row-sub", "{row.sub}" }
+                        }
+                        span { class: "ast-row-amount", "{row.amount}" }
+                    }
+                }
+            }
+            if let Some(work_id) = &want_work {
+                div { class: "ast-detail-head",
+                    h3 { class: "ast-h3", "Work {work_id}" }
+                    button {
+                        class: "ast-btn ast-btn-ghost ast-clear",
+                        onclick: move |_| picked.set(None),
+                        "Clear"
+                    }
+                }
+                match view((*got_work).as_ref()) {
+                    View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_work),
+                    View::Ready(Some(detail)) => rsx! {
+                        {work_detail_view(detail)}
+                        WorkActionPanel {
+                            key: "maintenance-work-actions-{detail.work.id}-v{detail.work.version}",
+                            port: AssignPort(port.clone()),
+                            view: detail.clone(),
+                            on_saved: refresh_work,
+                        }
+                        DocPanel {
+                            key: "work-docs-{detail.work.id}-v{detail.work.version}",
+                            port: AssignPort(port.clone()),
+                            target_type: "maintenance_work".to_owned(),
+                            target_id: detail.work.id.clone(),
+                            version: detail.work.version,
+                            editable: detail.can_create && detail.maintenance_settle_existing != Some(false),
+                            title: "Maintenance files".to_owned(),
+                            work: true,
+                        }
+                    },
+                    View::Ready(None) => not_found("Maintenance work not found"),
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SupportIssuePanel(port: AssignPort, holding_slug: String, asset_id: String, version: i64) -> Element {
+    SupportIssue(port.0, holding_slug, asset_id, version)
+}
+
+#[allow(non_snake_case)]
+fn SupportIssue(
+    port: Arc<dyn AssetsPort>,
+    holding_slug: String,
+    asset_id: String,
+    version: i64,
+) -> Element {
+    let load_port = port.clone();
+    let want = asset_id.clone();
+    let issue = use_resource(move || {
+        let p = load_port.clone();
+        let want = want.clone();
+        async move { p.support_issue_path(&want, version).await }
+    });
+    let got = issue.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut resource = issue;
+        resource.restart();
+    });
+    let href = match view((*got).as_ref()) {
+        View::Ready(Some(path)) => support_issue_href(&holding_slug, path),
+        _ => None,
+    };
+    rsx! {
+        div {
+            match view((*got).as_ref()) {
+                View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry),
+                View::Ready(None) => rsx! {},
+                View::Ready(Some(_)) => {
+                    if let Some(href) = href {
+                        rsx! {
+                            a { class: "ast-btn ast-btn-ghost", href: "{href}", "Report an asset issue" }
+                        }
+                    } else {
+                        rsx! {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn doc_link_actions(
+    link: DocLink,
+    prefix: String,
+    reason_now: String,
+    busy_any: bool,
+    mut reason: Signal<String>,
+    mut validation: Signal<Option<String>>,
+    mut wd_intent: Signal<Option<DocWithdraw>>,
+    mut status_link: Signal<Option<String>>,
+    wd_submit: Resource<Result<Option<DocStatus>, AssetsError>>,
+    status_read: Resource<Result<Option<DocStatus>, AssetsError>>,
+) -> Element {
+    let status_id = link.id.clone();
+    let withdraw_id = link.id.clone();
+    rsx! {
+        div { class: "ast-form-actions",
+            if matches!(link.source_state.as_deref(), Some("scanning") | Some("quarantined")) {
+                button {
+                    class: "ast-btn ast-btn-ghost",
+                    type: "button",
+                    disabled: busy_any,
+                    onclick: move |_| {
+                        status_link.set(Some(status_id.clone()));
+                        let mut r = status_read;
+                        r.restart();
+                    },
+                    "Refresh scan status"
+                }
+            }
+            label { class: "ast-form-label", r#for: "{prefix}-wd-{link.id}",
+                "Withdraw reason"
+                input {
+                    id: "{prefix}-wd-{link.id}",
+                    class: "ast-input",
+                    value: "{reason_now}",
+                    disabled: busy_any,
+                    oninput: move |event| reason.set(event.value()),
+                }
+            }
+            button {
+                class: "ast-btn ast-btn-ghost",
+                type: "button",
+                disabled: busy_any,
+                onclick: move |_| {
+                    if wd_intent.read().is_some() && wd_submit.read().is_none() {
+                        return;
+                    }
+                    let reason_text = reason.read().clone();
+                    if let Some(held) = wd_intent.read().clone() {
+                        if !same_doc_withdraw(&held, &withdraw_id, &reason_text) {
+                            validation.set(Some("Retry the submitted withdrawal first, or choose the file again.".to_owned()));
+                            return;
+                        }
+                        let mut s = wd_submit;
+                        s.restart();
+                        return;
+                    }
+                    if let Some(message) = work_reason_error(&reason_text) {
+                        validation.set(Some(message.to_owned()));
+                        return;
+                    }
+                    let Some(key) = doc_key("withdraw") else {
+                        validation.set(Some("This withdrawal could not be started. Refresh the record and try again.".to_owned()));
+                        return;
+                    };
+                    wd_intent.set(Some(DocWithdraw {
+                        link_id: withdraw_id.clone(),
+                        reason: reason_text.trim().to_owned(),
+                        key,
+                    }));
+                    validation.set(None);
+                    let mut s = wd_submit;
+                    s.restart();
+                },
+                "Withdraw file"
+            }
+        }
+    }
+}
+
+#[component]
+fn DocPanel(
+    port: AssignPort,
+    target_type: String,
+    target_id: String,
+    version: i64,
+    editable: bool,
+    title: String,
+    work: bool,
+) -> Element {
+    DocDocs(port.0, target_type, target_id, version, editable, title, work)
+}
+
+#[allow(non_snake_case)]
+fn DocDocs(
+    port: Arc<dyn AssetsPort>,
+    target_type: String,
+    target_id: String,
+    version: i64,
+    editable: bool,
+    title: String,
+    work: bool,
+) -> Element {
+    let purposes: &'static [crate::port::DocPurpose] = if work { WORK_DOCS } else { ASSET_DOCS };
+    let first_purpose = purposes.first().map(|item| item.key.to_owned()).unwrap_or_default();
+    let mut purpose = use_signal(|| first_purpose.clone());
+    let mut caption = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut picked_file = use_signal(|| None::<dioxus::html::FileData>);
+    let mut doc_file = use_signal(|| None::<DocFile>);
+    let pick_error = use_signal(|| None::<String>);
+    let pick_read = use_resource(move || {
+        let picked = picked_file.read().clone();
+        async move {
+            match picked {
+                Some(data) => {
+                    let name = data.name();
+                    let size = data.size() as i64;
+                    match doc_media(&name, data.content_type().as_deref()) {
+                        Some(media) if doc_file_error(&name, Some(media), size).is_none() => {
+                            match data.read_bytes().await {
+                                Ok(bytes) => Ok(Some(DocFile {
+                                    name,
+                                    media: media.to_owned(),
+                                    bytes: Arc::new(bytes.to_vec()),
+                                })),
+                                Err(_) => Err("The selected file could not be read.".to_owned()),
+                            }
+                        }
+                        _ => Err(doc_file_error(&name, data.content_type().as_deref(), size)
+                            .unwrap_or("Select a JPEG, PNG, WebP, HEIC, HEIF, or PDF file.")
+                            .to_owned()),
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        match &*pick_read.read() {
+            Some(Ok(Some(file))) => {
+                let mut current = doc_file;
+                if current.read().as_ref() != Some(file) {
+                    current.set(Some(file.clone()));
+                }
+                let mut failed = pick_error;
+                if failed.read().is_some() {
+                    failed.set(None);
+                }
+            }
+            Some(Err(message)) => {
+                let mut failed = pick_error;
+                if failed.read().as_deref() != Some(message.as_str()) {
+                    failed.set(Some(message.clone()));
+                }
+            }
+            _ => {}
+        }
+    });
+    let list_port = port.clone();
+    let list_type = target_type.clone();
+    let list_id = target_id.clone();
+    let list = use_resource(move || {
+        let p = list_port.clone();
+        let target_type = list_type.clone();
+        let target_id = list_id.clone();
+        async move {
+            let purpose_now = purpose.read().clone();
+            p.list_docs(&DocQuery {
+                target_type,
+                target_id,
+                purpose: purpose_now,
+            })
+            .await
+        }
+    });
+    let mut up_intent = use_signal(|| None::<DocUp>);
+    let up_port = port.clone();
+    let up_type = target_type.clone();
+    let up_id = target_id.clone();
+    let up_submit = use_resource(move || {
+        let p = up_port.clone();
+        let target_type = up_type.clone();
+        let target_id = up_id.clone();
+        async move {
+            let Some(held) = up_intent.read().clone() else {
+                return Ok(None);
+            };
+            let Some(file) = doc_file.read().clone() else {
+                return Ok(None);
+            };
+            let sets = p
+                .list_docs(&DocQuery {
+                    target_type: target_type.clone(),
+                    target_id: target_id.clone(),
+                    purpose: held.purpose.clone(),
+                })
+                .await?
+                .unwrap_or_default();
+            let set_id = match doc_current(&sets, version)
+                .filter(|set| set.state == "draft")
+                .map(|set| set.id.clone())
+            {
+                Some(id) => id,
+                None => {
+                    p.create_doc_set(&DocCreate {
+                        target_type: target_type.clone(),
+                        target_id: target_id.clone(),
+                        purpose: held.purpose.clone(),
+                        version,
+                        key: held.create_key.clone(),
+                    })
+                    .await?
+                    .id
+                }
+            };
+            let upload = p
+                .reserve_doc(&DocReserve {
+                    set_id,
+                    filename: file.name.clone(),
+                    media: file.media.clone(),
+                    bytes: file.bytes.len() as i64,
+                    caption: Some(held.caption.clone()).filter(|value| !value.is_empty()),
+                    key: held.reserve_key.clone(),
+                })
+                .await?;
+            p.upload_doc(&upload, &file.media, &file.bytes).await.map(Some)
+        }
+    });
+    let mut bind_intent = use_signal(|| None::<DocBind>);
+    let bind_port = port.clone();
+    let bind_submit = use_resource(move || {
+        let p = bind_port.clone();
+        async move {
+            match bind_intent.read().clone() {
+                Some(request) => p.bind_docs(&request).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut wd_intent = use_signal(|| None::<DocWithdraw>);
+    let wd_port = port.clone();
+    let wd_submit = use_resource(move || {
+        let p = wd_port.clone();
+        async move {
+            match wd_intent.read().clone() {
+                Some(request) => p.withdraw_doc(&request).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut status_link = use_signal(|| None::<String>);
+    let status_port = port.clone();
+    let status_read = use_resource(move || {
+        let p = status_port.clone();
+        async move {
+            match status_link.read().clone() {
+                Some(link_id) => p.doc_status(&link_id).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut validation = use_signal(|| None::<String>);
+    let got_list = list.read();
+    let list_state: Result<Option<Vec<DocSet>>, AssetsError> = match (*got_list).as_ref() {
+        None => return rsx! { div { class: "ast-assign", aria_label: "{title}", h3 { class: "ast-h3", "{title}" } p { class: "ast-muted", "Loading…" } } },
+        Some(Ok(sets)) => Ok(sets.clone()),
+        Some(Err(error)) => Err(error.clone()),
+    };
+    if let Err(error) = &list_state {
+        let retry_list = Callback::new(move |_: ()| {
+            let mut r = list;
+            r.restart();
+        });
+        return rsx! {
+            div { class: "ast-assign", aria_label: "{title}",
+                h3 { class: "ast-h3", "{title}" }
+                {fail_block(error, retry_list)}
+            }
+        };
+    }
+    let Some(sets) = list_state.ok().flatten() else {
+        return rsx! {};
+    };
+    let purpose_now = purpose.read().clone();
+    let selected = purposes
+        .iter()
+        .find(|item| item.key == purpose_now)
+        .or_else(|| purposes.first());
+    let current = doc_current(&sets, version).cloned();
+    let history = doc_history(&sets, current.as_ref());
+    let upload_ok = port.docs_upload_ok();
+    let blocker = doc_upload_blocker(editable, version, upload_ok, current.as_ref());
+    let caption_now = caption.read().clone();
+    let reason_now = reason.read().clone();
+    let file_now = doc_file.read().clone();
+    let pick_error_now = pick_error.read().clone();
+    let validation_now = validation.read().clone();
+    let got_up = up_submit.read();
+    let (up_done, up_error) = match ((*got_up).as_ref(), up_intent.read().clone()) {
+        (Some(Ok(Some(link_id))), Some(_)) => (Some(link_id.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let up_busy = up_intent.read().is_some() && (*got_up).is_none() && up_error.is_none();
+    let got_bind = bind_submit.read();
+    let (bind_done, bind_error) = match ((*got_bind).as_ref(), bind_intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(held))
+            if done.set_id == held.set_id && done.version > held.version =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(AssetsError::Unavailable("document bind receipt mismatch".into())),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let bind_busy = bind_intent.read().is_some() && (*got_bind).is_none() && bind_error.is_none();
+    let got_wd = wd_submit.read();
+    let (wd_done, wd_error) = match ((*got_wd).as_ref(), wd_intent.read().clone()) {
+        (Some(Ok(Some(status))), Some(held)) if status.link_id == held.link_id => {
+            (Some(status.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(AssetsError::Unavailable("document withdrawal receipt mismatch".into())),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let wd_busy = wd_intent.read().is_some() && (*got_wd).is_none() && wd_error.is_none();
+    let got_status = status_read.read();
+    let status_now = match (*got_status).as_ref() {
+        Some(Ok(Some(status))) => Some(status.clone()),
+        _ => None,
+    };
+    let on_upload = Callback::new(move |_: ()| {
+        if up_intent.read().is_some() && up_submit.read().is_none() {
+            return;
+        }
+        let Some(file) = doc_file.read().clone() else {
+            validation.set(Some("Choose a JPEG, PNG, WebP, HEIC, HEIF, or PDF file first.".to_owned()));
+            return;
+        };
+        let purpose_now = purpose.read().clone();
+        let caption_now = caption.read().clone();
+        if let Some(held) = up_intent.read().clone() {
+            if let Some(message) = doc_up_error(&held, &purpose_now, &file, &caption_now) {
+                validation.set(Some(message.to_owned()));
+                return;
+            }
+            let mut s = up_submit;
+            s.restart();
+            return;
+        }
+        if let Some(message) = doc_file_error(&file.name, Some(&file.media), file.bytes.len() as i64) {
+            validation.set(Some(message.to_owned()));
+            return;
+        }
+        if caption_now.trim().chars().count() > 500 {
+            validation.set(Some("Caption must be 500 characters or fewer.".to_owned()));
+            return;
+        }
+        let (Some(create_key), Some(reserve_key)) = (doc_key("create"), doc_key("reserve")) else {
+            validation.set(Some("This upload could not be started. Refresh the record and try again.".to_owned()));
+            return;
+        };
+        up_intent.set(Some(DocUp {
+            purpose: purpose_now,
+            set_id: None,
+            name: file.name.clone(),
+            media: file.media.clone(),
+            size: file.bytes.len() as i64,
+            hash: doc_hash(&file.bytes),
+            caption: caption_now.trim().to_owned(),
+            create_key,
+            reserve_key,
+        }));
+        validation.set(None);
+        let mut s = up_submit;
+        s.restart();
+    });
+    let current_for_bind = current.clone();
+    let on_bind = Callback::new(move |_: ()| {
+        if bind_intent.read().is_some() && bind_submit.read().is_none() {
+            return;
+        }
+        let Some(set) = current_for_bind.clone() else {
+            return;
+        };
+        if let Some(held) = bind_intent.read().clone() {
+            if !same_doc_bind(&held, &set.id, version) {
+                validation.set(Some(
+                    "Retry the submitted binding first, or refresh the record to start again."
+                        .to_owned(),
+                ));
+                return;
+            }
+            let mut s = bind_submit;
+            s.restart();
+            return;
+        }
+        let Some(key) = doc_key("bind") else {
+            validation.set(Some("This binding could not be started. Refresh the record and try again.".to_owned()));
+            return;
+        };
+        bind_intent.set(Some(DocBind {
+            set_id: set.id.clone(),
+            version,
+            key,
+        }));
+        validation.set(None);
+        let mut s = bind_submit;
+        s.restart();
+    });
+    let on_withdraw_retry = Callback::new(move |_: ()| {
+        let mut s = wd_submit;
+        s.restart();
+    });
+    let on_bind_retry = Callback::new(move |_: ()| {
+        let mut s = bind_submit;
+        s.restart();
+    });
+    let on_up_retry = Callback::new(move |_: ()| {
+        let mut s = up_submit;
+        s.restart();
+    });
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let refresh_after_done = Callback::new(move |_: ()| {
+        up_intent.set(None);
+        bind_intent.set(None);
+        wd_intent.set(None);
+        validation.set(None);
+        caption.set(String::new());
+        reason.set(String::new());
+        let mut f = doc_file;
+        f.set(None);
+        let mut p = picked_file;
+        p.set(None);
+        let mut a = up_submit;
+        a.restart();
+        let mut b = bind_submit;
+        b.restart();
+        let mut w = wd_submit;
+        w.restart();
+        let mut r = list;
+        r.restart();
+    });
+    let prefix = format!("ast-doc-{}", target_type.replace('_', "-"));
+    let busy_any = up_busy || bind_busy || wd_busy;
+    rsx! {
+        div { class: "ast-assign", aria_label: "{title}",
+            h3 { class: "ast-h3", "{title}" }
+            label { class: "ast-form-label", r#for: "{prefix}-purpose",
+                "Document purpose"
+                select {
+                    id: "{prefix}-purpose",
+                    class: "ast-input",
+                    value: "{purpose_now}",
+                    disabled: busy_any,
+                    onchange: move |event| {
+                        purpose.set(event.value());
+                        let mut i = up_intent;
+                        i.set(None);
+                        let mut b = bind_intent;
+                        b.set(None);
+                        let mut w = wd_intent;
+                        w.set(None);
+                        validation.set(None);
+                    },
+                    for item in purposes.iter() {
+                        option { key: "{item.key}", value: "{item.key}", "{item.label}" }
+                    }
+                }
+            }
+            if let Some(item) = selected {
+                p { class: "ast-muted", "{item.desc}" }
+            }
+            if let Some(set) = &current {
+                p { class: "ast-muted",
+                    if set.state == "bound" {
+                        "Attached files are locked to this record."
+                    } else {
+                        "{doc_ready_count(set)} of {doc_max_files(set)} files ready"
+                        if set.required > 0 { " · {set.required} required" }
+                    }
+                }
+                div { class: "ast-rows",
+                    for link in set.links.clone() {
+                        div { key: "doc-link-{link.id}", class: "ast-row",
+                            span {
+                                span { class: "ast-row-title", "{link.filename}" }
+                                span { class: "ast-row-sub", "{doc_link_row(&link).sub}" }
+                                if let Some(text) = &link.caption {
+                                    span { class: "ast-row-sub", "{text}" }
+                                }
+                                if let Some(status) = &status_now {
+                                    if status.link_id == link.id {
+                                        if let Some(scan_error) = &status.scan_error {
+                                            span { class: "ast-row-sub", "Scan: {scan_error}" }
+                                        }
+                                    }
+                                }
+                            }
+                            if link.source_id.is_some() {
+                                if let Some(url) = port.doc_content_url(&link.id) {
+                                    a { class: "ast-row-amount", href: "{url}", "Open file" }
+                                }
+                            }
+                        }
+                        if editable && set.state == "draft" && doc_active(&link) {
+                            {doc_link_actions(link, prefix.clone(), reason_now.clone(), busy_any, reason, validation, wd_intent, status_link, wd_submit, status_read)}
+                        }
+                    }
+                }
+                if set.links.iter().filter(|link| doc_active(link)).count() == 0 {
+                    p { class: "ast-muted", "No files attached for this purpose yet." }
+                }
+            } else {
+                p { class: "ast-muted", "No files attached for this purpose yet." }
+            }
+            if !history.is_empty() {
+                h4 { class: "ast-h3", "Earlier attached files" }
+                div { class: "ast-rows",
+                    for past in history.clone() {
+                        for link in past.links.clone() {
+                            div { key: "doc-hist-{link.id}", class: "ast-row",
+                                span {
+                                    span { class: "ast-row-title", "{link.filename}" }
+                                    span { class: "ast-row-sub", "{doc_link_row(&link).sub}" }
+                                }
+                                if link.source_id.is_some() {
+                                    if let Some(url) = port.doc_content_url(&link.id) {
+                                        a { class: "ast-row-amount", href: "{url}", "Open file" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(message) = &blocker {
+                p { class: "ast-muted", role: "status", "{message}" }
+            } else {
+                label { class: "ast-form-label", r#for: "{prefix}-file",
+                    "Photo or document (up to 10 MB)"
+                    input {
+                        id: "{prefix}-file",
+                        class: "ast-input",
+                        r#type: "file",
+                        accept: ".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif",
+                        disabled: busy_any,
+                        onchange: move |event| {
+                            if let Some(data) = event.files().into_iter().next() {
+                                picked_file.set(Some(data));
+                            }
+                        },
+                    }
+                }
+                if let Some(file) = &file_now {
+                    p { class: "ast-muted", "{file.name} · {file.bytes.len()} bytes" }
+                }
+                if let Some(message) = &pick_error_now {
+                    p { class: "ast-error", role: "alert", "{message}" }
+                }
+                label { class: "ast-form-label", r#for: "{prefix}-caption",
+                    "Caption for the next file (optional)"
+                    input {
+                        id: "{prefix}-caption",
+                        class: "ast-input",
+                        maxlength: "500",
+                        value: "{caption_now}",
+                        disabled: busy_any,
+                        oninput: move |event| caption.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "ast-error", role: "alert", "{message}" }
+                }
+                if up_done.is_some() {
+                    p { class: "ast-muted", role: "status", "File uploaded and waiting for its scan. Refresh the files, then bind them to this record when they are ready." }
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| refresh_after_done.call(()),
+                        "Refresh files"
+                    }
+                } else if let Some(error) = &up_error {
+                    div { class: "ast-load-error",
+                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        div { class: "ast-form-actions",
+                            button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| on_up_retry.call(()), "Try again" }
+                            button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| refresh_after_done.call(()), "Refresh files" }
+                        }
+                    }
+                } else {
+                    button {
+                        class: "ast-btn",
+                        type: "button",
+                        disabled: busy_any || file_now.is_none(),
+                        onclick: move |_| on_upload.call(()),
+                        if up_busy { "Uploading…" } else { "Upload file" }
+                    }
+                }
+            }
+            if editable && version >= 1 {
+                if let Some(set) = &current {
+                    if set.state == "draft" {
+                        if let Some(done) = &bind_done {
+                            p { class: "ast-muted", role: "status", "Files attached. This record is now version {done.version}." }
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh_after_done.call(()),
+                                "Refresh files"
+                            }
+                        } else if let Some(error) = &bind_error {
+                            div { class: "ast-load-error",
+                                p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                                div { class: "ast-form-actions",
+                                    button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| on_bind_retry.call(()), "Try again" }
+                                    button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| refresh_after_done.call(()), "Refresh files" }
+                                }
+                            }
+                        } else if doc_bindable(set) {
+                            button {
+                                class: "ast-btn",
+                                type: "button",
+                                disabled: busy_any,
+                                onclick: move |_| on_bind.call(()),
+                                if bind_busy { "Attaching…" } else { "Attach files to record" }
+                            }
+                        } else {
+                            p { class: "ast-muted", "Files can be attached once every uploaded file has finished scanning." }
+                        }
+                    }
+                }
+            }
+            if wd_done.is_some() {
+                p { class: "ast-muted", role: "status", "File withdrawal recorded." }
+                button {
+                    class: "ast-btn ast-btn-ghost",
+                    type: "button",
+                    onclick: move |_| refresh_after_done.call(()),
+                    "Refresh files"
+                }
+            } else if let Some(error) = &wd_error {
+                div { class: "ast-load-error",
+                    p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                    div { class: "ast-form-actions",
+                        button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| on_withdraw_retry.call(()), "Try again" }
+                        button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| refresh_after_done.call(()), "Refresh files" }
+                    }
+                }
+            }
+            button {
+                class: "ast-btn ast-btn-ghost",
+                type: "button",
+                disabled: busy_any,
+                onclick: move |_| retry_list.call(()),
+                "Refresh files"
+            }
+        }
+    }
+}
+
 pub fn financial_row(asset: &FinancialAsset) -> Row {
     Row {
         id: asset.id.clone(),
@@ -4766,6 +6157,61 @@ pub fn financial_rows(page: &FinancialPage) -> Vec<Row> {
         return Vec::new();
     }
     page.items.iter().map(financial_row).collect()
+}
+
+pub fn financial_matches(asset: &FinancialAsset, term: &str, status: &str) -> bool {
+    let want = term.trim().to_lowercase();
+    let found = want.is_empty()
+        || [
+            asset.asset_number.as_str(),
+            asset.name.as_str(),
+            asset.status.as_str(),
+            asset.currency.as_str(),
+        ]
+        .iter()
+        .any(|text| text.to_lowercase().contains(&want));
+    found && (status.trim().is_empty() || asset.status.trim() == status.trim())
+}
+
+pub fn matching_financial<'a>(
+    page: &'a FinancialPage,
+    term: &str,
+    status: &str,
+) -> Vec<&'a FinancialAsset> {
+    if !page.available {
+        return Vec::new();
+    }
+    page.items
+        .iter()
+        .filter(|asset| financial_matches(asset, term, status))
+        .collect()
+}
+
+pub fn financial_statuses(page: &FinancialPage) -> Vec<String> {
+    if !page.available {
+        return Vec::new();
+    }
+    distinct_texts(
+        &page
+            .items
+            .iter()
+            .map(|asset| asset.status.clone())
+            .collect::<Vec<String>>(),
+    )
+}
+
+pub fn financial_page_rows_filtered(
+    page: &FinancialPage,
+    term: &str,
+    status: &str,
+    shown: usize,
+) -> Vec<Row> {
+    let all: Vec<Row> = matching_financial(page, term, status)
+        .iter()
+        .map(|asset| financial_row(*asset))
+        .collect();
+    let count = shown_count(all.len(), shown);
+    all.into_iter().take(count).collect()
 }
 
 pub fn financial_create_blocker(page: &FinancialPage) -> Option<String> {
@@ -7382,6 +8828,9 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
         async move { p.list_financial().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut shown = use_signal(|| LIST_PAGE_SIZE);
+    let mut term = use_signal(String::new);
+    let mut status = use_signal(String::new);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -7394,11 +8843,36 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
         }
     });
     let got = list.read();
-    let (rows, list_error, create_blocker) = match view((*got).as_ref()) {
-        View::Ready(page) => (financial_rows(page), None, financial_create_blocker(page)),
-        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
-        View::Wait => (Vec::new(), None, None),
-    };
+    let shown_now = *shown.read();
+    let term_now = term.read().clone();
+    let status_now = status.read().clone();
+    let (rows, total, filtered_total, available, list_error, create_blocker, statuses) =
+        match view((*got).as_ref()) {
+            View::Ready(page) => (
+                financial_page_rows_filtered(page, &term_now, &status_now, shown_now),
+                if page.available {
+                    page.items.len()
+                } else {
+                    0
+                },
+                matching_financial(page, &term_now, &status_now).len(),
+                page.available,
+                None,
+                financial_create_blocker(page),
+                financial_statuses(page),
+            ),
+            View::Fail(error) => (
+                Vec::new(),
+                0,
+                0,
+                false,
+                Some(error.clone()),
+                None,
+                Vec::new(),
+            ),
+            View::Wait => (Vec::new(), 0, 0, false, None, None, Vec::new()),
+        };
+    let visible = shown_count(filtered_total, shown_now);
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
@@ -7435,10 +8909,46 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
                     if let Some(blocker) = &create_blocker {
                         p { class: "ast-muted", "{blocker}" }
                     }
-                    if rows.is_empty() && create_blocker.is_none() {
+                    if rows.is_empty() && total == 0 && create_blocker.is_none() {
                         div { class: "ast-empty",
                             p { class: "ast-empty-title", "No financial assets yet" }
                             p { class: "ast-muted", "Prepared financial assets will appear here as soon as they arrive." }
+                        }
+                    }
+                    if available && total > 0 {
+                        label { class: "ast-form-label", r#for: "ast-financial-search",
+                            "Search financial assets"
+                            input {
+                                id: "ast-financial-search",
+                                class: "ast-input",
+                                value: "{term_now}",
+                                oninput: move |event| {
+                                    term.set(event.value());
+                                    shown.set(LIST_PAGE_SIZE);
+                                },
+                            }
+                        }
+                        label { class: "ast-form-label", r#for: "ast-financial-status",
+                            "Status"
+                            select {
+                                id: "ast-financial-status",
+                                class: "ast-input",
+                                value: "{status_now}",
+                                onchange: move |event| {
+                                    status.set(event.value());
+                                    shown.set(LIST_PAGE_SIZE);
+                                },
+                                option { value: "", "All statuses" }
+                                for option in statuses.clone() {
+                                    option { key: "fst-{option}", value: "{option}", "{option}" }
+                                }
+                            }
+                        }
+                    }
+                    if available && total > 0 && filtered_total == 0 {
+                        div { class: "ast-empty",
+                            p { class: "ast-empty-title", "No financial assets match these filters" }
+                            p { class: "ast-muted", "Try another search or filter." }
                         }
                     }
                     div { class: "ast-rows",
@@ -7454,6 +8964,19 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
                                 }
                                 span { class: "ast-row-amount", "{row.amount}" }
                             }
+                        }
+                    }
+                    if available && has_next_page(filtered_total, shown_now) {
+                        div { class: "ast-more",
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                onclick: move |_| {
+                                    let next = next_shown(filtered_total, *shown.read());
+                                    shown.set(next);
+                                },
+                                "Load next page"
+                            }
+                            p { class: "ast-muted", "Showing {visible} of {filtered_total}" }
                         }
                     }
                     match view((*got).as_ref()) {
@@ -7580,6 +9103,7 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         async move { p.get_workspace().await }
     });
     let register_port = port.clone();
+    let detail_port = port.clone();
     let mut picked = use_signal(|| None::<String>);
     let board_port = port.clone();
     let board = use_resource(move || {
@@ -7587,7 +9111,7 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         async move {
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_asset(&id).await,
+                Some(id) => p.get_asset_detail(&id).await,
                 None => Ok(None),
             }
         }
@@ -7646,6 +9170,8 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let refresh_home = Callback::new(move |_: ()| {
         let mut a = assets;
         a.restart();
+        let mut b = board;
+        b.restart();
         let mut w = workspace;
         w.restart();
     });
@@ -7679,7 +9205,7 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                     {fail_block(error, retry_assets)}
                 }
                 if !board_waiting && board_error.is_none() {
-                    p { class: "ast-muted", "Assets with no custodian named need assignment follow-up. Open one to review its custody detail." }
+                    p { class: "ast-muted", "Assets with no custodian named need assignment follow-up. Open one to review its record and follow up custody. Your permission is checked again when an action is recorded." }
                     h3 { class: "ast-h3", "No custodian named" }
                     if unnamed_rows.is_empty() {
                         p { class: "ast-muted", "None — every listed asset names a custodian." }
@@ -7722,7 +9248,66 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                         match view((*got_board).as_ref()) {
                             View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
                             View::Fail(error) => fail_block(error, retry_board),
-                            View::Ready(Some(asset)) => custody_detail(asset),
+                            View::Ready(Some(detail)) => rsx! {
+                                {asset_detail_view(detail)}
+                                SupportIssuePanel {
+                                    key: "home-support-issue-{detail.asset.id}-v{detail.version}",
+                                    port: AssignPort(detail_port.clone()),
+                                    holding_slug: holding_slug.clone(),
+                                    asset_id: detail.asset.id.clone(),
+                                    version: detail.version,
+                                }
+                                AssignCustodyPanel {
+                                    key: "home-assign-{detail.asset.id}",
+                                    port: AssignPort(detail_port.clone()),
+                                    view: detail.clone(),
+                                    on_saved: refresh_home,
+                                }
+                                ConditionCustodyPanel {
+                                    key: "home-condition-{detail.asset.id}",
+                                    port: AssignPort(detail_port.clone()),
+                                    view: detail.clone(),
+                                    on_saved: refresh_home,
+                                }
+                                LinkCustodyPanel {
+                                    key: "home-link-{detail.asset.id}",
+                                    port: AssignPort(detail_port.clone()),
+                                    view: detail.clone(),
+                                    on_saved: refresh_home,
+                                }
+                                RetireCustodyPanel {
+                                    key: "home-retire-request-{detail.asset.id}",
+                                    port: AssignPort(detail_port.clone()),
+                                    view: detail.clone(),
+                                    approve: false,
+                                    on_saved: refresh_home,
+                                }
+                                if detail.asset.state == "retirement_pending" {
+                                    RetireCustodyPanel {
+                                        key: "home-retire-approve-{detail.asset.id}",
+                                        port: AssignPort(detail_port.clone()),
+                                        view: detail.clone(),
+                                        approve: true,
+                                        on_saved: refresh_home,
+                                    }
+                                }
+                                MaintenanceWorkPanel {
+                                    key: "home-maintenance-work-{detail.asset.id}",
+                                    port: AssignPort(detail_port.clone()),
+                                    view: detail.clone(),
+                                    on_saved: refresh_home,
+                                }
+                                DocPanel {
+                                    key: "home-asset-docs-{detail.asset.id}-v{detail.version}",
+                                    port: AssignPort(detail_port.clone()),
+                                    target_type: "asset".to_owned(),
+                                    target_id: detail.asset.id.clone(),
+                                    version: detail.version,
+                                    editable: detail.can_create && detail.register_settle_existing != Some(false),
+                                    title: "Asset photos and documents".to_owned(),
+                                    work: false,
+                                }
+                            },
                             View::Ready(None) => not_found("Asset not found"),
                         }
                     }
@@ -8043,6 +9628,22 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                                     on_saved: refresh_record,
                                 }
                             }
+                            MaintenanceWorkPanel {
+                                key: "maintenance-work-{detail.asset.id}",
+                                port: AssignPort(assign_port.clone()),
+                                view: detail.clone(),
+                                on_saved: refresh_record,
+                            }
+                            DocPanel {
+                                key: "asset-docs-{detail.asset.id}-v{detail.version}",
+                                port: AssignPort(assign_port.clone()),
+                                target_type: "asset".to_owned(),
+                                target_id: detail.asset.id.clone(),
+                                version: detail.version,
+                                editable: detail.can_create && detail.register_settle_existing != Some(false),
+                                title: "Asset photos and documents".to_owned(),
+                                work: false,
+                            }
                         },
                         View::Ready(None) => not_found("Asset not found"),
                     }
@@ -8082,6 +9683,13 @@ pub fn AssetRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) 
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
                         {asset_detail_view(detail)}
+                        SupportIssuePanel {
+                            key: "support-issue-{detail.asset.id}-v{detail.version}",
+                            port: AssignPort(assign_port.clone()),
+                            holding_slug: holding_slug.clone(),
+                            asset_id: detail.asset.id.clone(),
+                            version: detail.version,
+                        }
                         AssignCustodyPanel {
                             key: "assign-{detail.asset.id}",
                             port: AssignPort(assign_port.clone()),
@@ -8116,6 +9724,22 @@ pub fn AssetRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) 
                                 on_saved: refresh_record,
                             }
                         }
+                        MaintenanceWorkPanel {
+                            key: "maintenance-work-{detail.asset.id}",
+                            port: AssignPort(assign_port.clone()),
+                            view: detail.clone(),
+                            on_saved: refresh_record,
+                        }
+                        DocPanel {
+                            key: "asset-docs-{detail.asset.id}-v{detail.version}",
+                            port: AssignPort(assign_port.clone()),
+                            target_type: "asset".to_owned(),
+                            target_id: detail.asset.id.clone(),
+                            version: detail.version,
+                            editable: detail.can_create && detail.register_settle_existing != Some(false),
+                            title: "Asset photos and documents".to_owned(),
+                            work: false,
+                        }
                     },
                     View::Ready(None) => not_found("Asset not found"),
                 }
@@ -8125,12 +9749,12 @@ pub fn AssetRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) 
 }
 
 #[component]
-fn DowntimePanel(port: AssignPort) -> Element {
-    DowntimeEvidencePanel(port.0)
+fn DowntimePanel(port: AssignPort, holding_slug: String) -> Element {
+    DowntimeEvidencePanel(port.0, holding_slug)
 }
 
 #[allow(non_snake_case)]
-fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>) -> Element {
+fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as i64)
@@ -8141,6 +9765,7 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>) -> Element {
     let mut current_query = use_signal(|| None::<DowntimeQuery>);
     let mut cursor_stack = use_signal(Vec::<Option<(i64, String)>>::new);
     let mut validation = use_signal(|| None::<String>);
+    let mut picked_work = use_signal(|| None::<String>);
     let load_port = port.clone();
     let evidence = use_resource(move || {
         let p = load_port.clone();
@@ -8151,6 +9776,17 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>) -> Element {
                     items: Vec::new(),
                     has_next: false,
                 }),
+            }
+        }
+    });
+    let work_port = port.clone();
+    let work_record = use_resource(move || {
+        let p = work_port.clone();
+        async move {
+            let want = picked_work.read().clone();
+            match want {
+                Some(id) => p.get_work_detail(&id).await,
+                None => Ok(None),
             }
         }
     });
@@ -8185,6 +9821,7 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>) -> Element {
             return;
         };
         validation.set(None);
+        picked_work.set(None);
         cursor_stack.set(Vec::new());
         current_query.set(Some(DowntimeQuery {
             from_ms,
@@ -8211,6 +9848,7 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>) -> Element {
             .cursor_id
             .clone()
             .map(|cursor_id| (request.cursor_ended_at.unwrap_or(0), cursor_id));
+        picked_work.set(None);
         cursor_stack.write().push(previous);
         request.cursor_ended_at = Some(ended_at);
         request.cursor_id = Some(id);
@@ -8222,6 +9860,7 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>) -> Element {
         let Some(mut request) = current_query.read().clone() else {
             return;
         };
+        picked_work.set(None);
         let previous = cursor_stack.write().pop().unwrap_or(None);
         match previous {
             Some((ended_at, id)) => {
@@ -8237,11 +9876,29 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>) -> Element {
         let mut resource = evidence;
         resource.restart();
     });
-    let rows = page_items.iter().map(downtime_row).collect::<Vec<Row>>();
+    let rows: Vec<Row> = openable_downtime(&page_items)
+        .iter()
+        .map(|evidence| {
+            let mut row = downtime_row(evidence);
+            row.id = downtime_work_id(evidence);
+            row
+        })
+        .collect();
+    let want_work = picked_work.read().clone();
+    let got_work = work_record.read();
+    let retry_work = Callback::new(move |_: ()| {
+        let mut r = work_record;
+        r.restart();
+    });
+    let refresh_work = Callback::new(move |_: ()| {
+        let mut r = work_record;
+        r.restart();
+    });
+    let detail_port = port.clone();
     rsx! {
         div { class: "ast-assign", aria_label: "Downtime evidence",
             h3 { class: "ast-h3", "Downtime evidence" }
-            p { class: "ast-muted", "Completed and cancelled work with recorded downtime, newest first. Times are UTC. Your permission is checked again when evidence loads." }
+            p { class: "ast-muted", "Completed and cancelled work with recorded downtime, newest first. Times are UTC. Open an entry to review its work history and spare parts issued. Your permission is checked again when evidence loads." }
             label { class: "ast-form-label", r#for: "ast-downtime-search",
                 "Search work or asset"
                 input {
@@ -8301,15 +9958,57 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>) -> Element {
                 }
                 div { class: "ast-rows",
                     for row in rows.clone() {
-                        div {
+                        button {
                             key: "{row.id}",
-                            class: "ast-row ast-row-static",
+                            class: if want_work.as_ref() == Some(&row.id) { "ast-row ast-row-active" } else { "ast-row" },
+                            aria_pressed: if want_work.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked_work.set(Some(row.id.clone())),
                             span {
                                 span { class: "ast-row-title", "{row.title}" }
                                 span { class: "ast-row-sub", "{row.sub}" }
                             }
                             span { class: "ast-row-amount", "{row.amount}" }
                         }
+                    }
+                }
+                if let Some(work_id) = &want_work {
+                    div { class: "ast-detail-head",
+                        h3 { class: "ast-h3", "Downtime work {work_id}" }
+                        button {
+                            class: "ast-btn ast-btn-ghost ast-clear",
+                            onclick: move |_| picked_work.set(None),
+                            "Clear"
+                        }
+                    }
+                    match view((*got_work).as_ref()) {
+                        View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_work),
+                        View::Ready(Some(detail)) => rsx! {
+                            {work_detail_view(detail)}
+                            WorkActionPanel {
+                                key: "downtime-work-actions-{detail.work.id}-v{detail.work.version}",
+                                port: AssignPort(detail_port.clone()),
+                                view: detail.clone(),
+                                on_saved: refresh_work,
+                            }
+                            SpareJournalPanel {
+                                key: "spare-journals-{detail.work.id}-v{detail.work.version}",
+                                port: AssignPort(detail_port.clone()),
+                                holding_slug: holding_slug.clone(),
+                                work_id: detail.work.id.clone(),
+                            }
+                            DocPanel {
+                                key: "work-docs-{detail.work.id}-v{detail.work.version}",
+                                port: AssignPort(detail_port.clone()),
+                                target_type: "maintenance_work".to_owned(),
+                                target_id: detail.work.id.clone(),
+                                version: detail.work.version,
+                                editable: detail.can_create && detail.maintenance_settle_existing != Some(false),
+                                title: "Maintenance files".to_owned(),
+                                work: true,
+                            }
+                        },
+                        View::Ready(None) => not_found("Downtime work not found"),
                     }
                 }
                 if page_has_next || !stack_now.is_empty() {
@@ -8346,6 +10045,9 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     });
     let mut picked = use_signal(|| None::<String>);
     let mut shown = use_signal(|| LIST_PAGE_SIZE);
+    let mut term = use_signal(String::new);
+    let mut state = use_signal(String::new);
+    let mut priority = use_signal(String::new);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -8365,12 +10067,23 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     });
     let got = list.read();
     let shown_now = *shown.read();
-    let (rows, total, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (work_page_rows(page, shown_now), page.items.len(), None),
-        View::Fail(error) => (Vec::new(), 0, Some(error.clone())),
-        View::Wait => (Vec::new(), 0, None),
-    };
-    let visible = shown_count(total, shown_now);
+    let term_now = term.read().clone();
+    let state_now = state.read().clone();
+    let priority_now = priority.read().clone();
+    let (rows, total, filtered_total, list_error, states, priorities) =
+        match view((*got).as_ref()) {
+            View::Ready(page) => (
+                work_page_rows_filtered(page, &term_now, &state_now, &priority_now, shown_now),
+                page.items.len(),
+                matching_work(page, &term_now, &state_now, &priority_now).len(),
+                None,
+                work_states(page),
+                work_priorities(page),
+            ),
+            View::Fail(error) => (Vec::new(), 0, 0, Some(error.clone()), Vec::new(), Vec::new()),
+            View::Wait => (Vec::new(), 0, 0, None, Vec::new(), Vec::new()),
+        };
+    let visible = shown_count(filtered_total, shown_now);
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
@@ -8420,6 +10133,58 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                         p { class: "ast-muted", "Opened work orders will appear here as soon as they arrive." }
                     }
                 }
+                if !waiting && list_error.is_none() && total > 0 {
+                    label { class: "ast-form-label", r#for: "ast-work-search",
+                        "Search work"
+                        input {
+                            id: "ast-work-search",
+                            class: "ast-input",
+                            value: "{term_now}",
+                            oninput: move |event| {
+                                term.set(event.value());
+                                shown.set(LIST_PAGE_SIZE);
+                            },
+                        }
+                    }
+                    label { class: "ast-form-label", r#for: "ast-work-state",
+                        "State"
+                        select {
+                            id: "ast-work-state",
+                            class: "ast-input",
+                            value: "{state_now}",
+                            onchange: move |event| {
+                                state.set(event.value());
+                                shown.set(LIST_PAGE_SIZE);
+                            },
+                            option { value: "", "All states" }
+                            for option in states.clone() {
+                                option { key: "wst-{option}", value: "{option}", "{option}" }
+                            }
+                        }
+                    }
+                    label { class: "ast-form-label", r#for: "ast-work-priority",
+                        "Priority"
+                        select {
+                            id: "ast-work-priority",
+                            class: "ast-input",
+                            value: "{priority_now}",
+                            onchange: move |event| {
+                                priority.set(event.value());
+                                shown.set(LIST_PAGE_SIZE);
+                            },
+                            option { value: "", "All priorities" }
+                            for option in priorities.clone() {
+                                option { key: "wpr-{option}", value: "{option}", "{option}" }
+                            }
+                        }
+                    }
+                }
+                if !waiting && list_error.is_none() && total > 0 && filtered_total == 0 {
+                    div { class: "ast-empty",
+                        p { class: "ast-empty-title", "No work matches these filters" }
+                        p { class: "ast-muted", "Try another search or filter." }
+                    }
+                }
                 div { class: "ast-rows",
                     for row in rows.clone() {
                         button {
@@ -8435,17 +10200,17 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
-                if !waiting && list_error.is_none() && has_next_page(total, shown_now) {
+                if !waiting && list_error.is_none() && has_next_page(filtered_total, shown_now) {
                     div { class: "ast-more",
                         button {
                             class: "ast-btn ast-btn-ghost",
                             onclick: move |_| {
-                                let next = next_shown(total, *shown.read());
+                                let next = next_shown(filtered_total, *shown.read());
                                 shown.set(next);
                             },
                             "Load next page"
                         }
-                        p { class: "ast-muted", "Showing {visible} of {total}" }
+                        p { class: "ast-muted", "Showing {visible} of {filtered_total}" }
                     }
                 }
             }
@@ -8466,6 +10231,7 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
             section { class: "ast-card", aria_label: "Downtime evidence",
                 DowntimePanel {
                     port: AssignPort(downtime_port.clone()),
+                    holding_slug: holding_slug.clone(),
                 }
             }
             if let Some(id) = &want {
@@ -8481,6 +10247,22 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                                 port: AssignPort(open_port.clone()),
                                 view: detail.clone(),
                                 on_saved: refresh_record,
+                            }
+                            SpareJournalPanel {
+                                key: "spare-journals-{detail.work.id}-v{detail.work.version}",
+                                port: AssignPort(open_port.clone()),
+                                holding_slug: holding_slug.clone(),
+                                work_id: detail.work.id.clone(),
+                            }
+                            DocPanel {
+                                key: "work-docs-{detail.work.id}-v{detail.work.version}",
+                                port: AssignPort(open_port.clone()),
+                                target_type: "maintenance_work".to_owned(),
+                                target_id: detail.work.id.clone(),
+                                version: detail.work.version,
+                                editable: detail.can_create && detail.maintenance_settle_existing != Some(false),
+                                title: "Maintenance files".to_owned(),
+                                work: true,
                             }
                         },
                         View::Ready(None) => not_found("Work not found"),
@@ -8526,6 +10308,22 @@ pub fn WorkRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -
                             view: detail.clone(),
                             on_saved: refresh_record,
                         }
+                        SpareJournalPanel {
+                            key: "spare-journals-{detail.work.id}-v{detail.work.version}",
+                            port: AssignPort(assign_port.clone()),
+                            holding_slug: holding_slug.clone(),
+                            work_id: detail.work.id.clone(),
+                        }
+                        DocPanel {
+                            key: "work-docs-{detail.work.id}-v{detail.work.version}",
+                            port: AssignPort(assign_port.clone()),
+                            target_type: "maintenance_work".to_owned(),
+                            target_id: detail.work.id.clone(),
+                            version: detail.work.version,
+                            editable: detail.can_create && detail.maintenance_settle_existing != Some(false),
+                            title: "Maintenance files".to_owned(),
+                            work: true,
+                        }
                     },
                     View::Ready(None) => not_found("Work not found"),
                 }
@@ -8543,6 +10341,9 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     });
     let mut picked = use_signal(|| None::<String>);
     let mut shown = use_signal(|| LIST_PAGE_SIZE);
+    let mut term = use_signal(String::new);
+    let mut state = use_signal(String::new);
+    let mut priority = use_signal(String::new);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -8562,12 +10363,23 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     });
     let got = list.read();
     let shown_now = *shown.read();
-    let (rows, total, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (plan_page_rows(page, shown_now), page.items.len(), None),
-        View::Fail(error) => (Vec::new(), 0, Some(error.clone())),
-        View::Wait => (Vec::new(), 0, None),
-    };
-    let visible = shown_count(total, shown_now);
+    let term_now = term.read().clone();
+    let state_now = state.read().clone();
+    let priority_now = priority.read().clone();
+    let (rows, total, filtered_total, list_error, states, priorities) =
+        match view((*got).as_ref()) {
+            View::Ready(page) => (
+                plan_page_rows_filtered(page, &term_now, &state_now, &priority_now, shown_now),
+                page.items.len(),
+                matching_plans(page, &term_now, &state_now, &priority_now).len(),
+                None,
+                plan_states(page),
+                plan_priorities(page),
+            ),
+            View::Fail(error) => (Vec::new(), 0, 0, Some(error.clone()), Vec::new(), Vec::new()),
+            View::Wait => (Vec::new(), 0, 0, None, Vec::new(), Vec::new()),
+        };
+    let visible = shown_count(filtered_total, shown_now);
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
@@ -8616,6 +10428,58 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                         p { class: "ast-muted", "Created plans will appear here as soon as they arrive." }
                     }
                 }
+                if !waiting && list_error.is_none() && total > 0 {
+                    label { class: "ast-form-label", r#for: "ast-plan-search",
+                        "Search plans"
+                        input {
+                            id: "ast-plan-search",
+                            class: "ast-input",
+                            value: "{term_now}",
+                            oninput: move |event| {
+                                term.set(event.value());
+                                shown.set(LIST_PAGE_SIZE);
+                            },
+                        }
+                    }
+                    label { class: "ast-form-label", r#for: "ast-plan-state",
+                        "State"
+                        select {
+                            id: "ast-plan-state",
+                            class: "ast-input",
+                            value: "{state_now}",
+                            onchange: move |event| {
+                                state.set(event.value());
+                                shown.set(LIST_PAGE_SIZE);
+                            },
+                            option { value: "", "All states" }
+                            for option in states.clone() {
+                                option { key: "pst-{option}", value: "{option}", "{option}" }
+                            }
+                        }
+                    }
+                    label { class: "ast-form-label", r#for: "ast-plan-priority",
+                        "Priority"
+                        select {
+                            id: "ast-plan-priority",
+                            class: "ast-input",
+                            value: "{priority_now}",
+                            onchange: move |event| {
+                                priority.set(event.value());
+                                shown.set(LIST_PAGE_SIZE);
+                            },
+                            option { value: "", "All priorities" }
+                            for option in priorities.clone() {
+                                option { key: "ppr-{option}", value: "{option}", "{option}" }
+                            }
+                        }
+                    }
+                }
+                if !waiting && list_error.is_none() && total > 0 && filtered_total == 0 {
+                    div { class: "ast-empty",
+                        p { class: "ast-empty-title", "No preventive plans match these filters" }
+                        p { class: "ast-muted", "Try another search or filter." }
+                    }
+                }
                 div { class: "ast-rows",
                     for row in rows.clone() {
                         button {
@@ -8631,17 +10495,17 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
-                if !waiting && list_error.is_none() && has_next_page(total, shown_now) {
+                if !waiting && list_error.is_none() && has_next_page(filtered_total, shown_now) {
                     div { class: "ast-more",
                         button {
                             class: "ast-btn ast-btn-ghost",
                             onclick: move |_| {
-                                let next = next_shown(total, *shown.read());
+                                let next = next_shown(filtered_total, *shown.read());
                                 shown.set(next);
                             },
                             "Load next page"
                         }
-                        p { class: "ast-muted", "Showing {visible} of {total}" }
+                        p { class: "ast-muted", "Showing {visible} of {filtered_total}" }
                     }
                 }
             }
@@ -8676,6 +10540,13 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                             PlanActionPanel {
                                 key: "plan-actions-{detail.plan.id}-v{detail.plan.version}",
                                 port: AssignPort(create_port.clone()),
+                                view: detail.clone(),
+                                on_saved: refresh_record,
+                            }
+                            GeneratedWorkPanel {
+                                key: "generated-work-{detail.plan.id}-v{detail.plan.version}",
+                                port: AssignPort(create_port.clone()),
+                                holding_slug: holding_slug.clone(),
                                 view: detail.clone(),
                                 on_saved: refresh_record,
                             }
@@ -8729,11 +10600,105 @@ pub fn PlanRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -
                             view: detail.clone(),
                             on_saved: refresh_record,
                         }
+                        GeneratedWorkPanel {
+                            key: "generated-work-{detail.plan.id}-v{detail.plan.version}",
+                            port: AssignPort(assign_port.clone()),
+                            holding_slug: holding_slug.clone(),
+                            view: detail.clone(),
+                            on_saved: refresh_record,
+                        }
                     },
                     View::Ready(None) => not_found("Preventive plan not found"),
                 }
             }
         }
+    }
+}
+
+pub const RECORD_UNAVAILABLE_TEXT: &str =
+    "This record is unavailable in your current work scope.";
+
+pub fn record_sections(kind: &str) -> Vec<&'static str> {
+    match kind {
+        "asset" | "maintenance" | "maintenance_plan" => vec!["overview"],
+        _ => Vec::new(),
+    }
+}
+
+pub fn record_section(kind: &str, requested: Option<&str>) -> Option<&'static str> {
+    let sections = record_sections(kind);
+    if sections.is_empty() {
+        return None;
+    }
+    let picked = requested.map(str::trim).filter(|value| !value.is_empty());
+    match picked {
+        None => Some("overview"),
+        Some(value) => sections.into_iter().find(|section| *section == value),
+    }
+}
+
+pub fn record_id_ok(id: &str) -> bool {
+    !id.trim().is_empty()
+}
+
+pub fn record_unavailable(error: &AssetsError) -> bool {
+    matches!(error, AssetsError::Forbidden | AssetsError::NotFound)
+}
+
+#[cfg(test)]
+mod record_drawer_tests {
+    use super::*;
+
+    #[test]
+    fn record_sections_cover_the_three_record_kinds() {
+        assert_eq!(record_sections("asset"), vec!["overview"]);
+        assert_eq!(record_sections("maintenance"), vec!["overview"]);
+        assert_eq!(record_sections("maintenance_plan"), vec!["overview"]);
+        assert!(record_sections("customer").is_empty());
+        assert!(record_sections("").is_empty());
+        assert!(record_sections("Asset").is_empty());
+    }
+
+    #[test]
+    fn record_section_defaults_to_overview_and_rejects_unknown() {
+        for kind in ["asset", "maintenance", "maintenance_plan"] {
+            assert_eq!(record_section(kind, None), Some("overview"));
+            assert_eq!(record_section(kind, Some("")), Some("overview"));
+            assert_eq!(record_section(kind, Some("  ")), Some("overview"));
+            assert_eq!(record_section(kind, Some("overview")), Some("overview"));
+            assert_eq!(record_section(kind, Some(" overview ")), Some("overview"));
+            assert_eq!(record_section(kind, Some("history")), None);
+            assert_eq!(record_section(kind, Some("Overview")), None);
+            assert_eq!(record_section(kind, Some("details")), None);
+        }
+        assert_eq!(record_section("unknown", None), None);
+        assert_eq!(record_section("unknown", Some("overview")), None);
+    }
+
+    #[test]
+    fn record_id_ok_rejects_blank_ids() {
+        assert!(record_id_ok("ast-1"));
+        assert!(record_id_ok(" ast-1 "));
+        assert!(!record_id_ok(""));
+        assert!(!record_id_ok("   "));
+    }
+
+    #[test]
+    fn record_unavailable_covers_forbidden_and_not_found_only() {
+        assert!(record_unavailable(&AssetsError::Forbidden));
+        assert!(record_unavailable(&AssetsError::NotFound));
+        assert!(!record_unavailable(&AssetsError::Unauthorized));
+        assert!(!record_unavailable(&AssetsError::Conflict("x".to_owned())));
+        assert!(!record_unavailable(&AssetsError::Unavailable("x".to_owned())));
+        assert!(!record_unavailable(&AssetsError::Invalid("x".to_owned())));
+    }
+
+    #[test]
+    fn record_unavailable_text_matches_legacy_scope_alert() {
+        assert_eq!(
+            RECORD_UNAVAILABLE_TEXT,
+            "This record is unavailable in your current work scope."
+        );
     }
 }
 
@@ -8926,5 +10891,726 @@ mod register_filter_tests {
             vec!["1", "2"]
         );
         assert!(asset_page_rows_filtered(&page(), Custody::All, "zzz", "", "", 25).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod list_discovery_tests {
+    use super::*;
+
+    fn work(id: &str, title: &str, state: &str, priority: &str, owner: &str) -> Work {
+        Work {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            asset_code: format!("AST-{id}"),
+            asset_name: format!("Asset {id}"),
+            priority: priority.to_owned(),
+            state: state.to_owned(),
+            owner: owner.to_owned(),
+            scheduled_at: None,
+        }
+    }
+
+    fn plan(id: &str, title: &str, state: &str, priority: &str) -> Plan {
+        Plan {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            asset_id: format!("ast-{id}"),
+            asset_code: format!("AST-{id}"),
+            asset_name: format!("Asset {id}"),
+            priority: priority.to_owned(),
+            owner: "Sam".to_owned(),
+            owner_id: "u2".to_owned(),
+            interval_days: 7,
+            time_zone: "Asia/Bangkok".to_owned(),
+            first_due_local: "2026-01-05T09:00".to_owned(),
+            next_due_local: "2026-01-05T09:00".to_owned(),
+            next_due_at: 1_767_229_200_000,
+            lead_days: 7,
+            state: state.to_owned(),
+            version: 1,
+            created_by: "u9".to_owned(),
+            edited_by: "u9".to_owned(),
+            owner_eligible: false,
+        }
+    }
+
+    fn financial(id: &str, number: &str, status: &str) -> FinancialAsset {
+        FinancialAsset {
+            id: id.to_owned(),
+            asset_number: number.to_owned(),
+            name: format!("Finance {id}"),
+            status: status.to_owned(),
+            version: 1,
+            currency: "THB".to_owned(),
+            cost_minor: 1000,
+            book_value_minor: 900,
+        }
+    }
+
+    fn financial_page(items: Vec<FinancialAsset>) -> FinancialPage {
+        FinancialPage {
+            available: true,
+            context_key: None,
+            unavailable_reason: None,
+            can_create: true,
+            can_read_physical_register: false,
+            can_register_physical: false,
+            items,
+            accounts: Vec::new(),
+            periods: Vec::new(),
+            dimensions: Vec::new(),
+            dimension_values: Vec::new(),
+            prerequisites: FinancialPrerequisites {
+                available: true,
+                context_key: None,
+                unavailable_reason: None,
+                can_create_chart: false,
+                can_create_account: false,
+                can_create_period: false,
+                can_confirm_rate: false,
+                charts: Vec::new(),
+                accounts: Vec::new(),
+                periods: Vec::new(),
+                rates: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn work_matches_search_and_exact_filters() {
+        let page = WorkPage {
+            items: vec![
+                work("1", "Fix pump", "open", "high", "Nok"),
+                work("2", "Inspect motor", "in_progress", "normal", "Ari"),
+                work("3", "Fix pump housing", "open", "normal", "Nok"),
+            ],
+        };
+        let ids = |found: Vec<&Work>| {
+            found
+                .iter()
+                .map(|item| item.id.clone())
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            ids(matching_work(&page, "PUMP", "", "")),
+            vec!["1".to_owned(), "3".to_owned()]
+        );
+        assert_eq!(
+            ids(matching_work(&page, "", "open", "normal")),
+            vec!["3".to_owned()]
+        );
+        assert_eq!(
+            ids(matching_work(&page, "nok", "", "")),
+            vec!["1".to_owned(), "3".to_owned()]
+        );
+        assert!(matching_work(&page, "", "ope", "").is_empty());
+        assert_eq!(work_states(&page), vec!["open", "in_progress"]);
+        assert_eq!(work_priorities(&page), vec!["high", "normal"]);
+        let rows = work_page_rows_filtered(&page, "pump", "", "", 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "1");
+        assert_eq!(work_page_rows_filtered(&page, "pump", "", "", 25).len(), 2);
+    }
+
+    #[test]
+    fn plan_matches_search_and_exact_filters() {
+        let page = PlanPage {
+            items: vec![
+                plan("1", "Weekly inspection", "active", "high"),
+                plan("2", "Monthly pump check", "draft", "normal"),
+                plan("3", "Weekly motor check", "paused", "high"),
+            ],
+        };
+        let ids = |found: Vec<&Plan>| {
+            found
+                .iter()
+                .map(|item| item.id.clone())
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            ids(matching_plans(&page, "weekly", "", "")),
+            vec!["1".to_owned(), "3".to_owned()]
+        );
+        assert_eq!(
+            ids(matching_plans(&page, "", "paused", "high")),
+            vec!["3".to_owned()]
+        );
+        assert_eq!(
+            ids(matching_plans(&page, "bangkok", "", "")),
+            vec!["1".to_owned(), "2".to_owned(), "3".to_owned()]
+        );
+        assert!(matching_plans(&page, "", "Active", "").is_empty());
+        assert_eq!(plan_states(&page), vec!["active", "draft", "paused"]);
+        assert_eq!(plan_priorities(&page), vec!["high", "normal"]);
+        let rows = plan_page_rows_filtered(&page, "weekly", "", "", 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "1");
+    }
+
+    #[test]
+    fn financial_matches_search_status_and_unavailable_guard() {
+        let page = financial_page(vec![
+            financial("f1", "FA-901", "draft"),
+            financial("f2", "FA-902", "in_service"),
+            financial("f3", "FA-903", "draft"),
+        ]);
+        let ids = |found: Vec<&FinancialAsset>| {
+            found
+                .iter()
+                .map(|item| item.id.clone())
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            ids(matching_financial(&page, "fa-90", "")),
+            vec!["f1".to_owned(), "f2".to_owned(), "f3".to_owned()]
+        );
+        assert_eq!(
+            ids(matching_financial(&page, "", "draft")),
+            vec!["f1".to_owned(), "f3".to_owned()]
+        );
+        assert!(matching_financial(&page, "", "Draft").is_empty());
+        assert_eq!(financial_statuses(&page), vec!["draft", "in_service"]);
+        let rows = financial_page_rows_filtered(&page, "", "draft", 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "f1");
+        assert_eq!(financial_page_rows_filtered(&page, "", "draft", 25).len(), 2);
+        let mut closed = financial_page(vec![financial("f1", "FA-901", "draft")]);
+        closed.available = false;
+        assert!(matching_financial(&closed, "", "").is_empty());
+        assert!(financial_statuses(&closed).is_empty());
+        assert!(financial_page_rows_filtered(&closed, "", "", 25).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod generated_work_tests {
+    use super::*;
+
+    fn occurrence(id: &str, work_id: &str) -> Occurrence {
+        Occurrence {
+            id: id.to_owned(),
+            work_order_id: work_id.to_owned(),
+            due_local: "2026-01-05T09:00".to_owned(),
+            due_at: 1_767_229_200_000,
+            status: "generated".to_owned(),
+            work_version: 1,
+        }
+    }
+
+    fn plan_view(occurrences: Vec<Occurrence>) -> PlanDetailView {
+        PlanDetailView {
+            plan: Plan {
+                id: "plan1".to_owned(),
+                title: "Weekly inspection".to_owned(),
+                asset_id: "ast1".to_owned(),
+                asset_code: "AST-1".to_owned(),
+                asset_name: "Pump".to_owned(),
+                priority: "high".to_owned(),
+                owner: "Sam".to_owned(),
+                owner_id: "u2".to_owned(),
+                interval_days: 7,
+                time_zone: "Asia/Bangkok".to_owned(),
+                first_due_local: "2026-01-05T09:00".to_owned(),
+                next_due_local: "2026-01-05T09:00".to_owned(),
+                next_due_at: 1_767_229_200_000,
+                lead_days: 7,
+                state: "active".to_owned(),
+                version: 2,
+                created_by: "u9".to_owned(),
+                edited_by: "u9".to_owned(),
+                owner_eligible: true,
+            },
+            can_write: true,
+            can_review: true,
+            asset_version: Some(4),
+            people: Vec::new(),
+            actor_id: "rev9".to_owned(),
+            history: Vec::new(),
+            occurrences,
+        }
+    }
+
+    #[test]
+    fn generated_occurrences_keep_only_openable_work_in_order() {
+        let view = plan_view(vec![
+            occurrence("occ1", "w1"),
+            occurrence("occ2", ""),
+            occurrence("occ3", "  "),
+            occurrence("occ4", "w1"),
+            occurrence("occ5", " w2 "),
+        ]);
+        let found = generated_occurrences(&view);
+        let ids = found
+            .iter()
+            .map(|item| item.id.clone())
+            .collect::<Vec<String>>();
+        assert_eq!(ids, vec!["occ1".to_owned(), "occ5".to_owned()]);
+        let row_ids = found
+            .iter()
+            .map(|item| occurrence_row(item).id)
+            .collect::<Vec<String>>();
+        assert_eq!(row_ids, vec!["w1".to_owned(), "w2".to_owned()]);
+    }
+
+    #[test]
+    fn generated_occurrences_empty_without_generated_work() {
+        assert!(generated_occurrences(&plan_view(Vec::new())).is_empty());
+        let blank = plan_view(vec![occurrence("occ1", "")]);
+        assert!(generated_occurrences(&blank).is_empty());
+    }
+
+    #[test]
+    fn occurrence_row_names_due_status_and_work() {
+        let row = occurrence_row(&occurrence("occ1", " w1 "));
+        assert_eq!(row.id, "w1");
+        assert_eq!(row.title, "2026-01-05T09:00 · generated");
+        assert_eq!(row.sub, "2026-01-01 01:00 UTC · Work w1");
+        assert_eq!(row.amount, "w1");
+    }
+}
+
+#[cfg(test)]
+mod asset_maintenance_tests {
+    use super::*;
+    use crate::port::{WorkDetail, WorkEvent};
+
+    fn reference(id: &str) -> MaintenanceReference {
+        MaintenanceReference {
+            id: id.to_owned(),
+            title: format!("Fix {id}"),
+            status: "open".to_owned(),
+            priority: "high".to_owned(),
+            owner_id: "u2".to_owned(),
+            scheduled_at: None,
+            version: 1,
+        }
+    }
+
+    fn asset_view(maintenance: Vec<MaintenanceReference>) -> AssetDetailView {
+        AssetDetailView {
+            asset: Asset {
+                id: "ast1".to_owned(),
+                code: "AST-1".to_owned(),
+                name: "Pump".to_owned(),
+                category: "pump".to_owned(),
+                cost_minor: 1000,
+                currency: "THB".to_owned(),
+                condition: "good".to_owned(),
+                state: "in_service".to_owned(),
+                placement: "Bay 2".to_owned(),
+                custodian: "Nok".to_owned(),
+            },
+            version: 2,
+            custodian_id: "u1".to_owned(),
+            can_create: true,
+            register_settle_existing: None,
+            can_review: false,
+            can_link_finance: false,
+            finance_asset_id: String::new(),
+            finance_asset_version: None,
+            finance_options: Vec::new(),
+            people: Vec::new(),
+            actor_id: "u1".to_owned(),
+            retire_requester: String::new(),
+            history: Vec::new(),
+            maintenance,
+            linked_finance: None,
+        }
+    }
+
+    fn work_view(state: &str, history: Vec<WorkEvent>) -> WorkDetailView {
+        WorkDetailView {
+            work: WorkDetail {
+                id: "w1".to_owned(),
+                title: "Fix pump".to_owned(),
+                asset_id: "ast1".to_owned(),
+                asset_code: "AST-1".to_owned(),
+                asset_name: "Pump".to_owned(),
+                priority: "high".to_owned(),
+                state: state.to_owned(),
+                owner: "Sam".to_owned(),
+                owner_id: "u2".to_owned(),
+                scheduled_at: None,
+                version: 3,
+                owner_eligible: true,
+                can_review: false,
+            },
+            can_create: true,
+            maintenance_settle_existing: None,
+            people: Vec::new(),
+            assets: Vec::new(),
+            actor_id: "u2".to_owned(),
+            history,
+            stock: Vec::new(),
+            lots: Vec::new(),
+            consumptions: Vec::new(),
+        }
+    }
+
+    fn event(action: &str, reason: &str, version: i64) -> WorkEvent {
+        WorkEvent {
+            action: action.to_owned(),
+            actor_id: "u2".to_owned(),
+            reason: reason.to_owned(),
+            status: action.to_owned(),
+            version,
+        }
+    }
+
+    #[test]
+    fn openable_maintenance_keeps_first_openable_work_in_order() {
+        let view = asset_view(vec![
+            reference("w1"),
+            reference(""),
+            reference("  "),
+            reference("w1"),
+            reference(" w2 "),
+        ]);
+        let found = openable_maintenance(&view);
+        let ids = found
+            .iter()
+            .map(|item| maintenance_work_id(item))
+            .collect::<Vec<String>>();
+        assert_eq!(ids, vec!["w1".to_owned(), "w2".to_owned()]);
+    }
+
+    #[test]
+    fn openable_maintenance_empty_without_references() {
+        assert!(openable_maintenance(&asset_view(Vec::new())).is_empty());
+        assert!(openable_maintenance(&asset_view(vec![reference(" ")])).is_empty());
+    }
+
+    #[test]
+    fn blocked_reason_text_uses_latest_block_event_only_while_blocked() {
+        let blocked = work_view(
+            "blocked",
+            vec![
+                event("start", "Started", 2),
+                event("block", "  Waiting on seal  ", 3),
+            ],
+        );
+        assert_eq!(
+            blocked_reason_text(&blocked),
+            Some("Waiting on seal".to_owned())
+        );
+        let resumed = work_view(
+            "in_progress",
+            vec![
+                event("block", "Waiting on seal", 3),
+                event("resume", "Seal arrived", 4),
+            ],
+        );
+        assert_eq!(blocked_reason_text(&resumed), None);
+        let blank = work_view("blocked", vec![event("block", "   ", 3)]);
+        assert_eq!(blocked_reason_text(&blank), None);
+        let no_history = work_view("blocked", Vec::new());
+        assert_eq!(blocked_reason_text(&no_history), None);
+    }
+
+    fn evidence(id: &str) -> DowntimeEvidence {
+        DowntimeEvidence {
+            id: id.to_owned(),
+            version: "3".to_owned(),
+            status: "completed".to_owned(),
+            title: "Fix pump".to_owned(),
+            asset_code: "AST-1".to_owned(),
+            asset_name: "Pump".to_owned(),
+            started_at: 1_735_689_600_000,
+            ended_at: 1_735_693_200_000,
+        }
+    }
+
+    #[test]
+    fn openable_downtime_keeps_work_ids_in_order_and_skips_blank_rows() {
+        assert_eq!(downtime_work_id(&evidence(" w1 ")), "w1");
+        let items = vec![evidence("w1"), evidence("  "), evidence("w2")];
+        let found = openable_downtime(&items);
+        let ids = found
+            .iter()
+            .map(|item| downtime_work_id(item))
+            .collect::<Vec<String>>();
+        assert_eq!(ids, vec!["w1".to_owned(), "w2".to_owned()]);
+        assert!(openable_downtime(&[evidence(" ")]).is_empty());
+    }
+
+    #[test]
+    fn downtime_terminal_work_stays_read_only_for_owner_and_stranger() {
+        let owner = work_view("completed", Vec::new());
+        assert!(work_allowed_actions(&owner.work.state).is_empty());
+        assert!(
+            work_blocker(&owner)
+                .expect("terminal blocker")
+                .contains("cannot change further")
+        );
+        for action in ["schedule", "start", "block", "resume", "complete", "issue-part", "cancel"] {
+            assert!(work_action_blocker(&owner, action).is_some(), "{action}");
+        }
+        let mut stranger = work_view("cancelled", Vec::new());
+        stranger.actor_id = "u9".to_owned();
+        stranger.work.owner_eligible = false;
+        assert!(
+            work_blocker(&stranger)
+                .expect("owner blocker")
+                .contains("current owner or an eligible reviewer")
+        );
+    }
+}
+
+#[cfg(test)]
+mod doc_screen_tests {
+    use super::*;
+
+    fn link(id: &str, link_state: &str, source: Option<&str>) -> DocLink {
+        DocLink {
+            id: id.to_owned(),
+            source_id: Some("src".to_owned()),
+            filename: format!("{id}.pdf"),
+            media: "application/pdf".to_owned(),
+            bytes: Some(10),
+            source_state: source.map(str::to_owned),
+            link_state: link_state.to_owned(),
+            caption: None,
+            preview: false,
+            created_at: 1,
+            expires_at: 2,
+            bound_at: None,
+        }
+    }
+
+    fn set(id: &str, version: i64, state: &str, required: i64, links: Vec<DocLink>) -> DocSet {
+        DocSet {
+            id: id.to_owned(),
+            target_type: "asset".to_owned(),
+            target_id: "ast1".to_owned(),
+            component_ref: None,
+            purpose: "manual".to_owned(),
+            version,
+            required,
+            max_files: 2,
+            state: state.to_owned(),
+            links,
+        }
+    }
+
+    #[test]
+    fn doc_current_prefers_draft_at_version_then_history() {
+        let sets = vec![
+            set("old", 2, "bound", 0, vec![link("l0", "bound", Some("available"))]),
+            set("new", 3, "draft", 0, vec![link("l1", "draft", Some("available"))]),
+            set("cur", 4, "bound", 0, vec![link("l2", "bound", Some("available"))]),
+        ];
+        assert_eq!(doc_current(&sets, 3).expect("draft").id, "new");
+        assert_eq!(doc_current(&sets, 4).expect("bound").id, "cur");
+        assert!(doc_current(&sets, 9).is_none());
+        let history = doc_history(&sets, doc_current(&sets, 4));
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, "old");
+        assert_eq!(doc_history(&sets, doc_current(&sets, 3)).len(), 2);
+    }
+
+    #[test]
+    fn doc_bindable_matrix() {
+        let ready = set("s", 3, "draft", 0, vec![link("l1", "draft", Some("available"))]);
+        assert!(doc_bindable(&ready));
+        let scanning = set("s", 3, "draft", 0, vec![link("l1", "draft", Some("scanning"))]);
+        assert!(!doc_bindable(&scanning));
+        let needed = set("s", 3, "draft", 2, vec![link("l1", "draft", Some("available"))]);
+        assert!(!doc_bindable(&needed));
+        let bound = set("s", 3, "bound", 0, vec![link("l1", "bound", Some("available"))]);
+        assert!(!doc_bindable(&bound));
+        let mixed = set(
+            "s",
+            3,
+            "draft",
+            0,
+            vec![
+                link("l1", "draft", Some("available")),
+                link("l2", "withdrawn", Some("available")),
+            ],
+        );
+        assert!(doc_bindable(&mixed));
+        let empty = set("s", 3, "draft", 0, vec![]);
+        assert!(!doc_bindable(&empty));
+    }
+
+    #[test]
+    fn doc_upload_blocker_matrix() {
+        let draft = set("s", 3, "draft", 0, vec![link("l1", "draft", None)]);
+        assert!(doc_upload_blocker(false, 3, true, None).expect("deny").contains("cannot add"));
+        assert!(doc_upload_blocker(true, 0, true, None).is_some());
+        assert!(doc_upload_blocker(true, 3, false, None).expect("no transport").contains("not available"));
+        assert!(doc_upload_blocker(true, 3, true, Some(&draft)).is_none());
+        let full = set(
+            "s",
+            3,
+            "draft",
+            0,
+            vec![link("l1", "draft", None), link("l2", "draft", None)],
+        );
+        assert!(doc_upload_blocker(true, 3, true, Some(&full)).expect("full").contains("maximum"));
+        let bound = set("s", 3, "bound", 0, vec![]);
+        assert!(doc_upload_blocker(true, 3, true, Some(&bound)).is_some());
+    }
+
+    #[test]
+    fn doc_intent_identity_binds_bytes_and_caption() {
+        let file = DocFile {
+            name: "manual.pdf".to_owned(),
+            media: "application/pdf".to_owned(),
+            bytes: Arc::new(vec![1, 2, 3]),
+        };
+        let held = DocUp {
+            purpose: "manual".to_owned(),
+            set_id: None,
+            name: file.name.clone(),
+            media: file.media.clone(),
+            size: 3,
+            hash: doc_hash(&file.bytes),
+            caption: "Manual".to_owned(),
+            create_key: "assets-doc-create-0001".to_owned(),
+            reserve_key: "assets-doc-reserve-0001".to_owned(),
+        };
+        assert!(same_doc_up(&held, "manual", &file, " Manual "));
+        assert!(doc_up_error(&held, "manual", &file, "Manual").is_none());
+        let other = DocFile {
+            bytes: Arc::new(vec![1, 2, 4]),
+            ..file.clone()
+        };
+        assert!(!same_doc_up(&held, "manual", &other, "Manual"));
+        assert!(doc_up_error(&held, "warranty", &file, "Manual").is_some());
+        let bind = DocBind {
+            set_id: "s1".to_owned(),
+            version: 3,
+            key: "assets-doc-bind-0001".to_owned(),
+        };
+        assert!(same_doc_bind(&bind, "s1", 3));
+        assert!(!same_doc_bind(&bind, "s1", 4));
+        let wd = DocWithdraw {
+            link_id: "l1".to_owned(),
+            reason: "Wrong file".to_owned(),
+            key: "assets-doc-withdraw-001".to_owned(),
+        };
+        assert!(same_doc_withdraw(&wd, "l1", " Wrong file "));
+        assert!(!same_doc_withdraw(&wd, "l2", "Wrong file"));
+    }
+
+    #[test]
+    fn doc_link_row_and_state_text() {
+        let ready = link("l1", "draft", Some("available"));
+        assert_eq!(doc_link_row(&ready).sub, "application/pdf · 10 B · Ready · draft");
+        assert_eq!(doc_link_state(&link("l2", "draft", Some("scanning"))), "Scanning");
+        assert_eq!(doc_link_state(&link("l3", "draft", Some("malware_rejected"))), "Rejected by scan");
+        assert_eq!(doc_link_state(&link("l4", "withdrawn", None)), "withdrawn");
+        assert!(!doc_active(&link("l5", "expired", None)));
+        assert!(doc_ready(&ready));
+    }
+}
+
+#[cfg(test)]
+mod spare_journal_screen_tests {
+    use super::*;
+    use crate::port::ConsumptionJournal;
+
+    fn journal_view(can_read_finance: bool, journals: Vec<ConsumptionJournal>) -> WorkJournalView {
+        WorkJournalView {
+            can_read_finance,
+            journals,
+        }
+    }
+
+    fn journal(consumption_id: &str, journal_id: &str) -> ConsumptionJournal {
+        ConsumptionJournal {
+            consumption_id: consumption_id.to_owned(),
+            journal_id: journal_id.to_owned(),
+        }
+    }
+
+    #[test]
+    fn journal_href_accepts_record_ids_and_rejects_unsafe_text() {
+        assert_eq!(
+            journal_href("acme", " journal-1 "),
+            Some("/holdings/acme/finance/journals/journal-1".to_owned())
+        );
+        assert_eq!(
+            journal_href("acme", "j_2.5:x"),
+            Some("/holdings/acme/finance/journals/j_2.5:x".to_owned())
+        );
+        assert_eq!(journal_href("acme", ""), None);
+        assert_eq!(journal_href("acme", "   "), None);
+        assert_eq!(journal_href("acme", "a/b"), None);
+        assert_eq!(journal_href("acme", "a?b"), None);
+        assert_eq!(journal_href("acme", "a#b"), None);
+        assert_eq!(journal_href("acme", "a b"), None);
+        assert_eq!(journal_href("acme", &"x".repeat(181)), None);
+        assert_eq!(journal_href("", "journal-1"), None);
+        assert_eq!(journal_href("  ", "journal-1"), None);
+        assert_eq!(journal_href("a/b", "journal-1"), None);
+        assert_eq!(journal_href("a b", "journal-1"), None);
+    }
+
+    #[test]
+    fn spare_journal_links_gate_on_finance_read_and_skip_invalid_journals() {
+        let denied = journal_view(false, vec![journal("c1", "j1")]);
+        assert!(spare_journal_links("acme", &denied).is_empty());
+        let allowed = journal_view(
+            true,
+            vec![
+                journal("c1", "j1"),
+                journal("c2", "  "),
+                journal("c3", "bad/id"),
+                journal("c4", "j4"),
+            ],
+        );
+        let links = spare_journal_links("acme", &allowed);
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].id, "c1");
+        assert_eq!(links[0].title, "Review accounting");
+        assert_eq!(links[0].sub, "j1");
+        assert_eq!(links[0].amount, "/holdings/acme/finance/journals/j1");
+        assert_eq!(links[1].id, "c4");
+        assert_eq!(links[1].amount, "/holdings/acme/finance/journals/j4");
+        let empty = journal_view(true, Vec::new());
+        assert!(spare_journal_links("acme", &empty).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod support_issue_screen_tests {
+    use super::*;
+
+    #[test]
+    fn support_issue_href_builds_holding_scoped_path() {
+        let path = "/support?sourceKind=asset&sourceId=ast%201&sourceVersion=3";
+        assert_eq!(
+            support_issue_href("acme", path),
+            Some(
+                "/holdings/acme/support?sourceKind=asset&sourceId=ast%201&sourceVersion=3"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            support_issue_href(" acme-1_a ", path),
+            Some(
+                "/holdings/acme-1_a/support?sourceKind=asset&sourceId=ast%201&sourceVersion=3"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn support_issue_href_rejects_unsafe_slug_and_path() {
+        let path = "/support?sourceKind=asset&sourceId=ast1&sourceVersion=3";
+        assert_eq!(support_issue_href("", path), None);
+        assert_eq!(support_issue_href("  ", path), None);
+        assert_eq!(support_issue_href("a/b", path), None);
+        assert_eq!(support_issue_href("a.b", path), None);
+        assert_eq!(support_issue_href("a b", path), None);
+        assert_eq!(support_issue_href(&"x".repeat(181), path), None);
+        assert_eq!(support_issue_href("acme", "/finance/journals/j1"), None);
+        assert_eq!(support_issue_href("acme", "/support"), None);
+        assert_eq!(support_issue_href("acme", "/support?x=1#frag"), None);
+        assert_eq!(support_issue_href("acme", "/support?x=1 2"), None);
+        assert_eq!(support_issue_href("acme", "/support?x=\"1\""), None);
     }
 }
