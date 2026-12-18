@@ -50,6 +50,7 @@ pub use screens::{
     assign_course_of, published_courses,
     plan_revoke_purchased,
     plan_submit, plan_cancel, readiness_text, replay_held, revoke_ok, review_selection,
+    assignment_matches, course_matches, filter_courses, search_assignments,
     same_company, worker_create_ok, worker_link_ok, worker_modes_for,
     worker_placement_request, worker_preview_state, worker_reason_ok, worker_selection_changed,
     worker_source_of,

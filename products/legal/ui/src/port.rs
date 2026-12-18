@@ -136,6 +136,33 @@ pub struct TransitionReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeatureRow {
+    pub id: String,
+    pub title: String,
+    pub owner_id: String,
+    pub due_date: String,
+    pub state: String,
+    pub version: i64,
+    pub data: BTreeMap<String, String>,
+    pub created_by: String,
+    pub updated_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeatureGroup {
+    pub category: String,
+    pub total: i64,
+    pub page: i64,
+    pub rows: Vec<FeatureRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeatureReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssignReceipt {
     pub id: String,
     pub version: i64,
@@ -761,6 +788,353 @@ pub fn next_states(kind: &str, state: &str) -> Vec<&'static str> {
         .unwrap_or_default()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeatureField {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub number: bool,
+    pub required: bool,
+}
+
+const fn ffield(key: &'static str, label: &'static str) -> FeatureField {
+    FeatureField {
+        key,
+        label,
+        number: false,
+        required: true,
+    }
+}
+
+const fn foptional(key: &'static str, label: &'static str) -> FeatureField {
+    FeatureField {
+        key,
+        label,
+        number: false,
+        required: false,
+    }
+}
+
+const fn fnumber(key: &'static str, label: &'static str) -> FeatureField {
+    FeatureField {
+        key,
+        label,
+        number: true,
+        required: false,
+    }
+}
+
+pub struct FeatureSpec {
+    pub category: &'static str,
+    pub label: &'static str,
+    pub kinds: &'static [&'static str],
+    pub fields: &'static [FeatureField],
+    pub states: &'static [(&'static str, &'static [&'static str])],
+    pub initial: &'static str,
+    pub evidence_states: &'static [&'static str],
+    pub independent_states: &'static [&'static str],
+}
+
+const CASE_EVENT_FIELDS: &[FeatureField] = &[
+    ffield("eventType", "Hearing / filing / order / appeal / settlement / enforcement"),
+    ffield("authority", "Court or authority"),
+    ffield("details", "Action and requirements"),
+    foptional("evidence", "Order, filing receipt or outcome"),
+];
+const COMPLIANCE_ACTION_FIELDS: &[FeatureField] = &[
+    ffield("control", "Requirement and control"),
+    ffield("assessment", "Applicability, assessment and finding"),
+    foptional("remediation", "Corrective action"),
+    foptional("evidence", "Audit or remediation evidence"),
+];
+const PRIVACY_CASE_FIELDS: &[FeatureField] = &[
+    ffield("caseType", "subject_request / breach / processing"),
+    ffield("basis", "Purpose, legal basis and applicable rule"),
+    ffield("scope", "Data, subjects, systems and recipients"),
+    foptional("assessment", "Identity verification or impact assessment"),
+    foptional("response", "Response, notification and remediation"),
+    foptional("evidence", "Response / notification receipt"),
+    foptional("knownAt", "Known event time (ISO 8601 with timezone)"),
+    foptional("riskLevel", "Risk: low / medium / high"),
+    foptional("notificationDecision", "Notification: required / not_required / pending"),
+    foptional("notificationBasis", "Notification decision basis"),
+    foptional("identityVerification", "Identity: verified / missing_information / not_verified"),
+    foptional("missingInformation", "Information still required"),
+    foptional("thirdPartyData", "Third-party data: none / present / unknown"),
+    foptional("thirdPartyHandling", "Third-party handling: redacted / separate_consent / restricted_review"),
+    foptional("responseDecision", "Response: provide / partial / refuse / notify / no_notification"),
+    foptional("refusalReason", "Reason for refusing or limiting the response"),
+];
+const CORPORATE_ACTION_FIELDS: &[FeatureField] = &[
+    ffield("actionType", "Meeting / resolution / filing / renewal"),
+    ffield("authority", "Authority and submission channel"),
+    ffield("requirements", "Required documents and conditions"),
+    foptional("evidence", "Minutes, resolution, receipt or renewed permit"),
+];
+const IP_ACTION_FIELDS: &[FeatureField] = &[
+    ffield("actionType", "Application / response / renewal / infringement"),
+    ffield("authority", "Jurisdiction and authority"),
+    ffield("requirements", "Classes, required action and grounds"),
+    foptional("evidence", "Filing, payment, decision or settlement evidence"),
+];
+const COUNSEL_ENTRY_FIELDS: &[FeatureField] = &[
+    ffield("entryType", "conflict / time / fee / invoice"),
+    ffield("description", "Work, related parties and conflict search"),
+    fnumber("minutes", "Minutes"),
+    fnumber("amount", "Amount in minor currency units"),
+    foptional("evidence", "Timesheet, invoice or conflict review evidence"),
+];
+const SCHEDULE_FIELDS: &[FeatureField] = &[
+    ffield("scheduleType", "Delivery / payment / notice / guarantee / insurance / renewal"),
+    ffield("requirement", "Required action"),
+    fnumber("amount", "Amount in minor currency units"),
+    foptional("evidence", "Completion evidence"),
+];
+const CUSTODY_FIELDS: &[FeatureField] = &[
+    ffield("documentId", "Document version ID"),
+    ffield("from", "Transferor and location"),
+    ffield("to", "Recipient and location"),
+    ffield("purpose", "Purpose and condition"),
+    foptional("evidence", "Receipt and integrity observation"),
+];
+const POLICY_ACK_FIELDS: &[FeatureField] = &[
+    ffield("documentId", "Policy document version ID"),
+    ffield("instruction", "Acknowledgement instruction"),
+    foptional("evidence", "Acknowledgement statement"),
+];
+const INTAKE_FIELDS: &[FeatureField] = &[
+    ffield("question", "Information required"),
+    foptional("response", "Response"),
+    foptional("evidence", "Response evidence"),
+];
+
+pub const FEATURE_SPECS: [FeatureSpec; 10] = [
+    FeatureSpec {
+        category: "case_event",
+        label: "Hearings, filings and case actions",
+        kinds: &["matter"],
+        fields: CASE_EVENT_FIELDS,
+        states: &[
+            ("planned", &["in_progress", "cancelled"]),
+            ("in_progress", &["review", "completed", "cancelled"]),
+            ("review", &["approved", "in_progress", "rejected"]),
+            ("approved", &["completed"]),
+            ("completed", &[]),
+            ("cancelled", &[]),
+            ("rejected", &["planned"]),
+        ],
+        initial: "planned",
+        evidence_states: &["review", "completed"],
+        independent_states: &["approved"],
+    },
+    FeatureSpec {
+        category: "compliance_action",
+        label: "Controls, findings and remediation",
+        kinds: &["compliance"],
+        fields: COMPLIANCE_ACTION_FIELDS,
+        states: &[
+            ("open", &["remediation", "review", "not_applicable"]),
+            ("remediation", &["review"]),
+            ("review", &["verified", "remediation"]),
+            ("verified", &["closed"]),
+            ("not_applicable", &["open"]),
+            ("closed", &["open"]),
+        ],
+        initial: "open",
+        evidence_states: &["review", "verified", "not_applicable"],
+        independent_states: &["verified"],
+    },
+    FeatureSpec {
+        category: "privacy_case",
+        label: "Data-subject requests and breaches",
+        kinds: &["privacy"],
+        fields: PRIVACY_CASE_FIELDS,
+        states: &[
+            ("received", &["awaiting_information", "assessed", "rejected"]),
+            ("awaiting_information", &["assessed", "rejected"]),
+            ("assessed", &["awaiting_information", "in_progress", "review"]),
+            ("in_progress", &["review"]),
+            ("review", &["approved", "in_progress", "awaiting_information"]),
+            ("approved", &["responded"]),
+            ("responded", &["closed"]),
+            ("closed", &["received"]),
+            ("rejected", &[]),
+        ],
+        initial: "received",
+        evidence_states: &["awaiting_information", "assessed", "responded", "closed", "rejected"],
+        independent_states: &["approved", "rejected"],
+    },
+    FeatureSpec {
+        category: "corporate_action",
+        label: "Corporate filings and permit renewals",
+        kinds: &["corporate", "license"],
+        fields: CORPORATE_ACTION_FIELDS,
+        states: &[
+            ("preparing", &["review", "cancelled"]),
+            ("review", &["approved", "preparing", "rejected"]),
+            ("approved", &["submitted"]),
+            ("submitted", &["completed", "preparing"]),
+            ("completed", &[]),
+            ("cancelled", &[]),
+            ("rejected", &["preparing"]),
+        ],
+        initial: "preparing",
+        evidence_states: &["review", "submitted", "completed"],
+        independent_states: &["approved"],
+    },
+    FeatureSpec {
+        category: "ip_action",
+        label: "IP prosecution, renewal and infringement",
+        kinds: &["ip"],
+        fields: IP_ACTION_FIELDS,
+        states: &[
+            ("preparing", &["review", "cancelled"]),
+            ("review", &["approved", "preparing", "rejected"]),
+            ("approved", &["filed"]),
+            ("filed", &["examined", "completed", "rejected"]),
+            ("examined", &["preparing", "completed", "rejected"]),
+            ("completed", &[]),
+            ("cancelled", &[]),
+            ("rejected", &["preparing"]),
+        ],
+        initial: "preparing",
+        evidence_states: &["filed", "completed"],
+        independent_states: &["approved"],
+    },
+    FeatureSpec {
+        category: "counsel_entry",
+        label: "Conflict review, time and fees",
+        kinds: &["counsel"],
+        fields: COUNSEL_ENTRY_FIELDS,
+        states: &[
+            ("draft", &["submitted", "cancelled"]),
+            ("submitted", &["approved", "rejected", "draft"]),
+            ("approved", &["billed", "closed"]),
+            ("billed", &["closed"]),
+            ("rejected", &["draft"]),
+            ("closed", &[]),
+            ("cancelled", &[]),
+        ],
+        initial: "draft",
+        evidence_states: &["submitted", "billed"],
+        independent_states: &["approved"],
+    },
+    FeatureSpec {
+        category: "schedule",
+        label: "Commitments and scheduled deliverables",
+        kinds: &["contract", "obligation", "license", "ip", "matter"],
+        fields: SCHEDULE_FIELDS,
+        states: &[
+            ("pending", &["in_progress", "waiver_review"]),
+            ("in_progress", &["completed", "waiver_review"]),
+            ("waiver_review", &["waived", "pending"]),
+            ("waived", &[]),
+            ("completed", &["in_progress"]),
+        ],
+        initial: "pending",
+        evidence_states: &["completed", "waiver_review"],
+        independent_states: &["waived"],
+    },
+    FeatureSpec {
+        category: "custody",
+        label: "Evidence custody and transfers",
+        kinds: &[
+            "request", "matter", "contract", "compliance", "privacy", "corporate", "license", "ip",
+            "counsel", "obligation",
+        ],
+        fields: CUSTODY_FIELDS,
+        states: &[
+            ("prepared", &["transferred", "cancelled"]),
+            ("transferred", &["received", "disputed"]),
+            ("received", &[]),
+            ("disputed", &["received"]),
+            ("cancelled", &[]),
+        ],
+        initial: "prepared",
+        evidence_states: &["transferred", "received", "disputed"],
+        independent_states: &["received"],
+    },
+    FeatureSpec {
+        category: "policy_ack",
+        label: "Policy acknowledgement",
+        kinds: &["compliance", "privacy", "corporate"],
+        fields: POLICY_ACK_FIELDS,
+        states: &[("pending", &["acknowledged"]), ("acknowledged", &[])],
+        initial: "pending",
+        evidence_states: &["acknowledged"],
+        independent_states: &[],
+    },
+    FeatureSpec {
+        category: "intake",
+        label: "Information requests and responses",
+        kinds: &["request"],
+        fields: INTAKE_FIELDS,
+        states: &[
+            ("requested", &["responded", "cancelled"]),
+            ("responded", &["accepted", "requested"]),
+            ("accepted", &[]),
+            ("cancelled", &[]),
+        ],
+        initial: "requested",
+        evidence_states: &["responded"],
+        independent_states: &[],
+    },
+];
+
+pub fn feature_spec(category: &str) -> Option<&'static FeatureSpec> {
+    FEATURE_SPECS
+        .iter()
+        .find(|spec| spec.category == category)
+}
+
+pub fn feature_categories(kind: &str) -> Vec<&'static FeatureSpec> {
+    FEATURE_SPECS
+        .iter()
+        .filter(|spec| spec.kinds.contains(&kind))
+        .collect()
+}
+
+pub fn feature_next_states(category: &str, state: &str) -> &'static [&'static str] {
+    feature_spec(category)
+        .and_then(|spec| spec.states.iter().find(|(name, _)| *name == state))
+        .map(|(_, next)| *next)
+        .unwrap_or(&[])
+}
+
+pub fn feature_editable_state(state: &str) -> bool {
+    matches!(
+        state,
+        "draft"
+            | "planned"
+            | "preparing"
+            | "open"
+            | "remediation"
+            | "in_progress"
+            | "received"
+            | "awaiting_information"
+            | "assessed"
+            | "requested"
+            | "pending"
+    )
+}
+
+pub fn feature_field_choices(category: &str, field: &str) -> &'static [&'static str] {
+    match (category, field) {
+        ("case_event", "eventType") => &["hearing", "filing", "order", "appeal", "settlement", "enforcement"],
+        ("corporate_action", "actionType") => &["meeting", "resolution", "filing", "renewal"],
+        ("ip_action", "actionType") => &["application", "response", "renewal", "infringement"],
+        ("schedule", "scheduleType") => &["delivery", "payment", "notice", "guarantee", "insurance", "renewal"],
+        ("counsel_entry", "entryType") => &["conflict", "time", "fee", "invoice"],
+        ("privacy_case", "caseType") => &["subject_request", "breach", "processing"],
+        ("privacy_case", "riskLevel") => &["low", "medium", "high"],
+        ("privacy_case", "notificationDecision") => &["required", "not_required", "pending"],
+        ("privacy_case", "identityVerification") => &["verified", "missing_information", "not_verified"],
+        ("privacy_case", "thirdPartyData") => &["none", "present", "unknown"],
+        ("privacy_case", "thirdPartyHandling") => &["redacted", "separate_consent", "restricted_review"],
+        ("privacy_case", "responseDecision") => &["provide", "partial", "refuse", "notify", "no_notification"],
+        _ => &[],
+    }
+}
+
 fn js_trim(value: &str) -> &str {
     value.trim_matches(|c: char| c == '\u{FEFF}' || (c.is_whitespace() && c != '\u{0085}'))
 }
@@ -772,6 +1146,252 @@ pub fn checked_reason(reason: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+pub fn checked_feature_title(title: &str) -> Option<String> {
+    let title = js_trim(title);
+    if (3..=200).contains(&title.chars().count()) {
+        Some(title.to_owned())
+    } else {
+        None
+    }
+}
+
+fn valid_feature_instant(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() < 19 || bytes.get(10) != Some(&b'T') || bytes.get(13) != Some(&b':') || bytes.get(16) != Some(&b':') {
+        return false;
+    }
+    if !valid_citation_date(&value[..10]) {
+        return false;
+    }
+    let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(|byte| byte.is_ascii_digit());
+    if !digits(11..13) || !digits(14..16) || !digits(17..19) {
+        return false;
+    }
+    let hour: u32 = value[11..13].parse().unwrap_or(99);
+    let minute: u32 = value[14..16].parse().unwrap_or(99);
+    let second: u32 = value[17..19].parse().unwrap_or(99);
+    if hour > 23 || minute > 59 || second > 60 {
+        return false;
+    }
+    let rest = &value[19..];
+    let rest = rest.strip_prefix('.').map_or(rest, |tail| {
+        let take = tail.bytes().take_while(|byte| byte.is_ascii_digit()).count();
+        if !(1..=3).contains(&take) {
+            return "";
+        }
+        &tail[take..]
+    });
+    if rest == "Z" {
+        return true;
+    }
+    let Some(offset) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-')) else {
+        return false;
+    };
+    offset.len() == 5
+        && offset.as_bytes()[2] == b':'
+        && offset[..2].bytes().all(|byte| byte.is_ascii_digit())
+        && offset[3..].bytes().all(|byte| byte.is_ascii_digit())
+}
+
+pub fn checked_feature_data(
+    category: &str,
+    data: &BTreeMap<String, String>,
+) -> Option<BTreeMap<String, String>> {
+    let spec = feature_spec(category)?;
+    if data.len() > spec.fields.len() {
+        return None;
+    }
+    let mut checked = BTreeMap::new();
+    for (key, value) in data {
+        if !spec.fields.iter().any(|field| field.key == key.as_str()) {
+            return None;
+        }
+        let value = js_trim(value);
+        if value.chars().count() > 12_000 {
+            return None;
+        }
+        checked.insert(key.clone(), value.to_owned());
+    }
+    for field in spec.fields {
+        let value = checked.get(field.key).map(String::as_str).unwrap_or_default();
+        if field.required && value.is_empty() {
+            return None;
+        }
+        if field.number
+            && !value.is_empty()
+            && !(value.chars().count() <= 14 && value.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            return None;
+        }
+        let choices = feature_field_choices(category, field.key);
+        if !choices.is_empty() && !value.is_empty() && !choices.contains(&value) {
+            return None;
+        }
+    }
+    if category == "privacy_case" {
+        let known_at = checked.get("knownAt").map(String::as_str).unwrap_or_default();
+        if !known_at.is_empty() && !valid_feature_instant(known_at) {
+            return None;
+        }
+        if checked.get("caseType").map(String::as_str) == Some("breach") && known_at.is_empty() {
+            return None;
+        }
+    }
+    Some(checked)
+}
+
+pub fn privacy_decision_error(data: &BTreeMap<String, String>, state: &str) -> Option<&'static str> {
+    let has = |key: &str| data.get(key).is_some_and(|value| !js_trim(value).is_empty());
+    let get = |key: &str| data.get(key).map(String::as_str).unwrap_or_default();
+    if state == "awaiting_information" && !has("missingInformation") {
+        return Some("Record the information still required.");
+    }
+    if ["assessed", "review", "approved", "responded", "closed"].contains(&state) {
+        if !has("assessment") {
+            return Some("Record the identity or impact assessment.");
+        }
+        if get("caseType") == "subject_request" {
+            if get("identityVerification").is_empty() || get("thirdPartyData").is_empty() {
+                return Some("Record identity verification and whether third-party data is present.");
+            }
+            if state != "assessed" && get("identityVerification") != "verified" {
+                return Some("Obtain the missing identity information before independent response review.");
+            }
+            if state != "assessed" && get("thirdPartyData") == "unknown" {
+                return Some("Assess third-party data before independent response review.");
+            }
+            if state != "assessed" && get("thirdPartyData") == "present" && !has("thirdPartyHandling") {
+                return Some("Record how third-party data will be protected.");
+            }
+            if state != "assessed" && !["provide", "partial", "refuse"].contains(&get("responseDecision")) {
+                return Some("Choose the proposed data-subject response.");
+            }
+            if ["partial", "refuse"].contains(&get("responseDecision")) && !has("refusalReason") {
+                return Some("Record the reason for limiting or refusing the response.");
+            }
+        }
+        if get("caseType") == "breach" && state != "assessed" {
+            if get("riskLevel").is_empty()
+                || !["required", "not_required"].contains(&get("notificationDecision"))
+                || !has("notificationBasis")
+            {
+                return Some("Review the risk and a reasoned notification decision before approval.");
+            }
+            let expected = if get("notificationDecision") == "required" {
+                "notify"
+            } else {
+                "no_notification"
+            };
+            if get("responseDecision") != expected {
+                return Some("The response must match the reviewed notification decision.");
+            }
+        }
+    }
+    if state == "rejected"
+        && (get("responseDecision") != "refuse" || !has("refusalReason") || !has("response"))
+    {
+        return Some("A refused request requires a reason and the response to be independently reviewed.");
+    }
+    if ["responded", "closed"].contains(&state) && !has("response") {
+        return Some("Retain the response or notification evidence.");
+    }
+    None
+}
+
+fn feature_data_parts<'a>(
+    parts: &mut Vec<&'a str>,
+    data: &'a BTreeMap<String, String>,
+) {
+    for (key, value) in data {
+        parts.push(key);
+        parts.push(value);
+    }
+}
+
+pub fn feature_create_key(
+    id: &str,
+    expected_version: i64,
+    category: &str,
+    title: &str,
+    owner_id: &str,
+    due_date: &str,
+    data: &BTreeMap<String, String>,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let title = js_trim(title);
+    let owner_id = js_trim(owner_id);
+    let due_date = js_trim(due_date);
+    let mut parts: Vec<&str> = vec!["feature.create", nonce, id, &version, category, title, owner_id, due_date];
+    feature_data_parts(&mut parts, data);
+    Some(command_key("legal-feature-create", &parts))
+}
+
+pub fn feature_update_key(
+    id: &str,
+    expected_version: i64,
+    category: &str,
+    feature_id: &str,
+    feature_version: i64,
+    data: &BTreeMap<String, String>,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let feature_version = feature_version.to_string();
+    let reason = js_trim(reason);
+    let mut parts: Vec<&str> = vec![
+        "feature.update",
+        nonce,
+        id,
+        &version,
+        category,
+        feature_id,
+        &feature_version,
+        reason,
+    ];
+    feature_data_parts(&mut parts, data);
+    Some(command_key("legal-feature-update", &parts))
+}
+
+pub fn feature_transition_key(
+    id: &str,
+    expected_version: i64,
+    category: &str,
+    feature_id: &str,
+    feature_version: i64,
+    state: &str,
+    data: &BTreeMap<String, String>,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let feature_version = feature_version.to_string();
+    let reason = js_trim(reason);
+    let mut parts: Vec<&str> = vec![
+        "feature.transition",
+        nonce,
+        id,
+        &version,
+        category,
+        feature_id,
+        &feature_version,
+        state,
+        reason,
+    ];
+    feature_data_parts(&mut parts, data);
+    Some(command_key("legal-feature-transition", &parts))
 }
 
 const KEY_UNAVAILABLE: &str =
@@ -2113,6 +2733,18 @@ pub fn create_key(item: &Value, nonce: &str) -> Option<String> {
     Some(command_key("legal-create", &[nonce, &body]))
 }
 
+pub fn convert_key(id: &str, expected_version: i64, item: &Value, nonce: &str) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let body = item.to_string();
+    Some(command_key(
+        "legal-convert",
+        &[nonce, id, &version, &body],
+    ))
+}
+
 pub const THAILAND_PACK_VERSION: &str = "TH-2026-09-19.1";
 
 pub const THAILAND_REVIEW_PACK: [(&str, &str, &str, &str); 6] = [
@@ -3309,6 +3941,138 @@ pub trait LegalPort: Send + Sync {
         self.retention_decide_kind(kind, id, request_id, action, confirmation, reason)
     }
 
+    fn feature_groups_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        page: i64,
+        search: &'a str,
+    ) -> Fut<'a, Vec<FeatureGroup>> {
+        let _ = (kind, id, category, page, search);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "workflow items are unavailable".into(),
+            ))
+        })
+    }
+
+    fn feature_create_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        title: &'a str,
+        owner_id: &'a str,
+        due_date: &'a str,
+        data: &'a BTreeMap<String, String>,
+    ) -> Fut<'a, FeatureReceipt> {
+        let _ = (kind, id, category, title, owner_id, due_date, data);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "workflow item creation is unavailable".into(),
+            ))
+        })
+    }
+
+    fn feature_create_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        title: &'a str,
+        owner_id: &'a str,
+        due_date: &'a str,
+        data: &'a BTreeMap<String, String>,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, FeatureReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.feature_create_kind(kind, id, category, title, owner_id, due_date, data)
+    }
+
+    fn feature_update_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        feature_id: &'a str,
+        feature_version: i64,
+        data: &'a BTreeMap<String, String>,
+        reason: &'a str,
+    ) -> Fut<'a, FeatureReceipt> {
+        let _ = (kind, id, category, feature_id, feature_version, data, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "workflow item updates are unavailable".into(),
+            ))
+        })
+    }
+
+    fn feature_update_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        feature_id: &'a str,
+        feature_version: i64,
+        data: &'a BTreeMap<String, String>,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, FeatureReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.feature_update_kind(kind, id, category, feature_id, feature_version, data, reason)
+    }
+
+    fn feature_transition_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        feature_id: &'a str,
+        feature_version: i64,
+        state: &'a str,
+        data: &'a BTreeMap<String, String>,
+        reason: &'a str,
+    ) -> Fut<'a, FeatureReceipt> {
+        let _ = (kind, id, category, feature_id, feature_version, state, data, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "workflow decisions are unavailable".into(),
+            ))
+        })
+    }
+
+    fn feature_transition_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        feature_id: &'a str,
+        feature_version: i64,
+        state: &'a str,
+        data: &'a BTreeMap<String, String>,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, FeatureReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.feature_transition_kind(
+            kind,
+            id,
+            category,
+            feature_id,
+            feature_version,
+            state,
+            data,
+            reason,
+        )
+    }
+
     fn revision_kind<'a>(
         &'a self,
         kind: &'a str,
@@ -3393,6 +4157,33 @@ pub trait LegalPort: Send + Sync {
     ) -> Fut<'a, CreateReceipt> {
         let _ = key;
         self.create_kind(create)
+    }
+
+    fn convert_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        create: &'a LegalCreate,
+    ) -> Fut<'a, CreateReceipt> {
+        let _ = (kind, id, create);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "request conversions are unavailable".into(),
+            ))
+        })
+    }
+
+    fn convert_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        create: &'a LegalCreate,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CreateReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.convert_kind(kind, id, create)
     }
 }
 
@@ -5311,6 +6102,10 @@ impl<T: Transport> HttpLegalPort<T> {
 
     fn post_command(&self, body: &str, key: &str) -> Result<TransportResponse, LegalError> {
         self.post_to(&self.url("/commands"), body, key)
+    }
+
+    fn post_feature_command(&self, body: &str, key: &str) -> Result<TransportResponse, LegalError> {
+        self.post_to(&self.url("/feature/commands"), body, key)
     }
 
     fn post_operations(&self, body: &str, key: &str) -> Result<TransportResponse, LegalError> {
@@ -7344,6 +8139,500 @@ impl<T: Transport> HttpLegalPort<T> {
         self.retention_receipt(&reply, id, expected_version)
     }
 
+    fn feature_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        category: &str,
+    ) -> Result<&'static FeatureSpec, LegalError> {
+        let _ = self;
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let spec = feature_spec(category)
+            .filter(|spec| spec.kinds.contains(&kind))
+            .ok_or_else(|| {
+                LegalError::Invalid("choose a workflow for this record type".into())
+            })?;
+        Ok(spec)
+    }
+
+    fn fetch_feature_groups(
+        &self,
+        kind: &str,
+        id: &str,
+        category: &str,
+        page: i64,
+        search: &str,
+    ) -> Result<Vec<FeatureGroup>, LegalError> {
+        self.feature_inputs(kind, id, category)?;
+        detail_id(id)?;
+        if !(1..=10_000).contains(&page) {
+            return Err(LegalError::Invalid("choose a current workflow page".into()));
+        }
+        let search = js_trim(search);
+        if search.chars().count() > 200 {
+            return Err(LegalError::Invalid(
+                "use a workflow filter of at most 200 characters".into(),
+            ));
+        }
+        let suffix = format!(
+            "/features/{}?category={}&page={page}&search={}",
+            escape(id),
+            escape(category),
+            escape(search)
+        );
+        let reply = self.get(&suffix)?;
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| LegalError::Unavailable(error.to_string()))?;
+        feature_groups_of(&root, category)
+            .ok_or_else(|| LegalError::Unavailable("malformed workflow items in Legal response".into()))
+    }
+
+    fn feature_receipt(
+        &self,
+        reply: &TransportResponse,
+        id: &str,
+        expected_version: i64,
+    ) -> Result<FeatureReceipt, LegalError> {
+        let _ = self;
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let data = data_of(&reply.body)?;
+        if data.get("id").and_then(Value::as_str) != Some(id)
+            || data.get("version").and_then(Value::as_i64) != Some(next_version)
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal workflow response".into(),
+            ));
+        }
+        Ok(FeatureReceipt {
+            id: id.to_owned(),
+            version: next_version,
+        })
+    }
+
+    fn feature_expected(
+        &self,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<(), LegalError> {
+        let _ = self;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid("check this record before trying again".into()));
+        }
+        Ok(())
+    }
+
+    fn fetch_feature_create(
+        &self,
+        kind: &str,
+        id: &str,
+        category: &str,
+        title: &str,
+        owner_id: &str,
+        due_date: &str,
+        data: &BTreeMap<String, String>,
+    ) -> Result<FeatureReceipt, LegalError> {
+        self.feature_inputs(kind, id, category)?;
+        let title = checked_feature_title(title).ok_or_else(|| {
+            LegalError::Invalid("name the workflow with 3 to 200 characters".into())
+        })?;
+        let owner_id = checked_owner(owner_id)
+            .ok_or_else(|| LegalError::Invalid("choose the workflow owner".into()))?;
+        let due_date = js_trim(due_date);
+        if !due_date.is_empty() && !valid_citation_date(due_date) {
+            return Err(LegalError::Invalid("use a valid calendar due date".into()));
+        }
+        let data = checked_feature_data(category, data)
+            .ok_or_else(|| LegalError::Invalid("complete the required workflow fields".into()))?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot add workflow items to this record".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                feature_create_key(id, facts.version, category, &title, &owner_id, due_date, &data, &nonce)
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_feature_create(
+            kind,
+            id,
+            category,
+            &title,
+            &owner_id,
+            due_date,
+            &data,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_feature_create_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        category: &str,
+        title: &str,
+        owner_id: &str,
+        due_date: &str,
+        data: &BTreeMap<String, String>,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<FeatureReceipt, LegalError> {
+        self.feature_inputs(kind, id, category)?;
+        let title = checked_feature_title(title).ok_or_else(|| {
+            LegalError::Invalid("name the workflow with 3 to 200 characters".into())
+        })?;
+        let owner_id = checked_owner(owner_id)
+            .ok_or_else(|| LegalError::Invalid("choose the workflow owner".into()))?;
+        let due_date = js_trim(due_date);
+        if !due_date.is_empty() && !valid_citation_date(due_date) {
+            return Err(LegalError::Invalid("use a valid calendar due date".into()));
+        }
+        let data = checked_feature_data(category, data)
+            .ok_or_else(|| LegalError::Invalid("complete the required workflow fields".into()))?;
+        self.post_feature_create(
+            kind,
+            id,
+            category,
+            &title,
+            &owner_id,
+            due_date,
+            &data,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_feature_create(
+        &self,
+        kind: &str,
+        id: &str,
+        category: &str,
+        title: &str,
+        owner_id: &str,
+        due_date: &str,
+        data: &BTreeMap<String, String>,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<FeatureReceipt, LegalError> {
+        let _ = kind;
+        self.feature_expected(expected_version, expected_state, key)?;
+        let due_date = if due_date.is_empty() {
+            Value::Null
+        } else {
+            Value::String(due_date.to_owned())
+        };
+        let body = serde_json::json!({
+            "action": "feature.create",
+            "id": id,
+            "expectedVersion": expected_version,
+            "category": category,
+            "title": title,
+            "ownerId": owner_id,
+            "dueDate": due_date,
+            "data": data,
+        })
+        .to_string();
+        let reply = self.post_feature_command(&body, key)?;
+        self.feature_receipt(&reply, id, expected_version)
+    }
+
+    fn feature_row_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        category: &str,
+        feature_id: &str,
+        feature_version: i64,
+    ) -> Result<&'static FeatureSpec, LegalError> {
+        let spec = self.feature_inputs(kind, id, category)?;
+        if feature_id.is_empty() || feature_version < 1 {
+            return Err(LegalError::Invalid("choose a current workflow item".into()));
+        }
+        Ok(spec)
+    }
+
+    fn fetch_feature_update(
+        &self,
+        kind: &str,
+        id: &str,
+        category: &str,
+        feature_id: &str,
+        feature_version: i64,
+        data: &BTreeMap<String, String>,
+        reason: &str,
+    ) -> Result<FeatureReceipt, LegalError> {
+        self.feature_row_inputs(kind, id, category, feature_id, feature_version)?;
+        let data = checked_feature_data(category, data)
+            .ok_or_else(|| LegalError::Invalid("complete the required workflow fields".into()))?;
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot edit workflow items on this record".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                feature_update_key(id, facts.version, category, feature_id, feature_version, &data, &reason, &nonce)
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_feature_update(
+            kind,
+            id,
+            category,
+            feature_id,
+            feature_version,
+            &data,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_feature_update_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        category: &str,
+        feature_id: &str,
+        feature_version: i64,
+        data: &BTreeMap<String, String>,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<FeatureReceipt, LegalError> {
+        self.feature_row_inputs(kind, id, category, feature_id, feature_version)?;
+        let data = checked_feature_data(category, data)
+            .ok_or_else(|| LegalError::Invalid("complete the required workflow fields".into()))?;
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        self.post_feature_update(
+            kind,
+            id,
+            category,
+            feature_id,
+            feature_version,
+            &data,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_feature_update(
+        &self,
+        kind: &str,
+        id: &str,
+        category: &str,
+        feature_id: &str,
+        feature_version: i64,
+        data: &BTreeMap<String, String>,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<FeatureReceipt, LegalError> {
+        let _ = kind;
+        self.feature_expected(expected_version, expected_state, key)?;
+        let body = serde_json::json!({
+            "action": "feature.update",
+            "id": id,
+            "expectedVersion": expected_version,
+            "category": category,
+            "featureId": feature_id,
+            "featureVersion": feature_version,
+            "data": data,
+            "reason": reason,
+        })
+        .to_string();
+        let reply = self.post_feature_command(&body, key)?;
+        self.feature_receipt(&reply, id, expected_version)
+    }
+
+    fn feature_transition_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        category: &str,
+        feature_id: &str,
+        feature_version: i64,
+        state: &str,
+        data: &BTreeMap<String, String>,
+    ) -> Result<(BTreeMap<String, String>, String), LegalError> {
+        let spec = self.feature_row_inputs(kind, id, category, feature_id, feature_version)?;
+        if !spec.states.iter().any(|(name, _)| *name == state) {
+            return Err(LegalError::Invalid("choose the next workflow state".into()));
+        }
+        let data = checked_feature_data(category, data)
+            .ok_or_else(|| LegalError::Invalid("complete the required workflow fields".into()))?;
+        if spec.evidence_states.contains(&state)
+            && data.get("evidence").is_none_or(|value| value.is_empty())
+        {
+            return Err(LegalError::Invalid("evidence is required for this decision".into()));
+        }
+        if category == "intake"
+            && state == "responded"
+            && data.get("response").is_none_or(|value| value.is_empty())
+        {
+            return Err(LegalError::Invalid("a response is required".into()));
+        }
+        if category == "privacy_case"
+            && let Some(message) = privacy_decision_error(&data, state)
+        {
+            return Err(LegalError::Invalid(message.into()));
+        }
+        Ok((data, state.to_owned()))
+    }
+
+    fn fetch_feature_transition(
+        &self,
+        kind: &str,
+        id: &str,
+        category: &str,
+        feature_id: &str,
+        feature_version: i64,
+        state: &str,
+        data: &BTreeMap<String, String>,
+        reason: &str,
+    ) -> Result<FeatureReceipt, LegalError> {
+        let (data, state) =
+            self.feature_transition_inputs(kind, id, category, feature_id, feature_version, state, data)?;
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit && !matches!(category, "intake" | "policy_ack") {
+            return Err(LegalError::Invalid(
+                "your role cannot decide workflow items on this record".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                feature_transition_key(
+                    id,
+                    facts.version,
+                    category,
+                    feature_id,
+                    feature_version,
+                    &state,
+                    &data,
+                    &reason,
+                    &nonce,
+                )
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_feature_transition(
+            kind,
+            id,
+            category,
+            feature_id,
+            feature_version,
+            &state,
+            &data,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_feature_transition_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        category: &str,
+        feature_id: &str,
+        feature_version: i64,
+        state: &str,
+        data: &BTreeMap<String, String>,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<FeatureReceipt, LegalError> {
+        let (data, state) =
+            self.feature_transition_inputs(kind, id, category, feature_id, feature_version, state, data)?;
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        self.post_feature_transition(
+            kind,
+            id,
+            category,
+            feature_id,
+            feature_version,
+            &state,
+            &data,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_feature_transition(
+        &self,
+        kind: &str,
+        id: &str,
+        category: &str,
+        feature_id: &str,
+        feature_version: i64,
+        state: &str,
+        data: &BTreeMap<String, String>,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<FeatureReceipt, LegalError> {
+        let _ = kind;
+        self.feature_expected(expected_version, expected_state, key)?;
+        let body = serde_json::json!({
+            "action": "feature.transition",
+            "id": id,
+            "expectedVersion": expected_version,
+            "category": category,
+            "featureId": feature_id,
+            "featureVersion": feature_version,
+            "state": state,
+            "data": data,
+            "reason": reason,
+        })
+        .to_string();
+        let reply = self.post_feature_command(&body, key)?;
+        self.feature_receipt(&reply, id, expected_version)
+    }
+
     fn revision_inputs(
         &self,
         kind: &str,
@@ -7694,6 +8983,107 @@ impl<T: Transport> HttpLegalPort<T> {
         }
         Ok(CreateReceipt {
             id: key.to_owned(),
+            version: 1,
+        })
+    }
+
+    fn convert_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        create: &LegalCreate,
+    ) -> Result<Value, LegalError> {
+        let _ = self;
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if kind != "request" {
+            return Err(LegalError::Invalid(
+                "only a request converts into a contract or matter".into(),
+            ));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        if !matches!(create.kind.as_str(), "contract" | "matter") {
+            return Err(LegalError::Invalid(
+                "convert a request into a contract or matter".into(),
+            ));
+        }
+        checked_create_item(create)
+            .ok_or_else(|| LegalError::Invalid("complete the required Legal record fields".into()))
+    }
+
+    fn fetch_convert(
+        &self,
+        kind: &str,
+        id: &str,
+        create: &LegalCreate,
+    ) -> Result<CreateReceipt, LegalError> {
+        let item = self.convert_inputs(kind, id, create)?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot convert this request".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| convert_key(id, facts.version, &item, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_convert(id, &item, facts.version, &facts.state, &key)
+    }
+
+    fn fetch_convert_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        create: &LegalCreate,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<CreateReceipt, LegalError> {
+        let item = self.convert_inputs(kind, id, create)?;
+        self.post_convert(id, &item, expected_version, expected_state, key)
+    }
+
+    fn post_convert(
+        &self,
+        id: &str,
+        item: &Value,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<CreateReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid("check this record before trying again".into()));
+        }
+        let body = serde_json::json!({
+            "action": "request.convert",
+            "id": id,
+            "expectedVersion": expected_version,
+            "item": item,
+        })
+        .to_string();
+        let reply = self.post_operations(&body, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        if seen_id.is_none_or(|seen| seen.is_empty()) || seen_version != Some(1) {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal convert response".into(),
+            ));
+        }
+        Ok(CreateReceipt {
+            id: seen_id.expect("checked converted id").to_owned(),
             version: 1,
         })
     }
@@ -8825,6 +10215,89 @@ fn data_of(body: &str) -> Result<Value, LegalError> {
         .ok_or_else(|| LegalError::Unavailable("missing data envelope".into()))
 }
 
+fn feature_row_of(row: &Value, spec: &FeatureSpec) -> Option<FeatureRow> {
+    let id = nonempty_text(row, "id")?;
+    let title = nonempty_text(row, "title")?;
+    let owner_id = nonempty_text(row, "owner_id")?;
+    let state = nonempty_text(row, "state")?;
+    if !spec.states.iter().any(|(name, _)| *name == state) {
+        return None;
+    }
+    let version = row.get("version")?.as_i64().filter(|version| *version > 0)?;
+    let due_date = match row.get("due_date") {
+        None | Some(Value::Null) => String::new(),
+        Some(value) => {
+            let text = value.as_str()?;
+            if !text.is_empty() && !valid_citation_date(text) {
+                return None;
+            }
+            text.to_owned()
+        }
+    };
+    let raw_data = row.get("data")?;
+    let parsed;
+    let data_value = match raw_data {
+        Value::String(text) => {
+            parsed = serde_json::from_str::<Value>(text).ok()?;
+            &parsed
+        }
+        value => value,
+    };
+    let object = data_value.as_object()?;
+    let mut data = BTreeMap::new();
+    for (key, value) in object {
+        if !spec.fields.iter().any(|field| field.key == key.as_str()) {
+            return None;
+        }
+        let text = match value {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            _ => return None,
+        };
+        data.insert(key.clone(), text);
+    }
+    Some(FeatureRow {
+        id,
+        title,
+        owner_id,
+        due_date,
+        state,
+        version,
+        data,
+        created_by: text_of(row, "created_by").unwrap_or_default(),
+        updated_by: text_of(row, "updated_by").unwrap_or_default(),
+    })
+}
+
+fn feature_groups_of(root: &Value, category: &str) -> Option<Vec<FeatureGroup>> {
+    let rows = root.as_array()?;
+    if rows.len() > 10 {
+        return None;
+    }
+    let spec = feature_spec(category)?;
+    let mut groups = Vec::new();
+    for row in rows {
+        let group_category = nonempty_text(row, "category")?;
+        let group_spec = feature_spec(&group_category)?;
+        if group_spec.category != spec.category {
+            return None;
+        }
+        let total = row.get("total")?.as_i64().filter(|total| *total >= 0)?;
+        let page = row.get("page")?.as_i64().filter(|page| *page >= 1)?;
+        let mut items = Vec::new();
+        for entry in row.get("rows")?.as_array()? {
+            items.push(feature_row_of(entry, group_spec)?);
+        }
+        groups.push(FeatureGroup {
+            category: group_category,
+            total,
+            page,
+            rows: items,
+        });
+    }
+    Some(groups)
+}
+
 impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
     fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
         Box::pin(async move { self.fetch_list(kind, page) })
@@ -9733,6 +11206,161 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         })
     }
 
+    fn feature_groups_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        page: i64,
+        search: &'a str,
+    ) -> Fut<'a, Vec<FeatureGroup>> {
+        Box::pin(async move { self.fetch_feature_groups(kind, id, category, page, search) })
+    }
+
+    fn feature_create_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        title: &'a str,
+        owner_id: &'a str,
+        due_date: &'a str,
+        data: &'a BTreeMap<String, String>,
+    ) -> Fut<'a, FeatureReceipt> {
+        Box::pin(async move {
+            self.fetch_feature_create(kind, id, category, title, owner_id, due_date, data)
+        })
+    }
+
+    fn feature_create_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        title: &'a str,
+        owner_id: &'a str,
+        due_date: &'a str,
+        data: &'a BTreeMap<String, String>,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, FeatureReceipt> {
+        Box::pin(async move {
+            self.fetch_feature_create_exact(
+                kind,
+                id,
+                category,
+                title,
+                owner_id,
+                due_date,
+                data,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn feature_update_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        feature_id: &'a str,
+        feature_version: i64,
+        data: &'a BTreeMap<String, String>,
+        reason: &'a str,
+    ) -> Fut<'a, FeatureReceipt> {
+        Box::pin(async move {
+            self.fetch_feature_update(kind, id, category, feature_id, feature_version, data, reason)
+        })
+    }
+
+    fn feature_update_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        feature_id: &'a str,
+        feature_version: i64,
+        data: &'a BTreeMap<String, String>,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, FeatureReceipt> {
+        Box::pin(async move {
+            self.fetch_feature_update_exact(
+                kind,
+                id,
+                category,
+                feature_id,
+                feature_version,
+                data,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn feature_transition_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        feature_id: &'a str,
+        feature_version: i64,
+        state: &'a str,
+        data: &'a BTreeMap<String, String>,
+        reason: &'a str,
+    ) -> Fut<'a, FeatureReceipt> {
+        Box::pin(async move {
+            self.fetch_feature_transition(
+                kind,
+                id,
+                category,
+                feature_id,
+                feature_version,
+                state,
+                data,
+                reason,
+            )
+        })
+    }
+
+    fn feature_transition_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        category: &'a str,
+        feature_id: &'a str,
+        feature_version: i64,
+        state: &'a str,
+        data: &'a BTreeMap<String, String>,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, FeatureReceipt> {
+        Box::pin(async move {
+            self.fetch_feature_transition_exact(
+                kind,
+                id,
+                category,
+                feature_id,
+                feature_version,
+                state,
+                data,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
     fn revision_kind<'a>(
         &'a self,
         kind: &'a str,
@@ -9818,6 +11446,29 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         key: &'a str,
     ) -> Fut<'a, CreateReceipt> {
         Box::pin(async move { self.fetch_create_exact(create, key) })
+    }
+
+    fn convert_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        create: &'a LegalCreate,
+    ) -> Fut<'a, CreateReceipt> {
+        Box::pin(async move { self.fetch_convert(kind, id, create) })
+    }
+
+    fn convert_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        create: &'a LegalCreate,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CreateReceipt> {
+        Box::pin(async move {
+            self.fetch_convert_exact(kind, id, create, expected_version, expected_state, key)
+        })
     }
 }
 
@@ -10179,6 +11830,110 @@ mod tests {
         assert_eq!(
             err,
             LegalError::Invalid("record creation is unavailable".into())
+        );
+        let err = run(stub.convert_kind("request", "r1", &create)).expect_err("default convert must fail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("request conversions are unavailable".into())
+        );
+    }
+
+    #[test]
+    fn http_convert_exact_posts_operations_and_reads_receipt() {
+        let item = checked_create_item(&matter_create()).expect("checked item");
+        let key = convert_key("r1", 3, &item, "0123456789abcdef0123456789abcdef").expect("key");
+        let rec = Rec::new(200, r#"{"data":{"id":"m-new","version":1}}"#);
+        let done = run(
+            port(rec.clone()).convert_exact("request", "r1", &matter_create(), 3, "active", &key),
+        )
+        .expect("convert");
+        assert_eq!(done.id, "m-new");
+        assert_eq!(done.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal"
+        );
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .map(|(_, value)| value.as_str()),
+            Some(key.as_str())
+        );
+        assert!(calls[0].3.contains("\"action\":\"request.convert\""));
+        assert!(calls[0].3.contains("\"id\":\"r1\""));
+        assert!(calls[0].3.contains("\"expectedVersion\":3"));
+        assert!(calls[0].3.contains("\"kind\":\"matter\""));
+        assert!(calls[0].3.contains("\"title\":\"Labour dispute\""));
+        assert!(calls[0].3.contains("\"ownerId\":\"u2\""));
+    }
+
+    #[test]
+    fn http_convert_rejects_wrong_source_and_target_locally() {
+        let rec = Rec::new(200, "{}");
+        let item = checked_create_item(&matter_create()).expect("checked item");
+        let key = convert_key("r1", 3, &item, "0123456789abcdef0123456789abcdef").expect("key");
+        let err = run(
+            port(rec.clone()).convert_exact("matter", "r1", &matter_create(), 3, "active", &key),
+        )
+        .expect_err("wrong source kind must fail");
+        assert!(matches!(err, LegalError::Invalid(_)));
+        let mut wrong_target = matter_create();
+        wrong_target.kind = "obligation".to_owned();
+        let err = run(
+            port(rec.clone()).convert_exact("request", "r1", &wrong_target, 3, "active", &key),
+        )
+        .expect_err("wrong target kind must fail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("convert a request into a contract or matter".into())
+        );
+        let mut incomplete = matter_create();
+        incomplete.owner_id = String::new();
+        let err = run(
+            port(rec.clone()).convert_exact("request", "r1", &incomplete, 3, "active", &key),
+        )
+        .expect_err("missing owner must fail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("complete the required Legal record fields".into())
+        );
+        let err = run(
+            port(rec.clone()).convert_exact("request", "r1", &matter_create(), 3, "active", "bad key!"),
+        )
+        .expect_err("bad key must fail");
+        assert!(matches!(err, LegalError::Unavailable(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_convert_maps_denied_and_unexpected_receipts() {
+        let item = checked_create_item(&matter_create()).expect("checked item");
+        let key = convert_key("r1", 3, &item, "0123456789abcdef0123456789abcdef").expect("key");
+        let denied = run(
+            port(Rec::new(
+                403,
+                r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+            ))
+            .convert_exact("request", "r1", &matter_create(), 3, "active", &key),
+        )
+        .expect_err("denied convert must fail");
+        assert_eq!(
+            denied,
+            LegalError::Invalid("Your selected role does not grant this permission.".into())
+        );
+        let odd = run(
+            port(Rec::new(200, r#"{"data":{"id":"","version":2}}"#))
+                .convert_exact("request", "r1", &matter_create(), 3, "active", &key),
+        )
+        .expect_err("unexpected receipt must fail");
+        assert_eq!(
+            odd,
+            LegalError::Unavailable("unexpected Legal convert response".into())
         );
     }
 
@@ -13094,6 +14849,417 @@ mod tests {
         ));
         assert!(matches!(
             run(stub.approve_text_review_kind("contract", "c1", "rev1", 1, "Checked text")),
+            Err(LegalError::Invalid(_))
+        ));
+    }
+
+    #[derive(Clone)]
+    struct FeatEcho {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        get_body: Arc<String>,
+    }
+
+    impl FeatEcho {
+        fn new(get_body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                get_body: Arc::new(get_body.to_owned()),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for FeatEcho {
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            Ok(TransportResponse {
+                status: 200,
+                body: (*self.get_body).clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            Ok(TransportResponse {
+                status: 200,
+                body: "{\"data\":{\"id\":\"m1\",\"version\":4}}".to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("features do not patch".to_owned())
+        }
+    }
+
+    fn feat_data(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    fn feat_nonce() -> String {
+        "a".repeat(32)
+    }
+
+    #[test]
+    fn feature_specs_cover_kinds_states_and_editable() {
+        let matter: Vec<&str> = feature_categories("matter")
+            .iter()
+            .map(|spec| spec.category)
+            .collect();
+        assert_eq!(matter, vec!["case_event", "schedule", "custody"]);
+        assert!(feature_categories("template").is_empty());
+        let request: Vec<&str> = feature_categories("request")
+            .iter()
+            .map(|spec| spec.category)
+            .collect();
+        assert_eq!(request, vec!["custody", "intake"]);
+        assert_eq!(FEATURE_SPECS.len(), 10);
+        assert_eq!(
+            feature_next_states("intake", "requested"),
+            ["responded", "cancelled"]
+        );
+        assert!(feature_editable_state("pending"));
+        assert!(!feature_editable_state("acknowledged"));
+        for spec in &FEATURE_SPECS {
+            assert!(
+                spec.states.iter().any(|(name, _)| *name == spec.initial),
+                "{} initial state",
+                spec.category
+            );
+        }
+    }
+
+    #[test]
+    fn checked_feature_data_matches_server_rules() {
+        assert!(checked_feature_data("intake", &feat_data(&[("question", "Q?")])).is_some());
+        assert!(checked_feature_data("intake", &feat_data(&[])).is_none());
+        assert!(
+            checked_feature_data("intake", &feat_data(&[("question", "Q?"), ("bogus", "x")]))
+                .is_none()
+        );
+        assert!(
+            checked_feature_data(
+                "counsel_entry",
+                &feat_data(&[("entryType", "time"), ("description", "d"), ("amount", "12.5")])
+            )
+            .is_none()
+        );
+        assert!(
+            checked_feature_data(
+                "counsel_entry",
+                &feat_data(&[("entryType", "time"), ("description", "d"), ("amount", "1250")])
+            )
+            .is_some()
+        );
+        assert!(
+            checked_feature_data(
+                "case_event",
+                &feat_data(&[("eventType", "party"), ("authority", "a"), ("details", "d")])
+            )
+            .is_none()
+        );
+        assert!(
+            checked_feature_data(
+                "privacy_case",
+                &feat_data(&[("caseType", "breach"), ("basis", "b"), ("scope", "s")])
+            )
+            .is_none()
+        );
+        assert!(
+            checked_feature_data(
+                "privacy_case",
+                &feat_data(&[
+                    ("caseType", "breach"),
+                    ("basis", "b"),
+                    ("scope", "s"),
+                    ("knownAt", "2026-01-01T00:00:00Z"),
+                ])
+            )
+            .is_some()
+        );
+        assert!(
+            checked_feature_data(
+                "privacy_case",
+                &feat_data(&[
+                    ("caseType", "breach"),
+                    ("basis", "b"),
+                    ("scope", "s"),
+                    ("knownAt", "2026-01-01"),
+                ])
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn privacy_decision_error_matches_server_gate() {
+        let mut data = feat_data(&[
+            ("caseType", "subject_request"),
+            ("basis", "b"),
+            ("scope", "s"),
+            ("assessment", "done"),
+        ]);
+        assert!(privacy_decision_error(&data, "assessed").is_some());
+        data.insert("identityVerification".into(), "verified".into());
+        data.insert("thirdPartyData".into(), "none".into());
+        assert_eq!(privacy_decision_error(&data, "assessed"), None);
+        assert!(privacy_decision_error(&data, "review").is_some());
+        data.insert("responseDecision".into(), "provide".into());
+        assert_eq!(privacy_decision_error(&data, "review"), None);
+        assert!(privacy_decision_error(&data, "closed").is_some());
+    }
+
+    #[test]
+    fn feature_groups_parse_rows_and_url() {
+        let body = "[{\"category\":\"intake\",\"total\":1,\"page\":1,\"rows\":[{\"id\":\"f1\",\"title\":\"Invoice copy\",\"owner_id\":\"u1\",\"due_date\":null,\"state\":\"requested\",\"version\":2,\"data\":{\"question\":\"Send the invoice?\"},\"created_by\":\"u1\",\"updated_by\":\"u2\"}]}]";
+        let echo = FeatEcho::new(body);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), echo.clone());
+        let groups = run(http.feature_groups_kind("request", "r1", "intake", 1, "")).expect("groups");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].total, 1);
+        assert_eq!(groups[0].rows[0].data["question"], "Send the invoice?");
+        assert_eq!(groups[0].rows[0].version, 2);
+        let calls = echo.calls();
+        assert!(calls[0].1.ends_with("/legal/features/r1?category=intake&page=1&search="));
+        let wrong = FeatEcho::new(
+            "[{\"category\":\"custody\",\"total\":0,\"page\":1,\"rows\":[]}]",
+        );
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), wrong);
+        assert!(matches!(
+            run(http.feature_groups_kind("request", "r1", "intake", 1, "")),
+            Err(LegalError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn feature_create_exact_posts_command_with_key() {
+        let rec = Rec::new(200, "{\"data\":{\"id\":\"m1\",\"version\":4}}");
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let data = feat_data(&[
+            ("eventType", "hearing"),
+            ("authority", "Court"),
+            ("details", "Bring the bundle"),
+        ]);
+        let key = feature_create_key(
+            "m1",
+            3,
+            "case_event",
+            "Hearing next week",
+            "u1",
+            "2026-02-01",
+            &data,
+            &feat_nonce(),
+        )
+        .expect("key");
+        let receipt = run(http.feature_create_exact(
+            "matter",
+            "m1",
+            "case_event",
+            "Hearing next week",
+            "u1",
+            "2026-02-01",
+            &data,
+            3,
+            "draft",
+            &key,
+        ))
+        .expect("create");
+        assert_eq!(receipt.version, 4);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/legal/feature/commands"));
+        assert!(calls[0].3.contains("\"feature.create\""));
+        assert!(calls[0].3.contains("\"category\":\"case_event\""));
+        assert!(calls[0].2.iter().any(|(name, value)| name == "idempotency-key" && value == &key));
+    }
+
+    #[test]
+    fn feature_commands_reject_wrong_kind_and_incomplete_data() {
+        let rec = Rec::new(200, "{\"data\":{\"id\":\"m1\",\"version\":4}}");
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let key = feature_create_key(
+            "m1",
+            3,
+            "intake",
+            "A question",
+            "u1",
+            "",
+            &feat_data(&[("question", "Q?")]),
+            &feat_nonce(),
+        )
+        .expect("key");
+        assert!(matches!(
+            run(http.feature_create_exact(
+                "matter",
+                "m1",
+                "intake",
+                "A question",
+                "u1",
+                "",
+                &feat_data(&[("question", "Q?")]),
+                3,
+                "draft",
+                &key,
+            )),
+            Err(LegalError::Invalid(_))
+        ));
+        assert_eq!(rec.calls().len(), 0);
+    }
+
+    #[test]
+    fn feature_transition_gates_evidence_and_privacy() {
+        let echo = FeatEcho::new("[]");
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), echo.clone());
+        let key = feature_transition_key(
+            "m1",
+            3,
+            "case_event",
+            "f1",
+            2,
+            "review",
+            &feat_data(&[
+                ("eventType", "hearing"),
+                ("authority", "Court"),
+                ("details", "Bundle"),
+            ]),
+            "Ready for review",
+            &feat_nonce(),
+        )
+        .expect("key");
+        assert!(matches!(
+            run(http.feature_transition_exact(
+                "matter",
+                "m1",
+                "case_event",
+                "f1",
+                2,
+                "review",
+                &feat_data(&[
+                    ("eventType", "hearing"),
+                    ("authority", "Court"),
+                    ("details", "Bundle"),
+                ]),
+                "Ready for review",
+                3,
+                "draft",
+                &key,
+            )),
+            Err(LegalError::Invalid(_))
+        ));
+        assert_eq!(echo.calls().len(), 0);
+        let ready = run(http.feature_transition_exact(
+            "matter",
+            "m1",
+            "case_event",
+            "f1",
+            2,
+            "review",
+            &feat_data(&[
+                ("eventType", "hearing"),
+                ("authority", "Court"),
+                ("details", "Bundle"),
+                ("evidence", "Filed receipt"),
+            ]),
+            "Ready for review",
+            3,
+            "draft",
+            &key,
+        ))
+        .expect("transition");
+        assert_eq!(ready.version, 4);
+        assert!(echo.calls()[0].3.contains("\"feature.transition\""));
+    }
+
+    #[test]
+    fn feature_update_exact_posts_command() {
+        let rec = Rec::new(200, "{\"data\":{\"id\":\"m1\",\"version\":4}}");
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let data = feat_data(&[("question", "Q?"), ("response", "Here it is")]);
+        let key = feature_update_key(
+            "m1",
+            3,
+            "intake",
+            "f1",
+            2,
+            &data,
+            "Added the response",
+            &feat_nonce(),
+        )
+        .expect("key");
+        let receipt = run(http.feature_update_exact(
+            "request",
+            "m1",
+            "intake",
+            "f1",
+            2,
+            &data,
+            "Added the response",
+            3,
+            "draft",
+            &key,
+        ))
+        .expect("update");
+        assert_eq!(receipt.version, 4);
+        let calls = rec.calls();
+        assert!(calls[0].3.contains("\"feature.update\""));
+        assert!(calls[0].3.contains("\"featureId\":\"f1\""));
+    }
+
+    #[test]
+    fn mock_default_features_fail_closed() {
+        struct Stub;
+        impl LegalPort for Stub {
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Unavailable("stub".into())) })
+            }
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = Stub;
+        assert!(matches!(
+            run(stub.feature_groups_kind("matter", "m1", "case_event", 1, "")),
+            Err(LegalError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(stub.feature_create_kind(
+                "matter",
+                "m1",
+                "case_event",
+                "Hearing",
+                "u1",
+                "",
+                &BTreeMap::new(),
+            )),
             Err(LegalError::Invalid(_))
         ));
     }

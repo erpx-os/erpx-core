@@ -211,6 +211,34 @@ pub fn filter_assignments(items: &[Assignment], state: Option<&str>) -> Vec<Assi
     }
 }
 
+pub fn course_matches(course: &Course, term: &str) -> bool {
+    let term = term.trim().to_lowercase();
+    term.is_empty() || course.title.to_lowercase().contains(&term)
+}
+
+pub fn filter_courses(items: &[Course], term: &str) -> Vec<Course> {
+    items
+        .iter()
+        .filter(|item| course_matches(item, term))
+        .cloned()
+        .collect()
+}
+
+pub fn assignment_matches(assignment: &Assignment, term: &str) -> bool {
+    let term = term.trim().to_lowercase();
+    term.is_empty()
+        || assignment.course_title.to_lowercase().contains(&term)
+        || assignment.learner_name.to_lowercase().contains(&term)
+}
+
+pub fn search_assignments(items: &[Assignment], term: &str) -> Vec<Assignment> {
+    items
+        .iter()
+        .filter(|item| assignment_matches(item, term))
+        .cloned()
+        .collect()
+}
+
 pub fn course_assignments(items: &[Assignment], course_id: &str) -> Vec<Assignment> {
     items
         .iter()
@@ -4217,6 +4245,7 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         async move { p.list_courses().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut search = use_signal(String::new);
     let mut enroll_learner = use_signal(String::new);
     let mut enroll_due = use_signal(String::new);
     let mut enroll_reason = use_signal(String::new);
@@ -4294,12 +4323,17 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (course_rows(page), None),
+    let (items, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
     let waiting = (*got).is_none();
+    let search_now = search.read().clone();
+    let rows = filter_courses(&items, &search_now)
+        .iter()
+        .map(course_row)
+        .collect::<Vec<Row>>();
     let want = picked.read().clone();
     let got_record = record.read();
     let got_enroll = enroll.read();
@@ -4612,11 +4646,28 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && list_error.is_none() && !items.is_empty() {
+                    div { class: "lrn-filter",
+                        label { class: "lrn-label", r#for: "lrn-course-search", "Search courses" }
+                        input {
+                            id: "lrn-course-search",
+                            class: "lrn-input",
+                            r#type: "text",
+                            maxlength: "120",
+                            placeholder: "Search this view",
+                            value: "{search_now}",
+                            oninput: move |event| search.set(event.value()),
+                        }
+                    }
+                }
+                if !waiting && list_error.is_none() && items.is_empty() {
                     div { class: "lrn-empty",
                         p { class: "lrn-empty-title", "No courses yet" }
                         p { class: "lrn-muted", "New courses will appear here as soon as they arrive." }
                     }
+                }
+                if !waiting && list_error.is_none() && !items.is_empty() && rows.is_empty() {
+                    p { class: "lrn-muted", "No courses match your search." }
                 }
                 div { class: "lrn-rows",
                     for row in rows.clone() {
@@ -5279,6 +5330,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     });
     let mut picked = use_signal(|| None::<String>);
     let mut filter = use_signal(|| None::<String>);
+    let mut search = use_signal(String::new);
     let mut action_pick = use_signal(|| AssignmentAction::Start);
     let mut attendance = use_signal(|| "attended".to_owned());
     let mut score_text_in = use_signal(String::new);
@@ -5399,11 +5451,15 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     };
     let waiting = (*got).is_none();
     let active_filter = filter.read().clone();
+    let search_now = search.read().clone();
     let states = states_of(&items);
-    let rows = filter_assignments(&items, active_filter.as_deref())
-        .iter()
-        .map(assignment_row)
-        .collect::<Vec<Row>>();
+    let rows = search_assignments(
+        &filter_assignments(&items, active_filter.as_deref()),
+        &search_now,
+    )
+    .iter()
+    .map(assignment_row)
+    .collect::<Vec<Row>>();
     let want = picked.read().clone();
     let got_record = record.read();
     let got_write = write.read();
@@ -5863,6 +5919,20 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
+                if !waiting && list_error.is_none() && !items.is_empty() {
+                    div { class: "lrn-filter",
+                        label { class: "lrn-label", r#for: "lrn-assignment-search", "Search assignments" }
+                        input {
+                            id: "lrn-assignment-search",
+                            class: "lrn-input",
+                            r#type: "text",
+                            maxlength: "120",
+                            placeholder: "Search this view",
+                            value: "{search_now}",
+                            oninput: move |event| search.set(event.value()),
+                        }
+                    }
+                }
                 if !waiting && list_error.is_none() && !states.is_empty() {
                     div { class: "lrn-controls", role: "group", aria_label: "Filter by state",
                         button {
@@ -5895,7 +5965,10 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                         p { class: "lrn-muted", "New assignments will appear here as soon as they arrive." }
                     }
                 }
-                if !waiting && list_error.is_none() && !items.is_empty() && rows.is_empty() {
+                if !waiting && list_error.is_none() && !items.is_empty() && rows.is_empty() && !search_now.trim().is_empty() {
+                    p { class: "lrn-muted", "No assignments match your search." }
+                }
+                if !waiting && list_error.is_none() && !items.is_empty() && rows.is_empty() && search_now.trim().is_empty() {
                     p { class: "lrn-muted", "No enrollments in this state." }
                 }
                 div { class: "lrn-rows",
@@ -6708,6 +6781,7 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     });
     let mut picked = use_signal(|| None::<String>);
     let mut filter = use_signal(|| None::<String>);
+    let mut search = use_signal(String::new);
     let mut action_pick = use_signal(|| AssignmentAction::Start);
     let mut attendance = use_signal(|| "attended".to_owned());
     let mut score_text_in = use_signal(String::new);
@@ -6755,11 +6829,15 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     };
     let waiting = (*got).is_none();
     let active_filter = filter.read().clone();
+    let search_now = search.read().clone();
     let states = states_of(&items);
-    let rows = filter_assignments(&items, active_filter.as_deref())
-        .iter()
-        .map(assignment_row)
-        .collect::<Vec<Row>>();
+    let rows = search_assignments(
+        &filter_assignments(&items, active_filter.as_deref()),
+        &search_now,
+    )
+    .iter()
+    .map(assignment_row)
+    .collect::<Vec<Row>>();
     let want = picked.read().clone();
     let got_record = record.read();
     let got_write = write.read();
@@ -6889,6 +6967,20 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
+                if !waiting && list_error.is_none() && !items.is_empty() {
+                    div { class: "lrn-filter",
+                        label { class: "lrn-label", r#for: "lrn-mine-search", "Search my learning" }
+                        input {
+                            id: "lrn-mine-search",
+                            class: "lrn-input",
+                            r#type: "text",
+                            maxlength: "120",
+                            placeholder: "Search this view",
+                            value: "{search_now}",
+                            oninput: move |event| search.set(event.value()),
+                        }
+                    }
+                }
                 if !waiting && list_error.is_none() && !states.is_empty() {
                     div { class: "lrn-controls", role: "group", aria_label: "Filter by state",
                         button {
@@ -6921,7 +7013,10 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         p { class: "lrn-muted", "Your enrollments will appear here as soon as they arrive." }
                     }
                 }
-                if !waiting && list_error.is_none() && !items.is_empty() && rows.is_empty() {
+                if !waiting && list_error.is_none() && !items.is_empty() && rows.is_empty() && !search_now.trim().is_empty() {
+                    p { class: "lrn-muted", "No enrollments match your search." }
+                }
+                if !waiting && list_error.is_none() && !items.is_empty() && rows.is_empty() && search_now.trim().is_empty() {
                     p { class: "lrn-muted", "No enrollments in this state." }
                 }
                 div { class: "lrn-rows",
@@ -9334,5 +9429,57 @@ mod tests {
         assert!(plan_document_bind(&None, &ready, "c1", 0).is_none());
         let waiting = document_page("draft", "quarantined", "draft");
         assert!(plan_document_bind(&None, &waiting, "c1", 2).is_none());
+    }
+
+    #[test]
+    fn course_search_matches_title_case_insensitively() {
+        let mut draft = course("draft");
+        draft.title = "Privacy basics".to_owned();
+        let items = vec![course("published"), draft];
+        assert_eq!(filter_courses(&items, "").len(), 2);
+        assert_eq!(filter_courses(&items, "  ").len(), 2);
+        let hits = filter_courses(&items, "SAFETY");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Safety basics");
+        assert_eq!(filter_courses(&items, "privacy").len(), 1);
+        assert!(filter_courses(&items, "missing").is_empty());
+    }
+
+    #[test]
+    fn course_search_ignores_provider_and_state() {
+        let items = vec![course("published")];
+        assert!(filter_courses(&items, "Internal").is_empty());
+        assert!(filter_courses(&items, "published").is_empty());
+        assert!(course_matches(&items[0], "safety bas"));
+    }
+
+    #[test]
+    fn assignment_search_matches_title_or_learner_case_insensitively() {
+        let mut mali = detail("assigned", "", false, false).assignment;
+        mali.course_title = "Privacy".to_owned();
+        mali.learner_name = "Mali".to_owned();
+        let items = vec![detail("in_progress", "", true, false).assignment, mali];
+        assert_eq!(search_assignments(&items, "").len(), 2);
+        assert_eq!(search_assignments(&items, "safety").len(), 1);
+        assert_eq!(search_assignments(&items, "MALI").len(), 1);
+        assert_eq!(search_assignments(&items, "niran").len(), 1);
+        assert!(search_assignments(&items, "nobody").is_empty());
+        assert!(assignment_matches(&items[0], "  SAFETY  "));
+    }
+
+    #[test]
+    fn assignment_search_combines_with_state_filter() {
+        let items = vec![
+            detail("assigned", "", true, false).assignment,
+            detail("completed", "", true, false).assignment,
+        ];
+        let assigned = filter_assignments(&items, Some("assigned"));
+        assert_eq!(assigned.len(), 1);
+        assert_eq!(search_assignments(&assigned, "safety").len(), 1);
+        assert!(search_assignments(&assigned, "privacy").is_empty());
+        assert_eq!(
+            search_assignments(&filter_assignments(&items, None), " ").len(),
+            2
+        );
     }
 }

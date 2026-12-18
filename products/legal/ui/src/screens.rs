@@ -6,8 +6,11 @@ use dioxus::prelude::*;
 use erpx_client::new_intent_nonce;
 
 use crate::port::{
-    CONTRACT_FILTERS, CreateField, CreateValue, KINDS, KnowledgeImport, LawApplicability, LawCheck, LawChunk,
+    CONTRACT_FILTERS, CreateField, CreateValue, FeatureRow, FeatureSpec, KINDS, KnowledgeImport, LawApplicability, LawCheck, LawChunk,
     LawImpact, LawReceipt, LawRevision, LawRevisionImport, LawSource, LegalCitation, TextReview,
+    checked_feature_data, checked_feature_title, feature_categories, feature_create_key,
+    feature_editable_state, feature_field_choices, feature_next_states, feature_spec,
+    feature_transition_key, feature_update_key, privacy_decision_error,
     LegalCreate, LegalDetail, LegalError, LegalKnowledgeSource, LegalPort, LegalRecord,
     RecordActivity, RELATIONS, RecordPage, ReleaseEvidence, ReleaseGate, ReleaseStatus,
     ReportAccess, ReportCost, ReportInvitation, ReportJob, ReportRegister, ReportUpcoming,
@@ -22,7 +25,7 @@ use crate::port::{
     filter_state, hold_ack_key, hold_key, hold_release_key, hold_request_key,
     law_applicability_approve_key, law_applicability_propose_key, law_revision_approve_key,
     law_revision_import_key, law_revision_retire_key, law_source_key, link_key, member_key,
-    checked_template_values, next_states, release_review_key, release_revoke_key,
+    checked_template_values, convert_key, next_states, release_review_key, release_revoke_key,
     release_submit_key, retention_assign_key, retention_assignable, retention_decide_key,
     knowledge_import_key, retention_request_key, revision_key, revisionable_kind, share_key, template_apply_key, text_review_approve_key,
     share_revoke_key, thailand_commit_key, transition_key, valid_citation_date, valid_relation,
@@ -1340,6 +1343,534 @@ fn revision_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callba
                     div { class: "leg-done", role: "status",
                         p { class: "leg-empty-title", "Revision draft created" }
                         p { class: "leg-muted", "{kind_name(&record.kind)} {done.id} is a new draft copied from this record. Reload to review the updated record." }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload record"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ConvertRequest {
+    kind: String,
+    id: String,
+    create: LegalCreate,
+    expected_version: i64,
+    expected_state: String,
+    key: String,
+}
+
+#[component]
+fn ConvertForm(port: FormPort, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    convert_form(port.0, detail, on_saved)
+}
+
+fn convert_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    let record = detail.record.clone();
+    let seed_title = record.title.clone();
+    let seed_description = record.description.clone();
+    let seed_classification = record.classification.clone();
+    let seed_priority = record.priority.clone();
+    let seed_due = record.due_date.clone();
+    let seed_owner = record.owner_id.clone();
+    let seed_jurisdiction = record.jurisdiction.clone();
+    let mut open = use_signal(|| false);
+    let mut target = use_signal(|| "matter".to_owned());
+    let mut title = use_signal(move || seed_title);
+    let mut description = use_signal(move || seed_description);
+    let mut classification = use_signal(move || seed_classification);
+    let mut priority = use_signal(move || seed_priority);
+    let mut due = use_signal(move || seed_due);
+    let mut owner = use_signal(move || seed_owner);
+    let mut jurisdiction = use_signal(move || seed_jurisdiction);
+    let mut country = use_signal(|| "TH".to_owned());
+    let mut language = use_signal(|| "th".to_owned());
+    let mut currency = use_signal(|| "THB".to_owned());
+    let mut timezone = use_signal(|| "Asia/Bangkok".to_owned());
+    let initial_fields = create_fields("matter").len();
+    let mut values = use_signal(move || vec![String::new(); initial_fields]);
+    let mut validation = use_signal(|| None::<String>);
+    let mut intent = use_signal(|| None::<ConvertRequest>);
+    let mut want_facts = use_signal(|| None::<(String, String)>);
+    let facts_port = port.clone();
+    let facts = use_resource(move || {
+        let p = facts_port.clone();
+        async move {
+            match want_facts.read().clone() {
+                Some((kind, id)) => p.facts_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => p
+                    .convert_exact(
+                        &request.kind,
+                        &request.id,
+                        &request.create,
+                        request.expected_version,
+                        &request.expected_state,
+                        &request.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let eligible = record.kind == "request";
+    let got_facts = facts.read();
+    let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
+        View::Ready(Some(facts)) => (Some(facts.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let got_submit = submit.read();
+    let intent_now = intent.read().clone();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(request))
+            if request.kind == record.kind
+                && request.id == record.id
+                && done.version == 1
+                && !done.id.is_empty() =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(request)) if request.kind == record.kind && request.id == record.id => {
+            (None, Some(error.clone()))
+        }
+        _ => (None, None),
+    };
+    let submitting = intent_now
+        .as_ref()
+        .is_some_and(|request| request.id == record.id)
+        && (*got_submit).is_none();
+    let uncertain = intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let open_now = open.read().clone();
+    let target_now = target.read().clone();
+    let specs_now = create_fields(&target_now);
+    let title_now = title.read().clone();
+    let description_now = description.read().clone();
+    let classification_now = classification.read().clone();
+    let priority_now = priority.read().clone();
+    let due_now = due.read().clone();
+    let owner_now = owner.read().clone();
+    let jurisdiction_now = jurisdiction.read().clone();
+    let country_now = country.read().clone();
+    let language_now = language.read().clone();
+    let currency_now = currency.read().clone();
+    let timezone_now = timezone.read().clone();
+    let values_now = values.read().clone();
+    let validation_now = validation.read().clone();
+    let facts_current = match &facts_now {
+        Some(facts) if facts.id == record.id && facts.state == record.state => {
+            Some(facts.clone())
+        }
+        _ => None,
+    };
+    let editable = facts_current
+        .as_ref()
+        .is_some_and(|facts| facts.can_edit);
+    let retry_facts = Callback::new(move |_: ()| {
+        let mut f = facts;
+        f.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let check_kind = record.kind.clone();
+    let check_id = record.id.clone();
+    let check_record = Callback::new(move |_: ()| {
+        want_facts.set(Some((check_kind.clone(), check_id.clone())));
+        let mut f = facts;
+        f.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        want_facts.set(None);
+        open.set(false);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let open_kind = record.kind.clone();
+    let open_id = record.id.clone();
+    let submit_kind = record.kind.clone();
+    let submit_id = record.id.clone();
+    let held_intent = intent_now.clone();
+    let held_facts = facts_current.clone();
+    let locked = submitting || uncertain;
+    rsx! {
+        if eligible {
+            div { class: "leg-transition", aria_label: "Convert request",
+                h3 { class: "leg-h3", "Convert request" }
+                if receipt.is_none() && !open_now {
+                    p { class: "leg-muted", "Converting creates a contract or matter from the details below and links this request to it as derived. Your permission is checked again when it is recorded." }
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            want_facts.set(Some((open_kind.clone(), open_id.clone())));
+                            open.set(true);
+                            let mut f = facts;
+                            f.restart();
+                        },
+                        "Convert to contract or matter…"
+                    }
+                }
+                if receipt.is_none() && open_now {
+                    if let Some(error) = &facts_error {
+                        {fail_block(error, retry_facts)}
+                    }
+                    if facts_error.is_none() && facts_waiting {
+                        p { class: "leg-muted", "Loading…" }
+                    }
+                    if facts_error.is_none() && facts_now.is_none() && !facts_waiting {
+                        div {
+                            p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload record"
+                            }
+                        }
+                    }
+                    if facts_error.is_none() && facts_now.is_some() && facts_current.is_none() {
+                        div {
+                            p { class: "leg-muted", role: "status", "Check the current state of this record before trying again." }
+                            div { class: "leg-form-actions",
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| check_record.call(()),
+                                    "Check this record"
+                                }
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload.call(()),
+                                    "Reload record"
+                                }
+                            }
+                        }
+                    }
+                    if facts_current.is_some() && !editable {
+                        p { class: "leg-muted", role: "status", "You can view this request, but your role cannot convert it into a contract or matter." }
+                    }
+                    if editable {
+                        if let Some(error) = &submit_error {
+                            div { class: "leg-load-error",
+                                p { class: "leg-error", role: "alert", "{error_line(error)}" }
+                                div { class: "leg-form-actions",
+                                    button {
+                                        class: "leg-btn leg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| retry_submit.call(()),
+                                        "Try again"
+                                    }
+                                    button {
+                                        class: "leg-btn leg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| reload.call(()),
+                                        "Refresh record"
+                                    }
+                                }
+                            }
+                        }
+                        label { class: "leg-form-label",
+                            "Convert into"
+                            select {
+                                class: "leg-input",
+                                value: "{target_now}",
+                                disabled: locked,
+                                onchange: move |event| {
+                                    let next = event.value();
+                                    target.set(next.clone());
+                                    values.set(vec![String::new(); create_fields(&next).len()]);
+                                },
+                                option { value: "matter", "Matter" }
+                                option { value: "contract", "Contract" }
+                            }
+                        }
+                        label { class: "leg-form-label",
+                            "Title"
+                            input {
+                                class: "leg-input",
+                                value: "{title_now}",
+                                disabled: locked,
+                                oninput: move |event| title.set(event.value()),
+                            }
+                        }
+                        label { class: "leg-form-label",
+                            "Owner user ID"
+                            input {
+                                class: "leg-input",
+                                value: "{owner_now}",
+                                disabled: locked,
+                                oninput: move |event| owner.set(event.value()),
+                            }
+                        }
+                        label { class: "leg-form-label",
+                            "Description"
+                            textarea {
+                                class: "leg-input",
+                                rows: 3,
+                                value: "{description_now}",
+                                disabled: locked,
+                                oninput: move |event| description.set(event.value()),
+                            }
+                        }
+                        label { class: "leg-form-label",
+                            "Classification"
+                            select {
+                                class: "leg-input",
+                                value: "{classification_now}",
+                                disabled: locked,
+                                onchange: move |event| classification.set(event.value()),
+                                option { value: "internal", "Internal" }
+                                option { value: "confidential", "Confidential" }
+                                option { value: "restricted", "Restricted" }
+                            }
+                        }
+                        label { class: "leg-form-label",
+                            "Priority"
+                            select {
+                                class: "leg-input",
+                                value: "{priority_now}",
+                                disabled: locked,
+                                onchange: move |event| priority.set(event.value()),
+                                option { value: "normal", "Normal" }
+                                option { value: "high", "High" }
+                                option { value: "urgent", "Urgent" }
+                            }
+                        }
+                        label { class: "leg-form-label",
+                            "Due date"
+                            input {
+                                class: "leg-input",
+                                type: "date",
+                                value: "{due_now}",
+                                disabled: locked,
+                                oninput: move |event| due.set(event.value()),
+                            }
+                        }
+                        label { class: "leg-form-label",
+                            "Jurisdiction"
+                            input {
+                                class: "leg-input",
+                                value: "{jurisdiction_now}",
+                                disabled: locked,
+                                oninput: move |event| jurisdiction.set(event.value()),
+                            }
+                        }
+                        div { class: "leg-form-actions",
+                            label { class: "leg-form-label",
+                                "Country"
+                                input {
+                                    class: "leg-input",
+                                    value: "{country_now}",
+                                    disabled: locked,
+                                    oninput: move |event| country.set(event.value()),
+                                }
+                            }
+                            label { class: "leg-form-label",
+                                "Language"
+                                input {
+                                    class: "leg-input",
+                                    value: "{language_now}",
+                                    disabled: locked,
+                                    oninput: move |event| language.set(event.value()),
+                                }
+                            }
+                            label { class: "leg-form-label",
+                                "Currency"
+                                input {
+                                    class: "leg-input",
+                                    value: "{currency_now}",
+                                    disabled: locked,
+                                    oninput: move |event| currency.set(event.value()),
+                                }
+                            }
+                            label { class: "leg-form-label",
+                                "Timezone"
+                                input {
+                                    class: "leg-input",
+                                    value: "{timezone_now}",
+                                    disabled: locked,
+                                    oninput: move |event| timezone.set(event.value()),
+                                }
+                            }
+                        }
+                        for (index, spec) in specs_now.iter().enumerate() {
+                            label { key: "{spec.key}", class: "leg-form-label",
+                                "{spec.label} "
+                                if spec.required { "*" }
+                                input {
+                                    class: "leg-input",
+                                    type: if spec.date { "date" } else { "text" },
+                                    value: "{at(&values_now, index)}",
+                                    disabled: locked,
+                                    oninput: move |event| {
+                                        let mut next = values.read().clone();
+                                        set_at(&mut next, index, event.value());
+                                        values.set(next);
+                                    },
+                                }
+                            }
+                        }
+                        p { class: "leg-muted", "Fields marked * are required for the new record. The server checks your permission again when the conversion is recorded." }
+                        if let Some(message) = &validation_now {
+                            p { class: "leg-error", role: "alert", "{message}" }
+                        }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn",
+                                type: "button",
+                                disabled: locked,
+                                onclick: move |_| {
+                                    let raw_values = values.read().clone();
+                                    let mut data = Vec::new();
+                                    let mut bad_number = false;
+                                    for (index, spec) in specs_now.iter().enumerate() {
+                                        let text = at(&raw_values, index);
+                                        if text.trim().is_empty() {
+                                            continue;
+                                        }
+                                        if spec.number {
+                                            match text.trim().parse::<i64>() {
+                                                Ok(number) => data.push(CreateField {
+                                                    key: spec.key.to_owned(),
+                                                    value: CreateValue::Number(number),
+                                                }),
+                                                Err(_) => bad_number = true,
+                                            }
+                                        } else {
+                                            data.push(CreateField {
+                                                key: spec.key.to_owned(),
+                                                value: CreateValue::Text(text),
+                                            });
+                                        }
+                                    }
+                                    if bad_number {
+                                        validation.set(Some(
+                                            "Use a whole number of at least 0 for amount fields."
+                                                .to_owned(),
+                                        ));
+                                        return;
+                                    }
+                                    let due_text = due.read().clone();
+                                    let create = LegalCreate {
+                                        kind: target.read().clone(),
+                                        title: title.read().clone(),
+                                        description: description.read().clone(),
+                                        classification: classification.read().clone(),
+                                        country: country.read().clone(),
+                                        jurisdiction: jurisdiction.read().clone(),
+                                        language: language.read().clone(),
+                                        currency: currency.read().clone(),
+                                        timezone: timezone.read().clone(),
+                                        priority: priority.read().clone(),
+                                        due_date: if due_text.trim().is_empty() {
+                                            None
+                                        } else {
+                                            Some(due_text)
+                                        },
+                                        owner_id: owner.read().clone(),
+                                        data,
+                                    };
+                                    let Some(item) = checked_create_item(&create) else {
+                                        validation.set(Some(
+                                            "Complete the required fields with valid values, then try again."
+                                                .to_owned(),
+                                        ));
+                                        return;
+                                    };
+                                    if uncertain && matches!(&held_intent, Some(held) if held.create != create) {
+                                        validation.set(Some(
+                                            "Try again with the same details, or refresh the record."
+                                                .to_owned(),
+                                        ));
+                                        return;
+                                    }
+                                    match &held_facts {
+                                        None => validation.set(Some(
+                                            "Check this record before trying again.".to_owned(),
+                                        )),
+                                        Some(facts) => {
+                                            let held_same = uncertain && matches!(&held_intent, Some(held) if held.create == create);
+                                            let held_fresh = matches!(&held_intent, Some(held) if held.expected_version == facts.version && held.expected_state == facts.state && facts.can_edit);
+                                            if held_same && held_fresh {
+                                                validation.set(None);
+                                                let mut s = submit;
+                                                s.restart();
+                                            } else if held_same {
+                                                validation.set(Some(
+                                                    "Check this record before trying again.".to_owned(),
+                                                ));
+                                            } else {
+                                                match new_intent_nonce().and_then(|nonce| {
+                                                    convert_key(&submit_id, facts.version, &item, &nonce)
+                                                }) {
+                                                    Some(key) => {
+                                                        validation.set(None);
+                                                        intent.set(Some(ConvertRequest {
+                                                            kind: submit_kind.clone(),
+                                                            id: submit_id.clone(),
+                                                            create,
+                                                            expected_version: facts.version,
+                                                            expected_state: facts.state.clone(),
+                                                            key,
+                                                        }));
+                                                        let mut s = submit;
+                                                        s.restart();
+                                                    }
+                                                    None => validation.set(Some(
+                                                        "Secure request key is unavailable. Reload the page, then try again."
+                                                            .to_owned(),
+                                                    )),
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                if submitting { "Converting…" } else { "Convert request" }
+                            }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    open.set(false);
+                                    intent.set(None);
+                                    validation.set(None);
+                                    let mut s = submit;
+                                    s.restart();
+                                },
+                                "Cancel"
+                            }
+                        }
+                    }
+                }
+                if let Some(done) = &receipt {
+                    div { class: "leg-done", role: "status",
+                        p { class: "leg-empty-title", "Request converted" }
+                        p { class: "leg-muted", "New {kind_name(&target_now)} {done.id} (version {done.version}) was created and linked as derived from this request. Reload to review the updated record." }
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
@@ -5944,6 +6475,1251 @@ fn retention_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callb
     }
 }
 
+pub fn feature_values(spec: &FeatureSpec, row: &FeatureRow) -> Vec<String> {
+    spec.fields
+        .iter()
+        .map(|field| row.data.get(field.key).cloned().unwrap_or_default())
+        .collect()
+}
+
+pub fn feature_map(spec: &FeatureSpec, values: &[String]) -> BTreeMap<String, String> {
+    spec.fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| {
+            (
+                field.key.to_owned(),
+                values.get(index).cloned().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FeatureIntent {
+    Create {
+        title: String,
+        owner: String,
+        due: String,
+        data: BTreeMap<String, String>,
+        expected_version: i64,
+        expected_state: String,
+        key: String,
+    },
+    Update {
+        feature_id: String,
+        feature_version: i64,
+        data: BTreeMap<String, String>,
+        reason: String,
+        expected_version: i64,
+        expected_state: String,
+        key: String,
+    },
+    Transition {
+        feature_id: String,
+        feature_version: i64,
+        state: String,
+        data: BTreeMap<String, String>,
+        reason: String,
+        expected_version: i64,
+        expected_state: String,
+        key: String,
+    },
+}
+
+impl FeatureIntent {
+    fn expected(&self) -> (i64, &str) {
+        match self {
+            FeatureIntent::Create {
+                expected_version,
+                expected_state,
+                ..
+            } => (*expected_version, expected_state),
+            FeatureIntent::Update {
+                expected_version,
+                expected_state,
+                ..
+            } => (*expected_version, expected_state),
+            FeatureIntent::Transition {
+                expected_version,
+                expected_state,
+                ..
+            } => (*expected_version, expected_state),
+        }
+    }
+
+    fn with_key(self, key: String) -> Self {
+        match self {
+            FeatureIntent::Create {
+                title,
+                owner,
+                due,
+                data,
+                expected_version,
+                expected_state,
+                ..
+            } => FeatureIntent::Create {
+                title,
+                owner,
+                due,
+                data,
+                expected_version,
+                expected_state,
+                key,
+            },
+            FeatureIntent::Update {
+                feature_id,
+                feature_version,
+                data,
+                reason,
+                expected_version,
+                expected_state,
+                ..
+            } => FeatureIntent::Update {
+                feature_id,
+                feature_version,
+                data,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            },
+            FeatureIntent::Transition {
+                feature_id,
+                feature_version,
+                state,
+                data,
+                reason,
+                expected_version,
+                expected_state,
+                ..
+            } => FeatureIntent::Transition {
+                feature_id,
+                feature_version,
+                state,
+                data,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            },
+        }
+    }
+
+    fn same_payload(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                FeatureIntent::Create {
+                    title: a,
+                    owner: b,
+                    due: c,
+                    data: d,
+                    expected_version: e,
+                    expected_state: f,
+                    ..
+                },
+                FeatureIntent::Create {
+                    title: a2,
+                    owner: b2,
+                    due: c2,
+                    data: d2,
+                    expected_version: e2,
+                    expected_state: f2,
+                    ..
+                },
+            ) => a == a2 && b == b2 && c == c2 && d == d2 && e == e2 && f == f2,
+            (
+                FeatureIntent::Update {
+                    feature_id: a,
+                    feature_version: b,
+                    data: c,
+                    reason: d,
+                    expected_version: e,
+                    expected_state: f,
+                    ..
+                },
+                FeatureIntent::Update {
+                    feature_id: a2,
+                    feature_version: b2,
+                    data: c2,
+                    reason: d2,
+                    expected_version: e2,
+                    expected_state: f2,
+                    ..
+                },
+            ) => a == a2 && b == b2 && c == c2 && d == d2 && e == e2 && f == f2,
+            (
+                FeatureIntent::Transition {
+                    feature_id: a,
+                    feature_version: b,
+                    state: c,
+                    data: d,
+                    reason: e,
+                    expected_version: f,
+                    expected_state: g,
+                    ..
+                },
+                FeatureIntent::Transition {
+                    feature_id: a2,
+                    feature_version: b2,
+                    state: c2,
+                    data: d2,
+                    reason: e2,
+                    expected_version: f2,
+                    expected_state: g2,
+                    ..
+                },
+            ) => a == a2 && b == b2 && c == c2 && d == d2 && e == e2 && f == f2 && g == g2,
+            _ => false,
+        }
+    }
+}
+
+#[component]
+fn FeatureSection(
+    port: FormPort,
+    detail: LegalDetail,
+    activity: Option<RecordActivity>,
+    on_saved: Callback<()>,
+) -> Element {
+    feature_section(port.0, detail, activity, on_saved)
+}
+
+fn feature_inputs(
+    fields: &[crate::port::FeatureField],
+    category: &str,
+    mut values: Signal<Vec<String>>,
+    documents: &[crate::port::RecordDocument],
+    locked: bool,
+) -> Element {
+    let indexed: Vec<(usize, crate::port::FeatureField)> =
+        fields.iter().cloned().enumerate().collect();
+    rsx! {
+        for (index, field) in indexed {
+            {
+                let current = at(&values.read().clone(), index);
+                let choices = feature_field_choices(category, field.key);
+                if field.key == "documentId" {
+                    rsx! {
+                        label { class: "leg-form-label",
+                            "{field.label}"
+                            select {
+                                class: "leg-input",
+                                value: "{current}",
+                                disabled: locked,
+                                onchange: move |event| {
+                                    let mut next = values.read().clone();
+                                    set_at(&mut next, index, event.value());
+                                    values.set(next);
+                                },
+                                option { value: "", "Choose a document version" }
+                                for document in documents {
+                                    option { value: "{document.id}", "{document.name} · v{document.version}" }
+                                }
+                                if !current.is_empty()
+                                    && !documents.iter().any(|seen| seen.id == current)
+                                {
+                                    option { value: "{current}", "{current}" }
+                                }
+                            }
+                        }
+                    }
+                } else if !choices.is_empty() {
+                    rsx! {
+                        label { class: "leg-form-label",
+                            "{field.label}"
+                            select {
+                                class: "leg-input",
+                                value: "{current}",
+                                disabled: locked,
+                                onchange: move |event| {
+                                    let mut next = values.read().clone();
+                                    set_at(&mut next, index, event.value());
+                                    values.set(next);
+                                },
+                                option { value: "", "Select when applicable" }
+                                for choice in choices {
+                                    option { value: "{choice}", "{choice}" }
+                                }
+                            }
+                        }
+                    }
+                } else if field.number {
+                    rsx! {
+                        label { class: "leg-form-label",
+                            "{field.label}"
+                            input {
+                                class: "leg-input",
+                                type: "text",
+                                value: "{current}",
+                                disabled: locked,
+                                oninput: move |event| {
+                                    let mut next = values.read().clone();
+                                    set_at(&mut next, index, event.value());
+                                    values.set(next);
+                                },
+                            }
+                        }
+                    }
+                } else {
+                    rsx! {
+                        label { class: "leg-form-label",
+                            "{field.label}"
+                            textarea {
+                                class: "leg-input",
+                                rows: 3,
+                                value: "{current}",
+                                disabled: locked,
+                                oninput: move |event| {
+                                    let mut next = values.read().clone();
+                                    set_at(&mut next, index, event.value());
+                                    values.set(next);
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn feature_section(
+    port: Arc<dyn LegalPort>,
+    detail: LegalDetail,
+    activity: Option<RecordActivity>,
+    on_saved: Callback<()>,
+) -> Element {
+    let record = detail.record.clone();
+    let categories = feature_categories(&record.kind);
+    if categories.is_empty() {
+        return rsx! { div {} };
+    }
+    let first_category = categories[0].category.to_owned();
+    let first_fields = categories[0].fields.len();
+    let members: Vec<String> = activity
+        .as_ref()
+        .map(|act| act.members.iter().map(|member| member.user_id.clone()).collect())
+        .unwrap_or_default();
+    let documents = activity
+        .as_ref()
+        .map(|act| act.documents.clone())
+        .unwrap_or_default();
+    let mut open = use_signal(|| false);
+    let mut category = use_signal(move || first_category.clone());
+    let mut search_in = use_signal(String::new);
+    let mut search_sub = use_signal(String::new);
+    let mut page_no = use_signal(|| 1i64);
+    let mut picked = use_signal(|| None::<FeatureRow>);
+    let mut create_values = use_signal(move || vec![String::new(); first_fields]);
+    let mut update_values = use_signal(Vec::<String>::new);
+    let mut trans_values = use_signal(Vec::<String>::new);
+    let mut create_title = use_signal(String::new);
+    let mut create_owner = use_signal(String::new);
+    let mut create_due = use_signal(String::new);
+    let mut update_reason = use_signal(String::new);
+    let mut trans_reason = use_signal(String::new);
+    let mut trans_state = use_signal(String::new);
+    let mut validation = use_signal(|| None::<String>);
+    let mut intent = use_signal(|| None::<FeatureIntent>);
+    let mut want_facts = use_signal(|| None::<(String, String)>);
+    let facts_port = port.clone();
+    let facts = use_resource(move || {
+        let p = facts_port.clone();
+        async move {
+            match want_facts.read().clone() {
+                Some((kind, id)) => p.facts_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let groups_port = port.clone();
+    let groups_kind = record.kind.clone();
+    let groups_id = record.id.clone();
+    let groups = use_resource(move || {
+        let p = groups_port.clone();
+        let kind = groups_kind.clone();
+        let id = groups_id.clone();
+        async move {
+            if !open.read().clone() {
+                return Ok(Vec::new());
+            }
+            let cat = category.read().clone();
+            if cat.is_empty() {
+                return Ok(Vec::new());
+            }
+            p.feature_groups_kind(
+                &kind,
+                &id,
+                &cat,
+                page_no.read().clone(),
+                &search_sub.read().clone(),
+            )
+            .await
+        }
+    });
+    let submit_port = port.clone();
+    let submit_kind = record.kind.clone();
+    let submit_id = record.id.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        let kind = submit_kind.clone();
+        let id = submit_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(FeatureIntent::Create {
+                    title,
+                    owner,
+                    due,
+                    data,
+                    expected_version,
+                    expected_state,
+                    key,
+                }) => {
+                    p.feature_create_exact(
+                        &kind,
+                        &id,
+                        &category.read().clone(),
+                        &title,
+                        &owner,
+                        &due,
+                        &data,
+                        expected_version,
+                        &expected_state,
+                        &key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                Some(FeatureIntent::Update {
+                    feature_id,
+                    feature_version,
+                    data,
+                    reason,
+                    expected_version,
+                    expected_state,
+                    key,
+                }) => {
+                    p.feature_update_exact(
+                        &kind,
+                        &id,
+                        &category.read().clone(),
+                        &feature_id,
+                        feature_version,
+                        &data,
+                        &reason,
+                        expected_version,
+                        &expected_state,
+                        &key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                Some(FeatureIntent::Transition {
+                    feature_id,
+                    feature_version,
+                    state,
+                    data,
+                    reason,
+                    expected_version,
+                    expected_state,
+                    key,
+                }) => {
+                    p.feature_transition_exact(
+                        &kind,
+                        &id,
+                        &category.read().clone(),
+                        &feature_id,
+                        feature_version,
+                        &state,
+                        &data,
+                        &reason,
+                        expected_version,
+                        &expected_state,
+                        &key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let category_now = category.read().clone();
+    let spec_now = feature_spec(&category_now);
+    let got_groups = groups.read();
+    let (group_rows, group_total, groups_error) = match view((*got_groups).as_ref()) {
+        View::Ready(list) => {
+            let group = list.iter().find(|group| group.category == category_now);
+            (
+                group.map(|group| group.rows.clone()).unwrap_or_default(),
+                group.map(|group| group.total).unwrap_or(0),
+                None,
+            )
+        }
+        View::Fail(error) => (Vec::new(), 0, Some(error.clone())),
+        View::Wait => (Vec::new(), 0, None),
+    };
+    let groups_waiting = (*got_groups).is_none() && open.read().clone();
+    let got_facts = facts.read();
+    let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
+        View::Ready(Some(facts)) => (Some(facts.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let facts_current = match &facts_now {
+        Some(facts) if facts.id == record.id && facts.state == record.state => {
+            Some(facts.clone())
+        }
+        _ => None,
+    };
+    let editable = facts_current.as_ref().is_some_and(|facts| facts.can_edit);
+    let can_decide =
+        editable || matches!(category_now.as_str(), "intake" | "policy_ack");
+    let got_submit = submit.read();
+    let intent_now = intent.read().clone();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(held))
+            if done.id == record.id
+                && held.expected().0.checked_add(1) == Some(done.version) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent_now.is_some() && (*got_submit).is_none();
+    let uncertain = intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let locked = submitting || uncertain;
+    let done_label = match &intent_now {
+        Some(FeatureIntent::Create { .. }) => "Workflow item created",
+        Some(FeatureIntent::Update { .. }) => "Workflow item updated",
+        Some(FeatureIntent::Transition { .. }) => "Workflow decision recorded",
+        None => "Workflow item saved",
+    };
+    let picked_now = picked.read().clone();
+    let picked_id = picked_now
+        .as_ref()
+        .map(|row| row.id.clone())
+        .unwrap_or_default();
+    let picked_version = picked_now.as_ref().map(|row| row.version).unwrap_or(0);
+    let picked_state = picked_now
+        .as_ref()
+        .map(|row| row.state.clone())
+        .unwrap_or_default();
+    let picked_due = match &picked_now {
+        Some(row) if row.due_date.is_empty() => "not set".to_owned(),
+        Some(row) => row.due_date.clone(),
+        None => String::new(),
+    };
+    let cat_for_pick = category_now.clone();
+    let missing_value = "\u{2014}";
+    let next_now: Vec<&'static str> = picked_now
+        .as_ref()
+        .map(|row| feature_next_states(&cat_for_pick, &row.state).to_vec())
+        .unwrap_or_default();
+    let retry_groups = Callback::new(move |_: ()| {
+        let mut g = groups;
+        g.restart();
+    });
+    let retry_facts = Callback::new(move |_: ()| {
+        let mut f = facts;
+        f.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let check_kind = record.kind.clone();
+    let check_id = record.id.clone();
+    let check_record = Callback::new(move |_: ()| {
+        want_facts.set(Some((check_kind.clone(), check_id.clone())));
+        let mut f = facts;
+        f.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        picked.set(None);
+        create_title.set(String::new());
+        create_owner.set(String::new());
+        create_due.set(String::new());
+        update_reason.set(String::new());
+        trans_reason.set(String::new());
+        trans_state.set(String::new());
+        want_facts.set(None);
+        let mut s = submit;
+        s.restart();
+        let mut g = groups;
+        g.restart();
+        let mut f = facts;
+        f.restart();
+        on_saved.call(());
+    });
+    let open_now = open.read().clone();
+    let held_intent = intent_now.clone();
+    let held_facts = facts_current.clone();
+    let held_facts_upd = held_facts.clone();
+    let held_facts_tr = held_facts.clone();
+    let held_intent_upd = held_intent.clone();
+    let held_intent_tr = held_intent.clone();
+    let picked_id_upd = picked_id.clone();
+    let picked_id_tr = picked_id.clone();
+    let spec_fields: Vec<crate::port::FeatureField> = spec_now
+        .map(|spec| spec.fields.to_vec())
+        .unwrap_or_default();
+    let spec_label = spec_now.map(|spec| spec.label).unwrap_or_default();
+    let open_kind = record.kind.clone();
+    let open_id = record.id.clone();
+    let act_id_create = record.id.clone();
+    let act_id_upd = record.id.clone();
+    let act_id_tr = record.id.clone();
+    let cat_create = category_now.clone();
+    let cat_upd = category_now.clone();
+    let cat_tr = category_now.clone();
+    let validation_now = validation.read().clone();
+    let search_now = search_in.read().clone();
+    let page_now = page_no.read().clone();
+    let trans_target_now = trans_state.read().clone();
+    let independent_target = spec_now
+        .is_some_and(|spec| spec.independent_states.contains(&trans_target_now.as_str()));
+    let evidence_target = spec_now
+        .is_some_and(|spec| spec.evidence_states.contains(&trans_target_now.as_str()));
+    rsx! {
+        div { class: "leg-transition", aria_label: "Workflow items",
+            h3 { class: "leg-h3", "Workflow items" }
+            if receipt.is_none() && !open_now {
+                p { class: "leg-muted", "Workflow items for this record, such as hearings, schedules, custody or intake. Your permission is checked again when an item is saved." }
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| {
+                        want_facts.set(Some((open_kind.clone(), open_id.clone())));
+                        open.set(true);
+                        let mut f = facts;
+                        f.restart();
+                        let mut g = groups;
+                        g.restart();
+                    },
+                    "Workflow items…"
+                }
+            }
+            if receipt.is_none() && open_now {
+                if let Some(error) = &facts_error {
+                    {fail_block(error, retry_facts)}
+                }
+                if facts_error.is_none() && facts_waiting {
+                    p { class: "leg-muted", "Loading…" }
+                }
+                if facts_error.is_none() && !facts_waiting && facts_now.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload record"
+                        }
+                    }
+                }
+                if facts_error.is_none() && facts_now.is_some() && facts_current.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "Check the current state of this record before changing its workflow items." }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| check_record.call(()),
+                                "Check this record"
+                            }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload record"
+                            }
+                        }
+                    }
+                }
+                if let Some(error) = &submit_error {
+                    div { class: "leg-load-error",
+                        p { class: "leg-error", role: "alert", "{error_line(error)}" }
+                        div { class: "leg-form-actions",
+                            if retryable(error) {
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_submit.call(()),
+                                    "Try again"
+                                }
+                            }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Refresh record"
+                            }
+                        }
+                    }
+                }
+                label { class: "leg-form-label",
+                    "Workflow"
+                    select {
+                        class: "leg-input",
+                        value: "{category_now}",
+                        disabled: locked,
+                        onchange: move |event| {
+                            let chosen = event.value();
+                            category.set(chosen.clone());
+                            page_no.set(1);
+                            picked.set(None);
+                            intent.set(None);
+                            validation.set(None);
+                            if let Some(spec) = feature_spec(&chosen) {
+                                create_values.set(vec![String::new(); spec.fields.len()]);
+                            }
+                            let mut g = groups;
+                            g.restart();
+                            let mut s = submit;
+                            s.restart();
+                        },
+                        for spec in categories.clone() {
+                            option { value: "{spec.category}", "{spec.label}" }
+                        }
+                    }
+                }
+                label { class: "leg-form-label",
+                    "Filter workflow items"
+                    input {
+                        class: "leg-input",
+                        type: "text",
+                        value: "{search_now}",
+                        disabled: locked,
+                        oninput: move |event| search_in.set(event.value()),
+                    }
+                }
+                div { class: "leg-form-actions",
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        disabled: locked,
+                        onclick: move |_| {
+                            search_sub.set(search_in.read().clone());
+                            page_no.set(1);
+                            picked.set(None);
+                            let mut g = groups;
+                            g.restart();
+                        },
+                        "Filter"
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "leg-error", role: "alert", "{message}" }
+                }
+                if let Some(error) = &groups_error {
+                    {fail_block(error, retry_groups)}
+                }
+                if groups_waiting {
+                    p { class: "leg-muted", "Loading…" }
+                }
+                if !groups_waiting && groups_error.is_none() && !group_rows.is_empty() {
+                    h4 { class: "leg-h3", "{spec_label}" }
+                    div { class: "leg-rows",
+                        for row in group_rows.clone() {
+                            button {
+                                key: "{row.id}-{row.version}",
+                                class: if picked_now.as_ref().is_some_and(|seen| seen.id == row.id) { "leg-row leg-row-active" } else { "leg-row" },
+                                aria_pressed: if picked_now.as_ref().is_some_and(|seen| seen.id == row.id) { "true" } else { "false" },
+                                type: "button",
+                                onclick: move |_| {
+                                    let values = spec_now
+                                        .map(|spec| feature_values(spec, &row))
+                                        .unwrap_or_default();
+                                    picked.set(Some(row.clone()));
+                                    update_values.set(values.clone());
+                                    trans_values.set(values);
+                                    trans_state.set(
+                                        feature_next_states(&category.read().clone(), &row.state)
+                                            .first()
+                                            .map(|state| state.to_string())
+                                            .unwrap_or_default(),
+                                    );
+                                    update_reason.set(String::new());
+                                    trans_reason.set(String::new());
+                                    validation.set(None);
+                                },
+                                span {
+                                    span { class: "leg-row-title", "{row.title}" }
+                                    span { class: "leg-row-sub", "{join_bits(&[&row.state, &row.owner_id])}" }
+                                }
+                                span { class: "leg-row-amount", "v{row.version}" }
+                            }
+                        }
+                    }
+                }
+                if !groups_waiting && groups_error.is_none() && group_rows.is_empty() {
+                    div { class: "leg-empty",
+                        p { class: "leg-empty-title", "No {spec_label} yet" }
+                        p { class: "leg-muted", "Workflow items you add to this record will appear here." }
+                    }
+                }
+                if !groups_waiting && groups_error.is_none() {
+                    div { class: "leg-pager",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            disabled: page_now <= 1,
+                            onclick: move |_| {
+                                let now = page_no.read().clone();
+                                page_no.set((now - 1).max(1));
+                                picked.set(None);
+                                let mut g = groups;
+                                g.restart();
+                            },
+                            "Previous"
+                        }
+                        span { class: "leg-muted", "Page {page_now} · {group_total} total" }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            disabled: page_now * 50 >= group_total,
+                            onclick: move |_| {
+                                let now = page_no.read().clone();
+                                page_no.set(now.saturating_add(1).min(10_000));
+                                picked.set(None);
+                                let mut g = groups;
+                                g.restart();
+                            },
+                            "Next"
+                        }
+                    }
+                }
+                if facts_current.is_some() && !editable {
+                    p { class: "leg-muted", role: "status", "You can view this record, but your role cannot add or edit workflow items. {spec_label} decisions remain available only where you own the workflow item." }
+                }
+                if editable {
+                    h4 { class: "leg-h3", "New {spec_label} item" }
+                    label { class: "leg-form-label",
+                        "Title"
+                        input {
+                            class: "leg-input",
+                            type: "text",
+                            value: "{create_title.read().clone()}",
+                            disabled: locked,
+                            oninput: move |event| create_title.set(event.value()),
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Owner"
+                        select {
+                            class: "leg-input",
+                            value: "{create_owner.read().clone()}",
+                            disabled: locked,
+                            onchange: move |event| create_owner.set(event.value()),
+                            option { value: "", "Choose a record member" }
+                            for member in members.clone() {
+                                option { value: "{member}", "{member}" }
+                            }
+                        }
+                    }
+                    if members.is_empty() {
+                        p { class: "leg-muted", "Grant explicit record access to the workflow owner first. Only record members can own a workflow item." }
+                    }
+                    label { class: "leg-form-label",
+                        "Due date"
+                        input {
+                            class: "leg-input",
+                            type: "date",
+                            value: "{create_due.read().clone()}",
+                            disabled: locked,
+                            oninput: move |event| create_due.set(event.value()),
+                        }
+                    }
+                    {feature_inputs(&spec_fields, &category_now, create_values, &documents, locked)}
+                    div { class: "leg-form-actions",
+                        button {
+                            class: "leg-btn",
+                            type: "button",
+                            disabled: locked || members.is_empty(),
+                            onclick: move |_| {
+                                let clean_title = checked_feature_title(&create_title.read().clone());
+                                let clean_owner = checked_owner(&create_owner.read().clone());
+                                let clean_due = create_due.read().clone().trim().to_owned();
+                                let clean_data = spec_now.and_then(|spec| {
+                                    checked_feature_data(
+                                        &cat_create,
+                                        &feature_map(spec, &create_values.read().clone()),
+                                    )
+                                });
+                                match (clean_title, clean_owner, clean_data) {
+                                    (Some(title), Some(owner), Some(data))
+                                        if clean_due.is_empty()
+                                            || valid_citation_date(&clean_due) =>
+                                    {
+                                        match &held_facts {
+                                            None => validation.set(Some(
+                                                "Check this record before trying again.".to_owned(),
+                                            )),
+                                            Some(facts) => {
+                                                let candidate = FeatureIntent::Create {
+                                                    title,
+                                                    owner,
+                                                    due: clean_due,
+                                                    data,
+                                                    expected_version: facts.version,
+                                                    expected_state: facts.state.clone(),
+                                                    key: String::new(),
+                                                };
+                                                let held_same = uncertain
+                                                    && matches!(&held_intent, Some(held) if held.same_payload(&candidate));
+                                                if held_same {
+                                                    validation.set(None);
+                                                    let mut s = submit;
+                                                    s.restart();
+                                                } else if uncertain && held_intent.is_some() {
+                                                    validation.set(Some(
+                                                        "Try again with the same workflow item, or refresh the record.".to_owned(),
+                                                    ));
+                                                } else {
+                                                    match new_intent_nonce().and_then(|nonce| {
+                                                        if let FeatureIntent::Create {
+                                                            title,
+                                                            owner,
+                                                            due,
+                                                            data,
+                                                            expected_version,
+                                                            ..
+                                                        } = &candidate
+                                                        {
+                                                            feature_create_key(
+                                                                &act_id_create,
+                                                                *expected_version,
+                                                                &cat_create,
+                                                                title,
+                                                                owner,
+                                                                due,
+                                                                data,
+                                                                &nonce,
+                                                            )
+                                                        } else {
+                                                            None
+                                                        }
+                                                    }) {
+                                                        Some(key) => {
+                                                            validation.set(None);
+                                                            intent.set(Some(candidate.with_key(key)));
+                                                            let mut s = submit;
+                                                            s.restart();
+                                                        }
+                                                        None => validation.set(Some(
+                                                            "Secure request key is unavailable. Reload the page, then try again.".to_owned(),
+                                                        )),
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    _ => validation.set(Some(
+                                        "Name the workflow with 3 to 200 characters, choose a record member as owner, use a valid due date, and complete the required workflow fields.".to_owned(),
+                                    )),
+                                }
+                            },
+                            if submitting { "Creating…" } else { "Create workflow item" }
+                        }
+                    }
+                }
+                if let Some(row) = &picked_now {
+                    div { class: "leg-transition",
+                        h4 { class: "leg-h3", "{row.title}" }
+                        dl { class: "leg-fields",
+                            div { class: "leg-field", dt { "State" } dd { "{row.state}" } }
+                            div { class: "leg-field", dt { "Owner" } dd { "{row.owner_id}" } }
+                            div { class: "leg-field", dt { "Due" } dd { "{picked_due}" } }
+                            div { class: "leg-field", dt { "Version" } dd { "v{row.version}" } }
+                            for field in &spec_fields {
+                                div { class: "leg-field", key: "{field.key}",
+                                    dt { "{field.label}" }
+                                    dd { "{row.data.get(field.key).map(String::as_str).unwrap_or(missing_value)}" }
+                                }
+                            }
+                        }
+                        if editable && feature_editable_state(&row.state) {
+                            h5 { class: "leg-h3", "Edit workflow details" }
+                            {feature_inputs(&spec_fields, &cat_upd, update_values, &documents, locked)}
+                            label { class: "leg-form-label",
+                                "Change reason"
+                                input {
+                                    class: "leg-input",
+                                    type: "text",
+                                    value: "{update_reason.read().clone()}",
+                                    disabled: locked,
+                                    oninput: move |event| update_reason.set(event.value()),
+                                }
+                            }
+                            div { class: "leg-form-actions",
+                                button {
+                                    class: "leg-btn",
+                                    type: "button",
+                                    disabled: locked,
+                                    onclick: move |_| {
+                                        let clean_reason = checked_reason(&update_reason.read().clone());
+                                        let clean_data = spec_now.and_then(|spec| {
+                                            checked_feature_data(
+                                                &cat_upd,
+                                                &feature_map(spec, &update_values.read().clone()),
+                                            )
+                                        });
+                                        match (clean_reason, clean_data) {
+                                            (Some(reason), Some(data)) => {
+                                                match &held_facts_upd {
+                                                    None => validation.set(Some(
+                                                        "Check this record before trying again.".to_owned(),
+                                                    )),
+                                                    Some(facts) => {
+                                                        let candidate = FeatureIntent::Update {
+                                                            feature_id: picked_id_upd.clone(),
+                                                            feature_version: picked_version,
+                                                            data,
+                                                            reason,
+                                                            expected_version: facts.version,
+                                                            expected_state: facts.state.clone(),
+                                                            key: String::new(),
+                                                        };
+                                                        let held_same = uncertain
+                                                            && matches!(&held_intent_upd, Some(held) if held.same_payload(&candidate));
+                                                        if held_same {
+                                                            validation.set(None);
+                                                            let mut s = submit;
+                                                            s.restart();
+                                                        } else if uncertain && held_intent_upd.is_some() {
+                                                            validation.set(Some(
+                                                                "Try again with the same workflow change, or refresh the record.".to_owned(),
+                                                            ));
+                                                        } else {
+                                                            match new_intent_nonce().and_then(|nonce| {
+                                                                if let FeatureIntent::Update {
+                                                                    feature_id,
+                                                                    feature_version,
+                                                                    data,
+                                                                    reason,
+                                                                    expected_version,
+                                                                    ..
+                                                                } = &candidate
+                                                                {
+                                                                    feature_update_key(
+                                                                        &act_id_upd,
+                                                                        *expected_version,
+                                                                        &cat_upd,
+                                                                        feature_id,
+                                                                        *feature_version,
+                                                                        data,
+                                                                        reason,
+                                                                        &nonce,
+                                                                    )
+                                                                } else {
+                                                                    None
+                                                                }
+                                                            }) {
+                                                                Some(key) => {
+                                                                    validation.set(None);
+                                                                    intent.set(Some(candidate.with_key(key)));
+                                                                    let mut s = submit;
+                                                                    s.restart();
+                                                                }
+                                                                None => validation.set(Some(
+                                                                    "Secure request key is unavailable. Reload the page, then try again.".to_owned(),
+                                                                )),
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            _ => validation.set(Some(
+                                                "Complete the required workflow fields and record a change reason of 3 to 4000 characters.".to_owned(),
+                                            )),
+                                        }
+                                    },
+                                    if submitting { "Saving…" } else { "Save workflow details" }
+                                }
+                            }
+                        }
+                        if editable && !feature_editable_state(&row.state) {
+                            p { class: "leg-muted", role: "status", "Return this workflow for changes before editing it." }
+                        }
+                        if can_decide && !next_now.is_empty() {
+                            h5 { class: "leg-h3", "Apply workflow decision" }
+                            label { class: "leg-form-label",
+                                "Next state"
+                                select {
+                                    class: "leg-input",
+                                    value: "{trans_target_now}",
+                                    disabled: locked,
+                                    onchange: move |event| trans_state.set(event.value()),
+                                    for state in next_now.clone() {
+                                        option { value: "{state}", "{state}" }
+                                    }
+                                }
+                            }
+                            if evidence_target {
+                                p { class: "leg-muted", "Evidence is required for this decision." }
+                            }
+                            if independent_target {
+                                p { class: "leg-muted", "Independent review: the person who created or last changed this item cannot approve it, and substantive fields cannot change with the decision." }
+                            }
+                            if !editable {
+                                p { class: "leg-muted", "You can respond to this workflow item as its owner. The server checks that you are the assigned recipient before recording the decision." }
+                            }
+                            {feature_inputs(&spec_fields, &cat_tr, trans_values, &documents, locked)}
+                            label { class: "leg-form-label",
+                                "Decision reason"
+                                input {
+                                    class: "leg-input",
+                                    type: "text",
+                                    value: "{trans_reason.read().clone()}",
+                                    disabled: locked,
+                                    oninput: move |event| trans_reason.set(event.value()),
+                                }
+                            }
+                            div { class: "leg-form-actions",
+                                button {
+                                    class: "leg-btn",
+                                    type: "button",
+                                    disabled: locked,
+                                    onclick: move |_| {
+                                        let clean_reason = checked_reason(&trans_reason.read().clone());
+                                        let clean_state = trans_state.read().clone();
+                                        let clean_data = spec_now.and_then(|spec| {
+                                            checked_feature_data(
+                                                &cat_tr,
+                                                &feature_map(spec, &trans_values.read().clone()),
+                                            )
+                                        });
+                                        let gate = match (&clean_data, spec_now) {
+                                            (Some(data), Some(spec))
+                                                if spec.evidence_states.contains(&clean_state.as_str())
+                                                    && data.get("evidence").is_none_or(|value| value.is_empty()) =>
+                                            {
+                                                Some("Evidence is required for this decision.".to_owned())
+                                            }
+                                            (Some(data), Some(_))
+                                                if cat_tr == "intake"
+                                                    && clean_state == "responded"
+                                                    && data.get("response").is_none_or(|value| value.is_empty()) =>
+                                            {
+                                                Some("A response is required.".to_owned())
+                                            }
+                                            (Some(data), Some(_)) if cat_tr == "privacy_case" => {
+                                                privacy_decision_error(data, &clean_state).map(str::to_owned)
+                                            }
+                                            _ => None,
+                                        };
+                                        match (clean_reason, clean_data, gate) {
+                                            (Some(reason), Some(data), None)
+                                                if feature_next_states(&cat_tr, &picked_state)
+                                                    .contains(&clean_state.as_str()) =>
+                                            {
+                                                match &held_facts_tr {
+                                                    None => validation.set(Some(
+                                                        "Check this record before trying again.".to_owned(),
+                                                    )),
+                                                    Some(facts) => {
+                                                        let candidate = FeatureIntent::Transition {
+                                                            feature_id: picked_id_tr.clone(),
+                                                            feature_version: picked_version,
+                                                            state: clean_state,
+                                                            data,
+                                                            reason,
+                                                            expected_version: facts.version,
+                                                            expected_state: facts.state.clone(),
+                                                            key: String::new(),
+                                                        };
+                                                        let held_same = uncertain
+                                                            && matches!(&held_intent_tr, Some(held) if held.same_payload(&candidate));
+                                                        if held_same {
+                                                            validation.set(None);
+                                                            let mut s = submit;
+                                                            s.restart();
+                                                        } else if uncertain && held_intent_tr.is_some() {
+                                                            validation.set(Some(
+                                                                "Try again with the same workflow decision, or refresh the record.".to_owned(),
+                                                            ));
+                                                        } else {
+                                                            match new_intent_nonce().and_then(|nonce| {
+                                                                if let FeatureIntent::Transition {
+                                                                    feature_id,
+                                                                    feature_version,
+                                                                    state,
+                                                                    data,
+                                                                    reason,
+                                                                    expected_version,
+                                                                    ..
+                                                                } = &candidate
+                                                                {
+                                                                    feature_transition_key(
+                                                                        &act_id_tr,
+                                                                        *expected_version,
+                                                                        &cat_tr,
+                                                                        feature_id,
+                                                                        *feature_version,
+                                                                        state,
+                                                                        data,
+                                                                        reason,
+                                                                        &nonce,
+                                                                    )
+                                                                } else {
+                                                                    None
+                                                                }
+                                                            }) {
+                                                                Some(key) => {
+                                                                    validation.set(None);
+                                                                    intent.set(Some(candidate.with_key(key)));
+                                                                    let mut s = submit;
+                                                                    s.restart();
+                                                                }
+                                                                None => validation.set(Some(
+                                                                    "Secure request key is unavailable. Reload the page, then try again.".to_owned(),
+                                                                )),
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            (_, _, Some(message)) => validation.set(Some(message)),
+                                            _ => validation.set(Some(
+                                                "Choose a valid next state, complete the required workflow fields, and record a decision reason of 3 to 4000 characters.".to_owned(),
+                                            )),
+                                        }
+                                    },
+                                    if submitting { "Applying…" } else { "Apply workflow decision" }
+                                }
+                            }
+                        }
+                        if !can_decide && !next_now.is_empty() {
+                            p { class: "leg-muted", role: "status", "You can view this workflow item, but your role cannot record a decision on it." }
+                        }
+                    }
+                }
+            }
+            if let Some(done) = &receipt {
+                div { class: "leg-done", role: "status",
+                    p { class: "leg-empty-title", "{done_label}" }
+                    p { class: "leg-muted", "Your workflow change on {kind_name(&record.kind)} {done.id} was recorded (version {done.version}). Reload to review the updated record." }
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload.call(()),
+                        "Reload record"
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn detail_block(detail: &LegalDetail) -> Element {
     let record = &detail.record;
     rsx! {
@@ -6105,6 +7881,11 @@ fn record_actions(
             detail: detail.clone(),
             on_saved,
         }
+        ConvertForm {
+            port: FormPort(port.clone()),
+            detail: detail.clone(),
+            on_saved,
+        }
         TemplateForm {
             port: FormPort(port.clone()),
             detail: detail.clone(),
@@ -6158,6 +7939,12 @@ fn record_actions(
         RetentionForm {
             port: FormPort(port.clone()),
             detail: detail.clone(),
+            on_saved,
+        }
+        FeatureSection {
+            port: FormPort(port.clone()),
+            detail: detail.clone(),
+            activity: activity.clone(),
             on_saved,
         }
         if detail.record.kind != "rule" {
@@ -12831,6 +14618,23 @@ mod tests {
     }
 
     #[test]
+    fn request_record_renders_convert_form() {
+        let texts = render(Fake {
+            activity: Err(LegalError::Unavailable("activity unavailable".to_owned())),
+        });
+        assert_has(&texts, "Review NDA");
+        assert_has(&texts, "Convert request");
+        assert_has(&texts, "Convert to contract or matter…");
+    }
+
+    #[test]
+    fn contract_record_lacks_convert_form() {
+        let texts = render_contract();
+        assert_has(&texts, "MSA Acme");
+        assert_lacks(&texts, "Convert request");
+    }
+
+    #[test]
     fn record_detail_without_activity_still_renders_action_forms() {
         let texts = render(Fake {
             activity: Err(LegalError::Unavailable("activity unavailable".to_owned())),
@@ -13030,5 +14834,39 @@ mod tests {
         assert_has(&texts, "No official law sources yet");
         assert_lacks(&texts, "Labour Act official text");
         assert_lacks(&texts, "Register an official source");
+    }
+
+    #[test]
+    fn request_record_renders_workflow_items_section() {
+        let texts = render(Fake {
+            activity: Ok(Some(sample_activity())),
+        });
+        assert_has(&texts, "Workflow items");
+        assert_has(&texts, "Workflow items…");
+    }
+
+    #[test]
+    fn feature_value_map_round_trip_covers_spec_fields() {
+        let spec = feature_spec("intake").expect("intake spec");
+        let row = FeatureRow {
+            id: "f1".to_owned(),
+            title: "Invoice copy".to_owned(),
+            owner_id: "u1".to_owned(),
+            due_date: String::new(),
+            state: "requested".to_owned(),
+            version: 1,
+            data: BTreeMap::from([
+                ("question".to_owned(), "Send the invoice?".to_owned()),
+                ("response".to_owned(), "Sent".to_owned()),
+            ]),
+            created_by: "u1".to_owned(),
+            updated_by: "u1".to_owned(),
+        };
+        let values = feature_values(spec, &row);
+        assert_eq!(values, vec!["Send the invoice?", "Sent", ""]);
+        let map = feature_map(spec, &values);
+        assert_eq!(map["question"], "Send the invoice?");
+        assert_eq!(map["evidence"], "");
+        assert_eq!(map.len(), spec.fields.len());
     }
 }
