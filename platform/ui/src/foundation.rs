@@ -9270,6 +9270,19 @@ enum PeopleScreen {
     Explorer,
     CountryPacks,
     TimeEntries,
+    LeaveAdmin,
+    LifecycleOpen,
+    LifecycleManage,
+    HoldingTemplates,
+    EvaluationGraph,
+    Enrollments,
+    BenefitPlan,
+    Clearance,
+    PayrollMonth,
+    UsersAccessUsers,
+    UsersAccessRoles,
+    UsersAccessTeams,
+    UsersAccessOrganizations,
 }
 
 fn people_id(text: &str) -> Option<String> {
@@ -9315,6 +9328,12 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
     let mut recovery_id = use_signal(|| None::<String>);
     let mut evaluation_text = use_signal(String::new);
     let mut evaluation_id = use_signal(|| None::<String>);
+    let mut benefit_plan_text = use_signal(String::new);
+    let mut benefit_plan_id = use_signal(|| None::<String>);
+    let mut clearance_text = use_signal(String::new);
+    let mut clearance_id = use_signal(|| None::<String>);
+    let mut payroll_month_text = use_signal(String::new);
+    let mut payroll_month_id = use_signal(|| None::<String>);
     let created = Callback::new(move |_: ()| screen.set(PeopleScreen::People));
     let now = *screen.read();
     let person_value = person_text.read().clone();
@@ -9329,6 +9348,9 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
     let advance_value = advance_text.read().clone();
     let recovery_value = recovery_text.read().clone();
     let evaluation_value = evaluation_text.read().clone();
+    let benefit_plan_value = benefit_plan_text.read().clone();
+    let clearance_value = clearance_text.read().clone();
+    let payroll_month_value = payroll_month_text.read().clone();
     let person = person_id.read().clone();
     let manage = manage_id.read().clone();
     let run = run_id.read().clone();
@@ -9341,6 +9363,9 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
     let advance = advance_id.read().clone();
     let recovery = recovery_id.read().clone();
     let evaluation = evaluation_id.read().clone();
+    let benefit_plan = benefit_plan_id.read().clone();
+    let clearance = clearance_id.read().clone();
+    let payroll_month = payroll_month_id.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "People",
             nav { class: "fx-tiles", aria_label: "People screens",
@@ -9646,6 +9671,110 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open time entries",
                     onclick: move |_| screen.set(PeopleScreen::TimeEntries),
                     span { class: "fx-tile-label", "Time entries" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::LeaveAdmin { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::LeaveAdmin { "true" } else { "false" },
+                    aria_label: "Open leave admin",
+                    onclick: move |_| screen.set(PeopleScreen::LeaveAdmin),
+                    span { class: "fx-tile-label", "Leave admin" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::LifecycleOpen { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::LifecycleOpen { "true" } else { "false" },
+                    aria_label: "Open open lifecycle",
+                    onclick: move |_| screen.set(PeopleScreen::LifecycleOpen),
+                    span { class: "fx-tile-label", "Open lifecycle" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::LifecycleManage { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::LifecycleManage { "true" } else { "false" },
+                    aria_label: "Open manage lifecycle",
+                    onclick: move |_| screen.set(PeopleScreen::LifecycleManage),
+                    span { class: "fx-tile-label", "Manage lifecycle" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::HoldingTemplates { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::HoldingTemplates { "true" } else { "false" },
+                    aria_label: "Open holding templates",
+                    onclick: move |_| screen.set(PeopleScreen::HoldingTemplates),
+                    span { class: "fx-tile-label", "Holding templates" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::EvaluationGraph { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::EvaluationGraph { "true" } else { "false" },
+                    aria_label: "Open evaluation graph",
+                    onclick: move |_| screen.set(PeopleScreen::EvaluationGraph),
+                    span { class: "fx-tile-label", "Evaluation graph" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::Enrollments { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::Enrollments { "true" } else { "false" },
+                    aria_label: "Open enrollments",
+                    onclick: move |_| screen.set(PeopleScreen::Enrollments),
+                    span { class: "fx-tile-label", "Enrollments" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::BenefitPlan { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::BenefitPlan { "true" } else { "false" },
+                    aria_label: "Open benefit plan",
+                    onclick: move |_| screen.set(PeopleScreen::BenefitPlan),
+                    span { class: "fx-tile-label", "Benefit plan" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::Clearance { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::Clearance { "true" } else { "false" },
+                    aria_label: "Open clearance",
+                    onclick: move |_| screen.set(PeopleScreen::Clearance),
+                    span { class: "fx-tile-label", "Clearance" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::PayrollMonth { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::PayrollMonth { "true" } else { "false" },
+                    aria_label: "Open payroll month",
+                    onclick: move |_| screen.set(PeopleScreen::PayrollMonth),
+                    span { class: "fx-tile-label", "Payroll month" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::UsersAccessUsers { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::UsersAccessUsers { "true" } else { "false" },
+                    aria_label: "Open access users",
+                    onclick: move |_| screen.set(PeopleScreen::UsersAccessUsers),
+                    span { class: "fx-tile-label", "Access users" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::UsersAccessRoles { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::UsersAccessRoles { "true" } else { "false" },
+                    aria_label: "Open access roles",
+                    onclick: move |_| screen.set(PeopleScreen::UsersAccessRoles),
+                    span { class: "fx-tile-label", "Access roles" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::UsersAccessTeams { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::UsersAccessTeams { "true" } else { "false" },
+                    aria_label: "Open access teams",
+                    onclick: move |_| screen.set(PeopleScreen::UsersAccessTeams),
+                    span { class: "fx-tile-label", "Access teams" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::UsersAccessOrganizations { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::UsersAccessOrganizations { "true" } else { "false" },
+                    aria_label: "Open access organizations",
+                    onclick: move |_| screen.set(PeopleScreen::UsersAccessOrganizations),
+                    span { class: "fx-tile-label", "Access organizations" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
             }
@@ -10039,6 +10168,114 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                 },
                 PeopleScreen::TimeEntries => rsx! {
                     { erpx_people_product_ui::TimeEntries(port.0.clone(), slug.clone()) }
+                },
+                PeopleScreen::LeaveAdmin => rsx! {
+                    { erpx_people_product_ui::LeaveAdmin(port.0.clone(), slug.clone()) }
+                },
+                PeopleScreen::LifecycleOpen => rsx! {
+                    { erpx_people_product_ui::LifecycleOpen(port.0.clone(), slug.clone()) }
+                },
+                PeopleScreen::LifecycleManage => rsx! {
+                    { erpx_people_product_ui::LifecycleManage(port.0.clone(), slug.clone()) }
+                },
+                PeopleScreen::HoldingTemplates => rsx! {
+                    { erpx_people_product_ui::HoldingTemplatesList(port.0.clone(), slug.clone()) }
+                },
+                PeopleScreen::EvaluationGraph => rsx! {
+                    { erpx_people_product_ui::EvaluationGraph(port.0.clone(), slug.clone()) }
+                },
+                PeopleScreen::Enrollments => rsx! {
+                    { erpx_people_product_ui::BenefitsEnrollmentsList(port.0.clone(), slug.clone()) }
+                },
+                PeopleScreen::BenefitPlan => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{benefit_plan_value}",
+                            placeholder: "Benefit plan ID",
+                            aria_label: "Benefit plan ID",
+                            oninput: move |evt| benefit_plan_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: people_id(&benefit_plan_value).is_none(),
+                            onclick: move |_| benefit_plan_id.set(people_id(&benefit_plan_text.read())),
+                            "Open benefit plan"
+                        }
+                    }
+                    if let Some(id) = &benefit_plan {
+                        div { key: "people-benefit-plan-{id}",
+                            { erpx_people_product_ui::BenefitPlanRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a benefit plan ID to open the benefit plan." }
+                    }
+                },
+                PeopleScreen::Clearance => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{clearance_value}",
+                            placeholder: "Clearance ID",
+                            aria_label: "Clearance ID",
+                            oninput: move |evt| clearance_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: people_id(&clearance_value).is_none(),
+                            onclick: move |_| clearance_id.set(people_id(&clearance_text.read())),
+                            "Open clearance"
+                        }
+                    }
+                    if let Some(id) = &clearance {
+                        div { key: "people-clearance-{id}",
+                            { erpx_people_product_ui::ClearanceRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a clearance ID to open the clearance." }
+                    }
+                },
+                PeopleScreen::PayrollMonth => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{payroll_month_value}",
+                            placeholder: "Payroll month (YYYY-MM)",
+                            aria_label: "Payroll month",
+                            oninput: move |evt| payroll_month_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: people_id(&payroll_month_value).is_none() || !erpx_people_product_ui::payroll_month_ok(payroll_month_value.trim()),
+                            onclick: move |_| payroll_month_id.set(people_id(&payroll_month_text.read()).filter(|id| erpx_people_product_ui::payroll_month_ok(id.as_str()))),
+                            "Open payroll month"
+                        }
+                    }
+                    if let Some(id) = &payroll_month {
+                        div { key: "people-payroll-month-{id}",
+                            { erpx_people_product_ui::PayrollMonthRecord(port.0.clone(), slug.clone(), id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a payroll month (YYYY-MM) to open the payroll month." }
+                    }
+                },
+                PeopleScreen::UsersAccessUsers => rsx! {
+                    { erpx_people_product_ui::UsersAccessUsers(port.0.clone(), slug.clone()) }
+                },
+                PeopleScreen::UsersAccessRoles => rsx! {
+                    { erpx_people_product_ui::UsersAccessRoles(port.0.clone(), slug.clone()) }
+                },
+                PeopleScreen::UsersAccessTeams => rsx! {
+                    { erpx_people_product_ui::UsersAccessTeams(port.0.clone(), slug.clone()) }
+                },
+                PeopleScreen::UsersAccessOrganizations => rsx! {
+                    { erpx_people_product_ui::UsersAccessOrganizations(port.0.clone(), slug.clone()) }
                 },
             }
         }
