@@ -303,8 +303,6 @@ async fn write(
         .to_owned();
     let result = async {
         let target = target(&state, &headers, &slug)?;
-        let key = command_key(&headers)?;
-        let command = decode(request).await?;
         let actor = resolve_actor(
             state.actor.as_ref(),
             &host,
@@ -314,6 +312,8 @@ async fn write(
         )
         .await?;
         require_company_header(&actor, &headers)?;
+        let key = command_key(&headers)?;
+        let command = decode(request).await?;
         target
             .backend
             .execute(FinanceOwnerWriteRequest {
@@ -346,13 +346,11 @@ async fn company_write(
             .get(&company_id)
             .or(state.default_company.as_ref())
             .ok_or_else(missing)?;
-        let key = command_key(request.headers())?;
         let headers = request.headers().clone();
-        let command = decode(request).await?;
         let actor = resolve_actor(
             state.actor.as_ref(),
             "",
-            "",
+            &company_id,
             &headers,
             "finance.write",
         )
@@ -361,6 +359,8 @@ async fn company_write(
         if actor.company_id != company_id {
             return Err(scope_mismatch());
         }
+        let key = command_key(&headers)?;
+        let command = decode(request).await?;
         backend
             .execute(FinanceOwnerWriteRequest {
                 host: "",
@@ -383,6 +383,361 @@ struct ResolvedPlan {
     kind: String,
     sql: String,
     values: Vec<Value>,
+}
+
+pub fn plan_company_binds(kind: &str, sql: &str) -> Vec<usize> {
+    let mut binds = Vec::new();
+    let chars: Vec<char> = sql.chars().collect();
+    let mut index = 0usize;
+    let mut bind = 0usize;
+    while index < chars.len() {
+        match chars[index] {
+            '\'' | '"' => {
+                let quote = chars[index];
+                index += 1;
+                while index < chars.len() {
+                    if chars[index] == quote {
+                        if index + 1 < chars.len() && chars[index + 1] == quote {
+                            index += 2;
+                            continue;
+                        }
+                        index += 1;
+                        break;
+                    }
+                    index += 1;
+                }
+            }
+            '?' => {
+                let mut at = index;
+                let mut company = false;
+                while at > 0 && chars[at - 1] == ' ' {
+                    at -= 1;
+                }
+                if at >= 2 && chars[at - 1] == '>' && chars[at - 2] == '<' {
+                    at -= 2;
+                    while at > 0 && chars[at - 1] == ' ' {
+                        at -= 1;
+                    }
+                    let end = at;
+                    while at > 0
+                        && (chars[at - 1].is_ascii_alphanumeric()
+                            || matches!(chars[at - 1], '_' | '.' | '\''))
+                    {
+                        at -= 1;
+                    }
+                    let word: String = chars[at..end].iter().collect::<String>().to_ascii_lowercase();
+                    company = word.ends_with("company_id") || word.ends_with("companyid'");
+                } else if at > 0 && chars[at - 1] == '=' {
+                    at -= 1;
+                    if at > 0 && matches!(chars[at - 1], '<' | '!') {
+                        at -= 1;
+                    }
+                    while at > 0 && chars[at - 1] == ' ' {
+                        at -= 1;
+                    }
+                    let end = at;
+                    while at > 0
+                        && (chars[at - 1].is_ascii_alphanumeric()
+                            || matches!(chars[at - 1], '_' | '.' | '\''))
+                    {
+                        at -= 1;
+                    }
+                    let word: String = chars[at..end].iter().collect::<String>().to_ascii_lowercase();
+                    company = word.ends_with("company_id") || word.ends_with("companyid'");
+                }
+                if !company
+                    && index + 2 < chars.len()
+                    && chars[index + 1] == ':'
+                    && chars[index + 2] == ':'
+                {
+                    let mut fwd = index + 3;
+                    while fwd < chars.len()
+                        && (chars[fwd].is_ascii_alphanumeric()
+                            || matches!(chars[fwd], '_' | '[' | ']' | '(' | ')' | ','))
+                    {
+                        fwd += 1;
+                    }
+                    while fwd < chars.len() && chars[fwd] == ' ' {
+                        fwd += 1;
+                    }
+                    let start = fwd;
+                    while fwd < chars.len()
+                        && (chars[fwd].is_ascii_alphanumeric() || chars[fwd] == '_')
+                    {
+                        fwd += 1;
+                    }
+                    let word: String =
+                        chars[start..fwd].iter().collect::<String>().to_ascii_lowercase();
+                    company = word == "company_id";
+                }
+                if !company {
+                    let mut probe = index;
+                    while probe > 0 && chars[probe - 1] == ' ' {
+                        probe -= 1;
+                    }
+                    if probe > 0 && matches!(chars[probe - 1], '(' | ',') {
+                        loop {
+                            while probe > 0 && chars[probe - 1] == ' ' {
+                                probe -= 1;
+                            }
+                            if probe > 0 && matches!(chars[probe - 1], '(' | ',' | '?') {
+                                probe -= 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        while probe > 0 && chars[probe - 1] == ' ' {
+                            probe -= 1;
+                        }
+                        let end = probe;
+                        while probe > 0
+                            && (chars[probe - 1].is_ascii_alphanumeric() || chars[probe - 1] == '_')
+                        {
+                            probe -= 1;
+                        }
+                        let keyword: String = chars[probe..end]
+                            .iter()
+                            .collect::<String>()
+                            .to_ascii_lowercase();
+                        if keyword == "in" {
+                            while probe > 0 && chars[probe - 1] == ' ' {
+                                probe -= 1;
+                            }
+                            let end = probe;
+                            while probe > 0
+                                && (chars[probe - 1].is_ascii_alphanumeric()
+                                    || matches!(chars[probe - 1], '_' | '.' | '\''))
+                            {
+                                probe -= 1;
+                            }
+                            let word: String = chars[probe..end]
+                                .iter()
+                                .collect::<String>()
+                                .to_ascii_lowercase();
+                            company = word.ends_with("company_id")
+                                || word.ends_with("companyid'");
+                        }
+                    }
+                }
+                if !company {
+                    let mut fwd = index + 1;
+                    while fwd < chars.len() && chars[fwd] == ' ' {
+                        fwd += 1;
+                    }
+                    while fwd < chars.len() && matches!(chars[fwd], '<' | '>' | '!' | '=') {
+                        fwd += 1;
+                    }
+                    while fwd < chars.len() && chars[fwd] == ' ' {
+                        fwd += 1;
+                    }
+                    let start = fwd;
+                    while fwd < chars.len()
+                        && (chars[fwd].is_ascii_alphanumeric()
+                            || matches!(chars[fwd], '_' | '.' | '\''))
+                    {
+                        fwd += 1;
+                    }
+                    let word: String =
+                        chars[start..fwd].iter().collect::<String>().to_ascii_lowercase();
+                    company = word.ends_with("company_id") || word.ends_with("companyid'");
+                }
+                if company {
+                    binds.push(bind);
+                }
+                bind += 1;
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    match kind {
+        "finance_rd_sales_document_number_rc" | "finance_rd_sales_document_number_inv" => {
+            binds.push(0);
+        }
+        "finance_rd_document_legacy_field_journal" => {
+            binds.push(1);
+        }
+        _ => {}
+    }
+    binds
+}
+
+pub fn plan_company_unchecked(kind: &str, sql: &str) -> bool {
+    let binds = plan_company_binds(kind, sql);
+    let mut clean = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\'' | '"' => {
+                clean.push(' ');
+                while let Some(next) = chars.next() {
+                    if next == character {
+                        if chars.peek() == Some(&character) {
+                            chars.next();
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
+            _ => clean.push(character.to_ascii_lowercase()),
+        }
+    }
+    let text: Vec<char> = clean.chars().collect();
+    let word: Vec<char> = "company_id".chars().collect();
+    let mut at = 0usize;
+    while at + word.len() <= text.len() {
+        if text[at..at + word.len()] != word[..]
+            || (at > 0 && (text[at - 1].is_ascii_alphanumeric() || text[at - 1] == '_'))
+            || (at + word.len() < text.len()
+                && (text[at + word.len()].is_ascii_alphanumeric() || text[at + word.len()] == '_'))
+        {
+            at += 1;
+            continue;
+        }
+        let mut probe = at + word.len();
+        let skip = |mut from: usize| {
+            while from < text.len() && text[from] == ' ' {
+                from += 1;
+            }
+            from
+        };
+        let has_word = |start: usize, wanted: &str| -> bool {
+            let wanted: Vec<char> = wanted.chars().collect();
+            start + wanted.len() <= text.len()
+                && text[start..start + wanted.len()] == wanted[..]
+                && (start + wanted.len() >= text.len()
+                    || !(text[start + wanted.len()].is_ascii_alphanumeric()
+                        || text[start + wanted.len()] == '_'))
+        };
+        let ordinal = |position: usize| text[..position].iter().filter(|c| **c == '?').count();
+        probe = skip(probe);
+        while probe < text.len() && text[probe] == ':' {
+            probe += 1;
+            while probe < text.len()
+                && (text[probe].is_ascii_alphanumeric()
+                    || matches!(text[probe], '_' | '[' | ']' | '(' | ')' | ','))
+            {
+                probe += 1;
+            }
+            probe = skip(probe);
+        }
+        let mut candidates: Vec<usize> = Vec::new();
+        if has_word(probe, "is") {
+            probe = skip(probe + 2);
+            if has_word(probe, "not") {
+                probe = skip(probe + 3);
+            }
+            if has_word(probe, "distinct") {
+                probe = skip(probe + 8);
+                if has_word(probe, "from") {
+                    probe = skip(probe + 4);
+                    if probe < text.len() && text[probe] == '?' {
+                        candidates.push(ordinal(probe));
+                    }
+                }
+            }
+        } else if has_word(probe, "between") {
+            probe += 7;
+            let mut found = 0usize;
+            while probe < text.len() && found < 2 {
+                if text[probe] == '?' {
+                    candidates.push(ordinal(probe));
+                    found += 1;
+                }
+                probe += 1;
+            }
+        } else {
+            if has_word(probe, "like") {
+                probe += 4;
+            } else if has_word(probe, "ilike") {
+                probe += 5;
+            }
+            while probe < text.len() && matches!(text[probe], '<' | '>' | '!' | '=' | '~') {
+                probe += 1;
+            }
+            probe = skip(probe);
+            if has_word(probe, "any") {
+                probe = skip(probe + 3);
+                if probe < text.len() && text[probe] == '(' {
+                    probe = skip(probe + 1);
+                }
+                if probe < text.len() && text[probe] == '?' {
+                    candidates.push(ordinal(probe));
+                }
+            } else if has_word(probe, "in") {
+                probe = skip(probe + 2);
+                if probe < text.len() && text[probe] == '(' {
+                    let mut head = probe + 1;
+                    while head < text.len() && matches!(text[head], ' ' | '(') {
+                        head += 1;
+                    }
+                    let subquery = has_word(head, "select")
+                        || has_word(head, "with")
+                        || has_word(head, "values")
+                        || has_word(head, "table");
+                    let mut depth = 0usize;
+                    while probe < text.len() {
+                        match text[probe] {
+                            '(' => depth += 1,
+                            ')' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            '?' if depth == 1 && !subquery => candidates.push(ordinal(probe)),
+                            _ => {}
+                        }
+                        probe += 1;
+                    }
+                } else if probe < text.len() && text[probe] == '?' {
+                    candidates.push(ordinal(probe));
+                }
+            } else if probe < text.len() && text[probe] == '?' {
+                candidates.push(ordinal(probe));
+            }
+        }
+        if candidates.iter().any(|bind| !binds.contains(bind)) {
+            return true;
+        }
+        at += word.len();
+    }
+    false
+}
+
+fn bind_actor_company(plan: &mut ResolvedPlan, company_id: &str) -> Result<(), BusinessError> {
+    if plan_company_unchecked(&plan.kind, &plan.sql) {
+        return Err(scope_mismatch());
+    }
+    for position in plan_company_binds(&plan.kind, &plan.sql) {
+        let slot = plan.values.get_mut(position).ok_or_else(scope_mismatch)?;
+        *slot = json!(company_id);
+    }
+    Ok(())
+}
+
+fn guard_parent(kind: &str) -> Option<(&'static str, &'static str, usize)> {
+    Some(match kind {
+        "finance_guard_thai_single_document" => ("finance_invoices", "id", 0),
+        "finance_guard_account_new" => ("finance_charts", "id", 0),
+        "finance_guard_journal_balanced" | "finance_guard_journal_batch_fingerprint" => {
+            ("finance_journals", "id", 0)
+        }
+        "finance_guard_payment_not_reversed" => ("finance_payments", "id", 0),
+        "finance_guard_fx_run_posted" => ("finance_periods", "id", 0),
+        "finance_guard_account_unused" => ("finance_accounts", "id", 0),
+        "finance_guard_invoice_outstanding_floor"
+        | "finance_guard_supplier_reservation"
+        | "finance_guard_commerce_invoice_version" => ("finance_invoices", "id", 0),
+        "finance_guard_asset_policy_absent" => ("finance_assets", "id", 0),
+        "finance_guard_withholding_unremitted" | "finance_guard_withholding_remitted_bit" => {
+            ("finance_withholding_remittance_items", "assessment_id", 0)
+        }
+        "finance_guard_thai_document_active" => ("finance_issued_thai_documents", "id", 0),
+        "finance_guard_count_open_period" => ("finance_periods", "id", 0),
+        _ => return None,
+    })
 }
 
 fn plan_unavailable() -> BusinessError {
@@ -436,7 +791,16 @@ fn resolve_read_plan(
         let key = unique_header(headers, HeaderName::from_static("idempotency-key"))?;
         let mut values = vec![json!(key), json!(operation)];
         values.extend(command.values.iter().cloned());
-        let sql = format!("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)", guard.condition);
+        let mut condition = guard.condition.to_owned();
+        if let Some((parent, column, at)) = guard_parent(&command.kind) {
+            let parent_id = command.values.get(at).cloned().ok_or_else(invalid)?;
+            condition.push_str(&format!(
+                " AND EXISTS(SELECT 1 FROM {parent} WHERE {column}=? AND company_id=?)"
+            ));
+            values.push(parent_id);
+            values.push(Value::Null);
+        }
+        let sql = format!("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)", condition);
         return Ok(ResolvedPlan {
             kind: command.kind.clone(),
             values,
@@ -534,7 +898,8 @@ async fn plan_read(
             .map_err(|_| invalid())?;
         let command: OwnerWriteCommand = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         validate(&command.kind, &command.values)?;
-        let resolved = resolve_read_plan(&command, &headers)?;
+        let mut resolved = resolve_read_plan(&command, &headers)?;
+        bind_actor_company(&mut resolved, &actor.company_id)?;
         execute_resolved(&state, &target.host, &target.holding_slug, &headers, actor, resolved).await
     }
     .await;
@@ -572,7 +937,8 @@ async fn plan_lock(
             .map_err(|_| invalid())?;
         let command: OwnerWriteCommand = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         validate(&command.kind, &command.values)?;
-        let resolved = resolve_lock_plan(&command)?;
+        let mut resolved = resolve_lock_plan(&command)?;
+        bind_actor_company(&mut resolved, &actor.company_id)?;
         execute_resolved(&state, &target.host, &target.holding_slug, &headers, actor, resolved).await
     }
     .await;
@@ -891,6 +1257,108 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert!(backend.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn holding_scoped_kinds_reach_backend_on_both_generic_routes() {
+        let kinds = ["elimination_insert", "run_insert", "journal_post"];
+        let backend = Arc::new(FakeBackend::default());
+        let state = state(target(backend.clone()));
+        for kind in kinds {
+            let body = format!(r#"{{"kind":"{kind}","values":[1]}}"#);
+            let response = write(
+                State(state.clone()),
+                Path("acme".into()),
+                post(
+                    Some("https://acme.example.test"),
+                    Some("owner-key-holding"),
+                    &body,
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK, "{kind}");
+        }
+        assert_eq!(
+            backend
+                .seen
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(kind, _)| kind.as_str())
+                .collect::<Vec<_>>(),
+            kinds
+        );
+        let company_backend = Arc::new(FakeBackend::default());
+        let company_state = Arc::new(FinanceOwnerWriteHttpState {
+            targets: BTreeMap::new(),
+            plan_executor: None,
+            actor: test_actor(),
+            company_targets: BTreeMap::from([(
+                "company-1".to_owned(),
+                company_backend.clone() as Arc<dyn FinanceOwnerWriteBackend>,
+            )]),
+            default_company: None,
+        });
+        for kind in kinds {
+            let body = format!(r#"{{"kind":"{kind}","values":[1]}}"#);
+            let response = company_write(
+                State(company_state.clone()),
+                Path("company-1".into()),
+                post(None, Some("owner-key-holding"), &body),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK, "{kind}");
+        }
+        assert_eq!(
+            company_backend
+                .seen
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(kind, _)| kind.as_str())
+                .collect::<Vec<_>>(),
+            kinds
+        );
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_write_and_company_write_fail_before_decode() {
+        let backend = Arc::new(FakeBackend::default());
+        let denied = state_with_actor(
+            target(backend.clone()),
+            None,
+            crate::adapters::finance_actor_context::deny_actor(),
+        );
+        let response = write(
+            State(denied.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                None,
+                r#"{"kind":"not_an_owner_write","values":[1]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let company_denied = Arc::new(FinanceOwnerWriteHttpState {
+            targets: BTreeMap::new(),
+            plan_executor: None,
+            actor: crate::adapters::finance_actor_context::deny_actor(),
+            company_targets: BTreeMap::from([(
+                "company-1".to_owned(),
+                backend.clone() as Arc<dyn FinanceOwnerWriteBackend>,
+            )]),
+            default_company: None,
+        });
+        let response = company_write(
+            State(company_denied),
+            Path("company-1".into()),
+            post(None, None, r#"{"kind":"not_an_owner_write","values":[1]}"#),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(backend.seen.lock().unwrap().is_empty());
+        let _ = denied;
     }
 
     #[tokio::test]
@@ -1485,6 +1953,242 @@ mod tests {
         assert_eq!(seen[0].2[1], "finance.order.fulfill");
         assert_eq!(seen[0].2[2], "fulfillment-1");
         assert_eq!(seen[0].2[3], 3);
+        assert!(backend.seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn company_bind_positions_match_equality_binds_only() {
+        assert_eq!(
+            plan_company_binds(
+                "finance_rd_asset_policy_row",
+                "SELECT * FROM t WHERE company_id=? AND id=?"
+            ),
+            [0]
+        );
+        assert_eq!(
+            plan_company_binds("x", "SELECT * FROM t c WHERE c.company_id = ? AND c.id=?"),
+            [0]
+        );
+        assert_eq!(
+            plan_company_binds("x", "SELECT * FROM t WHERE company_id IN (?,?)"),
+            [0, 1]
+        );
+        assert_eq!(
+            plan_company_binds("x", "SELECT * FROM t WHERE t.company_id IN ( ? , ? ) AND id=?"),
+            [0, 1]
+        );
+        assert_eq!(plan_company_binds("x", "SELECT 1 FROM t WHERE ?<>t.company_id"), [0]);
+        assert!(plan_company_binds("x", "SELECT * FROM t WHERE status IN (?,?)").is_empty());
+        assert_eq!(
+            plan_company_binds("x", "SELECT '?' , company_id=?"),
+            [0]
+        );
+        assert_eq!(
+            plan_company_binds(
+                "x",
+                "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (EXISTS(SELECT 1 FROM t WHERE id=? AND company_id=? AND version=?)) THEN 1 ELSE 0 END)"
+            ),
+            [3]
+        );
+        assert_eq!(
+            plan_company_binds(
+                "finance_rd_sales_document_number_rc",
+                "SELECT erpx_sales_document_number(?,'RC',?) number"
+            ),
+            [0]
+        );
+        assert_eq!(
+            plan_company_binds(
+                "finance_rd_document_legacy_field_journal",
+                "SELECT erpx_finance_field_journal_owned(?,?) AS native"
+            ),
+            [1]
+        );
+        assert_eq!(
+            plan_company_binds(
+                "x",
+                "WITH scope AS(SELECT ?::text company_id,?::text package_id) SELECT * FROM t,scope WHERE t.company_id=scope.company_id"
+            ),
+            [0]
+        );
+        assert_eq!(
+            plan_company_binds("x", "SELECT 1 FROM t WHERE t.company_id<>? AND t.id=?"),
+            [0]
+        );
+        assert_eq!(
+            plan_company_binds("x", "SELECT 1 FROM t WHERE t.company_id!=?"),
+            [0]
+        );
+        assert_eq!(
+            plan_company_binds(
+                "finance_rd_group_entities_pair",
+                "SELECT * FROM finance_group_entities WHERE holding_id=? AND company_id IN (?,?)"
+            ),
+            [1, 2]
+        );
+    }
+
+    #[test]
+    fn company_unchecked_fails_closed_for_undetected_binds() {
+        assert!(plan_company_unchecked(
+            "x",
+            "SELECT * FROM t WHERE company_id = ANY(?)"
+        ));
+        assert!(plan_company_unchecked(
+            "x",
+            "SELECT 1 FROM t WHERE company_id IS NOT DISTINCT FROM ?"
+        ));
+        assert!(plan_company_unchecked(
+            "x",
+            "SELECT * FROM t WHERE company_id ~ ?"
+        ));
+        assert!(plan_company_unchecked(
+            "x",
+            "SELECT * FROM t WHERE company_id BETWEEN ? AND ?"
+        ));
+        assert!(plan_company_unchecked(
+            "x",
+            "SELECT * FROM t WHERE company_id::text = ?"
+        ));
+        assert!(!plan_company_unchecked(
+            "x",
+            "SELECT company_id FROM t WHERE id=?"
+        ));
+        assert!(!plan_company_unchecked(
+            "x",
+            "SELECT * FROM t i JOIN u ON i.company_id=u.company_id WHERE i.id=?"
+        ));
+        assert!(!plan_company_unchecked(
+            "x",
+            "SELECT * FROM t WHERE company_id IN (SELECT company_id FROM u WHERE id=?)"
+        ));
+        assert!(!plan_company_unchecked(
+            "x",
+            "SELECT * FROM t WHERE company_id IN (SELECT company_id FROM u WHERE company_id=?)"
+        ));
+        assert!(plan_company_unchecked(
+            "x",
+            "SELECT * FROM t WHERE company_id IN (SELECT company_id FROM u WHERE company_id=ANY(?))"
+        ));
+        assert!(plan_company_unchecked(
+            "x",
+            "SELECT * FROM t WHERE company_id IN (SELECT company_id FROM u WHERE company_id::text=?)"
+        ));
+        assert!(!plan_company_unchecked(
+            "x",
+            "SELECT * FROM t WHERE company_id IN ((SELECT company_id FROM u WHERE id=?))"
+        ));
+        assert!(!plan_company_unchecked(
+            "x",
+            "SELECT * FROM t WHERE company_id IN (WITH s AS (SELECT company_id FROM u) SELECT company_id FROM s WHERE id=?)"
+        ));
+        assert!(plan_company_unchecked(
+            "x",
+            "SELECT * FROM t WHERE company_id=? AND u.company_id = ANY(?)"
+        ));
+        assert!(!plan_company_unchecked(
+            "x",
+            "SELECT * FROM t WHERE company_id IN (?,?)"
+        ));
+        assert!(!plan_company_unchecked(
+            "x",
+            "SELECT * FROM t WHERE company_id=? AND id=?"
+        ));
+        assert!(!plan_company_unchecked(
+            "x",
+            "SELECT source_company_id,target_company_id FROM t WHERE holding_id=?"
+        ));
+        assert!(!plan_company_unchecked(
+            "x",
+            "SELECT \"company_id\" FROM t WHERE id=?"
+        ));
+        assert!(!plan_company_unchecked(
+            "finance_rd_sales_document_number_rc",
+            "SELECT erpx_sales_document_number(?,'RC',?)"
+        ));
+    }
+
+    #[test]
+    fn bind_actor_company_overwrites_in_list_and_rejects_unchecked() {
+        let mut plan = ResolvedPlan {
+            kind: "x".to_owned(),
+            sql: "SELECT * FROM t WHERE company_id IN (?,?) AND id=?".to_owned(),
+            values: vec![json!("company-9"), json!("company-8"), json!("id-1")],
+        };
+        bind_actor_company(&mut plan, "company-1").unwrap();
+        assert_eq!(
+            plan.values,
+            vec![json!("company-1"), json!("company-1"), json!("id-1")]
+        );
+        let mut plan = ResolvedPlan {
+            kind: "x".to_owned(),
+            sql: "SELECT * FROM t WHERE company_id = ANY(?)".to_owned(),
+            values: vec![json!(["company-9"])],
+        };
+        let error = bind_actor_company(&mut plan, "company-1").unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "FINANCE_ACTOR_SCOPE_MISMATCH");
+        let mut plan = ResolvedPlan {
+            kind: "x".to_owned(),
+            sql: "SELECT * FROM t WHERE company_id ~ ?".to_owned(),
+            values: vec![json!("company-9")],
+        };
+        assert_eq!(
+            bind_actor_company(&mut plan, "company-1").unwrap_err().code,
+            "FINANCE_ACTOR_SCOPE_MISMATCH"
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_read_overwrites_caller_company_with_actor_company() {
+        let backend = Arc::new(FakeBackend::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mounted = executor_state(backend.clone(), seen.clone(), false);
+        let response = plan_read(
+            State(mounted.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                None,
+                r#"{"kind":"finance_rd_asset_policy_row","values":["company-2","policy-1"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = plan_read(
+            State(mounted.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("owner-key-guard-x"),
+                r#"{"kind":"finance_guard_journal_editable","values":["journal-1","company-2",2],"operation":"finance.journal.edit"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = plan_read(
+            State(mounted),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("owner-key-guard-y"),
+                r#"{"kind":"finance_guard_journal_balanced","values":["journal-foreign"],"operation":"finance.journal.post"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[0].2[0], "company-1");
+        assert_eq!(seen[0].2[1], "policy-1");
+        assert_eq!(seen[1].2[2], "journal-1");
+        assert_eq!(seen[1].2[3], "company-1");
+        assert!(seen[2].1.contains(
+            "EXISTS(SELECT 1 FROM finance_journals WHERE id=? AND company_id=?)"
+        ));
+        assert_eq!(seen[2].2[2], "journal-foreign");
+        assert_eq!(seen[2].2[3], "journal-foreign");
+        assert_eq!(seen[2].2[4], "company-1");
         assert!(backend.seen.lock().unwrap().is_empty());
     }
 

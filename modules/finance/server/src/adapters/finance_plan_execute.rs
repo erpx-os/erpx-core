@@ -1,5 +1,7 @@
+use crate::adapters::finance_actor_context::scope_mismatch;
 use crate::adapters::finance_owner_write_http::{
     FinancePlanExecuteFuture, FinancePlanExecutePort, FinancePlanExecuteRequest,
+    plan_company_binds, plan_company_unchecked,
 };
 use crate::domain::finance_owner_write::MAX_VALUE_BYTES;
 use erpx_platform_runtime_server::public::postgres::{
@@ -293,8 +295,20 @@ impl FinancePlanExecutePort for PgFinancePlanExecutor {
     ) -> FinancePlanExecuteFuture<'a> {
         let sql = request.sql.to_owned();
         let values = request.values.to_vec();
+        let kind = request.kind.to_owned();
+        let actor = request.actor.clone();
         let pool = self.pool.clone();
         Box::pin(async move {
+            actor.validate()?;
+            for position in plan_company_binds(&kind, &sql) {
+                match values.get(position) {
+                    Some(Value::String(company)) if *company == actor.company_id => {}
+                    _ => return Err(scope_mismatch()),
+                }
+            }
+            if plan_company_unchecked(&kind, &sql) {
+                return Err(scope_mismatch());
+            }
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let sql = sql.clone();
@@ -482,8 +496,9 @@ mod tests {
             vec![json!("company-2"), json!("policy-1")],
         )
         .await
-        .unwrap();
-        assert_eq!(foreign["rows"], json!([]));
+        .unwrap_err();
+        assert_eq!(foreign.kind, FailureKind::Forbidden);
+        assert_eq!(foreign.code, "FINANCE_ACTOR_SCOPE_MISMATCH");
         let guard_sql = "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (EXISTS(SELECT 1 FROM finance_asset_policy_editions WHERE company_id=? AND id=?)) THEN 1 ELSE 0 END)".to_owned();
         let granted = run(
             "finance_guard_test",
@@ -510,8 +525,34 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(denied.kind, FailureKind::Conflict);
-        assert_eq!(denied.code, "CONFLICT");
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        assert_eq!(denied.code, "FINANCE_ACTOR_SCOPE_MISMATCH");
+        let foreign_in = run(
+            "finance_guard_test",
+            "SELECT id FROM finance_asset_policy_editions WHERE company_id IN (?,?)".to_owned(),
+            vec![json!("company-2"), json!("company-2")],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(foreign_in.kind, FailureKind::Forbidden);
+        assert_eq!(foreign_in.code, "FINANCE_ACTOR_SCOPE_MISMATCH");
+        let granted_in = run(
+            "finance_guard_test",
+            "SELECT id FROM finance_asset_policy_editions WHERE company_id IN (?,?) AND id=?".to_owned(),
+            vec![json!("company-1"), json!("company-1"), json!("policy-1")],
+        )
+        .await
+        .unwrap();
+        assert_eq!(granted_in["rows"][0]["id"], "policy-1");
+        let unchecked_any = run(
+            "finance_guard_test",
+            "SELECT id FROM finance_asset_policy_editions WHERE company_id = ANY(?)".to_owned(),
+            vec![json!(["company-1"])],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unchecked_any.kind, FailureKind::Forbidden);
+        assert_eq!(unchecked_any.code, "FINANCE_ACTOR_SCOPE_MISMATCH");
         let assertions: i64 = sqlx::query_scalar("SELECT count(*) FROM command_assertions")
             .fetch_one(pool.raw())
             .await

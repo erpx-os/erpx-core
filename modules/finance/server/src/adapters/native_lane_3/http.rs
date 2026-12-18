@@ -87,6 +87,8 @@ fn valid_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
+const NATIVE_HOST: HeaderName = HeaderName::from_static("x-erpx-native-host");
+
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
@@ -194,7 +196,8 @@ async fn current(
     request: Request,
 ) -> Response {
     let result = async {
-        let host = unique_header(request.headers(), header::HOST)?
+        let host = unique_header(request.headers(), NATIVE_HOST)?
+            .or(unique_header(request.headers(), header::HOST)?)
             .filter(|host| !host.is_empty())
             .ok_or_else(missing)?
             .to_owned();
@@ -359,6 +362,43 @@ mod tests {
             .expect("body");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(value["data"]["lines"][0]["id"], "northstar-line");
+    }
+
+    #[tokio::test]
+    async fn native_host_header_takes_precedence_over_loopback_host() {
+        let state = Arc::new(Lane3State {
+            targets: BTreeMap::from([(
+                ("acme.example.com".into(), "acme".into()),
+                reader(),
+            )]),
+            actor: crate::adapters::finance_actor_context::static_actor(
+                "company-1",
+                None,
+                None,
+                &["finance.read"],
+            ),
+        });
+        let body = serde_json::to_vec(&serde_json::json!({"invoiceId":"inv-1","revision":3}))
+            .expect("body serializes");
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/finance/lane3/invoice-lines")
+            .header("host", "127.0.0.1:3100")
+            .header("x-erpx-native-host", "acme.example.com")
+            .header("x-erpx-context-company", "company-1")
+            .body(body::Body::from(body.clone()))
+            .expect("request");
+        let response = current(State(state.clone()), Path("acme".into()), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/finance/lane3/invoice-lines")
+            .header("host", "acme.example.com")
+            .header("x-erpx-context-company", "company-1")
+            .body(body::Body::from(body))
+            .expect("request");
+        let response = current(State(state), Path("acme".into()), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
