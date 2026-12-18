@@ -12,15 +12,15 @@ use erpx_support_product_ui::port::{
     ServiceTeamMemberChoice, ServiceTeamNodeChoice, ServiceTeamOptions, SessionChangeInput,
     SlaAcknowledge, SlaAttach, SlaCalendar, SlaPolicyChangeInput, SlaPolicySpec, SupportError,
     SupportPort, TeamCoverageRow, TeamHandler, Ticket, TicketChangeInput, TicketDetail,
-    TicketEvent, TicketPage,
+    TicketEvent, TicketPage, TicketWorkspace,
 };
 use erpx_support_product_ui::screens::{
     build_bind_evidence, build_portal_decision, build_portal_prepare, build_portal_respond,
-    build_revoke_evidence, build_service_team_input, error_line, evidence_ready,
-    incident_actions, incident_event_row, incident_rows, portal_actions, portal_ready,
-    portal_row, retryable, same_portal_decision, same_portal_prepare, same_portal_respond,
-    same_service_team_input, service_team_ready, service_team_row, ticket_actions,
-    ticket_event_row, ticket_rows,
+    build_revoke_evidence, build_service_team_input, case_tickets, desk_tickets, error_line,
+    evidence_ready, incident_actions, incident_event_row, incident_rows, is_case_ticket,
+    is_desk_ticket, portal_actions, portal_ready, portal_row, retryable, same_portal_decision,
+    same_portal_prepare, same_portal_respond, same_service_team_input, service_team_ready,
+    service_team_row, ticket_actions, ticket_event_row, ticket_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -136,6 +136,12 @@ fn ticket(id: &str, title: &str) -> Ticket {
     }
 }
 
+fn kind_ticket(id: &str, title: &str, source_kind: &str) -> Ticket {
+    let mut found = ticket(id, title);
+    found.source_kind = source_kind.to_owned();
+    found
+}
+
 fn incident(id: &str, title: &str) -> Incident {
     Incident {
         id: id.to_owned(),
@@ -216,6 +222,23 @@ impl SupportPort for Mock {
             }
         })
     }
+
+    fn ticket_workspace<'a>(&'a self) -> Fut<'a, TicketWorkspace> {
+        let workspace = TicketWorkspace {
+            items: self.tickets.clone(),
+            can_create: false,
+            can_create_order: false,
+            own_reports_only: false,
+            sources: Vec::new(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(workspace),
+            }
+        })
+    }
 }
 
 #[test]
@@ -234,6 +257,124 @@ fn mock_ticket_list_then_record_selection() {
     );
     let absent = run(mock.get_ticket("gone")).expect("missing read");
     assert_eq!(absent, None);
+}
+
+#[test]
+fn desk_and_case_partition_is_disjoint_and_exhaustive() {
+    let items = vec![
+        kind_ticket("t1", "Printer down", "general"),
+        kind_ticket("t2", "Order broken", "sales_order"),
+        kind_ticket("t3", "POS offline", "pos_sale"),
+        kind_ticket("t4", "VPN slow", "general"),
+        kind_ticket("t5", "Visit done", "field_service"),
+    ];
+    let desk = desk_tickets(&items);
+    let cases = case_tickets(&items);
+    let desk_ids: Vec<&str> = desk.iter().map(|ticket| ticket.id.as_str()).collect();
+    let case_ids: Vec<&str> = cases.iter().map(|ticket| ticket.id.as_str()).collect();
+    assert_eq!(desk_ids, vec!["t1", "t4"]);
+    assert_eq!(case_ids, vec!["t2", "t3", "t5"]);
+    assert_eq!(desk.len() + cases.len(), items.len());
+    assert!(desk.iter().all(is_desk_ticket));
+    assert!(cases.iter().all(is_case_ticket));
+    assert!(is_desk_ticket(&items[0]));
+    assert!(!is_case_ticket(&items[0]));
+    assert!(is_case_ticket(&items[1]));
+    assert!(!is_desk_ticket(&items[1]));
+}
+
+#[test]
+fn desk_workspace_read_returns_only_general_tickets() {
+    let mock = Mock {
+        tickets: vec![
+            kind_ticket("t1", "Printer down", "general"),
+            kind_ticket("t2", "Order broken", "sales_order"),
+        ],
+        incidents: Vec::new(),
+        fail: None,
+    };
+    let workspace = run(mock.ticket_workspace()).expect("ticket workspace");
+    let desk = desk_tickets(&workspace.items);
+    assert_eq!(desk.len(), 1);
+    assert_eq!(desk[0].id, "t1");
+    assert_eq!(desk[0].source_kind, "general");
+}
+
+#[test]
+fn case_workspace_read_returns_only_customer_cases() {
+    let mock = Mock {
+        tickets: vec![
+            kind_ticket("t1", "Printer down", "general"),
+            kind_ticket("t2", "Order broken", "sales_order"),
+            kind_ticket("t3", "Till offline", "pos_sale"),
+        ],
+        incidents: Vec::new(),
+        fail: None,
+    };
+    let workspace = run(mock.ticket_workspace()).expect("ticket workspace");
+    let cases = case_tickets(&workspace.items);
+    let ids: Vec<&str> = cases.iter().map(|ticket| ticket.id.as_str()).collect();
+    assert_eq!(ids, vec!["t2", "t3"]);
+    assert!(cases.iter().all(|ticket| ticket.source_kind != "general"));
+}
+
+#[test]
+fn empty_workspace_partitions_to_empty_desk_and_cases() {
+    let mock = Mock {
+        tickets: Vec::new(),
+        incidents: Vec::new(),
+        fail: None,
+    };
+    let workspace = run(mock.ticket_workspace()).expect("ticket workspace");
+    assert!(desk_tickets(&workspace.items).is_empty());
+    assert!(case_tickets(&workspace.items).is_empty());
+    assert!(ticket_rows(&TicketPage { items: desk_tickets(&workspace.items) }).is_empty());
+}
+
+#[test]
+fn denied_workspace_stays_denied_for_both_destinations() {
+    let denied = Mock {
+        tickets: vec![ticket("t1", "Cannot print")],
+        incidents: Vec::new(),
+        fail: Some(SupportError::Denied("No access".to_owned())),
+    };
+    let error = run(denied.ticket_workspace()).expect_err("denied workspace");
+    assert_eq!(error_line(&error), "No access");
+    assert!(!retryable(&error));
+    let anonymous = Mock {
+        tickets: vec![ticket("t1", "Cannot print")],
+        incidents: Vec::new(),
+        fail: Some(SupportError::Unauthorized),
+    };
+    let error = run(anonymous.ticket_workspace()).expect_err("unauthorized workspace");
+    assert!(error_line(&error).contains("Sign-in required"));
+    assert!(retryable(&error));
+}
+
+#[test]
+fn http_workspace_mixed_source_kinds_partition_by_destination() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"t1","title":"Printer down","issue":"No paper","status":"triage","due_date":"","owner_id":"","owner_name":"","customer_name":"","order_number":"","resolution":"","source_kind":"general","version":1,"updated_at":10,"source_record_json":null},{"id":"t2","title":"Order broken","issue":"Item damaged","status":"open","due_date":"2026-12-20","owner_id":"u1","owner_name":"Nok","customer_name":"Acme Co","order_number":"SO-9","resolution":"","source_kind":"sales_order","version":2,"updated_at":11,"source_record_json":null}],"sources":[],"canCreate":true,"canCreateOrder":true,"ownReportsOnly":false}}"#,
+    );
+    let port = http(rec.clone());
+    let workspace = run(port.ticket_workspace()).expect("ticket workspace");
+    assert_eq!(workspace.items.len(), 2);
+    let desk = desk_tickets(&workspace.items);
+    let cases = case_tickets(&workspace.items);
+    assert_eq!(desk.len(), 1);
+    assert_eq!(desk[0].id, "t1");
+    assert_eq!(cases.len(), 1);
+    assert_eq!(cases[0].id, "t2");
+    assert!(workspace.can_create);
+    assert!(workspace.can_create_order);
+    assert!(!workspace.own_reports_only);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support"
+    );
 }
 
 #[test]

@@ -562,6 +562,22 @@ pub fn filter_tickets(items: &[Ticket], status: &str, query: &str) -> Vec<Ticket
         .collect()
 }
 
+pub fn is_desk_ticket(ticket: &Ticket) -> bool {
+    ticket.source_kind == "general"
+}
+
+pub fn is_case_ticket(ticket: &Ticket) -> bool {
+    !is_desk_ticket(ticket)
+}
+
+pub fn desk_tickets(items: &[Ticket]) -> Vec<Ticket> {
+    items.iter().filter(|ticket| is_desk_ticket(ticket)).cloned().collect()
+}
+
+pub fn case_tickets(items: &[Ticket]) -> Vec<Ticket> {
+    items.iter().filter(|ticket| is_case_ticket(ticket)).cloned().collect()
+}
+
 pub fn queue_page(items: &[Ticket], page: usize, size: usize) -> QueueSlice {
     let size = if size == 0 { QUEUE_PAGE_SIZE } else { size };
     let total = items.len();
@@ -6136,6 +6152,14 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
         tile(view((*got_tickets).as_ref()), |page: &TicketPage| {
             page.items.len()
         });
+    let (desk_value, desk_caption) =
+        tile(view((*got_tickets).as_ref()), |page: &TicketPage| {
+            desk_tickets(&page.items).len()
+        });
+    let (case_value, case_caption) =
+        tile(view((*got_tickets).as_ref()), |page: &TicketPage| {
+            case_tickets(&page.items).len()
+        });
     let got_incidents = incidents.read();
     let (inc_value, inc_caption) =
         tile(view((*got_incidents).as_ref()), |page: &IncidentPage| {
@@ -6151,6 +6175,13 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
         tile(view((*got_sla).as_ref()), |page: &SlaWorkspace| {
             page.policies.len()
         });
+    let destinations: Vec<(&str, String, String)> = vec![
+        ("Service desk", desk_value, desk_caption),
+        ("Service cases", case_value, case_caption),
+        ("Incidents", inc_value.clone(), inc_caption.clone()),
+        ("Sessions", sess_value.clone(), sess_caption.clone()),
+        ("SLA policies", sla_value.clone(), sla_caption.clone()),
+    ];
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -6177,6 +6208,20 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
                     span { class: "sup-tile-caption", "{sla_caption}" }
                 }
             }
+            section { class: "sup-card", aria_label: "Support destinations",
+                h2 { class: "sup-h2", "Support destinations" }
+                div { class: "sup-rows",
+                    for (label, value, caption) in destinations {
+                        div { class: "sup-row",
+                            span {
+                                span { class: "sup-row-title", "{label}" }
+                                span { class: "sup-row-sub", "{caption}" }
+                            }
+                            span { class: "sup-row-tag", "{value}" }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -6190,8 +6235,47 @@ fn not_found(title: &str) -> Element {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    All,
+    Desk,
+    Case,
+}
+
+impl Kind {
+    fn matches(self, ticket: &Ticket) -> bool {
+        match self {
+            Self::All => true,
+            Self::Desk => is_desk_ticket(ticket),
+            Self::Case => is_case_ticket(ticket),
+        }
+    }
+
+    fn pick(self, items: &[Ticket]) -> Vec<Ticket> {
+        match self {
+            Self::All => items.to_vec(),
+            Self::Desk => desk_tickets(items),
+            Self::Case => case_tickets(items),
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
+    ticket_list_screen(port, holding_slug, Kind::All)
+}
+
+#[allow(non_snake_case)]
+pub fn DeskList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
+    ticket_list_screen(port, holding_slug, Kind::Desk)
+}
+
+#[allow(non_snake_case)]
+pub fn CaseList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
+    ticket_list_screen(port, holding_slug, Kind::Case)
+}
+
+fn ticket_list_screen(port: Arc<dyn SupportPort>, holding_slug: String, kind: Kind) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -6221,38 +6305,46 @@ pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
     let waiting = (*got).is_none();
     let status_now = q_status.read().clone();
     let query_now = q_query.read().clone();
-    let returned = workspace
+    let items: Vec<Ticket> = workspace
         .as_ref()
-        .map(|page| page.items.len())
+        .map(|page| kind.pick(&page.items))
         .unwrap_or_default();
+    let returned = items.len();
     let own_only = workspace.as_ref().is_some_and(|page| page.own_reports_only);
-    let statuses: Vec<(String, usize)> = workspace
-        .as_ref()
-        .map(|page| {
-            ticket_statuses(&page.items)
-                .into_iter()
-                .map(|status| {
-                    let count = page
-                        .items
-                        .iter()
-                        .filter(|ticket| ticket.status == status)
-                        .count();
-                    (status, count)
-                })
-                .collect()
+    let statuses: Vec<(String, usize)> = ticket_statuses(&items)
+        .into_iter()
+        .map(|status| {
+            let count = items
+                .iter()
+                .filter(|ticket| ticket.status == status)
+                .count();
+            (status, count)
         })
-        .unwrap_or_default();
-    let filtered: Vec<Ticket> = workspace
-        .as_ref()
-        .map(|page| filter_tickets(&page.items, &status_now, &query_now))
-        .unwrap_or_default();
+        .collect();
+    let filtered: Vec<Ticket> = filter_tickets(&items, &status_now, &query_now);
     let slice = queue_page(&filtered, *q_page.read(), QUEUE_PAGE_SIZE);
     let rows: Vec<Row> = slice.items.iter().map(ticket_row).collect();
     let filtering = !status_now.is_empty() || !query_now.trim().is_empty();
+    let title = match kind {
+        Kind::Desk if own_only => "My reports",
+        Kind::Desk => "Service desk",
+        Kind::Case if own_only => "My service reports",
+        Kind::Case => "Service cases",
+        Kind::All => "Tickets",
+    };
+    let (empty_title, filter_title) = match kind {
+        Kind::Desk => ("No desk tickets yet", "No desk tickets match this filter"),
+        Kind::Case => ("No cases yet", "No cases match this filter"),
+        Kind::All => ("No tickets yet", "No tickets match this filter"),
+    };
     let mut count_line = if own_only {
         format!("Your reports returned: {returned}")
     } else {
-        format!("Tickets returned: {returned}")
+        match kind {
+            Kind::Desk => format!("Desk tickets returned: {returned}"),
+            Kind::Case => format!("Cases returned: {returned}"),
+            Kind::All => format!("Tickets returned: {returned}"),
+        }
     };
     if slice.total != returned {
         count_line.push_str(&format!(" · {} matching", slice.total));
@@ -6294,19 +6386,27 @@ pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
-            {head("Tickets", &holding_slug)}
+            {head(title, &holding_slug)}
             if let Some(ws) = &workspace {
-                if ws.can_create || (ws.can_create_order && !ws.sources.is_empty()) {
+                let mut panel_ws = ws.clone();
+                match kind {
+                    Kind::Desk => panel_ws.can_create_order = false,
+                    Kind::Case => panel_ws.can_create = false,
+                    Kind::All => {}
+                }
+                if panel_ws.can_create
+                    || (panel_ws.can_create_order && !panel_ws.sources.is_empty())
+                {
                     TicketCreatePanel {
                         key: "create-{holding_slug}",
                         port: TicketPort(port.clone()),
-                        workspace: ws.clone(),
+                        workspace: panel_ws,
                         on_created: created.clone(),
                     }
                 }
             }
-            section { class: "sup-card", aria_label: "Tickets",
-                h2 { class: "sup-h2", "Tickets" }
+            section { class: "sup-card", aria_label: "{title}",
+                h2 { class: "sup-h2", "{title}" }
                 if returned > 0 {
                     div { class: "sup-queue-controls",
                         label { class: "sup-form-label", for: "sup-queue-status",
@@ -6364,13 +6464,13 @@ pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                 }
                 if !waiting && list_error.is_none() && returned == 0 {
                     div { class: "sup-empty",
-                        p { class: "sup-empty-title", "No tickets yet" }
+                        p { class: "sup-empty-title", "{empty_title}" }
                         p { class: "sup-muted", "New tickets will appear here as soon as they arrive." }
                     }
                 }
                 if returned > 0 && slice.total == 0 {
                     div { class: "sup-empty",
-                        p { class: "sup-empty-title", "No tickets match this filter" }
+                        p { class: "sup-empty-title", "{filter_title}" }
                         p { class: "sup-muted", "Try a different status or search." }
                     }
                 }
@@ -6442,6 +6542,33 @@ pub fn TicketRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
+    ticket_record_screen(port, holding_slug, id, Kind::All)
+}
+
+#[allow(non_snake_case)]
+pub fn DeskRecord(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    ticket_record_screen(port, holding_slug, id, Kind::Desk)
+}
+
+#[allow(non_snake_case)]
+pub fn CaseRecord(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    ticket_record_screen(port, holding_slug, id, Kind::Case)
+}
+
+fn ticket_record_screen(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+    kind: Kind,
+) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -6467,12 +6594,16 @@ pub fn TicketRecord(
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
-            {head("Ticket", &holding_slug)}
+            {head(match kind {
+                Kind::Desk => "Service desk",
+                Kind::Case => "Service cases",
+                Kind::All => "Ticket",
+            }, &holding_slug)}
             section { class: "sup-card", aria_label: "Ticket record",
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
+                    View::Ready(Some(detail)) if kind.matches(&detail.ticket) => rsx! {
                         TicketDetailBlock {
                             key: "act-{detail.ticket.id}",
                             port: TicketPort(port.clone()),
@@ -6480,7 +6611,16 @@ pub fn TicketRecord(
                             on_refresh: refresh.clone(),
                         }
                     },
-                    View::Ready(None) => not_found("Ticket not found"),
+                    View::Ready(Some(_)) => not_found(match kind {
+                        Kind::Desk => "Desk ticket not found",
+                        Kind::Case => "Case not found",
+                        Kind::All => "Ticket not found",
+                    }),
+                    View::Ready(None) => not_found(match kind {
+                        Kind::Desk => "Desk ticket not found",
+                        Kind::Case => "Case not found",
+                        Kind::All => "Ticket not found",
+                    }),
                 }
             }
         }

@@ -89,8 +89,103 @@ impl Screen {
     }
 }
 
-fn ready(text: &str) -> bool {
-    !text.trim().is_empty()
+fn id_ok(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && text.len() <= 180
+        && text.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'-'
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b':'
+        })
+}
+
+fn clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    id_ok(text).then(|| text.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Person(String),
+    Run(String),
+    Payslip(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/people/") {
+        return Entry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "people" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "people" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "person" => Entry::Link(Link::Person(id.to_owned())),
+        "run" => Entry::Link(Link::Run(id.to_owned())),
+        "payslip" => Entry::Link(Link::Payslip(id.to_owned())),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_PEOPLE_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) = crate::select::setting("ERPX_PEOPLE_PERSON_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/people/{slug}/person/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_PEOPLE_RUN_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/people/{slug}/run/{id}"));
+    }
+    crate::select::setting("ERPX_PEOPLE_PAYSLIP_ID")
+        .and_then(|value| clean_id(&value))
+        .map(|id| format!("/people/{slug}/payslip/{id}"))
 }
 
 #[component]
@@ -179,8 +274,7 @@ fn lookup(
                         oninput: move |evt| text.set(evt.value()),
                         onkeydown: move |event| {
                             if event.key() == Key::Named(NamedKey::Enter) {
-                                let query = text.read().trim().to_owned();
-                                if ready(&query) {
+                                if let Some(query) = clean_id(&text.read()) {
                                     opened.set(Some(query));
                                 }
                             }
@@ -189,10 +283,9 @@ fn lookup(
                     button {
                         class: "ppl-btn ppl-btn-ghost",
                         type: "button",
-                        disabled: !ready(&value),
+                        disabled: !id_ok(&value),
                         onclick: move |_| {
-                            let query = text.read().trim().to_owned();
-                            if ready(&query) {
+                            if let Some(query) = clean_id(&text.read()) {
                                 opened.set(Some(query));
                             }
                         },
@@ -217,16 +310,35 @@ pub fn PeopleStandalone() -> Element {
         http = http.with_context(context);
     }
     let port: Arc<dyn PeoplePort> = Arc::new(http);
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
-    let mut person_text = use_signal(String::new);
-    let mut person_id = use_signal(|| None::<String>);
-    let mut run_text = use_signal(String::new);
-    let mut run_id = use_signal(|| None::<String>);
+    let linked_screen = match &entry {
+        Entry::Link(Link::Person(_)) => Screen::Person,
+        Entry::Link(Link::Run(_)) => Screen::Run,
+        Entry::Link(Link::Payslip(_)) => Screen::Payslip,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    };
+    let linked_person = match &entry {
+        Entry::Link(Link::Person(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_run = match &entry {
+        Entry::Link(Link::Run(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_payslip = match &entry {
+        Entry::Link(Link::Payslip(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let mut screen = use_signal(|| linked_screen);
+    let mut person_text = use_signal(|| linked_person.clone().unwrap_or_default());
+    let mut person_id = use_signal(|| linked_person.clone());
+    let mut run_text = use_signal(|| linked_run.clone().unwrap_or_default());
+    let mut run_id = use_signal(|| linked_run.clone());
     let mut run_payslips_text = use_signal(String::new);
     let mut run_payslips_id = use_signal(|| None::<String>);
-    let mut payslip_text = use_signal(String::new);
-    let mut payslip_id = use_signal(|| None::<String>);
+    let mut payslip_text = use_signal(|| linked_payslip.clone().unwrap_or_default());
+    let mut payslip_id = use_signal(|| linked_payslip.clone());
     let mut benefit_text = use_signal(String::new);
     let mut benefit_id = use_signal(|| None::<String>);
     let active = *screen.read();
@@ -236,6 +348,16 @@ pub fn PeopleStandalone() -> Element {
     let open_payslip = payslip_id.read().clone();
     let open_benefit = benefit_id.read().clone();
     let view = Port(port.clone());
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "ppl-root",
+                section { class: "ppl-card", aria_label: "People record link unavailable",
+                    h2 { class: "ppl-h", "Record link unavailable" }
+                    p { class: "ppl-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div { key: "{active.key()}",
@@ -337,7 +459,7 @@ pub fn PeopleStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Screen, ready};
+    use super::{Entry, Link, Screen, clean_id, entry_for, id_ok};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -351,10 +473,86 @@ mod tests {
     }
 
     #[test]
-    fn lookup_open_requires_a_nonblank_id() {
-        assert!(!ready(""));
-        assert!(!ready("   "));
-        assert!(ready("person-1"));
-        assert!(ready("  person-1  "));
+    fn lookup_open_requires_a_bounded_valid_id() {
+        assert!(id_ok("person-1"));
+        assert!(id_ok("  person-1  "));
+        assert!(id_ok("run:2026.01_1"));
+        assert!(id_ok(&"x".repeat(180)));
+        assert!(!id_ok(""));
+        assert!(!id_ok("   "));
+        assert!(!id_ok("person\n1"));
+        assert!(!id_ok("person 1"));
+        assert!(!id_ok("person/1"));
+        assert!(!id_ok(&"x".repeat(181)));
+        assert_eq!(clean_id("  person-1  ").as_deref(), Some("person-1"));
+        assert_eq!(clean_id(""), None);
+        assert_eq!(clean_id("   "), None);
+        assert_eq!(clean_id("person 1"), None);
+        assert_eq!(clean_id(&"x".repeat(181)), None);
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/people/acme/person/person-1".to_owned())),
+            Entry::Link(Link::Person("person-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/people/acme/run/run-1".to_owned())),
+            Entry::Link(Link::Run("run-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/people/acme/payslip/payslip-1".to_owned())),
+            Entry::Link(Link::Payslip("payslip-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/people/acme/person/person-1?tab=pay".to_owned())),
+            Entry::Link(Link::Person("person-1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/people/acme".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/nowhere".to_owned())),
+            Entry::Nav
+        );
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert_eq!(
+            entry_for("acme", Some("/people/other/person/person-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/people/acme/person/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/people/acme/person".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/people/acme/bogus/record-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/people//acme/person/person-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/people/acme/person/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/people/acme/run/{}", "x".repeat(181)))
+            ),
+            Entry::Unavailable
+        );
     }
 }

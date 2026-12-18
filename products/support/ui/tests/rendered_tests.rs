@@ -13,8 +13,9 @@ use erpx_support_product_ui::port::{
     TicketDetail, TicketEvent, TicketPage, TicketWorkspace,
 };
 use erpx_support_product_ui::{
-    IncidentList, IncidentRecord, PortalList, PortalRecord, ServiceTeamList, SessionList,
-    SessionRecord, SlaList, SupportHome, TicketList, TicketRecord,
+    CaseList, CaseRecord, DeskList, DeskRecord, IncidentList, IncidentRecord, PortalList,
+    PortalRecord, ServiceTeamList, SessionList, SessionRecord, SlaList, SupportHome, TicketList,
+    TicketRecord,
 };
 
 #[derive(Clone)]
@@ -55,6 +56,22 @@ fn tickets(p: P) -> Element {
 
 fn ticket(p: R) -> Element {
     TicketRecord(p.port, p.slug, p.id)
+}
+
+fn desk(p: P) -> Element {
+    DeskList(p.port, p.slug)
+}
+
+fn cases(p: P) -> Element {
+    CaseList(p.port, p.slug)
+}
+
+fn desk_record(p: R) -> Element {
+    DeskRecord(p.port, p.slug, p.id)
+}
+
+fn case_record(p: R) -> Element {
+    CaseRecord(p.port, p.slug, p.id)
 }
 
 fn incidents(p: P) -> Element {
@@ -139,6 +156,12 @@ fn tk(id: &str, title: &str, status: &str, owner_name: &str) -> Ticket {
     }
 }
 
+fn tk_kind(id: &str, title: &str, status: &str, owner_name: &str, source_kind: &str) -> Ticket {
+    let mut found = tk(id, title, status, owner_name);
+    found.source_kind = source_kind.to_owned();
+    found
+}
+
 fn inc(id: &str, title: &str) -> Incident {
     Incident {
         id: id.to_owned(),
@@ -220,6 +243,24 @@ impl Fake {
             tickets: Vec::new(),
             incidents: Vec::new(),
             fail: None,
+        }
+    }
+
+    fn mixed() -> Self {
+        Self {
+            tickets: vec![
+                tk_kind("t1", "Cannot print", "in_progress", "", "general"),
+                tk_kind("t2", "Order printer broken", "open", "Nok", "sales_order"),
+            ],
+            incidents: vec![inc("i1", "Branch outage")],
+            fail: None,
+        }
+    }
+
+    fn denied() -> Self {
+        Self {
+            fail: Some(SupportError::Denied("No access".to_owned())),
+            ..Self::sample()
         }
     }
 
@@ -565,6 +606,109 @@ fn home_renders_workspace_tiles() {
     ] {
         has(&text, needle);
     }
+}
+
+#[test]
+fn home_renders_support_destinations() {
+    let mut dom = VirtualDom::new_with_props(home, lp(Fake::mixed().arc()));
+    let text = settle(&mut dom);
+    for needle in [
+        "Support destinations",
+        "Service desk",
+        "Service cases",
+        "Incidents",
+        "Sessions",
+        "SLA policies",
+    ] {
+        has(&text, needle);
+    }
+}
+
+#[test]
+fn desk_list_renders_only_general_tickets() {
+    let mut dom = VirtualDom::new_with_props(desk, lp(Fake::mixed().arc()));
+    let text = settle(&mut dom);
+    has(&text, "Service desk");
+    has(&text, "Desk tickets returned: 1");
+    has(&text, "Cannot print");
+    assert!(!text.contains("Order printer broken"), "{text}");
+}
+
+#[test]
+fn case_list_renders_only_customer_cases() {
+    let mut dom = VirtualDom::new_with_props(cases, lp(Fake::mixed().arc()));
+    let text = settle(&mut dom);
+    has(&text, "Service cases");
+    has(&text, "Cases returned: 1");
+    has(&text, "Order printer broken");
+    assert!(!text.contains("Cannot print"), "{text}");
+}
+
+#[test]
+fn desk_list_renders_empty_state() {
+    let mut dom = VirtualDom::new_with_props(desk, lp(Fake::empty().arc()));
+    let text = settle(&mut dom);
+    has(&text, "No desk tickets yet");
+    assert!(!text.contains("Cannot print"), "{text}");
+}
+
+#[test]
+fn case_list_renders_empty_state() {
+    let mut dom = VirtualDom::new_with_props(cases, lp(Fake::sample().arc()));
+    let text = settle(&mut dom);
+    has(&text, "No cases yet");
+    assert!(!text.contains("Cannot print"), "{text}");
+    assert!(!text.contains("VPN slow"), "{text}");
+}
+
+#[test]
+fn desk_list_renders_denied_state() {
+    let mut dom = VirtualDom::new_with_props(desk, lp(Fake::denied().arc()));
+    let text = settle(&mut dom);
+    has(&text, "No access");
+    assert!(!text.contains("Cannot print"), "{text}");
+    assert!(!text.contains("Try again"), "{text}");
+}
+
+#[test]
+fn case_list_renders_denied_state() {
+    let mut dom = VirtualDom::new_with_props(cases, lp(Fake::denied().arc()));
+    let text = settle(&mut dom);
+    has(&text, "Service cases");
+    has(&text, "No access");
+    assert!(!text.contains("Cannot print"), "{text}");
+}
+
+#[test]
+fn desk_record_renders_general_detail() {
+    let mut dom = VirtualDom::new_with_props(desk_record, rp(Fake::mixed().arc(), "t1"));
+    let text = settle(&mut dom);
+    has(&text, "Service desk");
+    has(&text, "Cannot print");
+}
+
+#[test]
+fn desk_record_rejects_customer_case() {
+    let mut dom = VirtualDom::new_with_props(desk_record, rp(Fake::mixed().arc(), "t2"));
+    let text = settle(&mut dom);
+    has(&text, "Desk ticket not found");
+    assert!(!text.contains("Order printer broken"), "{text}");
+}
+
+#[test]
+fn case_record_renders_customer_case() {
+    let mut dom = VirtualDom::new_with_props(case_record, rp(Fake::mixed().arc(), "t2"));
+    let text = settle(&mut dom);
+    has(&text, "Service cases");
+    has(&text, "Order printer broken");
+}
+
+#[test]
+fn case_record_rejects_general_ticket() {
+    let mut dom = VirtualDom::new_with_props(case_record, rp(Fake::mixed().arc(), "t1"));
+    let text = settle(&mut dom);
+    has(&text, "Case not found");
+    assert!(!text.contains("Cannot print"), "{text}");
 }
 
 #[test]
