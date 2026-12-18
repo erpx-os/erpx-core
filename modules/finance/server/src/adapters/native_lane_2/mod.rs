@@ -17,7 +17,10 @@ pub use domain::{
     AgingRequest, CompanyTool, InvoicePageRequest, InvoicePageWire, OverviewCounts,
     validate_aging_request, validate_page_request,
 };
-pub use http::{LaneTarget, router, router_for_holdings, router_with_reader};
+pub use http::{
+    LaneTarget, router, router_for_holdings, router_for_holdings_with_actor, router_with_actor,
+    router_with_reader, router_with_reader_and_actor,
+};
 pub use postgres::{
     COMPANY_TOOLS_SQL, OVERVIEW_COUNTS_SQL, PgCompanyToolsQuery, PgInvoiceReadQuery,
     PgOverviewCountsQuery,

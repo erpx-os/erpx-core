@@ -226,6 +226,7 @@ pub(crate) mod pms_import_opening_postgres;
 pub(crate) mod pms_money_capture_postgres;
 pub(crate) mod portal_commerce_locks;
 
+pub(crate) mod finance_actor_context;
 pub(crate) mod finance_deferred_effects;
 pub(crate) mod finance_owner_write;
 pub(crate) mod finance_owner_write_http;

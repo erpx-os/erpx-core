@@ -9,6 +9,10 @@
 //! reply carries only an outcome and a trusted no-op sequencing statement for
 //! the caller's existing batch order; no business SQL is returned or authored
 //! in TypeScript.
+use crate::adapters::finance_actor_context::{
+    DenyFinanceActorContext, FinanceActorContext, FinanceActorContextPort, deny_actor,
+    require_company_header, resolve_actor, scope_mismatch,
+};
 use crate::application::finance_owner_write::{OwnerWriteFuture, OwnerWriteOutcome};
 use crate::domain::finance_owner_write::{OwnerWriteEnvelope, invalid, supported, validate};
 use erpx_platform_runtime_server::public::http_support::{
@@ -83,6 +87,7 @@ pub struct FinanceOwnerWriteRequest<'a> {
     pub headers: &'a HeaderMap,
     pub command: &'a OwnerWriteCommand,
     pub key: &'a str,
+    pub actor: FinanceActorContext,
 }
 
 /// Composition-owned session/context resolution. The owner router never mints
@@ -101,6 +106,7 @@ pub struct FinancePlanExecuteRequest<'a> {
     pub kind: &'a str,
     pub sql: &'a str,
     pub values: &'a [Value],
+    pub actor: FinanceActorContext,
 }
 
 pub trait FinancePlanExecutePort: Send + Sync {
@@ -137,6 +143,7 @@ pub struct FinanceOwnerWriteTarget {
 pub struct FinanceOwnerWriteHttpState {
     targets: BTreeMap<(String, String), FinanceOwnerWriteTarget>,
     plan_executor: Option<Arc<dyn FinancePlanExecutePort>>,
+    actor: Arc<dyn FinanceActorContextPort>,
     company_targets: BTreeMap<String, Arc<dyn FinanceOwnerWriteBackend>>,
     /// Present only for a single registered Company. A static one-Company
     /// deployment keeps working when the private caller's Company path is a
@@ -298,6 +305,15 @@ async fn write(
         let target = target(&state, &headers, &slug)?;
         let key = command_key(&headers)?;
         let command = decode(request).await?;
+        let actor = resolve_actor(
+            state.actor.as_ref(),
+            &host,
+            &target.holding_slug,
+            &headers,
+            "finance.write",
+        )
+        .await?;
+        require_company_header(&actor, &headers)?;
         target
             .backend
             .execute(FinanceOwnerWriteRequest {
@@ -306,6 +322,7 @@ async fn write(
                 headers: &headers,
                 command: &command,
                 key: key.as_str(),
+                actor,
             })
             .await
     }
@@ -332,6 +349,18 @@ async fn company_write(
         let key = command_key(request.headers())?;
         let headers = request.headers().clone();
         let command = decode(request).await?;
+        let actor = resolve_actor(
+            state.actor.as_ref(),
+            "",
+            "",
+            &headers,
+            "finance.write",
+        )
+        .await?;
+        require_company_header(&actor, &headers)?;
+        if actor.company_id != company_id {
+            return Err(scope_mismatch());
+        }
         backend
             .execute(FinanceOwnerWriteRequest {
                 host: "",
@@ -339,6 +368,7 @@ async fn company_write(
                 headers: &headers,
                 command: &command,
                 key: key.as_str(),
+                actor,
             })
             .await
     }
@@ -353,7 +383,14 @@ struct ResolvedPlan {
     kind: String,
     sql: String,
     values: Vec<Value>,
-    data: Value,
+}
+
+fn plan_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_COMMAND_PLAN_UNAVAILABLE",
+        "The native Finance command plan is unavailable.",
+    )
 }
 
 fn resolve_read_plan(
@@ -384,11 +421,8 @@ fn resolve_read_plan(
         }
         return Ok(ResolvedPlan {
             kind: command.kind.clone(),
-            sql: assembled.clone(),
+            sql: assembled,
             values: command.values.clone(),
-            data: json!({
-                "statements": [{ "sql": assembled, "values": command.values }]
-            }),
         });
     }
     if command.scheduled_fragment.is_some() {
@@ -405,10 +439,7 @@ fn resolve_read_plan(
         let sql = format!("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)", guard.condition);
         return Ok(ResolvedPlan {
             kind: command.kind.clone(),
-            values: values.clone(),
-            data: json!({
-                "statements": [{ "sql": sql.clone(), "values": values }]
-            }),
+            values,
             sql,
         });
     }
@@ -424,9 +455,6 @@ fn resolve_read_plan(
         kind: command.kind.clone(),
         sql: statement.sql.to_owned(),
         values: command.values.clone(),
-        data: json!({
-            "statements": [{ "sql": statement.sql, "values": command.values }]
-        }),
     })
 }
 
@@ -443,10 +471,6 @@ fn resolve_lock_plan(command: &OwnerWriteCommand) -> Result<ResolvedPlan, Busine
         kind: command.kind.clone(),
         sql: lock.sql.to_owned(),
         values: command.values.clone(),
-        data: json!({
-            "kind": command.kind,
-            "statements": [{ "sql": lock.sql, "values": command.values }]
-        }),
     })
 }
 
@@ -455,34 +479,31 @@ async fn execute_resolved(
     host: &str,
     holding_slug: &str,
     headers: &HeaderMap,
+    actor: FinanceActorContext,
     plan: ResolvedPlan,
 ) -> Result<Value, BusinessError> {
-    let mut data = plan.data;
-    if let Some(executor) = &state.plan_executor {
-        let outcome = executor
-            .execute_plan(FinancePlanExecuteRequest {
-                host,
-                holding_slug,
-                headers,
-                kind: &plan.kind,
-                sql: &plan.sql,
-                values: &plan.values,
-            })
-            .await?;
-        if let Value::Object(object) = &mut data {
-            match outcome {
-                Value::Object(values) => {
-                    for (key, value) in values {
-                        object.insert(key, value);
-                    }
-                }
-                other => {
-                    object.insert("rows".to_owned(), other);
-                }
-            }
+    let executor = state.plan_executor.as_ref().ok_or_else(plan_unavailable)?;
+    let outcome = executor
+        .execute_plan(FinancePlanExecuteRequest {
+            host,
+            holding_slug,
+            headers,
+            kind: &plan.kind,
+            sql: &plan.sql,
+            values: &plan.values,
+            actor,
+        })
+        .await?;
+    Ok(match outcome {
+        Value::Object(mut object) => {
+            object.remove("statements");
+            object.remove("sql");
+            object.remove("values");
+            object.entry("kind".to_owned()).or_insert_with(|| json!(plan.kind));
+            Value::Object(object)
         }
-    }
-    Ok(data)
+        other => json!({"kind": plan.kind, "rows": other}),
+    })
 }
 
 async fn plan_read(
@@ -493,6 +514,15 @@ async fn plan_read(
     let headers = request.headers().clone();
     let result = async {
         let target = target(&state, &headers, &slug)?;
+        let actor = resolve_actor(
+            state.actor.as_ref(),
+            &target.host,
+            &target.holding_slug,
+            &headers,
+            "finance.read",
+        )
+        .await?;
+        require_company_header(&actor, &headers)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -505,7 +535,7 @@ async fn plan_read(
         let command: OwnerWriteCommand = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         validate(&command.kind, &command.values)?;
         let resolved = resolve_read_plan(&command, &headers)?;
-        execute_resolved(&state, &target.host, &target.holding_slug, &headers, resolved).await
+        execute_resolved(&state, &target.host, &target.holding_slug, &headers, actor, resolved).await
     }
     .await;
     match result {
@@ -522,6 +552,15 @@ async fn plan_lock(
     let headers = request.headers().clone();
     let result = async {
         let target = target(&state, &headers, &slug)?;
+        let actor = resolve_actor(
+            state.actor.as_ref(),
+            &target.host,
+            &target.holding_slug,
+            &headers,
+            "finance.write",
+        )
+        .await?;
+        require_company_header(&actor, &headers)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -534,7 +573,7 @@ async fn plan_lock(
         let command: OwnerWriteCommand = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         validate(&command.kind, &command.values)?;
         let resolved = resolve_lock_plan(&command)?;
-        execute_resolved(&state, &target.host, &target.holding_slug, &headers, resolved).await
+        execute_resolved(&state, &target.host, &target.holding_slug, &headers, actor, resolved).await
     }
     .await;
     match result {
@@ -567,12 +606,27 @@ fn configured_targets(
 }
 
 pub fn owner_write_router(targets: Vec<FinanceOwnerWriteTarget>) -> Result<Router, BusinessError> {
-    owner_write_router_with_plan_executor(targets, None)
+    owner_write_router_with_actor(targets, deny_actor())
+}
+
+pub fn owner_write_router_with_actor(
+    targets: Vec<FinanceOwnerWriteTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    owner_write_router_with_plan_executor_and_actor(targets, None, actor)
 }
 
 pub fn owner_write_router_with_plan_executor(
     targets: Vec<FinanceOwnerWriteTarget>,
     plan_executor: Option<Arc<dyn FinancePlanExecutePort>>,
+) -> Result<Router, BusinessError> {
+    owner_write_router_with_plan_executor_and_actor(targets, plan_executor, deny_actor())
+}
+
+pub fn owner_write_router_with_plan_executor_and_actor(
+    targets: Vec<FinanceOwnerWriteTarget>,
+    plan_executor: Option<Arc<dyn FinancePlanExecutePort>>,
+    actor: Arc<dyn FinanceActorContextPort>,
 ) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
@@ -590,18 +644,34 @@ pub fn owner_write_router_with_plan_executor(
         .with_state(Arc::new(FinanceOwnerWriteHttpState {
             targets: configured_targets(targets)?,
             plan_executor,
+            actor,
             company_targets: BTreeMap::new(),
             default_company: None,
         })))
 }
 
 pub fn command_plan_router(targets: Vec<FinanceOwnerWriteTarget>) -> Result<Router, BusinessError> {
-    command_plan_router_with_plan_executor(targets, None)
+    command_plan_router_with_actor(targets, deny_actor())
+}
+
+pub fn command_plan_router_with_actor(
+    targets: Vec<FinanceOwnerWriteTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    command_plan_router_with_plan_executor_and_actor(targets, None, actor)
 }
 
 pub fn command_plan_router_with_plan_executor(
     targets: Vec<FinanceOwnerWriteTarget>,
     plan_executor: Option<Arc<dyn FinancePlanExecutePort>>,
+) -> Result<Router, BusinessError> {
+    command_plan_router_with_plan_executor_and_actor(targets, plan_executor, deny_actor())
+}
+
+pub fn command_plan_router_with_plan_executor_and_actor(
+    targets: Vec<FinanceOwnerWriteTarget>,
+    plan_executor: Option<Arc<dyn FinancePlanExecutePort>>,
+    actor: Arc<dyn FinanceActorContextPort>,
 ) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
@@ -615,6 +685,7 @@ pub fn command_plan_router_with_plan_executor(
         .with_state(Arc::new(FinanceOwnerWriteHttpState {
             targets: configured_targets(targets)?,
             plan_executor,
+            actor,
             company_targets: BTreeMap::new(),
             default_company: None,
         })))
@@ -622,6 +693,13 @@ pub fn command_plan_router_with_plan_executor(
 
 pub fn owner_write_company_router(
     pairs: Vec<(String, Arc<dyn FinanceOwnerWriteBackend>)>,
+) -> Result<Router, BusinessError> {
+    owner_write_company_router_with_actor(pairs, deny_actor())
+}
+
+pub fn owner_write_company_router_with_actor(
+    pairs: Vec<(String, Arc<dyn FinanceOwnerWriteBackend>)>,
+    actor: Arc<dyn FinanceActorContextPort>,
 ) -> Result<Router, BusinessError> {
     let mut company_targets = BTreeMap::new();
     for (company, backend) in pairs {
@@ -642,6 +720,7 @@ pub fn owner_write_company_router(
         .with_state(Arc::new(FinanceOwnerWriteHttpState {
             targets: BTreeMap::new(),
             plan_executor: None,
+            actor,
             company_targets,
             default_company,
         })))
@@ -689,9 +768,27 @@ mod tests {
         target: FinanceOwnerWriteTarget,
         plan_executor: Option<Arc<dyn FinancePlanExecutePort>>,
     ) -> Arc<FinanceOwnerWriteHttpState> {
+        state_with_actor(target, plan_executor, test_actor())
+    }
+
+    fn test_actor() -> Arc<dyn FinanceActorContextPort> {
+        crate::adapters::finance_actor_context::static_actor(
+            "company-1",
+            None,
+            None,
+            &["finance.read", "finance.write"],
+        )
+    }
+
+    fn state_with_actor(
+        target: FinanceOwnerWriteTarget,
+        plan_executor: Option<Arc<dyn FinancePlanExecutePort>>,
+        actor: Arc<dyn FinanceActorContextPort>,
+    ) -> Arc<FinanceOwnerWriteHttpState> {
         Arc::new(FinanceOwnerWriteHttpState {
             targets: BTreeMap::from([((target.host.clone(), target.holding_slug.clone()), target)]),
             plan_executor,
+            actor,
             company_targets: BTreeMap::new(),
             default_company: None,
         })
@@ -820,7 +917,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_plan_returns_the_registered_read_statement() {
+    async fn command_plan_without_executor_fails_closed_without_sql() {
         let backend = Arc::new(FakeBackend::default());
         let state = state(FinanceOwnerWriteTarget {
             host: "acme.example.test".into(),
@@ -838,23 +935,16 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let payload: Value = serde_json::from_slice(&bytes).unwrap();
-        let planned = &payload["data"]["statements"][0];
-        let expected =
-            crate::adapters::native_finance_read_sql::read_statement("finance_rd_asset_policy_row")
-                .expect("registered read")
-                .sql;
-        assert_eq!(planned["sql"], expected);
-        assert_eq!(planned["values"][0], "company-1");
-        assert_eq!(planned["values"][1], "policy-1");
-        // A read plan never reaches the write backend.
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!text.contains("SELECT"), "{text}");
+        assert!(!text.contains("statements"), "{text}");
         assert!(backend.seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn command_plan_serves_the_fin4_read_family() {
+    async fn command_plan_fin4_family_fails_closed_without_executor() {
         let backend = Arc::new(FakeBackend::default());
         let cases: &[(&str, &str)] = &[
             (
@@ -899,13 +989,11 @@ mod tests {
                 post(Some("https://acme.example.test"), None, &body),
             )
             .await;
-            assert_eq!(response.status(), StatusCode::OK, "{kind}");
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{kind}");
             let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
             let payload: Value = serde_json::from_slice(&bytes).unwrap();
-            let expected = crate::adapters::native_finance_read_sql::read_statement(kind)
-                .expect("registered read")
-                .sql;
-            assert_eq!(payload["data"]["statements"][0]["sql"], expected, "{kind}");
+            assert!(payload["data"].get("statements").is_none(), "{kind}");
+            assert!(payload["data"].get("sql").is_none(), "{kind}");
         }
         assert!(backend.seen.lock().unwrap().is_empty());
     }
@@ -1139,6 +1227,7 @@ mod tests {
         let mounted = Arc::new(FinanceOwnerWriteHttpState {
             targets: BTreeMap::new(),
             plan_executor: None,
+            actor: test_actor(),
             company_targets: BTreeMap::from([("company-1".to_owned(), backend_dyn)]),
             default_company: None,
         });
@@ -1176,7 +1265,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lock_plan_returns_registered_statement_and_rejects_other_kinds() {
+    async fn lock_plan_without_executor_fails_closed_and_rejects_other_kinds() {
         let backend = Arc::new(FakeBackend::default());
         let mounted = state(target(backend.clone()));
         let response = plan_lock(
@@ -1191,18 +1280,9 @@ mod tests {
         .await;
         assert_secured(&response);
         let (status, text) = body_text(response).await;
-        assert_eq!(status, StatusCode::OK);
-        let payload: Value = serde_json::from_str(&text).unwrap();
-        let lock = crate::adapters::native_finance_lock_sql::lock_statement(
-            "finance_lock_charts_dimensions_share",
-        )
-        .expect("registered lock");
-        assert_eq!(
-            payload["data"]["kind"],
-            "finance_lock_charts_dimensions_share"
-        );
-        assert_eq!(payload["data"]["statements"][0]["sql"], lock.sql);
-        assert_eq!(payload["data"]["statements"][0]["values"], json!([]));
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!text.contains("LOCK TABLE"), "{text}");
+        assert!(!text.contains("statements"), "{text}");
         // A read kind and a write kind are never planable as a lock.
         for body in [
             r#"{"kind":"finance_rd_asset_policy_row","values":["company-1","policy-1"]}"#,
@@ -1247,7 +1327,7 @@ mod tests {
             ))
             .unwrap();
         let response = plan_read(State(mounted), Path("acme".into()), request).await;
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -1326,7 +1406,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn executor_present_reads_execute_with_full_payload() {
+    async fn executor_present_reads_execute_without_sql_text() {
         let backend = Arc::new(FakeBackend::default());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mounted = executor_state(backend.clone(), seen.clone(), false);
@@ -1348,8 +1428,9 @@ mod tests {
             crate::adapters::native_finance_read_sql::read_statement("finance_rd_asset_policy_row")
                 .expect("registered read")
                 .sql;
-        assert_eq!(payload["data"]["statements"][0]["sql"], expected);
-        assert_eq!(payload["data"]["statements"][0]["values"][1], "policy-1");
+        assert!(payload["data"].get("statements").is_none());
+        assert!(payload["data"].get("sql").is_none());
+        assert!(payload["data"].get("values").is_none());
         assert_eq!(payload["data"]["rows"][0]["id"], "policy-1");
         assert_eq!(payload["data"]["rows"][0]["company_id"], "company-1");
         let seen = seen.lock().unwrap();
@@ -1379,10 +1460,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let payload: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(payload["data"]["affected"], 1);
-        assert!(payload["data"]["statements"][0]["sql"]
-            .as_str()
-            .unwrap()
-            .starts_with("INSERT INTO command_assertions"));
+        assert!(payload["data"].get("statements").is_none());
         let response = plan_lock(
             State(mounted),
             Path("acme".into()),
@@ -1398,10 +1476,8 @@ mod tests {
         let payload: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(payload["data"]["kind"], "finance_lock_charts_dimensions_share");
         assert_eq!(payload["data"]["affected"], 1);
-        assert_eq!(
-            payload["data"]["statements"][0]["sql"],
-            "LOCK TABLE finance_charts,finance_accounts,finance_periods,finance_dimension_definitions,finance_dimension_values,finance_book_rules,finance_book_account_mappings,finance_book_adjustments,company_money_settings,company_currency_scales,company_fx_rates IN SHARE MODE"
-        );
+        assert!(payload["data"].get("statements").is_none());
+        assert!(payload["data"].get("sql").is_none());
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[0].0, "finance_guard_commerce_fulfillment_invoiced");
@@ -1505,6 +1581,67 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert!(seen.lock().unwrap().is_empty());
+        assert!(backend.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn write_without_validated_actor_fails_closed() {
+        let backend = Arc::new(FakeBackend::default());
+        let denied = state_with_actor(
+            target(backend.clone()),
+            None,
+            Arc::new(DenyFinanceActorContext),
+        );
+        let response = write(
+            State(denied),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("owner-key-deny-01"),
+                r#"{"kind":"finance_stmt_1","values":[1,"id"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let read_only = state_with_actor(
+            target(backend.clone()),
+            None,
+            crate::adapters::finance_actor_context::static_actor(
+                "company-1",
+                None,
+                None,
+                &["finance.read"],
+            ),
+        );
+        let response = write(
+            State(read_only),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("owner-key-readonly"),
+                r#"{"kind":"finance_stmt_1","values":[1,"id"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(backend.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn write_with_mismatched_company_header_fails_closed() {
+        let backend = Arc::new(FakeBackend::default());
+        let mounted = state(target(backend.clone()));
+        let request = Request::builder()
+            .method("POST")
+            .header("host", "acme.example.test")
+            .header("content-type", "application/json")
+            .header("origin", "https://acme.example.test")
+            .header("idempotency-key", "owner-key-mismatch")
+            .header("x-erpx-context-company", "company-2")
+            .body(Body::from(r#"{"kind":"finance_stmt_1","values":[1,"id"]}"#.to_owned()))
+            .unwrap();
+        let response = write(State(mounted), Path("acme".into()), request).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(backend.seen.lock().unwrap().is_empty());
     }
 }

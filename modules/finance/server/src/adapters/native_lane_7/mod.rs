@@ -16,5 +16,8 @@ pub use domain::{
     PG_INVOICE_LIST_SQL, TS_INVOICE_LIST_SQL, bound_limit, invoice_list_wire, valid_company_id,
     valid_host, valid_slug,
 };
-pub use http::{LaneTarget, router_for_holdings, router_with_reader};
+pub use http::{
+    LaneTarget, router_for_holdings, router_for_holdings_with_actor, router_with_reader,
+    router_with_reader_and_actor,
+};
 pub use postgres::PgInvoiceListRead;

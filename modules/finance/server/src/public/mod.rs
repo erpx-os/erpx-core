@@ -320,6 +320,7 @@ pub mod finance_catchall {
     };
 }
 
+pub mod finance_actor_context;
 pub mod finance_owner_write;
 pub mod finance_owner_write_adapter;
 pub mod finance_owner_write_application;

@@ -5,6 +5,9 @@
 //! company scope and the response shape; the retained TypeScript adapter is a
 //! strict, fail-closed multi-Holding transport with no SQL fallback.
 
+use crate::adapters::finance_actor_context::{
+    FinanceActorContextPort, deny_actor, require_company_header, resolve_actor,
+};
 use super::domain::valid_id;
 use super::http::LaneTarget;
 use erpx_platform_runtime_server::public::http_support::{
@@ -31,10 +34,6 @@ pub const SQL_BANK_COUNT: &str =
 pub const SQL_FIRST_CURRENCY: &str =
     "SELECT base_currency FROM finance_charts WHERE company_id=? ORDER BY created_at LIMIT 1";
 
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-/// Node's fetch overwrites `Host`, so the private transport carries the exact
-/// registered Holding host in a dedicated header as well.
-const NATIVE_HOST: HeaderName = HeaderName::from_static("x-erpx-native-host");
 const MAX_BODY: usize = 4 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -189,6 +188,7 @@ impl SetupCountsRead for PgSetupCountsRead {
 
 struct SetupState {
     targets: BTreeMap<(String, String), Arc<dyn SetupCountsRead>>,
+    actor: Arc<dyn FinanceActorContextPort>,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -245,6 +245,7 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 
 fn build_state(
     targets: Vec<(LaneTarget, Arc<dyn SetupCountsRead>)>,
+    actor: Arc<dyn FinanceActorContextPort>,
 ) -> Result<Arc<SetupState>, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in targets {
@@ -262,6 +263,7 @@ fn build_state(
     }
     Ok(Arc::new(SetupState {
         targets: configured,
+        actor,
     }))
 }
 
@@ -276,24 +278,46 @@ fn into_router(state: Arc<SetupState>) -> Router {
 
 /// Backward-compatible single-pool constructor.
 pub fn setup_router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, BusinessError> {
+    setup_router_with_actor(pool, targets, deny_actor())
+}
+
+pub fn setup_router_with_actor(
+    pool: DatabasePool,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
     let reader: Arc<dyn SetupCountsRead> = Arc::new(PgSetupCountsRead::new(pool));
     let injected = targets
         .into_iter()
         .map(|target| (target, reader.clone()))
         .collect();
-    Ok(into_router(build_state(injected)?))
+    Ok(into_router(build_state(injected, actor)?))
 }
 
 /// Injectable variant used by the owner's own tests.
 pub fn setup_router_with_reader(
     targets: Vec<(LaneTarget, Arc<dyn SetupCountsRead>)>,
 ) -> Result<Router, BusinessError> {
-    Ok(into_router(build_state(targets)?))
+    setup_router_with_reader_and_actor(targets, deny_actor())
+}
+
+pub fn setup_router_with_reader_and_actor(
+    targets: Vec<(LaneTarget, Arc<dyn SetupCountsRead>)>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    Ok(into_router(build_state(targets, actor)?))
 }
 
 /// Per-Holding constructor: one reader per registered `(target, pool)` pair.
 pub fn setup_router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
+) -> Result<Router, BusinessError> {
+    setup_router_for_holdings_with_actor(targets, deny_actor())
+}
+
+pub fn setup_router_for_holdings_with_actor(
+    targets: Vec<(LaneTarget, DatabasePool)>,
+    actor: Arc<dyn FinanceActorContextPort>,
 ) -> Result<Router, BusinessError> {
     let injected = targets
         .into_iter()
@@ -302,7 +326,7 @@ pub fn setup_router_for_holdings(
             (target, reader)
         })
         .collect();
-    Ok(into_router(build_state(injected)?))
+    Ok(into_router(build_state(injected, actor)?))
 }
 
 async fn read(
@@ -311,20 +335,20 @@ async fn read(
     request: Request,
 ) -> Response {
     let result = async {
-        let host = unique_header(request.headers(), NATIVE_HOST)?
-            .or(unique_header(request.headers(), header::HOST)?)
+        let host = unique_header(request.headers(), header::HOST)?
             .filter(|host| !host.is_empty())
             .ok_or_else(missing)?
             .to_owned();
         let reader = state
             .targets
-            .get(&(host, slug.clone()))
+            .get(&(host.clone(), slug.clone()))
             .ok_or_else(missing)?
             .clone();
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(invalid)?
-            .to_owned();
+        let headers = request.headers().clone();
+        let actor = resolve_actor(state.actor.as_ref(), &host, &slug, &headers, "finance.read")
+            .await?;
+        require_company_header(&actor, &headers)?;
+        let company = actor.company_id.clone();
         // Reject a caller-supplied body or query: this read takes no predicate.
         if request.uri().query().is_some() {
             return Err(invalid());
@@ -469,6 +493,12 @@ mod tests {
                 (("acme.example.com".into(), "acme".into()), a),
                 (("northstar.example.com".into(), "northstar".into()), b),
             ]),
+            actor: crate::adapters::finance_actor_context::static_actor(
+                "company-1",
+                None,
+                None,
+                &["finance.read"],
+            ),
         });
         let request = |host: &str, slug: &str| {
             Request::builder()

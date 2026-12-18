@@ -6,9 +6,13 @@
 //! same unit. It never opens a transaction, never mints authority and never
 //! accepts caller SQL: values are rendered as escaped literals in fixed
 //! owner-authored statements.
-use crate::adapters::finance_owner_write::statement_sql;
+use crate::adapters::finance_owner_write::{
+    MONEY_SNAPSHOT_BATCH_COLUMNS, MONEY_SNAPSHOT_BATCH_KIND, statement_sql,
+};
 use crate::application::finance_owner_write::{OwnerWriteFuture, OwnerWriteRepository};
-use crate::domain::finance_owner_write::{OwnerWriteEnvelope, unavailable, validate};
+use crate::domain::finance_owner_write::{
+    ATTACHMENT_VERSION_STEP_PREFIX, OwnerWriteEnvelope, unavailable, validate,
+};
 use erpx_collaboration_server::public::notification_statement::{
     NotificationStatement, NotificationStatementInput, asset_activate_statement,
     asset_depreciation_insert_statement, asset_depreciation_update_statement,
@@ -1609,6 +1613,128 @@ async fn collaboration_statements(
         .map(Some)
 }
 
+fn company_bind_positions(kind: &str) -> &'static [usize] {
+    match kind {
+        "finance_stmt_1" | "finance_stmt_4" | "finance_stmt_5" | "finance_stmt_6"
+        | "finance_stmt_7" | "finance_stmt_8" | "finance_stmt_9" | "finance_stmt_10"
+        | "finance_stmt_17" | "finance_stmt_21" | "finance_stmt_24" | "finance_stmt_38"
+        | "finance_stmt_42" | "finance_stmt_45" => &[1],
+        "finance_stmt_2" | "finance_stmt_12" | "finance_stmt_15" | "finance_stmt_43" => &[2],
+        "finance_stmt_35" => &[0],
+        "finance_stmt_3" | "finance_stmt_22" | "finance_stmt_23" => &[4],
+        "finance_stmt_14" | "finance_stmt_18" => &[3],
+        "finance_stmt_41" | "void_contract_invoice" => &[2],
+        "group_calc_run_decide" => &[5],
+        "money_snapshot_insert" | "money_snapshot_insert2" | "money_snapshot_insert3"
+        | "currency_preference_insert" | "currency_scale_insert" => &[0],
+        "fx_rate_insert" => &[1],
+        "ai_stmt_1" | "ai_stmt_6" => &[1],
+        "ai_stmt_4" => &[0],
+        "ai_stmt_7" => &[2],
+        "commerce_refund_obligation_insert" | "commerce_journal_insert"
+        | "commerce_invoice_insert" | "commerce_payment_insert" | "commerce_allocation_insert"
+        | "commerce_party_insert" | "pos_journal_insert" | "pos_payment_insert"
+        | "pos_party_insert" | "pos_invoice_insert" | "pos_allocation_insert"
+        | "pos_refund_payment_insert" | "expense_employee_party" | "expense_payable_invoice"
+        | "prepare_policy_edition" | "prepare_policy_run"
+        | "prepare_contract" | "prepare_bill" | "prepare_recognition" | "group_calc_run_insert" => {
+            &[1]
+        }
+        "pos_account_insert" | "asset_depreciation_event" | "acquisition_insert"
+        | "ownership_interest_insert" => &[2],
+        _ => &[],
+    }
+}
+
+fn company_predicate_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "finance_stmt_13"
+            | "finance_stmt_16"
+            | "finance_stmt_19"
+            | "finance_stmt_20"
+            | "finance_stmt_25"
+            | "finance_stmt_26"
+            | "finance_stmt_27"
+            | "finance_stmt_28"
+            | "finance_stmt_30"
+            | "finance_stmt_31"
+            | "finance_stmt_33"
+            | "finance_stmt_34"
+            | "finance_stmt_36"
+            | "finance_stmt_39"
+            | "finance_stmt_40"
+            | "finance_stmt_44"
+            | "finance_stmt_47"
+            | "finance_stmt_48"
+            | "finance_stmt_49"
+            | "ai_stmt_2"
+            | "ai_stmt_3"
+            | "ai_stmt_5"
+            | "ai_stmt_8"
+            | "ai_stmt_9"
+            | "ai_stmt_10"
+            | "ai_stmt_11"
+            | "ai_stmt_13"
+            | "ai_stmt_17"
+            | "supersede_policy_edition"
+            | "decide_policy_edition"
+            | "decide_policy_run"
+            | "update_asset_carrying"
+            | "bump_policy_edition"
+            | "reverse_asset_carrying"
+            | "reverse_policy_version"
+            | "reverse_policy_run"
+            | "supersede_contract"
+            | "decide_contract"
+            | "decide_recognition"
+            | "reverse_recognition"
+            | "approve_no_charge"
+            | "acquisition_supersede"
+            | "acquisition_decide"
+            | "ownership_interest_retire"
+            | "ownership_interest_decide"
+            | "commerce_invoice_outstanding"
+            | "commerce_invoice_adjust"
+            | "commerce_party_update"
+            | "pos_payment_party_update"
+            | "pos_bank_match"
+            | "pos_bank_match_payout"
+            | "expense_journal_reversed"
+            | "expense_invoice_voided"
+            | "expense_reversal_journal"
+    )
+}
+
+fn company_scoped(
+    kind: &str,
+    sql: String,
+    mut values: Vec<Value>,
+    company: &CompanyId,
+) -> Result<(String, Vec<Value>), BusinessError> {
+    let company_value = Value::String(company.as_str().to_owned());
+    if kind == MONEY_SNAPSHOT_BATCH_KIND {
+        let mut index = 0;
+        while index < values.len() {
+            values[index] = company_value.clone();
+            index += MONEY_SNAPSHOT_BATCH_COLUMNS;
+        }
+    }
+    for position in company_bind_positions(kind) {
+        let slot = values.get_mut(*position).ok_or_else(unavailable)?;
+        *slot = company_value.clone();
+    }
+    let mut sql = sql;
+    if kind.starts_with(ATTACHMENT_VERSION_STEP_PREFIX) || company_predicate_kind(kind) {
+        match sql.find(" RETURNING") {
+            Some(at) => sql.insert_str(at, " AND company_id=?"),
+            None => sql.push_str(" AND company_id=?"),
+        }
+        values.push(company_value);
+    }
+    Ok((sql, values))
+}
+
 impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
     fn connection(&mut self) -> Option<&mut PgConnection> {
         Some(&mut *self.connection)
@@ -1653,6 +1779,7 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
                             "The finance owner write kind is not supported.",
                         )
                     })?;
+                    let (sql, values) = company_scoped(kind, sql, values, &self.company)?;
                     vec![NotificationStatement { sql, values }]
                 }
             };
@@ -1804,5 +1931,79 @@ mod tests {
         bad.extend(decision());
         assert!(bank_match_decide_layout(&bad).is_err());
         assert!(bank_match_decide_layout(&confirm[..confirm.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn company_scope_binds_actor_company_and_predicates_by_id() {
+        let company = CompanyId::new("company-1").unwrap();
+        let sql = statement_sql("finance_stmt_13", 4).unwrap();
+        let (sql, values) = company_scoped(
+            "finance_stmt_13",
+            sql,
+            vec![json!("user-1"), json!(1), json!(1), json!("journal-foreign")],
+            &company,
+        )
+        .unwrap();
+        assert!(sql.ends_with("AND company_id=?"), "{sql}");
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.last(), Some(&json!("company-1")));
+
+        let sql = statement_sql("ai_stmt_3", 4).unwrap();
+        let (sql, values) = company_scoped(
+            "ai_stmt_3",
+            sql,
+            vec![json!("t"), json!(1), json!(1), json!("p-1")],
+            &company,
+        )
+        .unwrap();
+        assert!(sql.contains("AND company_id=? RETURNING"), "{sql}");
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.last(), Some(&json!("company-1")));
+
+        let attachment_kind = format!("{ATTACHMENT_VERSION_STEP_PREFIX}finance_journal");
+        let sql = statement_sql(&attachment_kind, 3).unwrap();
+        let (sql, values) = company_scoped(
+            &attachment_kind,
+            sql,
+            vec![json!(1), json!("journal-1"), json!(2)],
+            &company,
+        )
+        .unwrap();
+        assert!(sql.ends_with("AND company_id=?"), "{sql}");
+        assert_eq!(values.last(), Some(&json!("company-1")));
+    }
+
+    #[test]
+    fn company_scope_overwrites_caller_company_binds() {
+        let company = CompanyId::new("company-1").unwrap();
+        let sql = statement_sql("finance_stmt_1", 8).unwrap();
+        let (sql, values) = company_scoped(
+            "finance_stmt_1",
+            sql,
+            vec![
+                json!("chart-1"),
+                json!("company-foreign"),
+                json!("n"),
+                json!("THB"),
+                json!("a"),
+                json!("u"),
+                json!(1),
+                json!(1),
+            ],
+            &company,
+        )
+        .unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values[1], json!("company-1"));
+
+        let mut batch = vec![json!("company-foreign")];
+        batch.extend((0..11).map(|_| json!(0)));
+        batch.push(json!("company-foreign"));
+        batch.extend((0..11).map(|_| json!(0)));
+        let sql = statement_sql(MONEY_SNAPSHOT_BATCH_KIND, batch.len()).unwrap();
+        let (sql, values) = company_scoped(MONEY_SNAPSHOT_BATCH_KIND, sql, batch, &company).unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values[0], json!("company-1"));
+        assert_eq!(values[12], json!("company-1"));
     }
 }

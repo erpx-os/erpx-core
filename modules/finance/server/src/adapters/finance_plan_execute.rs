@@ -450,6 +450,14 @@ mod tests {
                         kind,
                         sql: &sql,
                         values: &values,
+                        actor: crate::adapters::finance_actor_context::FinanceActorContext::new(
+                            "user-1",
+                            "assignment-1",
+                            "company-1",
+                            None,
+                            None,
+                            vec!["finance.read".to_owned(), "finance.write".to_owned()],
+                        ),
                     })
                     .await
             }
