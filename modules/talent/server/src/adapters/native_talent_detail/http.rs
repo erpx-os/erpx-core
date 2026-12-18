@@ -32,6 +32,16 @@ pub struct TalentDetailTarget {
     pub holding_slug: String,
 }
 
+pub struct TalentDetailBrowserAuthorization {
+    _seal: (),
+}
+
+impl TalentDetailBrowserAuthorization {
+    pub fn authorized_by_browser_layer() -> Self {
+        Self { _seal: () }
+    }
+}
+
 struct TargetHandlers {
     detail: TalentDetailHandler,
 }
@@ -126,8 +136,15 @@ fn handlers(reader: Arc<dyn TalentDetailRead>) -> TargetHandlers {
 }
 
 /// Build from one owner pool shared by all targets.
-pub fn router(pool: DatabasePool, targets: Vec<TalentDetailTarget>) -> Result<Router, BusinessError> {
-    router_for_holdings(targets.into_iter().map(|target| (target, pool.clone())).collect())
+pub fn router(
+    authorization: TalentDetailBrowserAuthorization,
+    pool: DatabasePool,
+    targets: Vec<TalentDetailTarget>,
+) -> Result<Router, BusinessError> {
+    router_for_holdings(
+        authorization,
+        targets.into_iter().map(|target| (target, pool.clone())).collect(),
+    )
 }
 
 fn holdings_router(
@@ -160,6 +177,7 @@ fn holdings_router(
 /// binds the purchase resolver through
 /// [`router_for_holdings_with_purchases`] at the detail mount).
 pub fn router_for_holdings(
+    _authorization: TalentDetailBrowserAuthorization,
     targets: Vec<(TalentDetailTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
     holdings_router(targets, None)
@@ -169,6 +187,7 @@ pub fn router_for_holdings(
 /// the resolver runs on each reader's Pg unit connection and returns wire
 /// null in disabled enforcement mode.
 pub fn router_for_holdings_with_purchases(
+    _authorization: TalentDetailBrowserAuthorization,
     targets: Vec<(TalentDetailTarget, DatabasePool)>,
     purchases: Arc<dyn TalentDetailPurchases>,
 ) -> Result<Router, BusinessError> {
@@ -178,6 +197,7 @@ pub fn router_for_holdings_with_purchases(
 /// Reader-injected variant used by unit tests and by a composition that already
 /// owns the pooled reader instance. No TypeScript reader is ever consulted.
 pub fn router_with_reader(
+    _authorization: TalentDetailBrowserAuthorization,
     reader: Arc<dyn TalentDetailRead>,
     targets: Vec<TalentDetailTarget>,
 ) -> Result<Router, BusinessError> {
@@ -368,7 +388,12 @@ mod tests {
     }
 
     async fn serve_reader(reader: Probe) -> (u16, tokio::task::JoinHandle<()>) {
-        let router = router_with_reader(Arc::new(reader), vec![target()]).unwrap();
+        let router = router_with_reader(
+            TalentDetailBrowserAuthorization::authorized_by_browser_layer(),
+            Arc::new(reader),
+            vec![target()],
+        )
+        .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
@@ -501,8 +526,9 @@ mod tests {
     #[test]
     fn configuration_requires_exact_distinct_holdings() {
         let probe = Arc::new(Probe { purchases: None });
-        assert!(router_with_reader(probe.clone(), vec![target()]).is_ok());
-        assert!(router_with_reader(probe.clone(), vec![target(), target()]).is_err());
-        assert!(router_with_reader(probe, vec![]).is_err());
+        let auth = || TalentDetailBrowserAuthorization::authorized_by_browser_layer();
+        assert!(router_with_reader(auth(), probe.clone(), vec![target()]).is_ok());
+        assert!(router_with_reader(auth(), probe.clone(), vec![target(), target()]).is_err());
+        assert!(router_with_reader(auth(), probe, vec![]).is_err());
     }
 }

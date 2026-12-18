@@ -151,8 +151,10 @@ impl<B: TalentRequisitionHttpBackend> TalentRequisitionHttpBackend for PgTalentP
         let executor =
             crate::adapters::plan_execute::PgTalentPlanExecutor::new(self.pool.clone());
         Box::pin(async move {
+            let actor =
+                crate::adapters::plan_execute::TalentPlanActor::from_headers(request.headers)?;
             let executed = executor
-                .execute(&request.kind, &request.values, request.guard, request.write)
+                .execute(&actor, &request.kind, &request.values, request.guard, request.write)
                 .await?;
             plan_response(request.sql, request.values, executed)
         })
@@ -727,6 +729,10 @@ mod tests {
         format!(
             "POST /api/v1/holdings/acme/talent/command-plan HTTP/1.1\r\n\
              Host: {host}\r\nAccept: application/json\r\nConnection: close\r\n\
+             x-erpx-context-company: company-1\r\n\
+             x-erpx-context-actor: user-1\r\n\
+             x-erpx-context-assignment: assignment-1\r\n\
+             x-erpx-context-role: role-1\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\n\r\n\
              {body}",
             body.len()
@@ -1120,10 +1126,22 @@ mod tests {
         guard: bool,
         write: bool,
     ) -> TalentRequisitionPlanRequest<'static> {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-actor", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-role", "role-1"),
+        ] {
+            headers.insert(
+                HeaderName::from_static(name),
+                erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(value),
+            );
+        }
         TalentRequisitionPlanRequest {
             host: "acme.example.test",
             holding_slug: "acme",
-            headers: Box::leak(Box::new(HeaderMap::new())),
+            headers: Box::leak(Box::new(headers)),
             kind: kind.to_owned(),
             values,
             sql: "SELECT forged".to_owned(),

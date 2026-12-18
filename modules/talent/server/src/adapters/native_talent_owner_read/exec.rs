@@ -16,7 +16,9 @@ use crate::adapters::native_talent_read_sql::{NativeTalentReadStatement, read_st
 use crate::application::native_talent_owner_read::{
     OwnerReadFuture, OwnerReadQuery, TalentOwnerRead,
 };
-use crate::domain::native_talent_owner_read::{invalid, unavailable, validate_values};
+use crate::domain::native_talent_owner_read::{
+    apply_actor, invalid, unavailable, validate_values,
+};
 use erpx_platform_runtime_server::public::postgres::{
     PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -125,9 +127,17 @@ pub async fn execute_on_connection(
 /// autocommit statements.
 impl TalentOwnerRead for PgTalentOwnerRead {
     fn owner_read<'a>(&'a self, query: &'a OwnerReadQuery) -> OwnerReadFuture<'a, Vec<Value>> {
+        let actor = match query.require_actor() {
+            Ok(actor) => actor.clone(),
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        let bound = match apply_actor(&query.kind, &query.values, &actor) {
+            Ok(values) => values,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
         let unit = PgUnitOfWork::new(self.pool.clone());
         let kind = query.kind.clone();
-        let values = query.values.clone();
+        let values = bound;
         Box::pin(async move {
             let result = unit
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {

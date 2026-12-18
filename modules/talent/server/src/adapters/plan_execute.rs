@@ -5,7 +5,9 @@ use crate::adapters::native_talent_write_sql::write_statement;
 use crate::adapters::requisition_http::{
     TalentPlanExecuteFuture, TalentPlanExecutePort, TalentPlanExecuteRequest,
 };
+use crate::domain::native_talent_exec::EVIDENCE_ACTOR_AUTHORITY_SQL;
 use crate::domain::requisition::request_invalid;
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -35,6 +37,112 @@ pub fn transaction_required() -> BusinessError {
         "TALENT_COMMAND_PLAN_TRANSACTION_REQUIRED",
         "The Talent command plan lock requires the caller's transaction.",
     )
+}
+
+pub fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "TALENT_COMMAND_PLAN_FORBIDDEN",
+        "The Talent command plan actor is not authorized for this Company scope.",
+    )
+}
+
+const PLAN_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const PLAN_ACTOR: HeaderName = HeaderName::from_static("x-erpx-context-actor");
+const PLAN_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
+const PLAN_ROLE: HeaderName = HeaderName::from_static("x-erpx-context-role");
+const PLAN_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
+const PLAN_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-context-department");
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TalentPlanActor {
+    pub company_id: String,
+    pub actor_id: String,
+    pub assignment_id: String,
+    pub role: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+}
+
+fn plan_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<Option<&'a str>, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(invalid());
+    }
+    first
+        .map(|value| value.to_str().map_err(|_| invalid()))
+        .transpose()
+}
+
+fn plan_actor_text(value: &str) -> Result<(), BusinessError> {
+    if value.is_empty() || value.chars().count() > 200 || value.contains('\u{0000}') {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+impl TalentPlanActor {
+    pub fn from_headers(headers: &HeaderMap) -> Result<Self, BusinessError> {
+        let company_id = plan_header(headers, PLAN_COMPANY)?.ok_or_else(invalid)?;
+        let actor_id = plan_header(headers, PLAN_ACTOR)?.ok_or_else(invalid)?;
+        let assignment_id = plan_header(headers, PLAN_ASSIGNMENT)?.ok_or_else(invalid)?;
+        let role = plan_header(headers, PLAN_ROLE)?.ok_or_else(invalid)?;
+        let branch_id = plan_header(headers, PLAN_BRANCH)?;
+        let department_id = plan_header(headers, PLAN_DEPARTMENT)?;
+        plan_actor_text(company_id)?;
+        plan_actor_text(actor_id)?;
+        plan_actor_text(assignment_id)?;
+        plan_actor_text(role)?;
+        if let Some(value) = branch_id {
+            plan_actor_text(value)?;
+        }
+        if let Some(value) = department_id {
+            plan_actor_text(value)?;
+        }
+        Ok(Self {
+            company_id: company_id.to_owned(),
+            actor_id: actor_id.to_owned(),
+            assignment_id: assignment_id.to_owned(),
+            role: role.to_owned(),
+            branch_id: branch_id.map(str::to_owned),
+            department_id: department_id.map(str::to_owned),
+        })
+    }
+}
+
+pub async fn require_plan_authority(
+    connection: &mut PgConnection,
+    actor: &TalentPlanActor,
+) -> Result<(), BusinessError> {
+    let allowed = sqlx::query_scalar::<_, bool>(EVIDENCE_ACTOR_AUTHORITY_SQL)
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.actor_id.as_str())
+        .bind(actor.role.as_str())
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.clone())
+        .bind(actor.department_id.clone())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    if allowed {
+        Ok(())
+    } else {
+        Err(forbidden())
+    }
+}
+
+fn check_row_company(result: &Value, actor: &TalentPlanActor) -> Result<(), BusinessError> {
+    if let Some(rows) = result.get("rows").and_then(Value::as_array) {
+        for row in rows {
+            if let Some(company) = row.get("company_id").and_then(Value::as_str)
+                && company != actor.company_id
+            {
+                return Err(forbidden());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn persistence(error: PgTransactionError<BusinessError>) -> BusinessError {
@@ -273,13 +381,21 @@ pub async fn execute_plan_statement(
 
 pub async fn execute_plan(
     connection: &mut PgConnection,
+    actor: &TalentPlanActor,
     kind: &str,
     values: &[Value],
     guard: bool,
     write: bool,
 ) -> Result<Value, BusinessError> {
+    if write {
+        return Err(invalid());
+    }
     let resolved = resolve_plan(kind, values, guard, write)?;
-    execute_plan_statement(connection, &resolved.sql, &resolved.binds, resolved.guard).await
+    require_plan_authority(connection, actor).await?;
+    let result =
+        execute_plan_statement(connection, &resolved.sql, &resolved.binds, resolved.guard).await?;
+    check_row_company(&result, actor)?;
+    Ok(result)
 }
 
 pub struct PgTalentPlanExecutor {
@@ -293,40 +409,54 @@ impl PgTalentPlanExecutor {
 
     pub async fn execute(
         &self,
+        actor: &TalentPlanActor,
         kind: &str,
         values: &[Value],
         guard: bool,
         write: bool,
     ) -> Result<Value, BusinessError> {
         let resolved = resolve_plan(kind, values, guard, write)?;
-        self.execute_resolved(resolved.sql, resolved.binds, resolved.guard)
+        if write {
+            return Err(invalid());
+        }
+        self.execute_resolved(actor, resolved.sql, resolved.binds, resolved.guard)
             .await
     }
 
     pub async fn execute_statement(
         &self,
+        actor: &TalentPlanActor,
         sql: &str,
         values: &[Value],
         guard: bool,
     ) -> Result<Value, BusinessError> {
-        self.execute_resolved(sql.to_owned(), values.to_vec(), guard)
+        if !guard && !returns_rows(sql) {
+            return Err(invalid());
+        }
+        self.execute_resolved(actor, sql.to_owned(), values.to_vec(), guard)
             .await
     }
 
     async fn execute_resolved(
         &self,
+        actor: &TalentPlanActor,
         sql: String,
         values: Vec<Value>,
         guard: bool,
     ) -> Result<Value, BusinessError> {
+        let actor = actor.clone();
         let unit = PgUnitOfWork::new(self.pool.clone());
         unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
             let sql = sql.clone();
             let values = values.clone();
+            let actor = actor.clone();
             Box::pin(async move {
-                execute_plan_statement(connection, &sql, &values, guard)
+                require_plan_authority(connection, &actor)
                     .await
-                    .map_err(PgTransactionError::Business)
+                    .map_err(PgTransactionError::Business)?;
+                let result = execute_plan_statement(connection, &sql, &values, guard).await?;
+                check_row_company(&result, &actor).map_err(PgTransactionError::Business)?;
+                Ok(result)
             })
         })
         .await
@@ -340,7 +470,8 @@ impl TalentPlanExecutePort for PgTalentPlanExecutor {
         request: TalentPlanExecuteRequest<'a>,
     ) -> TalentPlanExecuteFuture<'a> {
         Box::pin(async move {
-            self.execute(request.kind, request.values, request.guard, request.write)
+            let actor = TalentPlanActor::from_headers(request.headers)?;
+            self.execute(&actor, request.kind, request.values, request.guard, request.write)
                 .await
         })
     }
@@ -539,6 +670,73 @@ mod tests {
                 .expect_err("forged plan must fail closed before execution");
             assert_eq!(error.code, "TALENT_REQUISITION_INVALID", "{kind}");
         }
+    }
+
+    #[test]
+    fn plan_actor_requires_every_context_header() {
+        assert!(TalentPlanActor::from_headers(&HeaderMap::new()).is_err());
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-actor", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-role", "role-1"),
+        ] {
+            headers.insert(
+                HeaderName::from_static(name),
+                erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(value),
+            );
+        }
+        let actor = TalentPlanActor::from_headers(&headers).unwrap();
+        assert_eq!(actor.company_id, "company-1");
+        assert_eq!(actor.actor_id, "user-1");
+        assert_eq!(actor.assignment_id, "assignment-1");
+        assert_eq!(actor.role, "role-1");
+        assert!(actor.branch_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn pg_plan_executor_refuses_write_kinds_before_any_sql() {
+        let config =
+            erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+                "postgres://erpx:erpx@127.0.0.1:1/erpx",
+            )
+            .unwrap();
+        let pool = erpx_platform_runtime_server::public::postgres::connect_pool_lazy(
+            &config,
+            Default::default(),
+        )
+        .unwrap();
+        let executor = PgTalentPlanExecutor::new(pool);
+        let actor = TalentPlanActor {
+            company_id: "company-1".into(),
+            actor_id: "user-1".into(),
+            assignment_id: "assignment-1".into(),
+            role: "role-1".into(),
+            branch_id: None,
+            department_id: None,
+        };
+        let error = executor
+            .execute(
+                &actor,
+                "talent_write_attachment_version_offer",
+                &[json!(1), json!("offer-1"), json!(1)],
+                false,
+                true,
+            )
+            .await
+            .expect_err("write kinds must be refused on the read-plan path");
+        assert_eq!(error.code, "TALENT_REQUISITION_INVALID");
+        let error = executor
+            .execute_statement(
+                &actor,
+                "UPDATE talent_offers SET status='open'",
+                &[json!("offer-1")],
+                false,
+            )
+            .await
+            .expect_err("write statements must be refused");
+        assert_eq!(error.code, "TALENT_REQUISITION_INVALID");
     }
 
     #[test]

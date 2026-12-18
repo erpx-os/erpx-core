@@ -175,6 +175,12 @@ async fn require_metric_gate(
     department: &Option<String>,
     authority: Authority<'_>,
 ) -> Result<(), Error> {
+    if authority.assignment.as_deref().is_none_or(|value| value.is_empty())
+        || authority.role.as_deref().is_none_or(|value| value.is_empty())
+        || authority.actor.is_empty()
+    {
+        return Err(metric_source_unavailable().into());
+    }
     let allowed = sqlx::query_scalar::<_, bool>(RD_METRIC_AUTHORITY_SQL)
         .bind(authority.assignment.clone().unwrap_or_default())
         .bind(authority.actor.to_owned())
@@ -272,21 +278,19 @@ impl TalentExecRead for PgTalentEvidenceRead {
                     let actor = actor.clone();
                     let role = role.clone();
                     Box::pin(async move {
-                        if enforced {
-                            require_metric_gate(
-                                connection,
-                                metric,
-                                &company,
-                                &branch,
-                                &department,
-                                Authority {
-                                    assignment: &assignment,
-                                    actor: &actor,
-                                    role: &role,
-                                },
-                            )
-                            .await?;
-                        }
+                        require_metric_gate(
+                            connection,
+                            metric,
+                            &company,
+                            &branch,
+                            &department,
+                            Authority {
+                                assignment: &assignment,
+                                actor: &actor,
+                                role: &role,
+                            },
+                        )
+                        .await?;
                         run_variant(connection, sql, binds).await
                     })
                 })
@@ -330,21 +334,19 @@ impl TalentExecRead for PgTalentEvidenceRead {
                     let actor = actor.clone();
                     let role = role.clone();
                     Box::pin(async move {
-                        if enforced {
-                            require_metric_gate(
-                                connection,
-                                metric,
-                                &company,
-                                &branch,
-                                &department,
-                                Authority {
-                                    assignment: &assignment,
-                                    actor: &actor,
-                                    role: &role,
-                                },
-                            )
-                            .await?;
-                        }
+                        require_metric_gate(
+                            connection,
+                            metric,
+                            &company,
+                            &branch,
+                            &department,
+                            Authority {
+                                assignment: &assignment,
+                                actor: &actor,
+                                role: &role,
+                            },
+                        )
+                        .await?;
                         run_variant(connection, sql, binds).await
                     })
                 })

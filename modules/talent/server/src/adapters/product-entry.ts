@@ -47,10 +47,11 @@ function ownerCfg(identity:{holdingSlug?:string;holdingId?:string}){
  * owner unit; returns the first row or null. Every failure keeps the retired
  * plan transport's exact fail-closed mapping (503
  * NATIVE_TALENT_READ_UNAVAILABLE), with no fallback for the adopted branch. */
-async function ownerFirst<T>(identity:{holdingSlug?:string;holdingId?:string},kind:string,values:readonly unknown[]):Promise<T|null>{
+type OwnerIdentity={holdingSlug?:string;holdingId?:string;companyId?:string;userId?:string;assignmentId?:string;role?:string;branchId?:string|null;departmentId?:string|null};
+async function ownerFirst<T>(identity:OwnerIdentity,kind:string,values:readonly unknown[]):Promise<T|null>{
  const {base,timeout,holding,host}=ownerCfg(identity);
  let response:Response;
- try{response=await nativeRequest(new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/talent/owner-read`,base),{method:"POST",headers:{host,origin:holding.origin,"content-type":"application/json",accept:"application/json","cache-control":"no-cache","idempotency-key":randomUUID(),"x-erpx-context-company":holding.holdingId},body:JSON.stringify({kind,values})},timeout);}catch{return ownerUnavailable();}
+ try{response=await nativeRequest(new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/talent/owner-read`,base),{method:"POST",headers:{host,origin:holding.origin,"content-type":"application/json",accept:"application/json","cache-control":"no-cache","idempotency-key":randomUUID(),"x-erpx-context-company":identity.companyId??holding.holdingId,...(identity.userId?{"x-erpx-context-actor":identity.userId}:{}),...(identity.assignmentId?{"x-erpx-context-assignment":identity.assignmentId}:{}),...(identity.role?{"x-erpx-context-role":identity.role}:{}),...(identity.branchId?{"x-erpx-context-branch":identity.branchId}:{}),...(identity.departmentId?{"x-erpx-context-department":identity.departmentId}:{})},body:JSON.stringify({kind,values})},timeout);}catch{return ownerUnavailable();}
  if(response.status!==200){void response.body?.cancel().catch(()=>undefined);return ownerUnavailable();}
  const payload=await response.json().catch(():unknown=>null);
  const rows=isRecord(payload)?(payload as {data?:{rows?:unknown}}).data?.rows:undefined;
